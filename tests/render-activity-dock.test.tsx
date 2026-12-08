@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { ActivitySection, formatElapsed, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
+import { ActivitySection, formatElapsed, localizedActivity, toBlobs, type ActivityFeed, type FeedExtraction } from "../components/activity-dock.tsx";
 import { formatTokens, formatUsd } from "../components/usage-format.ts";
 import { jobCost } from "../src/server/pricing.ts";
 
@@ -37,6 +37,24 @@ function job(over: Partial<ActivityFeed["jobs"][number]> = {}): ActivityFeed["jo
 }
 
 describe("activity dock pure layer", () => {
+	it("localizes runner and tool activity lines while keeping identifiers intact", () => {
+		const cases: Array<[string, string]> = [
+			['web_search: "sigma.js v3"', "正在搜索：sigma.js v3"],
+			["web_fetch: example.com", "正在读取网页：example.com"],
+			["finding figure", "正在查找插图"],
+			["pdf_info: triaging", "正在梳理 PDF 内容"],
+			["pdf_render: 1-3 @150dpi", "正在渲染 PDF 页面：1-3（150 dpi）"],
+			["write_svg: 12.4 KB", "正在写入图示（12.4 KB）"],
+			["render_svg: inspecting final render", "正在检查最终图示"],
+			["write_demo: 18.2 KB", "正在编写演示（18.2 KB）"],
+			["run_demo: 2 console errors, 1 page error, 3 failed requests", "演示运行发现问题：2 个控制台错误、1 个页面错误、3 个请求失败"],
+			["tool: inspect", "工具：inspect"],
+			["succeeded", "已完成"],
+			["interrupted", "已中断"],
+		];
+		for (const [source, expected] of cases) assert.equal(localizedActivity(source), expected);
+	});
+
 	it("merges jobs + extractions oldest-first (the stable blob order)", () => {
 		const feed: ActivityFeed = {
 			jobs: [job({ id: "new", createdAt: new Date(NOW - 10_000).toISOString() })],
@@ -72,7 +90,7 @@ describe("activity dock pure layer", () => {
 		assert.match(html, /data-testid="activity-blob-plugin-worker"/);
 		assert.match(html, /data-activity-id="my-plugin:task-1"/);
 		assert.match(html, /My plugin · analyzer/);
-		assert.match(html, /tool: inspect/);
+		assert.match(html, /工具：inspect/);
 		assert.match(html, /data-testid="activity-abort"/);
 	});
 
@@ -108,7 +126,7 @@ describe("activity dock pure layer", () => {
 		assert.equal(absent.cost, null);
 	});
 
-	it("a key-refused job reads as info — 'needs a provider key' (zero-keys wave, 66dbea9)", () => {
+	it("a key-refused job reads as setup info, not a failure (zero-keys wave, 66dbea9)", () => {
 		const refused = job({
 			status: "error",
 			activity: "failed",
@@ -116,21 +134,21 @@ describe("activity dock pure layer", () => {
 			error: "No OpenRouter key is set — add one in Settings → Providers",
 		});
 		const blob = toBlobs({ jobs: [refused], extractions: [] })[0]!;
-		assert.equal(blob.activity, "needs a provider key");
+		assert.equal(blob.activity, "需要先配置服务商密钥");
 	});
 
-	it("a models-refused job reads as info — 'needs model setup', not 'failed' (BYOK, 2026-09-22)", () => {
+	it("a models-refused job reads as setup info, not a failure (BYOK, 2026-09-22)", () => {
 		const refused = job({
 			status: "error",
 			activity: "failed",
 			error: "No model configured — set up your models first (missing: vision)",
 		});
 		const blob = toBlobs({ jobs: [refused], extractions: [] })[0]!;
-		assert.equal(blob.activity, "needs model setup");
+		assert.equal(blob.activity, "需要先配置模型");
 		// A real failure keeps the runner's honest wording.
 		const crashed = job({ status: "error", activity: "failed", error: "FAILED: headless crashed" });
 		const real = toBlobs({ jobs: [crashed], extractions: [] })[0]!;
-		assert.equal(real.activity, "failed");
+		assert.equal(real.activity, "失败");
 	});
 
 	it("context line = LAST step's tokens vs the model limit, never a cumulative sum", () => {
@@ -198,9 +216,9 @@ describe("activity dock pure layer", () => {
 	});
 
 	it("formatElapsed ticks compactly", () => {
-		assert.equal(formatElapsed(45_000), "45s");
-		assert.equal(formatElapsed(184_000), "3m 04s");
-		assert.equal(formatElapsed(4_320_000), "1h 12m");
+		assert.equal(formatElapsed(45_000), "45 秒");
+		assert.equal(formatElapsed(184_000), "3 分 04 秒");
+		assert.equal(formatElapsed(4_320_000), "1 小时 12 分");
 	});
 
 	it("formatUsd keeps four decimals under $1, two above", () => {
@@ -219,7 +237,7 @@ describe("activity section render", () => {
 	it("renders the ALWAYS-PRESENT header when idle — empty means empty, nothing hides", () => {
 		const html = renderToStaticMarkup(<ActivitySection feed={{ jobs: [], extractions: [] }} />);
 		assert.match(html, /data-testid="activity-section"/);
-		assert.match(html, /Background agents/);
+		assert.match(html, /后台任务/);
 		assert.doesNotMatch(html, /activity-blob-(job|extraction)/, "no rows while idle");
 		assert.doesNotMatch(html, /activity-total-cost/, "the cost span is population, not decoration");
 	});
@@ -238,12 +256,13 @@ describe("activity section render", () => {
 		assert.match(html, /data-testid="activity-blob-extraction"/);
 		assert.match(html, /Chain-rule demo/);
 		assert.match(html, /building sandbox…/);
-		assert.match(html, /Extraction — merging/);
+		assert.match(html, /内容提取 · 合并中/);
 		// Unpriced job → "—", never $0.0000 (doctrine); both blobs show it.
 		assert.match(html, /activity-blob-cost[^>]*>—</);
 		assert.match(html, /data-testid="activity-abort"/, "END on the blob face, popover-independent");
-		assert.match(html, /\bEnd\b/, "the explicit END button");
-		assert.match(html, /Background agents/);
+		assert.match(html, /aria-label="结束「内容提取 · 合并中」任务：Old lesson"/, "the explicit stop button names its process");
+		assert.match(html, /title="结束后台任务"/);
+		assert.match(html, /后台任务/);
 		// Total cost: nothing priced → "—" in the header.
 		assert.match(html, /activity-total-cost[^>]*>—</);
 		// Truncation-reveals KEEP native title (tooltip wave mechanism rule):
@@ -302,7 +321,7 @@ describe("activity section render", () => {
 			// The face already shows the title (with its title= reveal); the
 			// detail keeps only the full, wrapped activity line.
 			assert.doesNotMatch(detail.textContent!, /STA301/);
-			assert.match(detail.textContent!, /pdf_render: 1-5 @150dpi/);
+			assert.match(detail.textContent!, /正在渲染 PDF 页面：1-5（150 dpi）/);
 			assert.equal(face.querySelector("[title='STA301']")?.textContent, "STA301");
 		} finally {
 			await act(async () => root.unmount());
@@ -343,14 +362,14 @@ describe("activity section render", () => {
 			const stop = dom.document.querySelector("[data-testid='activity-abort']")!;
 			assert.equal(face.contains(stop), false, "stop is a sibling control, never a nested button");
 			assert.equal(stop.getAttribute("type"), "button");
-			assert.match(stop.getAttribute("aria-label")!, /^End /);
+			assert.match(stop.getAttribute("aria-label")!, /^结束「/);
 			await act(async () => { face.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
 			assert.equal(face.getAttribute("aria-expanded"), "true");
 			await act(async () => { stop.dispatchEvent(new dom.window.Event("click", { bubbles: true })); });
 			assert.deepEqual(calls, [request]);
 			assert.equal(face.getAttribute("aria-expanded"), "true", "stop must not collapse the disclosure");
 			assert.equal(stop.hasAttribute("disabled"), true, "pending cancellation disables duplicate clicks");
-			assert.match(dom.document.querySelector("[data-testid='activity-blob-detail']")!.textContent!, /Stopping…/);
+			assert.match(dom.document.querySelector("[data-testid='activity-blob-detail']")!.textContent!, /正在停止…/);
 			await act(async () => { finish(Response.json({ ok: true })); });
 			await act(async () => { root.render(<ActivitySection feed={{ jobs: [], extractions: [] }} />); });
 			assert.equal(dom.document.querySelector("[data-testid='activity-abort']"), null, "settled feed removes the control");

@@ -68,7 +68,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
-	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", "study_ui", "remember_learner", "search_knowledge", sendToUserTool.name,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -163,6 +163,8 @@ export interface AgentBuildOptions {
 	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
+	/** 豁然：每轮注入的长期学习记忆（为空时不影响原提示词）。 */
+	extraSystemContext?: string;
 }
 
 /**
@@ -329,7 +331,10 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const composedPrompt = opts.promptSwitches
 		? composeInstructions(kind, opts.promptSwitches)
 		: composedInstructions[kind]!;
-	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
+	const promptWithMemory = opts.extraSystemContext?.trim()
+		? `${composedPrompt}\n\n---\n\n${opts.extraSystemContext.trim()}`
+		: composedPrompt;
+	const builtinPrompt = narrationGuard ? `${promptWithMemory}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : promptWithMemory;
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
 	const builtinTools = [

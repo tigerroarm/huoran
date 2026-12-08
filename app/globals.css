@@ -120,7 +120,11 @@
 	   (Source Sans 3 by default). The loading-face variables attach in
 	   app/layout.tsx. Keep the sans alias pointed at the RUNTIME prose token,
 	   not the loading face, so font-sans also honors Appearance changes. */
-	--font-ui: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	/* The reading face leads. Latin glyphs stay Source Sans 3; Chinese
+	   falls through to the platform's CJK sans, which is what makes the
+	   interface read like a Chinese product instead of an English one
+	   with translated labels. Mono is reserved for code. */
+	--font-ui: var(--font-sans3), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
 	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* The modular type ladder — each size carries its own line-height.
@@ -256,6 +260,60 @@ body {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
 	line-height: 1.25;
+}
+
+/* ─── 豁然视觉层 ───────────────────────────────────────────────────────────
+   暖纸、墨色、陶土三色构成主界面；画布有意使用固定的纸张色，不随深色
+   主题翻转，保证讲解像一页可以带走的讲义。 */
+:root {
+	--lh-paper: #f8f4ec;
+	--lh-paper-2: #fcf9f3;
+	--lh-paper-3: #efe8dc;
+	--lh-ink: #24211d;
+	--lh-muted: #756f64;
+	--lh-rule: #ded6c8;
+	--lh-rule-strong: #c9beae;
+	--lh-clay: #c45d41;
+	--lh-clay-deep: #8e3b28;
+	--lh-clay-soft: #f4dfd6;
+	--lh-green: #4f7561;
+	--lh-green-deep: #315746;
+	--lh-green-soft: #e1ebe4;
+	--lh-gold: #b9842c;
+	--lh-gold-soft: #f6ebce;
+}
+
+.lh-canvas-prose {
+	font-family: var(--font-prose), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+	font-size: 14px;
+	line-height: 1.72;
+}
+
+.lh-canvas-prose > :first-child { margin-top: 0; }
+.lh-canvas-prose > :last-child { margin-bottom: 0; }
+.lh-canvas-prose p { margin-block: 0.35em; }
+.lh-canvas-prose :where(strong, b) { font-weight: 650; color: inherit; }
+
+.lh-study-ui .lh-prose,
+.lh-canvas-prose .lh-prose {
+	font-size: inherit;
+	line-height: inherit;
+}
+
+.lh-study-ui .katex-display {
+	margin: 0.35em 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.lh-study-ui {
+		animation: lh-canvas-in 420ms cubic-bezier(.2,.7,.2,1) both;
+	}
+	@keyframes lh-canvas-in {
+		from { opacity: 0; transform: translateY(8px) scale(.992); }
+		to { opacity: 1; transform: translateY(0) scale(1); }
+	}
 }
 
 /* Thin dark native scrollbar (app-wide): dark thumb, transparent track. */
@@ -807,8 +865,8 @@ body {
    independently, whether titles use serif or the reading family. Non-inline
    utilities read these vars; Source Sans 3 remains the default/loading face. */
 @theme {
-	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
-	--font-title: "lh-cmu", serif;
+	--font-prose: var(--font-sans3), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+	--font-title: "lh-cmu", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot
@@ -852,4 +910,174 @@ body {
 	background-color: var(--accent);
 	outline: 1px solid var(--border);
 	border-radius: 0.25rem;
+}
+
+/* ------------------------------------------------------------------
+   豁然 / Huoran — the warm-paper layer.
+
+   The upstream shell is a precise instrument panel. These surfaces are
+   the study desk: paper, ink, a little clay. Rules are hairlines, shadow
+   appears only when something lifts off the page, and Chinese display
+   type is always the serif stack.
+   ------------------------------------------------------------------ */
+
+.lh-paper {
+	background-color: var(--background);
+	background-image:
+		radial-gradient(120% 70% at 12% -10%, color-mix(in srgb, var(--lh-clay) 7%, transparent) 0%, transparent 60%),
+		radial-gradient(90% 60% at 100% 0%, color-mix(in srgb, var(--lh-green) 6%, transparent) 0%, transparent 55%),
+		linear-gradient(180deg, color-mix(in srgb, var(--background) 88%, white) 0%, var(--background) 38%);
+}
+
+.lh-grain::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	opacity: 0.035;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+	mix-blend-mode: multiply;
+}
+
+.lh-display {
+	font-family: var(--font-title);
+	font-weight: 700;
+	letter-spacing: -0.015em;
+	line-height: 1.12;
+}
+
+.lh-display-soft {
+	font-family: var(--font-title);
+	font-weight: 700;
+	letter-spacing: 0;
+	line-height: 1.3;
+}
+
+.lh-kicker {
+	font-size: 11px;
+	letter-spacing: 0.22em;
+	text-transform: uppercase;
+	color: var(--muted-foreground);
+}
+
+.lh-hairline {
+	height: 1px;
+	background: linear-gradient(
+		90deg,
+		transparent 0%,
+		color-mix(in srgb, var(--border) 90%, transparent) 12%,
+		color-mix(in srgb, var(--border) 90%, transparent) 88%,
+		transparent 100%
+	);
+}
+
+.lh-card {
+	background: color-mix(in srgb, var(--card) 78%, transparent);
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	backdrop-filter: blur(10px);
+}
+
+.lh-card-lift {
+	transition: transform 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+
+.lh-card-lift:hover {
+	transform: translateY(-2px);
+	border-color: color-mix(in srgb, var(--lh-clay) 38%, var(--border));
+	background: var(--card);
+}
+
+.lh-clay {
+	color: var(--lh-clay);
+}
+
+.lh-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+	border-radius: 999px;
+	padding: 4px 10px;
+	font-size: 11.5px;
+	color: var(--muted-foreground);
+	background: color-mix(in srgb, var(--card) 62%, transparent);
+}
+
+.lh-ask {
+	background: color-mix(in srgb, var(--card) 92%, transparent);
+	border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+	border-radius: 20px;
+	box-shadow:
+		0 1px 0 color-mix(in srgb, white 65%, transparent) inset,
+		0 10px 30px -18px color-mix(in srgb, var(--foreground) 45%, transparent);
+	transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.lh-ask:focus-within {
+	border-color: color-mix(in srgb, var(--lh-clay) 55%, var(--border));
+	box-shadow:
+		0 1px 0 color-mix(in srgb, white 65%, transparent) inset,
+		0 14px 36px -20px color-mix(in srgb, var(--lh-clay) 45%, transparent);
+}
+
+.lh-seg {
+	display: inline-flex;
+	padding: 3px;
+	gap: 2px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--background) 72%, var(--card));
+	border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.lh-seg button {
+	border-radius: 999px;
+	padding: 6px 12px;
+	font-size: 12.5px;
+	color: var(--muted-foreground);
+	transition: color 150ms ease, background-color 150ms ease;
+}
+
+.lh-seg button[data-active="true"] {
+	background: var(--card);
+	color: var(--foreground);
+	box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.lh-sidebar {
+	background: color-mix(in srgb, var(--background) 82%, var(--card));
+}
+
+.lh-scroll::-webkit-scrollbar {
+	width: 8px;
+}
+
+.lh-scroll::-webkit-scrollbar-thumb {
+	background: color-mix(in srgb, var(--foreground) 14%, transparent);
+	border-radius: 99px;
+}
+
+.lh-scroll::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+@keyframes lh-rise {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.lh-rise {
+	animation: lh-rise 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-rise {
+		animation: none;
+	}
 }

@@ -1,0 +1,74 @@
+# 讲解画布（study_ui）
+
+豁然不把模型生成的 HTML、React 或 iframe 直接塞进页面。模型只输出一份受控的卡片描述，服务端把它修补成固定结构，前端只渲染白名单里的十种块。
+
+这样做换来三件事：
+
+1. 弱模型漏字段时，画布仍然能读，不会整块白屏。
+2. 讲解可以按内容变形：对比用双栏，步骤用编号，公式用墨色块，检查题可以点。
+3. 安全边界清楚：模型没有执行页面脚本的能力。
+
+## 模型看到的形状
+
+```json
+{
+  "title": "导数为什么能表示瞬时速度",
+  "subtitle": "先把平均速度推到极限",
+  "blocks": [
+    {
+      "type": "explain",
+      "body": "平均速度看的是一段时间，瞬时速度看的是某一刻。"
+    },
+    {
+      "type": "steps",
+      "title": "把平均速度推到极限",
+      "items": ["写出平均速度", "让时间间隔趋近于零", "看比值趋向哪个数"]
+    },
+    {
+      "type": "formula",
+      "formula": "v=\\lim_{\\Delta t\\to 0}\\frac{\\Delta s}{\\Delta t}",
+      "note": "这个极限就是瞬时速度。"
+    },
+    {
+      "type": "quiz",
+      "question": "下面哪个量对应某一时刻？",
+      "options": ["平均速度", "瞬时速度", "总路程"],
+      "answer": "B",
+      "explanation": "瞬时速度对应一个时刻，平均速度对应一段时间。"
+    }
+  ],
+  "actions": [
+    { "label": "换个生活里的例子", "prompt": "用骑自行车举例再讲一遍瞬时速度" }
+  ]
+}
+```
+
+## 白名单
+
+| `type` | 用途 | 主要字段 |
+| --- | --- | --- |
+| `explain` | 一段解释 | `body`、`items`、`note` |
+| `steps` | 步骤 | `items`、`body` |
+| `compare` | 左右对照 | `leftItems`、`rightItems`、`leftTitle`、`rightTitle` |
+| `formula` | 公式锚点 | `formula`、`note` |
+| `timeline` | 时间线或推导链 | `items` |
+| `flashcards` | 可翻面的记忆卡 | `cards[{front,back}]` |
+| `quiz` | 检查题 | `question`、`options`、`answer`、`explanation` |
+| `table` | 整理对照 | `columns`、`rows` |
+| `keypoints` | 要点 | `items` |
+| `note` | 提醒 | `body`、`note` |
+
+服务端会做这些修补：
+
+- 未知 `type` 退成 `explain`，中文别名（`步骤`、`对比`、`公式`）会被识别。
+- 字符串里的换行、分号会被拆成数组。
+- 只有 `title` 的块会把标题移到正文，至少留下信息。
+- 超过 12 个块、12 个条目、12 行表格的内容会被截断。
+- 没有正文时，给出一句明确的兜底说明，不返回空白画布。
+
+## 代码位置
+
+- 契约与修补：`src/core/study-ui.ts`
+- Agent 工具：`src/agent/tools/study-ui.ts`
+- 前端渲染：`components/artifacts/study-ui-card.tsx`
+- 提示词：`src/agent/prompts/shared/18-huoran-cn.md`

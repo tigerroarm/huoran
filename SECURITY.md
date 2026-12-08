@@ -1,61 +1,52 @@
-# Security policy
+# 安全政策
 
-LearnHarness stores API keys, sign-in tokens, chats, and learning records on your machine, and its agent reads files and fetches web content on your behalf. If you find a way to abuse any of that, please tell us privately so a fix can ship before the details are public.
+豁然会在本机保存 API Key、登录凭证、学习记录和导入的资料。它还会调用模型、读取你授权的文件，并访问网页内容。这些能力都可能被恶意输入利用。
 
-## Reporting a vulnerability
+如果你发现了安全问题，请不要先开公开 issue，也不要发到公开群组。
 
-**Do not open a public issue, pull request, or Discord post for a security problem.**
+## 私下报告
 
-Report it through GitHub's private vulnerability reporting:
-[Security → Report a vulnerability](https://github.com/amosblomqvist/learnharness/security/advisories/new).
+请通过 GitHub 的私密漏洞报告入口提交：
 
-Use the same private route for suspected malicious community plugins or security problems in the community catalog or installer. Include the plugin ID, author repository, and version if known. For ordinary plugin bugs, contact the author; for ordinary listing problems, use the catalog’s listing report link.
+[Security → Report a vulnerability](https://github.com/tigerroarm/huoran/security/advisories/new)
 
-If that page is unavailable, message a maintainer on [Discord](https://discord.gg/5tCHHQEB2e) and ask for a private channel. Do not include any details in that first message.
+一份有用的报告最好包含：
 
-A useful report includes:
+- 你使用的版本、操作系统和部署方式；
+- 攻击者能做什么，需要先满足什么条件；
+- 复现步骤或最小验证样例；
+- 你想到的修复建议。
 
-- the LearnHarness version and your OS;
-- what an attacker can do and what they need first (a web page the agent reads, a file the learner opens, network access, and so on);
-- steps to reproduce, or a proof of concept;
-- any fix or mitigation you have in mind.
+不要在报告里附带真实的 API Key、私人聊天记录、学生资料或未公开的课程材料。需要示例时请使用自己构造的测试数据。
 
-## Security contacts
+## 处理方式
 
-- [@amosblomqvist](https://github.com/amosblomqvist)
-- [@IsaacZhangg](https://github.com/IsaacZhangg)
+这些是目标，不是保证：
 
-Use the private reporting process above for vulnerability reports. Do not report security details through public mentions.
-
-## What to expect
-
-These are targets, not guarantees:
-
-| Step | Target |
+| 阶段 | 目标时间 |
 | --- | --- |
-| Acknowledge your report | within 7 days |
-| Initial assessment (confirmed or not, severity) | within 14 days |
-| Fix released and advisory published | within 90 days of the report |
+| 确认收到 | 7 天内 |
+| 初步判断影响范围 | 14 天内 |
+| 修复并发布说明 | 90 天内 |
 
-The fix is developed privately in a GitHub security advisory. We will keep you updated, agree on a disclosure date with you, and credit you in the published advisory unless you prefer to stay anonymous. A CVE can be requested through GitHub when one is warranted.
+安全问题会先在 GitHub 私密 advisory 中处理。公开披露前会与你确认时间；除非你希望匿名，否则会在公告中致谢。
 
-## Supported versions
+## 范围
 
-Only the latest release receives security fixes. The desktop app updates itself, so fixes reach users through a new release. If you run from source, update to the latest `main` or the latest release tag.
+属于本项目范围：
 
-## Scope
+- Next.js 网页端和本地 API；
+- Electron 桌面壳与 IPC；
+- Agent 工具、提示词注入、文件读取和网页抓取边界；
+- 讲解画布、讲义、Markdown、公式和插件内容的渲染安全；
+- 发布流程与依赖供应链。
 
-In scope:
+不属于本项目范围：
 
-- the desktop app (Electron shell, window, and IPC);
-- the local API server, whether started by the desktop app or run from source;
-- the agent and its tools, including prompt injection from web pages, PDFs, or other content that leads to reading, changing, or sending your data;
-- rendered content such as demos, figures, and markdown;
-- the update and release pipeline;
-- the community catalog and installer, including suspicious or malicious catalog entries.
+- 已经取得本机用户权限后才能实施的攻击；
+- 模型服务商自身的安全问题；
+- 没有实际影响的自动扫描器报告。
 
-Out of scope:
+## 上游
 
-- attacks that already require running code as your OS user;
-- bugs in third-party model or service providers themselves (report those to the provider);
-- automated scanner output without a demonstrated impact on LearnHarness.
+豁然基于 [LearnHarness](https://github.com/amosblomqvist/learnharness) 改造。若问题同时影响上游，也请遵守上游项目的披露规则。

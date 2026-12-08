@@ -108,13 +108,13 @@ describe("DispatchCard elapsed timer", () => {
 
 		const card = () => dom.document.querySelector('[data-testid="dispatch-card"]');
 		assert.ok(card(), "dispatch-card should render while running");
-		assert.match(card()!.textContent!, /· 0s/);
+		assert.match(card()!.textContent!, /· 0 秒/);
 		assert.equal(clock.active.size, 1, "should register a 1s interval while running");
 		assert.equal([...clock.active.values()][0]!.ms, 1000);
 
 		// Advance 5 seconds without changing JobsContext
 		await clock.advanceSeconds(5);
-		assert.match(card()!.textContent!, /· 5s/, "elapsed timer must advance on its own without JobsContext updates");
+		assert.match(card()!.textContent!, /· 5 秒/, "elapsed timer must advance on its own without JobsContext updates");
 
 		// Transition job to done -> card settles and interval must clear
 		await act(async () => {
@@ -156,10 +156,10 @@ describe("DispatchCard elapsed timer", () => {
 			);
 		});
 		assert.equal(dom.document.querySelector('[data-testid="dispatch-pending"]'), null);
-		assert.match(card()!.textContent!, /· 5s/);
+		assert.match(card()!.textContent!, /· 5 秒/);
 		assert.equal(clock.active.size, 1);
 		await clock.advanceSeconds(2);
-		assert.match(card()!.textContent!, /· 7s/);
+		assert.match(card()!.textContent!, /· 7 秒/);
 	});
 
 	it("does not display elapsed time or schedule a timer for an invalid creation date", async (t) => {
@@ -208,7 +208,7 @@ describe("DispatchCard elapsed timer", () => {
 		});
 
 		assert.equal(clock.active.size, 0, "interval must clear when job becomes error");
-		assert.match(dom.document.querySelector('[data-testid="dispatch-settled"]')!.textContent!, /failed/);
+		assert.match(dom.document.querySelector('[data-testid="dispatch-settled"]')!.textContent!, /失败/);
 	});
 
 	it("clears interval on unmount while running", async (t) => {

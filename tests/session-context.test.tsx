@@ -59,7 +59,7 @@ describe("DeleteSessionDialog — the node-dialog shape (owner flow rework 2026-
 		assert.equal(html, "");
 	});
 
-	it("red mono title 'Delete session?' (abort-turn look), the session name below in mono at normal size, no code-block chrome", () => {
+	it("red mono title, session name below in mono at normal size, no code-block chrome", () => {
 		const html = renderToStaticMarkup(
 			<DeleteSessionBody
 				chat={{ id: "c1", title: "Orbital mechanics" }}
@@ -71,7 +71,7 @@ describe("DeleteSessionDialog — the node-dialog shape (owner flow rework 2026-
 				onRun={() => {}}
 			/>,
 		);
-		assert.match(html, /Delete session\?/);
+		assert.match(html, /删除这次学习记录？/);
 		const title = html.match(/<h2[^>]*>/)?.[0] ?? "";
 		assert.match(title, /text-sm font-semibold text-destructive/); // red, abort-turn look (owner, 2026-10-13)
 		assert.ok(!title.includes("font-title"), "no serif display title");
@@ -99,14 +99,14 @@ describe("DeleteSessionDialog — the node-dialog shape (owner flow rework 2026-
 		assert.ok(!/"checked"/.test(html), "unchecked by default");
 		// plain-language consequences on the checkbox body
 		assert.ok(html.includes(TRACES_COPY.title));
-		assert.ok(html.includes("leave the graph too"));
-		assert.ok(html.includes("survive"));
+		assert.ok(html.includes("知识地图里移除"));
+		assert.ok(html.includes("会保留"));
 		// the old two-button design is gone
 		assert.ok(!html.includes("delete-option-preserve"));
 		assert.ok(!html.includes("delete-option-nodes"));
 	});
 
-	it("bottom row matches the node dialog: quiet Cancel + destructive-red Delete", () => {
+	it("bottom row matches the node dialog: quiet cancel + destructive-red delete", () => {
 		const html = renderToStaticMarkup(
 			<DeleteSessionBody
 				chat={{ id: "c1", title: "Orbital mechanics" }}
@@ -118,10 +118,10 @@ describe("DeleteSessionDialog — the node-dialog shape (owner flow rework 2026-
 				onRun={() => {}}
 			/>,
 		);
-		assert.match(html, /data-testid="delete-cancel"[^>]*>Cancel</);
+		assert.match(html, /data-testid="delete-cancel"[^>]*>取消</);
 		const del = html.match(/data-testid="delete-confirm"[^>]*>/)?.[0] ?? "";
 		assert.match(del, /border-destructive\/50/);
-		assert.match(html, /data-testid="delete-confirm"[^>]*>Deleting…</); // busy label on Delete
+		assert.match(html, /data-testid="delete-confirm"[^>]*>正在删除…</); // busy label on Delete
 		// the checkbox survives a busy render (disabled, not unmounted)
 		assert.match(html, /data-testid="delete-traces-checkbox"[^>]*disabled=""/);
 	});

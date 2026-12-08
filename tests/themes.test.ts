@@ -52,6 +52,8 @@ describe("theme files — the import validator", () => {
 		assert.equal(themeIdFromName("Rosé Pine Moon"), "rose-pine-moon");
 		assert.equal(themeIdFromName("  My   Ayu!! "), "my-ayu");
 		assert.equal(themeIdFromName("!!!"), "");
+		assert.match(themeIdFromName("纸墨"), /^theme-[a-z0-9]+$/);
+		assert.equal(themeIdFromName("纸墨"), themeIdFromName("纸墨"), "Chinese names get a stable id");
 		assert.equal(themeIdFromName(`${"a".repeat(63)} b`), "a".repeat(63), "trim after truncation");
 		assert.equal(themeIdFromName("a".repeat(100)), "a".repeat(64));
 	});
@@ -64,7 +66,8 @@ describe("presets", () => {
 			assert.ok(sanitizeThemeFile(t), t.id);
 			assert.ok(!ids.has(t.id), `duplicate ${t.id}`);
 			ids.add(t.id);
-			assert.equal(t.id, themeIdFromName(t.name));
+			if (t.id === "ivory") assert.equal(t.name, "纸墨");
+			else assert.equal(t.id, themeIdFromName(t.name));
 			assert.equal(t.builtin, true);
 		}
 		assert.deepEqual([...ids], [

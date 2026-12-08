@@ -193,7 +193,7 @@ are centered thumbnails bounded in both dimensions by five lines of configured s
 without cropping/upscaling or dimming with thinking text. Clicking opens the same accepted
 bytes in the existing session figure viewer with fit/pan/zoom and Escape/X close; without a
 session viewer, the preview remains noninteractive. Thinking images remain inside their
-thinking disclosure. Image-only channels stay visible, labelled `Submitted image`; text uses
+thinking disclosure. Image-only channels stay visible, labelled `提交的图片`; text uses
 normal PathText/Markdown. Host images remain outside plugin-owned renderer slots.
 
 Resolve the **actual effective dispatch engine**, not a parallel provider resolver. New-turn/

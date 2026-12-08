@@ -69,6 +69,8 @@ test("desktop catalog GET settles repeated discovery failures, preserves status 
 	const connected = Object.getOwnPropertyDescriptor(process, "connected");
 	const marker = process.env.LH_DESKTOP_SERVER, secret = process.env.LH_DESKTOP_API_SECRET;
 	const key = process.env.OPENAI_API_KEY;
+	const providerKeys = Object.keys(process.env).filter((name) => name.endsWith("_API_KEY"));
+	const providerKeyValues = new Map(providerKeys.map((name) => [name, process.env[name]]));
 	const originalFetch = globalThis.fetch;
 	const emit = (packet: unknown) => (process.emit as (name: string, value: unknown) => boolean)("message", packet);
 	const reads: boolean[] = [], pushes: boolean[] = [];
@@ -121,7 +123,7 @@ test("desktop catalog GET settles repeated discovery failures, preserves status 
 			assert.deepEqual((await plugin.catalog()).providers.find((p) => p.id === "chatgpt"), { id: "chatgpt", envVar: "", keyPresent: true });
 		}
 		// The HTTP POST snapshot shares the UI projection; it must not run another account discovery.
-		delete process.env.OPENAI_API_KEY;
+		for (const name of providerKeys) delete process.env[name];
 		const post = await POST(); assert.equal(post.status, 200);
 		assert.equal(provider((await post.json()).catalog).catalogError, chatGPTStatus().catalogError);
 		discoveryFailed = false;
@@ -142,5 +144,8 @@ test("desktop catalog GET settles repeated discovery failures, preserves status 
 		if (marker === undefined) delete process.env.LH_DESKTOP_SERVER; else process.env.LH_DESKTOP_SERVER = marker;
 		if (secret === undefined) delete process.env.LH_DESKTOP_API_SECRET; else process.env.LH_DESKTOP_API_SECRET = secret;
 		if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key;
+		for (const [name, value] of providerKeyValues) {
+			if (value === undefined) delete process.env[name]; else process.env[name] = value;
+		}
 	}
 });

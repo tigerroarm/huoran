@@ -96,14 +96,14 @@ it("one Escape closes only the cheat sheet's original owner and cannot reach abo
 	} finally { window.removeEventListener("lh:kbd-abort-turn", onAbort); }
 });
 
-it("the cheat sheet lists Toggle all Why on its key and an unbound core action as Unbound", async () => {
+it("the cheat sheet lists 显示或隐藏解析 on its key and an unbound core action as 未绑定", async () => {
 	const f = fixture();
 	await f.render(<Shortcuts />);
 	await f.key(document.body, "?", { code: "Slash" });
 	const keyFor = (label: string) => [...document.querySelectorAll("[data-testid='cheat-sheet'] div")]
 		.find(row => row.firstElementChild?.textContent === label)?.querySelector("kbd")?.textContent;
-	assert.equal(keyFor("Toggle all Why"), formatBinding("mod+y"));
-	assert.equal(keyFor("Toggle all agent thinking"), "Unbound");
+	assert.equal(keyFor("显示或隐藏解析"), formatBinding("mod+y"));
+	assert.equal(keyFor("显示或隐藏助手思考"), "未绑定");
 });
 
 it("Shift+Tab resolves a portaled plugin origin, while rebinding still receives and claims prevented Tab", async () => {

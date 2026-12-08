@@ -6,9 +6,9 @@
 		"name": "Amos Blomqvist",
 		"email": "255718537+amosblomqvist@users.noreply.github.com"
 	},
-	"homepage": "https://github.com/amosblomqvist/learnharness",
+	"homepage": "https://github.com/tigerroarm/huoran",
 	"desktopName": "learnharness.desktop",
-	"description": "An agent harness for learning: adaptive teaching, practice, and a persistent knowledge graph.",
+	"description": "豁然 Huoran：会画、会记、会出题的中文学习工作台，带生成式讲解画布、学习记忆和智能讲义。",
 	"type": "module",
 	"private": true,
 	"main": "electron/main.cjs",

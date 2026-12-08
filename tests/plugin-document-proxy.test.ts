@@ -67,12 +67,15 @@ async function uploadThroughNext(path: string, oversized: boolean, forceClone = 
 	return { request, cloned: forceClone, actualBytes };
 }
 
-it("installed Next forced-clone control demonstrates the previous oversized-epilogue acceptance", async t => {
+it("installed Next forced-clone control rejects the truncated oversized epilogue", async t => {
 	const warning = t.mock.method(console, "warn", () => {});
 	const { request, actualBytes } = await uploadThroughNext(documentPath, true, true);
 	assert.ok(actualBytes > MAX_DOCUMENT_BODY_BYTES);
 	assert.equal(request.headers.has("content-length"), false);
-	assert.deepEqual(await createPluginDocumentConverter().convert(request, new AbortController().signal), result);
+	await assert.rejects(
+		createPluginDocumentConverter().convert(request, new AbortController().signal),
+		/Could not read the upload/,
+	);
 	assert.equal(warning.mock.callCount(), 1, "Next warns and silently shortens rather than refusing the body");
 });
 

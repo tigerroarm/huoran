@@ -3,7 +3,6 @@
 import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { toolActivityLabel } from "@/src/core";
 import type { ArtifactPartProps } from "@/src/core";
 
 /**
@@ -27,6 +26,28 @@ interface StreamingToolPart {
 	input?: unknown;
 }
 
+const ACTIVITY_LABELS: Record<string, string> = {
+	read: "正在读取文件…",
+	ls: "正在列出目录…",
+	find: "正在查找文件…",
+	grep: "正在搜索文件内容…",
+	research: "正在派发调研…",
+	demo: "正在生成演示…",
+	visual: "正在生成图表…",
+	pdf: "正在阅读 PDF…",
+	plan_init: "正在绘制学习计划…",
+	probe_done: "正在整理评估…",
+	quiz: "正在出题…",
+	probe: "正在出题…",
+	ask_user_question: "正在出题…",
+	explain: "正在出题…",
+	recall: "正在出题…",
+};
+
+function activityLabel(tool: string): string {
+	return ACTIVITY_LABELS[tool] ?? `正在运行 ${tool}`;
+}
+
 export function LiveToolCard({ part }: ArtifactPartProps) {
 	const p = part as StreamingToolPart;
 	const tool = p.type.replace(/^tool-/, "");
@@ -39,6 +60,7 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 	else if (typeof inp.session === "string" && inp.session) arg = inp.session;
 
 	const hasInput = p.input != null && Object.keys(inp).length > 0;
+	const activity = activityLabel(tool);
 
 	return (
 		<details
@@ -47,15 +69,15 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 			className="group my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<BrailleSpinner label={`${toolActivityLabel(tool)} — live`} />
+				<BrailleSpinner label={`${activity} · 实时`} />
 				<Shimmer duration={1} className="text-xs">
-					{toolActivityLabel(tool)}
+					{activity}
 				</Shimmer>
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
 			<div className="mt-2 rounded-xl border bg-card p-3 text-xs">
-				<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">Input (streaming)</div>
+				<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">输入（生成中）</div>
 				<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
 					{hasInput ? JSON.stringify(p.input, null, 2) : "…"}
 				</pre>

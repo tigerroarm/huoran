@@ -89,7 +89,7 @@ export function parseThemeFile(raw: unknown): { ok: true; theme: ThemeFile } | {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "theme must be a JSON object" };
 	const r = raw as Record<string, unknown>;
 	if (typeof r.name !== "string" || !r.name.trim()) return { ok: false, error: "name must be a non-empty string" };
-	if (!themeIdFromName(r.name)) return { ok: false, error: "name must contain a letter or digit" };
+	if (!themeIdFromName(r.name)) return { ok: false, error: "name must contain a letter, digit or Chinese character" };
 	if (r.mode !== "dark" && r.mode !== "light") return { ok: false, error: 'mode must be "dark" or "light"' };
 	if (!r.colors || typeof r.colors !== "object" || Array.isArray(r.colors)) {
 		return { ok: false, error: "colors must be an object" };
@@ -109,15 +109,25 @@ export function sanitizeThemeFile(raw: unknown): ThemeFile | null {
 	return parsed.ok ? parsed.theme : null;
 }
 
-/** "Rosé Pine Moon" → "rose-pine-moon". Empty when nothing survives. */
+/** "Rosé Pine Moon" → "rose-pine-moon"; "纸墨" → a stable "theme-…" id.
+ *  Empty only when the name has no letter, digit or Chinese character. */
 export function themeIdFromName(name: string): string {
-	return name
+	const slug = name
 		.normalize("NFD")
 		.replace(/[̀-ͯ]/g, "")
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
 		.slice(0, 64)
 		.replace(/^-+|-+$/g, "");
+	if (slug) return slug;
+	const han = name.normalize("NFKC").match(/\p{Script=Han}/gu)?.join("");
+	if (!han) return "";
+	let hash = 0x811c9dc5;
+	for (const char of han) {
+		hash ^= char.codePointAt(0)!;
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return `theme-${(hash >>> 0).toString(36)}`;
 }
 
 /** Valid theme ids: the slug grammar themeIdFromName produces. */
@@ -188,11 +198,20 @@ export const BUILTIN_THEMES: readonly Theme[] = [
 		accent: "#fe8019", bold: "#83a598", italic: "#d3869b", code: "#8ec07c",
 		error: "#fb4934", success: "#b8bb26", warning: "#fabd2f",
 	}),
-	builtin("Ivory", "light", {
-		background: "#faf9f5", surface: "#f0eee6", border: "#e0ddd2", text: "#3d3d3a", textMuted: "#83827d",
-		accent: "#d97757", bold: "#3266c9", italic: "#3f8f6b", code: "#c4613f",
-		error: "#c43d3d", success: "#3f8f6b", warning: "#b8822a",
-	}),
+	{
+		// The warm-paper house theme. The id stays "ivory" (the upstream
+		// preset's id) so existing records keep resolving; the display name
+		// and palette are 豁然's.
+		id: "ivory",
+		name: "纸墨",
+		mode: "light",
+		builtin: true,
+		colors: {
+			background: "#f6f1e7", surface: "#fdfaf4", border: "#e3dacb", text: "#26221c", textMuted: "#7b7264",
+			accent: "#bf5b41", bold: "#2f4d40", italic: "#9a5a2c", code: "#8f4326",
+			error: "#b23a2c", success: "#4c7259", warning: "#a9781f",
+		},
+	},
 	builtin("Pastel", "light", {
 		background: "#f2f0e8", surface: "#e8e6dc", border: "#d6d3c6", text: "#4a4842", textMuted: "#8f8b80",
 		accent: "#4f8a46", bold: "#4f8a46", italic: "#8a5cb5", code: "#b8623b",

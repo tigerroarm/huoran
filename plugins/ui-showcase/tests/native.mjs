@@ -389,7 +389,7 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
       const box = node => { const { x, y, width, height, right, bottom } = node.getBoundingClientRect(); return { x, y, width, height, right, bottom }; };
       const main = document.querySelector('main'), sidebar = document.querySelector('aside'), header = overlay.querySelector('header');
       const semantic = overlay.closest('[data-interaction-layer]');
-      const counts = [...header.children].find(node => /1 chain.*2 nodes/.test(node.textContent));
+      const counts = [...header.children].find(node => /1 条推理链.*2 个节点/.test(node.textContent));
       const side = box(sidebar), hit = side.width > 1 ? document.elementFromPoint(side.x + side.width / 2, 150) : null;
       return { overlay: box(overlay), main: box(main), sidebar: side, header: box(header), counts: counts ? box(counts) : null,
         close: box(overlay.querySelector('[data-testid="chain-table-close"]')), viewport: { x: 0, y: 0, width: innerWidth, height: innerHeight },
@@ -403,7 +403,7 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
     assert.equal(geometry.modal, mode === 'modal', `${label}: origin controls interaction semantics`);
     assert.equal(geometry.sidebarToggles, 0, 'No sidebar toggle inside the picker');
     assert.equal(geometry.doneIcons, 0, 'Knowledge Done has no icon');
-    if (geometry.doneText !== undefined) assert.match(geometry.doneText, /Done/i); // Native selection footer exists only for a nonempty selection.
+    if (geometry.doneText !== undefined) assert.match(geometry.doneText, /完成/); // Native selection footer exists only for a nonempty selection.
     assert.equal(await page.$('[data-plugin-knowledge-picker-pane]') !== null, mode === 'main', 'Only page/session origins use the local main-pane picker root');
     if (geometry.sidebar.width > 1) { assert.equal(geometry.sidebarInert, mode === 'modal'); assert.equal(geometry.sidebarHit, mode === 'main'); }
     assert.equal(await paintedTop(knowledge), true, `${label}: the newest picker must actually paint above older views`);
@@ -447,8 +447,8 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
       };
       const expectPill = async () => {
         await page.waitForSelector(selectionBar, { visible: true });
-        assert.equal((await page.$eval(summary, node => node.textContent)).replace(/\s+/g, ' ').trim(), '2 nodes → 1 chain');
-        assert.equal((await page.$eval(done, node => node.textContent)).trim(), 'Done');
+        assert.equal((await page.$eval(summary, node => node.textContent)).replace(/\s+/g, ' ').trim(), '2 个节点 → 1 条推理链');
+        assert.equal((await page.$eval(done, node => node.textContent)).trim(), '完成');
         assert.equal(await page.$$eval(`${done} svg`, nodes => nodes.length), 0, 'Selected native Done remains label-only');
       };
       await page.locator(checkboxSelector).click(); await expectValue(chosen); await keepOpen(true); await expectPill();
@@ -464,8 +464,8 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
       assert.equal(await overlay.evaluate((node, selector) => node !== document.querySelector(selector), knowledge), true, 'Reopening creates a fresh, usable presentation');
       await page.focus(searchSelector); await page.keyboard.press('Escape'); await page.waitForSelector(knowledge, { hidden: true }); await expectValue(chosen);
       await page.locator(triggerClear).click(); await expectValue([]); await page.waitForSelector(triggerClear, { hidden: true });
-      assert.equal((await page.$eval(trigger, node => node.textContent)).trim(), 'Pick nodes');
-      cycles.push({ cycle: cycle + 1, sameDomAcrossControlledSelectDeselectAndClear: true, selectedPill: '2 nodes → 1 chain', doneRetainsSelection: true, reopenRetainsSelection: true, triggerClear: true });
+      assert.equal((await page.$eval(trigger, node => node.textContent)).trim(), '从知识地图选');
+      cycles.push({ cycle: cycle + 1, sameDomAcrossControlledSelectDeselectAndClear: true, selectedPill: '2 个节点 → 1 条推理链', doneRetainsSelection: true, reopenRetainsSelection: true, triggerClear: true });
       for (const handle of [overlay, search, checkbox]) await handle.dispose();
     }
     (evidence.pickerLifetimeOrigins ??= []).push({ label, cycles });
@@ -695,7 +695,7 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
   assert.equal(coveredSource.pickerOwnsSourcePoint, true, 'Newer picker actually covers the older source field');
   assert.equal(coveredSource.sameNode && coveredSource.connected, true); assert.equal(coveredSource.draft, 'Retained native surface draft'); assert.equal(coveredSource.owner, retainedOwner);
   const coveredKeys = [];
-  await page.focus(`${knowledge} input[aria-label="Search nodes"]`);
+  await page.focus(`${knowledge} [data-testid="chain-table-search"]`);
   for (const command of ['Tab', 'Shift+Tab', 'Find']) {
     if (command === 'Tab') await page.keyboard.press('Tab');
     else if (command === 'Shift+Tab') { await page.keyboard.down('Shift'); await page.keyboard.press('Tab'); await page.keyboard.up('Shift'); }
@@ -867,7 +867,7 @@ await runPackagedProof(async ({ page, api, base, fixture, evidence, screenshot }
       await fill(composer, `Retained ${entry.id} body draft`);
       const underlyingDraft = await page.$(composer);
       if (entry.id === 'plugin-route') await page.$eval('[data-family="surfaces"]', node => node.scrollIntoView({ block: 'center' }));
-      const controls = entry.route === '/' ? ['[data-testid="open-chain-table"]', composer, ...(entry.rendering ? ['[aria-label="Search nodes"]'] : [])] : [entry.id === 'plugin-route' ? button('open-surface') : composer];
+      const controls = entry.route === '/' ? ['[data-testid="open-chain-table"]', composer, ...(entry.rendering ? ['[data-testid="chain-table-search"]'] : [])] : [entry.id === 'plugin-route' ? button('open-surface') : composer];
       const bodyRegion = await page.$('[data-session-surface-region]');
       const heldGraphResponses = [];
       if (entry.draftPicker) {

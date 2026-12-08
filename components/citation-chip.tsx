@@ -68,7 +68,7 @@ export function CitationChip({ citation, variant, contentEditable, source }: Cit
 			<button
 				ref={labelRef}
 				type="button"
-				aria-label={variant === "composer" ? `View cited tutor text: ${label}` : `Quoted tutor text: ${label}`}
+				aria-label={variant === "composer" ? `查看引用的讲解原文：${label}` : `引用的讲解原文：${label}`}
 				aria-expanded={variant === "transcript" ? cardOpen : undefined}
 				title={citation.text}
 				className="inline-flex min-w-0 items-center gap-1 text-left"
@@ -81,7 +81,7 @@ export function CitationChip({ citation, variant, contentEditable, source }: Cit
 			{variant === "composer" ? (
 				<button
 					type="button"
-					aria-label={citation.comment ? "Edit citation comment" : "Add comment to citation"}
+					aria-label={citation.comment ? "编辑引用批注" : "给引用添加批注"}
 					className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
 					onPointerDown={(event) => event.preventDefault()}
 					onClick={() => { if (source) actions?.editComment?.(citation, source); }}

@@ -29,6 +29,7 @@ import {
 	type KeymapAction,
 	type KeymapOverrides,
 	type KeyScope,
+	type PluginShortcutCandidate,
 	isPluginShortcutBinding,
 	resolvePluginShortcuts,
 } from "@/src/core";
@@ -36,10 +37,59 @@ import { SettingsRow } from "./controls.tsx";
 import { coreShortcutBindings, pluginShortcutScopeLabel, useKeymapRevision, usePluginShortcutRows } from "../plugin-shortcuts";
 
 const SCOPES: { scope: KeyScope; label: string }[] = [
-	{ scope: "global", label: "Global" },
-	{ scope: "chat", label: "Chat" },
-	{ scope: "graph", label: "Graph" },
+	{ scope: "global", label: "全局" },
+	{ scope: "chat", label: "对话" },
+	{ scope: "graph", label: "知识图谱" },
 ];
+
+const KEYBOARD_ACTION_LABELS: Partial<Record<KeyAction, string>> = {
+	"toggle-dictation": "切换语音输入",
+	"open-settings": "打开设置",
+	"open-model-picker": "选择模型",
+	"cycle-thinking": "切换思考强度",
+	"toggle-sidebar": "显示或收起侧栏",
+	"sessions-search": "搜索学习记录",
+	"jump-graph": "打开知识地图",
+	"new-session": "新建学习记录",
+	"rename-session": "重命名学习记录",
+	"toggle-user-thinking": "展开或收起你的思考",
+	"toggle-why": "展开或收起「为什么」",
+	"toggle-agent-thinking": "展开或收起助手思考",
+	"toggle-question-thread": "追问（侧边对话）",
+	"find": "页内查找",
+	"cheat-sheet": "快捷键速查表",
+	"question-focus": "题目：聚焦思考与选项",
+	"question-next-row": "题目：下一行",
+	"question-prev-row": "题目：上一行",
+	"question-pick-row": "题目：选择本行",
+	"question-submit": "题目：提交",
+};
+
+function localizedActionLabel(action: { id: KeyAction; label: string }): string {
+	return KEYBOARD_ACTION_LABELS[action.id] ?? action.label;
+}
+
+export function localizedPluginReason(reason: string | undefined): string | undefined {
+	if (!reason) return reason;
+	if (reason === "Not an allowed plugin action shortcut") return "不能使用这个插件快捷键。";
+	const conflict = "Conflicts with core shortcut: ";
+	if (reason.startsWith(conflict)) {
+		const coreLabel = reason.slice(conflict.length);
+		const coreAction = KEYBOARD_ACTIONS.find(action => action.label === coreLabel);
+		return `与核心快捷键冲突：${coreAction ? localizedActionLabel(coreAction) : coreLabel}`;
+	}
+	const pluginConflict = "Conflicts with ";
+	if (reason.startsWith(pluginConflict)) return `与 ${reason.slice(pluginConflict.length)} 冲突。`;
+	return reason;
+}
+
+function localizedPluginScopeLabel(candidate: PluginShortcutCandidate): string {
+	return pluginShortcutScopeLabel(candidate)
+		.replace("App-wide", "全局")
+		.replace(/Teaching/g, "授课")
+		.replace(/Practice/g, "练习")
+		.replace("Views:", "视图：");
+}
 
 /** The overrides map after ONE change (pure — exported for tests):
  *  binding null = reset the action to its default (key removed). */
@@ -91,9 +141,9 @@ export function KeyboardSection() {
 			if (!binding) return;
 			const next = nextOverrides(loadOverrides(), rebinding, binding);
 			if (rebinding.startsWith("plugin:")) {
-				if (!isPluginShortcutBinding(binding)) { setRebindError("Use a Mod/Alt chord or function key. Escape, Tab and Enter are reserved."); return; }
+				if (!isPluginShortcutBinding(binding)) { setRebindError("请使用 Mod/Alt 组合键或功能键。Escape、Tab 和 Enter 已保留。"); return; }
 				const row = resolvePluginShortcuts(candidates, next, coreShortcutBindings(next)).find(row => row.id === rebinding);
-				if (!row || row.status !== "active") { setRebindError(row?.reason ?? "This plugin action is no longer available."); return; }
+				if (!row || row.status !== "active") { setRebindError(localizedPluginReason(row?.reason) ?? "这个插件操作已不可用。"); return; }
 			}
 			setRebindError(null);
 			saveOverrides(next);
@@ -131,13 +181,13 @@ export function KeyboardSection() {
 								return (
 									<SettingsRow
 										key={def.id}
-										label={def.label}
-										hint={def.displayOnly ? "Fixed — part of this screen" : undefined}
+										label={localizedActionLabel(def)}
+										hint={def.displayOnly ? "固定快捷键 · 由当前界面占用" : undefined}
 										testid={`kbd-row-${def.id}`}
 									>
 										<span className="flex items-center gap-2">
 											<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">
-												{rebinding === def.id ? "Press keys…" : effective ? formatBinding(effective) : "Unbound"}
+												{rebinding === def.id ? "请按下快捷键…" : effective ? formatBinding(effective) : "未绑定"}
 											</kbd>
 											{def.displayOnly ? null : rebinding === def.id ? (
 												<button
@@ -145,7 +195,7 @@ export function KeyboardSection() {
 													onClick={() => setRebinding(null)}
 													className="text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
 												>
-													Cancel
+													取消
 												</button>
 											) : (
 												<>
@@ -155,7 +205,7 @@ export function KeyboardSection() {
 														data-testid={`kbd-rebind-${def.id}`}
 														className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
 													>
-														Rebind
+														重新绑定
 													</button>
 													{overridden(def.id) && (
 														<button
@@ -164,7 +214,7 @@ export function KeyboardSection() {
 															data-testid={`kbd-reset-${def.id}`}
 															className="text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
 														>
-															Reset
+															恢复默认
 														</button>
 													)}
 												</>
@@ -180,26 +230,26 @@ export function KeyboardSection() {
 			{[...new Set(pluginRows.map(row => row.pluginId))].map(pluginId => <div key={pluginId} data-testid={`kbd-plugin-${pluginId}`}>
 				<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">{pluginRows.find(row => row.pluginId === pluginId)!.pluginName}</p>
 				<div className="flex flex-col gap-2">{pluginRows.filter(row => row.pluginId === pluginId).map(row => <SettingsRow key={row.id} label={row.name}
-					hint={`${pluginShortcutScopeLabel(row)}${row.reason ? ` · Inactive: ${row.reason}` : ""}`} testid={`kbd-row-${row.id}`}>
+					hint={`${localizedPluginScopeLabel(row)}${row.reason ? ` · 未启用：${localizedPluginReason(row.reason)}` : ""}`} testid={`kbd-row-${row.id}`}>
 					<span className="flex items-center gap-2">
-						<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">{rebinding === row.id ? "Press keys…" : row.binding ? formatBinding(row.binding) : "Unbound"}</kbd>
-						{rebinding === row.id ? <button type="button" onClick={() => { setRebinding(null); setRebindError(null); }} className="text-xs text-muted-foreground">Cancel</button> : <>
-							<button type="button" data-testid={`kbd-rebind-${row.id}`} onClick={() => beginRebind(row.id)} className="text-xs text-muted-foreground hover:underline">Rebind</button>
-							{row.binding && <button type="button" data-testid={`kbd-clear-${row.id}`} onClick={() => { saveOverrides(nextOverrides(loadOverrides(), row.id, "")); setNonce(n => n + 1); }} className="text-xs text-muted-foreground hover:underline">Clear</button>}
-							{overrides[row.id] !== undefined && <button type="button" data-testid={`kbd-reset-${row.id}`} onClick={() => { saveOverrides(nextOverrides(loadOverrides(), row.id, null)); setNonce(n => n + 1); }} className="text-xs text-muted-foreground hover:underline">Reset</button>}
+						<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">{rebinding === row.id ? "请按下快捷键…" : row.binding ? formatBinding(row.binding) : "未绑定"}</kbd>
+						{rebinding === row.id ? <button type="button" onClick={() => { setRebinding(null); setRebindError(null); }} className="text-xs text-muted-foreground">取消</button> : <>
+							<button type="button" data-testid={`kbd-rebind-${row.id}`} onClick={() => beginRebind(row.id)} className="text-xs text-muted-foreground hover:underline">重新绑定</button>
+							{row.binding && <button type="button" data-testid={`kbd-clear-${row.id}`} onClick={() => { saveOverrides(nextOverrides(loadOverrides(), row.id, "")); setNonce(n => n + 1); }} className="text-xs text-muted-foreground hover:underline">清除</button>}
+							{overrides[row.id] !== undefined && <button type="button" data-testid={`kbd-reset-${row.id}`} onClick={() => { saveOverrides(nextOverrides(loadOverrides(), row.id, null)); setNonce(n => n + 1); }} className="text-xs text-muted-foreground hover:underline">恢复默认</button>}
 						</>}
 					</span>
 				</SettingsRow>)}</div>
 			</div>)}
 			<div className="mt-1 flex items-center justify-between">
-				<span className="text-xs text-muted-foreground/70">Stored on this device (lh:keymap) — overrides only.</span>
+				<span className="text-xs text-muted-foreground/70">保存在这台设备上（lh:keymap），仅记录你修改过的快捷键。</span>
 				<button
 					type="button"
 					onClick={resetAll}
 					data-testid="kbd-reset-all"
 					className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
 				>
-					Reset all to defaults
+					全部恢复默认
 				</button>
 			</div>
 		</>

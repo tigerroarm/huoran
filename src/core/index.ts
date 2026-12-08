@@ -111,3 +111,7 @@ export * from "./plugin-submissions.ts";
 export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
+// 豁然：生成式讲解画布的共享契约（纯逻辑，浏览器与服务端共用）。
+export * from "./study-ui.ts";
+export * from "./learner-memory.ts";
+export * from "./handbook.ts";

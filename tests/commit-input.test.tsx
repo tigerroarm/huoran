@@ -258,7 +258,7 @@ it("worker/compaction adapters acknowledge invalid, accepted and unset outcomes"
 	Object.defineProperty(input, "validity", { value: { badInput: false } });
 	await f.type(input, "1.5"); await f.key(input, "Escape");
 	assert.equal(agent.length, 0); assert.equal(input.value, "1.5");
-	assert.ok(document.querySelector('[role="alert"]')?.textContent?.includes("positive, safely representable whole number"));
+	assert.ok(document.querySelector('[role="alert"]')?.textContent?.includes("大于 0、且不会超出安全整数范围的整数"));
 	await f.type(input, "9"); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, 9);
 	await f.type(input, ""); await f.blur(input); assert.equal(agent.at(-1)?.workerRequestConcurrency, undefined);
 	input = f.input('[data-testid="input-compaction-threshold"]');
@@ -285,7 +285,7 @@ for (const failure of ["http", "network", "missing", "malformed"] as const) {
 		await f.type(input, "#ABCDEF"); await f.key(input, "Escape");
 		assert.equal(closed, 0); assert.equal(input.value, "#ABCDEF"); assert.equal(writes, 1);
 		const text = document.querySelector('[data-testid="settings-dialog"]')?.textContent;
-		assert.ok(text?.includes(failure === "http" ? "appearance: Invalid color" : failure === "network" ? "appearance: Network unavailable" : "appearance: Could not confirm saved settings. Your input has been kept."));
+		assert.ok(text?.includes(failure === "http" ? "保存设置失败：Invalid color" : failure === "network" ? "保存设置失败：Network unavailable" : "设置已保存，但无法确认结果。你填写的内容已保留。"));
 		accept = true; input.focus(); await f.blur(input);
 		assert.equal(writes, 2); assert.equal(input.value, "#abcdef");
 		await f.key(document.body, "Escape"); assert.equal(closed, 1);

@@ -39,7 +39,13 @@ function fixture(interactions = true) {
 	const restoreModal = installModalDom(dom);
 	const originalError = console.error;
 	const errors: string[] = [];
-	console.error = (...args) => { errors.push(args.map(String).join(" ")); };
+	console.error = (...args) => {
+		const line = args.map(String).join(" ");
+		// Node 22 emits this once when the first test enables MockTimers; it is
+		// runtime noise, not a React/tooltip lifecycle error.
+		if (/ExperimentalWarning: The MockTimers API/.test(line)) return;
+		errors.push(line);
+	};
 	const proto = dom.window.HTMLElement.prototype;
 	const changed = new Map<string, PropertyDescriptor | undefined>();
 	const define = (key: string, descriptor: PropertyDescriptor) => { changed.set(key, Object.getOwnPropertyDescriptor(proto, key)); Object.defineProperty(proto, key, { configurable: true, ...("value" in descriptor ? { writable: true } : {}), ...descriptor }); };

@@ -50,7 +50,7 @@ describe("update banner (Wave C)", () => {
 		void listeners;
 	});
 
-	it("shows the version + Restart once the downloaded push arrives, and Restart installs", async () => {
+	it("shows the version + restart action once the downloaded push arrives, and installs", async () => {
 		let pushed: ((s: UpdateState) => void) | null = null;
 		let installed = 0;
 		(window as { lh?: unknown }).lh = {
@@ -71,12 +71,12 @@ describe("update banner (Wave C)", () => {
 		await new Promise((r) => setTimeout(r, 0));
 		flushSync(() => pushed?.({ status: "downloaded", version: "0.3.1", revision: 1 }));
 		assert.ok(host.innerHTML.includes("0.3.1"), "the version renders");
-		assert.ok(host.innerHTML.includes("Restart"), "the restart affordance renders");
+		assert.ok(host.innerHTML.includes("重启"), "the restart affordance renders");
 
 		const button = host.querySelector<HTMLButtonElement>("[data-testid='update-banner'] button");
 		assert.ok(button, "restart button exists");
 		button!.click();
-		assert.equal(installed, 1, "Restart asks the shell to quit-and-install");
+		assert.equal(installed, 1, "the restart action asks the shell to quit-and-install");
 		root.unmount();
 		host.remove();
 	});

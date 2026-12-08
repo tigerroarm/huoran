@@ -19,5 +19,8 @@ describe("the reading-thinking field (owner round, 2026-10-07)", () => {
 		assert.ok(html.includes("py-0.5"), "the vertical padding is on the textarea");
 		// The cap survives: growth past max-h-40 still scrolls honestly.
 		assert.ok(html.includes("max-h-40"), "the 160px growth cap stays");
+		assert.ok(html.includes("阅读时的想法"), "the visible label is Chinese");
+		assert.ok(html.includes("读到这里想到什么，都可以写下来。"), "the placeholder invites without translationese");
+		assert.match(html, /aria-label="阅读时的想法"/, "the accessible name matches the visible label");
 	});
 });

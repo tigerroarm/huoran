@@ -178,11 +178,11 @@ export function DraftShell({
 						<Conversation className="h-full min-w-0 flex-1" initial="instant">
 							<ConversationContent className="min-h-full gap-0 p-0">
 								<ConversationEmptyState
-									title={mode === "practice" ? "New practice session" : "New session"}
+									title={mode === "practice" ? "新开一组练习" : "新开一页"}
 									description={
 										mode === "practice"
-											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: "The teacher will open by probing what you already know."
+											? "说清想练什么，也可以从知识地图里挑几个知识点。"
+											: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"
 									}
 								/>
 							</ConversationContent>
@@ -212,7 +212,7 @@ export function DraftShell({
 										// input (owner refinement round, 2026-09-24) — no lesson has
 										// started yet, so the composer must not read like one is in
 										// flight.
-										placeholder={mode === "practice" ? "What do you want to practice?" : "What do you want to learn?"}
+										placeholder={mode === "practice" ? "想练哪一类题？比如：电磁感应的判断题，先别给答案。" : "今天想弄懂什么？比如：导数为什么能表示瞬时速度？"}
 									/>
 								</div>
 								<StatsBar
@@ -376,7 +376,7 @@ export function NewSession({ initialConfigured, mode = "teach" }: { initialConfi
 								onClick={() => setSetupOpen(true)}
 								className="rounded-sm border border-border bg-card px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent cursor-pointer"
 							>
-								Set up your models
+								设置模型
 							</button>
 						)
 					)

@@ -33,21 +33,23 @@ it("reading utilities consume the live appearance variable, not a baked Source S
 		assert.equal(rules(selector).length, 1, selector);
 		assert.match(rules(selector)[0]!, /font-family:\s*var\(--font-prose\);/);
 	}
-	assert.match(css, /--font-prose:\s*var\(--font-sans3\), ui-sans-serif, system-ui, sans-serif;/,
-		"reset/unset retains the bundled default and its fallback stack");
+	assert.match(css, /--font-prose:\s*var\(--font-sans3\), "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;/,
+		"reset/unset retains the bundled default and its Chinese fallback stack");
 });
 
-it("no compiled font-family declaration bypasses the reading setting via the loading-face variable", () => {
-	assert.doesNotMatch(css, /(?:^|[;{])\s*font-family:[^;{}]*var\(--font-sans3\)/m);
+it("reading utilities never bake the loading face; chrome keeps its own CJK stack", () => {
+	for (const selector of [".font-prose", ".font-sans"]) {
+		assert.doesNotMatch(rules(selector).join("\n"), /var\(--font-sans3\)/);
+	}
+	assert.match(rules(".font-ui")[0]!, /var\(--font-sans3\).*"PingFang SC"/);
 });
 
 it("mono chrome/code and the independent serif title remain separate font contracts", () => {
-	for (const selector of [".font-ui", ".font-mono"]) {
-		assert.match(rules(selector)[0]!, /font-family:\s*var\(--font-jetbrains\), ui-monospace, SFMono-Regular, monospace;/);
-	}
+	assert.match(rules(".font-ui")[0]!, /font-family:\s*var\(--font-sans3\), "PingFang SC"/);
+	assert.match(rules(".font-mono")[0]!, /font-family:\s*var\(--font-jetbrains\), ui-monospace, SFMono-Regular, monospace;/);
 	assert.match(rules("body")[0]!, /font-family:\s*var\(--font-ui\);/);
 	assert.match(rules(".font-title").join("\n"), /font-family:\s*var\(--font-title\);/);
-	assert.match(css, /--font-title:\s*"lh-cmu", serif;/);
+	assert.match(css, /--font-title:\s*"lh-cmu", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;/);
 });
 
 it("reading-family repair does not change reading/input size, leading, or title weight", () => {

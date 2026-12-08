@@ -5,9 +5,36 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Toggle } from "./controls";
 
+const SEGMENT_NAMES: Record<string, string> = {
+	Base: "基础",
+	"System prompt": "系统提示词",
+	Method: "方法",
+	Doctrine: "教学准则",
+	Planning: "规划",
+	"Probe doctrine": "探查准则",
+	Voice: "语气",
+	Accuracy: "准确性",
+	"Mental model": "心智模型",
+	"Huoran cn": "豁然中文",
+	"Question tools": "出题工具",
+	Teaching: "授课",
+	Confidence: "置信度",
+	Predictions: "预测",
+	"Learner files": "学习者资料",
+	"Question principles": "出题原则",
+	"Side conversations": "侧边对话",
+	Formatting: "格式",
+	Jobs: "后台任务",
+	Demos: "演示",
+	Images: "图片",
+	Style: "文风",
+	Readme: "说明",
+};
+
 export function promptSegmentName(path: string): string {
 	const name = (path.split("/").at(-1) ?? "").replace(/\.[^.]+$/, "").replace(/^[\d-]+/, "").replace(/-+/g, " ");
-	return name.charAt(0).toUpperCase() + name.slice(1);
+	const display = name.charAt(0).toUpperCase() + name.slice(1);
+	return SEGMENT_NAMES[display] ?? display;
 }
 
 export function PromptSegmentRow({ path, usageHint, hasOverride, enabled, busy, switching, error, onView, onEdit, onToggle }: {
@@ -31,14 +58,14 @@ export function PromptSegmentRow({ path, usageHint, hasOverride, enabled, busy, 
 				{usageHint && <p className="mt-0.5 text-xs text-muted-foreground">{usageHint}</p>}
 			</div>
 			<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-				<Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { if (row.current) onView(row.current); }}>View default</Button>
+				<Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => { if (row.current) onView(row.current); }}>查看默认版本</Button>
 				<Button type="button" size="xs" variant="outline" className={cn("w-[17ch]", switching && !busy && "disabled:opacity-100")} disabled={busy || switching} onClick={() => { if (row.current) onEdit(row.current); }}>
-					{hasOverride ? "Edit override" : "+ Add override"}
+					{hasOverride ? "编辑覆盖版本" : "+ 添加覆盖版本"}
 				</Button>
 				<div className="flex items-center gap-2 sm:ml-2">
-					<span className="w-[20ch] text-xs text-muted-foreground">In use: <span className="text-foreground">{enabled ? "Your version" : "Default"}</span></span>
+					<span className="w-[20ch] text-xs text-muted-foreground">当前使用：<span className="text-foreground">{enabled ? "你的版本" : "默认版本"}</span></span>
 					<span className={cn("flex", !hasOverride && "opacity-40")}>
-						<Toggle label={`Use your override for ${name}`} title="Use your override instead of the default" checked={enabled} disabled={!hasOverride || busy || switching} onChange={onToggle} />
+						<Toggle label={`Use your override for ${name}`} ariaLabel={`为 ${name} 使用覆盖版本`} title="改用你的覆盖版本，不再使用默认版本" checked={enabled} disabled={!hasOverride || busy || switching} onChange={onToggle} />
 					</span>
 				</div>
 			</div>

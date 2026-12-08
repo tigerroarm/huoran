@@ -240,7 +240,7 @@ export function toBlobs(feed: ActivityFeed): ActivityBlob[] {
 			id: job.id,
 			process: "job",
 			jobKind: job.kind,
-			title: job.kind === "plugin" ? job.plugin?.label || job.plugin?.toolName || "Plugin worker" : job.title,
+			title: job.kind === "plugin" ? job.plugin?.label || job.plugin?.toolName || "插件任务" : job.title,
 			chatId: job.chatId,
 			sessionId: job.chatId,
 			startedAt: Date.parse(job.createdAt) || 0,
@@ -253,10 +253,10 @@ export function toBlobs(feed: ActivityFeed): ActivityBlob[] {
 			// 66dbea9): a pinned model whose key is gone reads as the key
 			// being needed, same quiet tone.
 			activity: isModelsRefusal(job.error)
-				? "needs model setup"
+				? "需要先配置模型"
 				: isProviderKeyRefusal(job.error)
-					? "needs a provider key"
-					: (job.activity ?? ""),
+					? "需要先配置服务商密钥"
+					: localizedActivity(job.activity),
 			model: usage?.model,
 			steps: usage?.steps,
 		};
@@ -270,7 +270,7 @@ export function toBlobs(feed: ActivityFeed): ActivityBlob[] {
 			context: task.contextLimit !== null && last?.inputTokens !== undefined
 				? { used: last.inputTokens + (last.outputTokens ?? 0) + (last.cacheReadTokens ?? 0) + (last.cacheWriteTokens ?? 0), limit: task.contextLimit }
 				: null,
-			activity: task.activity ?? task.status,
+			activity: task.activity ? localizedActivity(task.activity) : (task.status === "queued" ? "排队中" : "处理中"),
 			model: task.usage?.model ?? `${task.model.provider}:${task.model.id}`,
 			steps: task.usage?.steps,
 		});
@@ -293,13 +293,13 @@ export function toBlobs(feed: ActivityFeed): ActivityBlob[] {
 	return blobs;
 }
 
-/** Elapsed as a compact ticking string: 45s / 3m 04s / 1h 12m. */
+/** Elapsed as a compact ticking string: 45 秒 / 3 分 04 秒 / 1 小时 12 分. */
 export function formatElapsed(ms: number): string {
 	const s = Math.max(0, Math.floor(ms / 1000));
-	if (s < 60) return `${s}s`;
+	if (s < 60) return `${s} 秒`;
 	const m = Math.floor(s / 60);
-	if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+	if (m < 60) return `${m} 分 ${String(s % 60).padStart(2, "0")} 秒`;
+	return `${Math.floor(m / 60)} 小时 ${String(m % 60).padStart(2, "0")} 分`;
 }
 
 // ─── The section (the sidebar's bottom strip) ─────────────────────────────────
@@ -322,6 +322,108 @@ const KIND_ICON: Record<JobKind, typeof SearchIcon> = {
 	pdf: FileTextIcon, // sources v0 — type-forced entry (JobKind grew "pdf")
 	plugin: BotIcon,
 };
+
+function extractionPhaseLabel(phase: string | undefined): string {
+	switch (phase) {
+		case "extracting": return "提取中";
+		case "auditing": return "审核中";
+		case "merging": return "合并中";
+		case "embedding": return "生成索引中";
+		case "queued": return "排队中";
+		case "waiting": return "等待中";
+		case "running": return "处理中";
+		default: return phase ?? "处理中";
+	}
+}
+
+const ACTIVITY_LABELS: Record<string, string> = {
+	starting: "正在启动",
+	researching: "正在调研",
+	"building demo": "正在生成演示",
+	"loading image": "正在加载图片",
+	"reading pdf": "正在读取 PDF",
+	"finding figure": "正在查找插图",
+	"annotating image": "正在标注图片",
+	"drawing figure": "正在绘制图示",
+	"final verification": "正在进行最终检查",
+	"pdf_info: triaging": "正在梳理 PDF 内容",
+	"edit_svg: applied": "已应用图示修改",
+	"render_svg: inspecting final render": "正在检查最终图示",
+	"render_svg: inspecting render": "正在检查图示渲染结果",
+	"render_svg: render error": "图示渲染出错",
+	finished: "已完成",
+	succeeded: "已完成",
+	failed: "失败",
+	aborted: "已取消",
+	cancelled: "已取消",
+	interrupted: "已中断",
+	"recovery failed": "恢复失败",
+	"recovering: re-running": "正在重新运行",
+	"delivery failed": "结果发送失败",
+	"result accepted": "结果已接收",
+	running: "处理中",
+	queued: "排队中",
+	web_search: "正在搜索",
+	web_fetch: "正在读取网页",
+	web_fetch_pdf: "正在读取 PDF 链接",
+	run_demo: "正在运行演示",
+	write_demo: "正在编写演示",
+	pdf_info: "正在查看 PDF 信息",
+	pdf_extract: "正在提取 PDF 内容",
+	pdf_search: "正在搜索 PDF",
+	pdf_render: "正在渲染 PDF 页面",
+	write_svg: "正在绘制图示",
+	edit_svg: "正在修改图示",
+	render_svg: "正在渲染图示",
+	crop_page: "正在裁剪页面",
+};
+
+function pageSpecLabel(spec: string): string {
+	return spec === "all" ? "全部页面" : spec;
+}
+
+function demoCountsLabel(detail: string): string {
+	return detail.split(", ").map((part) => {
+		const error = /^(\d+) (console|page) errors?$/.exec(part);
+		if (error) return `${error[1]} 个${error[2] === "console" ? "控制台" : "页面"}错误`;
+		const request = /^(\d+) failed requests?$/.exec(part);
+		if (request) return `${request[1]} 个请求失败`;
+		return part;
+	}).join("、");
+}
+
+export function localizedActivity(activity: string | undefined): string {
+	if (!activity) return "";
+	const known = ACTIVITY_LABELS[activity];
+	if (known) return known;
+	const page = /^rendering page (\d+)$/.exec(activity);
+	if (page) return `正在渲染第 ${page[1]} 页`;
+	const search = /^web_search:\s*"([\s\S]*)"$/.exec(activity);
+	if (search) return `正在搜索：${search[1]}`;
+	const fetch = /^web_fetch:\s*(.+)$/.exec(activity);
+	if (fetch) return `正在读取网页：${fetch[1] === "(no url)" ? "缺少链接" : fetch[1]}`;
+	const pdfExtract = /^pdf_extract:\s*(.+)$/.exec(activity);
+	if (pdfExtract) return `正在提取 PDF 内容：${pageSpecLabel(pdfExtract[1] ?? "")}`;
+	const pdfSearch = /^pdf_search:\s*"([\s\S]*)"$/.exec(activity);
+	if (pdfSearch) return `正在 PDF 中搜索：${pdfSearch[1]}`;
+	const pdfRender = /^pdf_render:\s*(.+?)\s*@(\d+)dpi$/.exec(activity);
+	if (pdfRender) return `正在渲染 PDF 页面：${pageSpecLabel(pdfRender[1] ?? "")}（${pdfRender[2]} dpi）`;
+	const writeSvg = /^write_svg:\s*(.+)$/.exec(activity);
+	if (writeSvg) return `正在写入图示（${writeSvg[1]}）`;
+	const cropPage = /^crop_page:\s*(.+)$/.exec(activity);
+	if (cropPage) return `正在裁剪页面（${cropPage[1]}）`;
+	const writeDemo = /^write_demo:\s*(.+)$/.exec(activity);
+	if (writeDemo) return `正在编写演示（${writeDemo[1]}）`;
+	const runDemo = /^run_demo:\s*(.+)$/.exec(activity);
+	if (runDemo) {
+		if (runDemo[1] === "browser error") return "演示运行出错：浏览器错误";
+		return runDemo[1] === "clean" || runDemo[1] === "ok"
+			? "演示运行正常"
+				: `演示运行发现问题：${demoCountsLabel(runDemo[1] ?? "")}`;
+	}
+	if (activity.startsWith("tool: ")) return `工具：${activity.slice("tool: ".length)}`;
+	return activity;
+}
 
 /** Abort states per blob id: pending (fired) / failed (backend absent). */
 type AbortState = "pending" | "failed";
@@ -385,9 +487,9 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 		<section data-testid="activity-section" className="border-t border-border px-3 pb-3 pt-2">
 			<div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">
 				<ActivityIcon className="size-3" />
-				Background agents
+				后台任务
 				{blobs.length > 0 && (
-					<span className="ml-auto tabular-nums" data-testid="activity-total-cost" title="Total running cost (inferred)">
+					<span className="ml-auto tabular-nums" data-testid="activity-total-cost" title="总运行费用（估算）">
 						{planCostLabel(totalCost, subscriptionLabels(blobs.map((blob) => blob.model)))}
 				</span>
 				)}
@@ -430,18 +532,18 @@ function ActivityBlobRow({
 	const Icon = blob.process === "extraction" ? WaypointsIcon : (blob.jobKind && KIND_ICON[blob.jobKind]) || BotIcon;
 	const label =
 		blob.process === "extraction"
-			? `Extraction — ${blob.phase ?? "running"}`
+			? `内容提取 · ${extractionPhaseLabel(blob.phase)}`
 			: blob.jobKind === "research"
-				? "Researcher"
+				? "调研助手"
 				: blob.jobKind === "demo"
-					? "Demo builder"
+					? "演示生成"
 					: blob.jobKind === "visual"
-						? "Figure maker"
+						? "图表生成"
 						: blob.jobKind === "pdf"
-							? "PDF reader"
+							? "PDF 阅读"
 							: blob.jobKind === "plugin"
-								? "Plugin worker"
-								: "Sub-agent";
+								? "插件任务"
+								: "后台助手";
 	return (
 		<div
 			data-testid={`activity-blob-${blob.process}`}
@@ -481,8 +583,8 @@ function ActivityBlobRow({
 					data-testid="activity-abort"
 					onClick={onAbort}
 					disabled={abortState !== undefined}
-					title={abortState === "failed" ? "Abort failed — try again" : "End this background process"}
-					aria-label={`End ${label} in ${blob.title}`}
+					title={abortState === "failed" ? "停止失败，请重试" : "结束后台任务"}
+					aria-label={`结束「${label}」任务：${blob.title}`}
 					className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
 				>
 					<SquareIcon className="size-3" />
@@ -504,13 +606,13 @@ function ActivityBlobRow({
 					<div className="flex flex-col gap-1 text-muted-foreground">
 						{blob.activity && <div className="break-words">{blob.activity}</div>}
 						<div className="flex justify-between gap-2">
-							<span>Cost</span>
+							<span>费用</span>
 							<span className="tabular-nums text-card-foreground">
 								{planCostLabel(blob.cost, subscriptionLabel(blob.model))}
 							</span>
 						</div>
 						<div className="flex justify-between gap-2">
-							<span>Context</span>
+							<span>上下文</span>
 							<span className="tabular-nums text-card-foreground" data-testid="activity-blob-context">
 								{blob.context === null
 									? "—"
@@ -519,25 +621,25 @@ function ActivityBlobRow({
 						</div>
 						{blob.model && (
 							<div className="flex justify-between gap-2">
-								<span>Model</span>
+								<span>模型</span>
 								<span className="truncate text-card-foreground">{blob.model}</span>
 							</div>
 						)}
 						{blob.steps !== undefined && (
 							<div className="flex justify-between gap-2">
-								<span>Steps</span>
+								<span>步骤</span>
 								<span className="tabular-nums text-card-foreground">{blob.steps}</span>
 							</div>
 						)}
 						{blob.sessionId && (
 							<a href={`/chat/${encodeURIComponent(blob.sessionId)}`} className="text-primary hover:underline">
-								Open session →
+								打开学习记录 →
 							</a>
 						)}
 					</div>
 					<div className="mt-2 text-muted-foreground/80">
-					{abortState === "failed" && "Abort failed — try again"}
-					{abortState === "pending" && "Stopping…"}
+					{abortState === "failed" && "停止失败，请重试"}
+					{abortState === "pending" && "正在停止…"}
 				</div>
 				</div>
 			)}

@@ -7,10 +7,10 @@ import { Toggle } from "./controls";
 
 export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null): string {
 	switch (status?.state) {
-		case "not-found": return "Not found";
-		case "meets-minimum": return `Version ${status.version} · meets minimum`;
-		case "update-required": return `Version ${status.version} · update required`;
-		default: return "Version could not be checked";
+		case "not-found": return "未安装";
+		case "meets-minimum": return `版本 ${status.version} · 符合最低要求`;
+		case "update-required": return `版本 ${status.version} · 需要更新`;
+		default: return "无法检查版本";
 	}
 }
 
@@ -32,7 +32,7 @@ export function ClaudeCodeInstallationStatus() {
 		setLoaded(false);
 		try {
 			const response = await fetch("/api/settings", { cache: "no-store", signal: controller.signal });
-			if (!response.ok) throw new Error("settings unavailable");
+			if (!response.ok) throw new Error("设置暂时不可用");
 			const body = await response.json() as { settings: UserSettings | null };
 			if (!controller.signal.aborted) {
 				setEnabled(body.settings?.claudeCode?.enabled === true);
@@ -40,7 +40,7 @@ export function ClaudeCodeInstallationStatus() {
 				setError(null);
 			}
 		} catch {
-			if (!controller.signal.aborted) setError("Could not load Claude Code settings.");
+			if (!controller.signal.aborted) setError("Claude Code 设置加载失败。");
 		}
 	}, []);
 	useEffect(() => {
@@ -58,15 +58,15 @@ export function ClaudeCodeInstallationStatus() {
 		try {
 			const response = await fetch("/api/settings/claudeCode", { method: "PUT", headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ enabled: next }), signal: controller.signal });
-			if (!response.ok) throw new Error("settings write failed");
+			if (!response.ok) throw new Error("设置保存失败");
 			const body = await response.json() as { settings: UserSettings };
-			if (typeof body.settings?.claudeCode?.enabled !== "boolean") throw new Error("invalid settings response");
+			if (typeof body.settings?.claudeCode?.enabled !== "boolean") throw new Error("设置响应无效");
 			if (!controller.signal.aborted) {
 				setEnabled(body.settings.claudeCode.enabled);
 				notifySettingsSaved("claudeCode");
 			}
 		} catch {
-			if (!controller.signal.aborted) setError("Could not save Claude Code settings.");
+			if (!controller.signal.aborted) setError("Claude Code 设置保存失败。");
 		} finally {
 			if (!controller.signal.aborted) setSaving(false);
 		}
@@ -80,11 +80,11 @@ export function ClaudeCodeInstallationStatus() {
 		setBusy(true);
 		try {
 			const response = await fetch("/api/claude-code", { cache: "no-store", signal: controller.signal, headers: { "x-learnharness-claude-code": "1" } });
-			if (!response.ok) throw new Error("status unavailable");
+			if (!response.ok) throw new Error("状态暂时不可用");
 			const value = await response.json() as ClaudeCodeStatus;
 			if (!["not-found", "meets-minimum", "update-required", "version-unchecked"].includes(value.state)
 				|| value.minimumVersion !== CLAUDE_CODE_MINIMUM_VERSION
-				|| (value.version !== null && (typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)))) throw new Error("invalid status");
+				|| (value.version !== null && (typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)))) throw new Error("状态响应无效");
 			if (!controller.signal.aborted) setStatus(value);
 		} catch {
 			if (!controller.signal.aborted) setStatus(null);
@@ -106,12 +106,12 @@ export function ClaudeCodeInstallationStatus() {
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
 		{enabled && <>
 			<div className="flex flex-wrap items-center gap-3">
-				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : claudeCodeStatusLabel(status)}</span>
-				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="claude-code-check-again">Check again</Button>
+				<span role="status" className="text-xs text-muted-foreground">{busy ? "正在检查…" : claudeCodeStatusLabel(status)}</span>
+				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="claude-code-check-again">重新检查</Button>
 			</div>
-			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install and authenticate Claude Code in your terminal, then select a Claude Code model here.</strong> LearnHarness starts it when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version only—not authentication, model access, or quota. Claude Code controls billing. Requires v{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Setup ↗</a></p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
+			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">请先在终端安装并登录 Claude Code，然后在这里选择一个 Claude Code 模型。</strong>豁然会在需要时启动它，无需常驻后台进程。</p>
+			<p className="text-xs leading-relaxed text-muted-foreground">这里只检查安装情况和版本，不检查登录状态、模型权限或额度。费用由 Claude Code 管理，需要 v{CLAUDE_CODE_MINIMUM_VERSION} 或更高版本。<a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">安装说明 ↗</a></p>
+			<p className="text-xs leading-relaxed text-muted-foreground">AI 的回答请自行核实，可能不准确、不完整、有误导性或已过时。</p>
 		</>}
 	</div>;
 }

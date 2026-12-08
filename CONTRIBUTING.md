@@ -1,57 +1,54 @@
-# Contributing to LearnHarness
+# 参与豁然
 
-Bug reports, focused fixes, documentation, reviews, and testing are welcome. LearnHarness is a maintainer-led project with a deliberate core learning experience.
+欢迎提 bug、补文档、改界面、写测试和交 PR。这个项目以“学生能不能真的学会”为最高标准，不以功能数量论输赢。
 
-## Project direction
+## 开始之前
 
-Discuss meaningful changes to the project’s vision, teaching methodology, agent behavior, core architecture, or major workflows with maintainers **before implementation**. New features, integrations, and storage-format changes also need discussion first.
+- 小修复可以直接开 PR。
+- 会改变教学流程、数据格式、Agent 工具契约或整体视觉方向的大改动，请先开 issue 说清楚问题和方案，避免白做。
+- 不要提交真实学生的聊天记录、课件、试卷或 API Key。测试数据请自己构造。
+- 不要为了“看起来更智能”加入无法降级、只对最强模型有效的功能。
 
-A fix restores intended behavior; changing what the intended behavior should be is a design proposal. If that behavior is unclear, discuss it first. A fix that requires major architectural or storage changes still needs agreement on the approach.
+## 我们看重什么
 
-Plugins are the intended home for optional capabilities that do not belong in core. The plugin infrastructure is still under development, so discuss the use case rather than assuming a stable extension point exists.
+1. **讲得懂**：先给结论，再拆步骤；说人话，不用术语堆术语。
+2. **能降级**：弱模型漏字段、网络中断、工具失败时，界面仍然可读、可继续。
+3. **不丢数据**：写盘要原子化；长任务要能续；破坏性操作要有明确提示。
+4. **中文自然**：用中国学生熟悉的例子、教材说法和标点，不要翻译腔。
+5. **视觉克制**：先让内容读清楚，再用颜色和动效。详细规范见 [docs/design-system.md](docs/design-system.md)。
 
-## Before starting
+## 开发
 
-Check existing issues, PRs, and the [public work board](https://github.com/users/amosblomqvist/projects/2) for related work. **In progress** means someone is already working on the problem; coordinate before starting a parallel implementation. A board item is not, by itself, agreement to implement a proposal.
+```bash
+npm ci
+npm run plugins:setup
+npm run dev
+```
 
-- [Issues](https://github.com/amosblomqvist/learnharness/issues): concrete bugs and agreed implementation work.
-- [Discussions](https://github.com/amosblomqvist/learnharness/discussions): feature ideas and substantial design proposals. Explain the problem, proposed behavior, and relevant alternatives.
-- [Discord](https://discord.gg/5tCHHQEB2e): quick questions and conversation. Record actionable proposals and decisions on GitHub so others can find the context.
+提交前至少跑：
 
-## Pull requests
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
 
-**Keep each PR focused on one coherent problem.** Include the tests and documentation needed for that change, but leave unrelated fixes, refactors, dependency updates, and formatting changes for separate PRs. Follow the existing architecture and conventions.
+如果改了界面，请同时检查窄屏和深色主题；如果改了模型或工具，请用一个弱模型和一个小参数模型各试一次。
 
-Use **clear, precise, concise language**. Explain:
+## PR 写法
 
-- The problem, with a link to the relevant issue or discussion if one exists.
-- What changed and why it addresses the problem.
-- How you verified it, including important limitations and anything untested.
+说明四件事：
 
-Avoid unnecessary jargon, lengthy boilerplate, and unsupported claims. Distinguish observed behavior from hypotheses.
+- 解决什么问题；
+- 改了什么；
+- 怎么验证的；
+- 还有什么没验证或已知限制。
 
-We judge contributions by their results, not the tools used to produce them. AI-assisted and manually written contributions follow the same standards; disclosure of AI assistance is not required. You are responsible for the accuracy of the description, implementation, tests, and documentation.
+一个 PR 只做一件相干的事。不要顺手重构无关代码，也不要把格式化噪音混进功能改动。
 
-### Verification
+## 协议
 
-Run relevant checks and add regression coverage where useful. Briefly describe what you actually tested and any important limitations—for example, whether you used a real provider or mocked responses.
+本项目沿用上游的 [AGPL-3.0-only](LICENSE)。提交代码即表示你同意以同一协议发布。
 
-See the [development guide](docs/development.md) for setup and check commands, and the [architecture reference](docs/architecture.md) for runtime boundaries.
-
-## Bug reports
-
-Include the app version and relevant environment, what you did, what you expected, and what happened. Add the provider/model when relevant and a minimal example, screenshot, or redacted error if possible. Note whether the problem repeats and any workaround you found. You do not need to know the root cause.
-
-Do not publish credentials, tokens, private learning records, or private course materials—or use them as test fixtures. Prefer synthetic or shareable examples.
-
-## Review and credit
-
-Maintainers decide project direction and what is accepted. Review may lead to revisions, narrower scope, further discussion, or a decision not to proceed. Passing tests does not, by itself, establish that a proposed behavior belongs in the product.
-
-Where suitable, we build on contributors’ implementations and work through revisions with their authors. We may integrate a contribution with finishing changes while preserving authorship and appropriate credit; adopting part of a PR is not acceptance of the whole proposal.
-
-A PR does not guarantee acceptance or inclusion in a particular release. Integration and publication are separate; consult the [work board](https://github.com/users/amosblomqvist/projects/2) and [releases](https://github.com/amosblomqvist/learnharness/releases) for current status.
-
-**Interested in contributing regularly?** If you’d like to help maintain LearnHarness, review and finish fixes, or support other contributors, email me at [contribute@learnharness.ai](mailto:contribute@learnharness.ai). Tell me a little about your interests and how you’d like to help.
-
-LearnHarness is licensed under [AGPL-3.0](LICENSE).
+上游项目：[LearnHarness](https://github.com/amosblomqvist/learnharness)。

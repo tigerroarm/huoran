@@ -11,8 +11,8 @@ import type { ChatDeleteMode, ChatListItem, FolderDeletionScope } from "@/src/co
 export const TRACES_COPY = {
 	testid: "delete-traces",
 	checkbox: "delete-traces-checkbox",
-	title: "Also remove its graph traces",
-	body: "This session’s topics, links, and events leave the graph too. Topics other sessions or imported notes also cover survive; topics only this session created are removed entirely.",
+	title: "连知识地图里的痕迹也删掉",
+	body: "这次学习的命题、关系和事件会一起从知识地图里移除。别的学习记录或导入资料也覆盖到的内容会保留；只由这次学习产生的才会彻底删除。",
 };
 
 export interface DeleteDialogCopy {
@@ -24,30 +24,28 @@ export interface DeleteDialogCopy {
 }
 
 export const SESSION_DELETE_COPY: DeleteDialogCopy = {
-	label: "Delete session",
+	label: "删除学习记录",
 	testid: "delete-session-dialog",
-	heading: "Delete session?",
-	body: "This permanently removes the session — its messages, background jobs, and extraction records. Everything it added to the graph stays unless you check below. This cannot be undone.",
+	heading: "删除这次学习记录？",
+	body: "会永久删除这次学习的消息、后台任务和内容提取记录。它加到知识地图里的内容默认保留；勾选下面的选项才会一起清除。删了不能恢复。",
 	traces: TRACES_COPY,
 };
-
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** The folder Delete's wording (owner, 2026-11-18): the session dialog's
  *  shape, plural, saying what goes and where notes move. */
 export function folderDeleteCopy(input: { sessions: number; subfolders: number; notes: number; parentName: string | null }): DeleteDialogCopy {
-	const what = [count(input.sessions, "session", "sessions"), ...(input.subfolders ? [count(input.subfolders, "subfolder", "subfolders")] : [])].join(" and ");
+	const what = [`${input.sessions} 次学习记录`, ...(input.subfolders ? [`${input.subfolders} 个子文件夹`] : [])].join("、");
 	const notes = input.notes
-		? ` ${count(input.notes, "imported notes file", "imported notes files")} inside ${input.notes === 1 ? "moves" : "move"} to ${input.parentName === null ? "the top level" : `“${input.parentName}”`}.`
+		? `里面的 ${input.notes} 份导入资料会移到${input.parentName === null ? "顶层" : `“${input.parentName}”`}。`
 		: "";
 	return {
-		label: "Delete folder",
+		label: "删除文件夹",
 		testid: "delete-folder-dialog",
-		heading: "Delete folder?",
-		body: `This permanently removes the folder and the ${what} inside — the sessions’ messages, background jobs, and extraction records. Everything they added to the graph stays unless you check below.${notes} This cannot be undone.`,
+		heading: "删除整个文件夹？",
+		body: `会永久删除这个文件夹和里面的 ${what}，包括学习记录的消息、后台任务和内容提取记录。它们加到知识地图里的内容默认保留；勾选下面的选项才会一起清除。${notes}删了不能恢复。`,
 		traces: {
-			title: "Also remove their graph traces",
-			body: "These sessions’ topics, links, and events leave the graph too. Topics other sessions or imported notes also cover survive; topics only these sessions created are removed entirely.",
+			title: "连知识地图里的痕迹也删掉",
+			body: "这些学习记录的命题、关系和事件会一起从知识地图里移除。别的学习记录或导入资料也覆盖到的内容会保留；只由这些学习记录产生的才会彻底删除。",
 		},
 	};
 }
@@ -119,13 +117,13 @@ export function DeleteSessionDialog({
 			if (!res.ok) {
 				// 409 (turn/jobs running) and 503 (extraction winding down) are
 				// both retryable — keep the dialog open, show the server's line.
-				setFailure({ code: body.code ?? "error", error: body.error ?? `Delete failed (${res.status})` });
+				setFailure({ code: body.code ?? "error", error: body.error ?? `删除失败（${res.status}）` });
 				setBusy(false);
 				return;
 			}
 			onDeleted(chat.id, mode, body.graphRevision ?? 0);
 		} catch {
-			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
+			setFailure({ code: "network", error: "删除失败——网络断了，请再试一次。" });
 			setBusy(false);
 		}
 	};
@@ -224,7 +222,7 @@ export function DeleteSessionBody({
 						disabled={busy}
 						className="ml-3 text-xs text-foreground underline-offset-2 hover:underline disabled:opacity-40"
 					>
-						Try again
+						再试一次
 					</button>
 				</div>
 			)}
@@ -239,7 +237,7 @@ export function DeleteSessionBody({
 					disabled={busy}
 					className="rounded-sm px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
 				>
-					Cancel
+					取消
 				</button>
 				<button
 					type="button"
@@ -248,7 +246,7 @@ export function DeleteSessionBody({
 					disabled={busy}
 					className="rounded-sm border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs text-destructive transition-colors hover:bg-destructive/20 disabled:opacity-40"
 				>
-					{busy ? "Deleting…" : "Delete"}
+					{busy ? "正在删除…" : "删除"}
 				</button>
 			</div>
 		</div>
@@ -292,17 +290,17 @@ export function DeleteFolderDialog({
 			});
 			const body = (await res.json()) as { error?: string; code?: string; graphRevision?: number; deletedChatIds?: string[] };
 			if (body.code === "folder_scope_changed" || body.code === "not_found") {
-				onStale(body.error ?? "This folder changed. Nothing was deleted.");
+				onStale(body.error ?? "这个文件夹已经变了，什么都没删。");
 				return;
 			}
 			if (!res.ok) {
-				setFailure({ code: body.code ?? "error", error: body.error ?? `Delete failed (${res.status})` });
+				setFailure({ code: body.code ?? "error", error: body.error ?? `删除失败（${res.status}）` });
 				setBusy(false);
 				return;
 			}
 			onDeleted({ deletedChatIds: body.deletedChatIds ?? [], graphRevision: body.graphRevision ?? 0 });
 		} catch {
-			setFailure({ code: "network", error: "Delete failed — network error. Try again." });
+			setFailure({ code: "network", error: "删除失败——网络断了，请再试一次。" });
 			setBusy(false);
 		}
 	};

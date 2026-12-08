@@ -14,7 +14,7 @@ const PRESET_APPEARANCE = {
 	"rose-pine": { mode: "dark", background: "#191724" },
 	"rose-pine-dawn": { mode: "light", background: "#faf4ed" },
 	"gruvbox-dark": { mode: "dark", background: "#282828" },
-	ivory: { mode: "light", background: "#faf9f5" },
+	ivory: { mode: "light", background: "#f6f1e7" },
 	pastel: { mode: "light", background: "#f2f0e8" },
 	"nvchad-onedark": { mode: "dark", background: "#1e222a" },
 };

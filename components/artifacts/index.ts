@@ -7,6 +7,7 @@ import { ImageCard } from "@/components/artifacts/image-card";
 import { ProbeDoneCard } from "@/components/artifacts/probe-done-card";
 import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import { ProblemCard, ConcludeCard } from "@/components/practice-cards";
+import { StudyUiCard } from "@/components/artifacts/study-ui-card";
 
 /**
  * Artifact renderer registry — the extension point for tool-part UI.
@@ -53,4 +54,8 @@ export const artifactRenderers: Record<string, ComponentType<ArtifactPartProps>>
 	// discipline (their results are pre-formatted strings too).
 	list_sessions: ToolCallCard,
 	list_propositions: ToolCallCard,
+	study_ui: StudyUiCard,
+	// 豁然：资料检索与学习记忆的调用，沿用同一张安静的展开卡。
+	search_knowledge: ToolCallCard,
+	remember_learner: ToolCallCard,
 };

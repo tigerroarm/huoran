@@ -124,7 +124,7 @@ describe("desktop appearance boot and IPC", () => {
 				};
 				if (id === "node:fs") return { mkdirSync() {}, appendFileSync() {}, promises: { lstat: async () => ({ isDirectory: () => isDirectory }) } };
 				if (id === "./appearance-chrome.cjs") return { ...chrome, readAppearance: (directory: string) => {
-					bootDirectory = directory; return { mode: "light", background: "#faf9f5" };
+					bootDirectory = directory; return { mode: "light", background: "#f6f1e7" };
 				} };
 				if (id === "./dev-server-readiness.cjs") return { waitForDevServer: async () => {} };
 				return mainRequire(id);
@@ -137,8 +137,8 @@ describe("desktop appearance boot and IPC", () => {
 		assert.equal(bootDirectory, "/fixture/server-data");
 		assert.equal(nativeTheme.themeSource, "light");
 		const win = windows[0]!;
-		assert.equal(win.options.backgroundColor, "#faf9f5");
-		assert.deepEqual(JSON.parse(JSON.stringify(win.options.titleBarOverlay)), { color: "#faf9f5", symbolColor: "#1a1a1a" });
+		assert.equal(win.options.backgroundColor, "#f6f1e7");
+		assert.deepEqual(JSON.parse(JSON.stringify(win.options.titleBarOverlay)), { color: "#f6f1e7", symbolColor: "#1a1a1a" });
 		const report = handlers.get("lh:appearance")!;
 		const next = { mode: "dark", background: "#101010" };
 		report({ sender: win.webContents, senderFrame: { url: origin } }, next);
@@ -299,7 +299,7 @@ describe("desktop packaging policy", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 		assert.equal(pkg.author.name, "Amos Blomqvist");
 		assert.equal(pkg.author.email, "255718537+amosblomqvist@users.noreply.github.com");
-		assert.equal(pkg.homepage, "https://github.com/amosblomqvist/learnharness");
+		assert.equal(pkg.homepage, "https://github.com/tigerroarm/huoran");
 		assert.equal(pkg.desktopName, "learnharness.desktop");
 	});
 });

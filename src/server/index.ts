@@ -30,6 +30,10 @@ export {
 export { promptOverrides } from "../store/prompt-overrides.ts";
 export { themeStore } from "../store/themes.ts";
 export { readThemeBoot, type ThemeBoot } from "./theme-boot.ts";
+// 豁然：学习记忆、智能讲义、资料检索的服务端入口。
+export * from "./huoran-memory.ts";
+export * from "./huoran-handbooks.ts";
+export * from "./huoran-knowledge.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
 // The canonical segment discovery/resolution lives in the agent layer
 // (composition is an agent concern); the barrel re-exports it for the

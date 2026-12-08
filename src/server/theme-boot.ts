@@ -24,6 +24,8 @@ export function readThemeBoot(): ThemeBoot {
 	const appearance = readSettings()?.appearance;
 	const id = appearance?.theme;
 	const custom = id && !isBuiltinThemeId(id) ? themeStore.readTheme(id) : null;
-	const theme = resolveTheme(id, custom ? [custom] : []);
+	// A first boot has no record; start on the warm paper theme rather than
+	// the upstream dark chrome. An explicit user choice still wins.
+	const theme = resolveTheme(id ?? "ivory", custom ? [custom] : []);
 	return { appearance, theme, vars: themeVars(effectiveColors(theme, appearance), theme.mode) };
 }

@@ -327,7 +327,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 			return state && JSON.stringify(JSON.parse(state.textContent).sort()) === JSON.stringify([...ids].sort())
 				&& Number(state.dataset.callbacks) === callbacks;
 		}, {}, { mount: MOUNT, ids, callbacks });
-		assert.equal(await page.$eval(KNOWLEDGE_CHIP, chip => chip.textContent.trim()), ids.length ? `${ids.length} ${ids.length === 1 ? "node" : "nodes"} selected` : "Pick nodes");
+		assert.equal(await page.$eval(KNOWLEDGE_CHIP, chip => chip.textContent.trim()), ids.length ? `已选 ${ids.length} 个知识点` : "从知识地图选");
 		evidence.knowledge.push({ label, ids: [...ids], callbacks });
 	};
 	const expandKnowledge = async testid => {
@@ -380,7 +380,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(snapshot.draft, origin.draft);
 		assert.deepEqual([...snapshot.ids].sort(), [...ids].sort());
 		assert.equal(snapshot.callbacks, callbacks);
-		assert.equal(snapshot.chip, ids.length ? `${ids.length} ${ids.length === 1 ? "node" : "nodes"} selected` : "Pick nodes");
+		assert.equal(snapshot.chip, ids.length ? `已选 ${ids.length} 个知识点` : "从知识地图选");
 		assert.equal(snapshot.inert, inactive, "Painted covered origins are inactive; resumed origins become interactive again");
 		evidence.foreground.push({ label, painted: true, inactive, focused, ...snapshot });
 	};
@@ -682,11 +682,11 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(geometry.sharedDragHeader, true);
 		assert.equal(geometry.header.height, 60, "Picker must retain the standard TopBar");
 		assert.equal(geometry.header.y, 0);
-		assert.match(geometry.counts, /1 chain · 2 nodes/);
+		assert.match(geometry.counts, /1 条推理链 · 2 个节点/);
 		await expandKnowledge(`cluster-toggle-${KNOWLEDGE.sourceId}`);
 		await page.locator(`${KNOWLEDGE_OVERLAY} [data-testid="chain-checkbox-${KNOWLEDGE.chainId}"]`).click();
 		await assertKnowledge("chain selection reports both stable proposition IDs", [KNOWLEDGE.premiseId, KNOWLEDGE.conclusionId], 1);
-		assert.match(await page.$eval(`${KNOWLEDGE_OVERLAY} [data-testid="chain-selected-summary"]`, node => node.textContent), /2 nodes → 1 chain/);
+		assert.match(await page.$eval(`${KNOWLEDGE_OVERLAY} [data-testid="chain-selected-summary"]`, node => node.textContent), /2 个节点 → 1 条推理链/);
 		await screenshot("knowledge-chain-selected");
 		await page.locator(`${KNOWLEDGE_OVERLAY} [data-testid="chain-practice-done"]`).click();
 		await page.waitForSelector(KNOWLEDGE_OVERLAY, { hidden: true });
@@ -731,7 +731,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const sourceRow = `${KNOWLEDGE_OVERLAY} [data-source-drag-row="${KNOWLEDGE.sourceId}"]`;
 		assert.equal(await page.$eval(sourceRow, row => row.draggable), true, "Selecting knowledge must not remove normal source drag controls");
 		const renameSource = async name => {
-			await page.locator(`${sourceRow} button[title="Rename"]`).click();
+			await page.locator(`${sourceRow} button[title="重命名"]`).click();
 			const editor = `${sourceRow} [data-testid="source-name-input"]`;
 			await page.locator(editor).fill(name);
 			const saved = organizationResponse({ action: "rename-source", id: KNOWLEDGE.sourceId, name });
@@ -739,7 +739,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 			const directory = await saved;
 			assert.equal(directory.sources.find(source => source.id === KNOWLEDGE.sourceId)?.label, name);
 			await page.waitForSelector(editor, { hidden: true });
-			assert.equal(await page.$eval(`${sourceRow} button[title="Rename"]`, button => button.textContent), name);
+			assert.equal(await page.$eval(`${sourceRow} button[title="重命名"]`, button => button.textContent), name);
 		};
 		await renameSource("Renamed plugin picker proof");
 		await renameSource(KNOWLEDGE.sourceLabel);

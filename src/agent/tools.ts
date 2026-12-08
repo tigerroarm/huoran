@@ -24,6 +24,9 @@ import { lsTool } from "./tools/ls.ts";
 import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
+import { studyUiTool } from "./tools/study-ui.ts";
+import { rememberLearnerTool, type RememberLearner } from "./tools/remember.ts";
+import { searchKnowledgeTool, type SearchKnowledge } from "./tools/knowledge.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import type { GraphStore } from "../core/ports.ts";
 
@@ -263,6 +266,10 @@ export const probeExplainTool: AgentTool<typeof explainInputBase> = {
  *  ProbeDoneContext) PLUS the job-dispatch wiring, since the owner ruling
  *  (2026-09-20) puts research + pdf in the probe phase's registry too. */
 export interface ProberToolContext extends ProbeDoneContext {
+	/** 豁然学习记忆写入端口；缺省时工具不注册。 */
+	rememberLearner?: RememberLearner;
+	/** 学生自己导入的知识库；缺省时工具不注册。 */
+	searchKnowledge?: SearchKnowledge;
 	/** Creates the job record (deduped by toolCallId). */
 	jobStore: JobStore;
 	/** Fire the background runner for a freshly created job. */
@@ -318,6 +325,9 @@ export function createProberTools(
 			{
 				...quizzing,
 				ask_user_question: askUserQuestionTool,
+				study_ui: studyUiTool,
+				...(ctx.rememberLearner ? { remember_learner: rememberLearnerTool(ctx.rememberLearner) } : {}),
+				...(ctx.searchKnowledge ? { search_knowledge: searchKnowledgeTool(ctx.searchKnowledge) } : {}),
 				// The learner-filesystem set is always-on (user-decided 2026-09,
 				// sources v1): the prober inspects and LOCATES learner-referenced
 				// files while assessing the edge. Read-only by construction.
@@ -390,6 +400,10 @@ export function teachQuizToolFor(ctx: Pick<PlanToolContext, "chatId" | "chatStor
 }
 
 export interface TeacherToolContext extends PlanToolContext {
+	/** 豁然学习记忆写入端口；缺省时工具不注册。 */
+	rememberLearner?: RememberLearner;
+	/** 学生自己导入的知识库；缺省时工具不注册。 */
+	searchKnowledge?: SearchKnowledge;
 	/** Job-tool wiring (sub-agent dispatch): the job store + the runner's
 	 *  spawn seam. The composition root injects both. */
 	jobStore: JobStore;
@@ -448,6 +462,9 @@ export function createTeacherTools(
 			{
 			...quizzing,
 			ask_user_question: askUserQuestionTool,
+			study_ui: studyUiTool,
+			...(ctx.rememberLearner ? { remember_learner: rememberLearnerTool(ctx.rememberLearner) } : {}),
+			...(ctx.searchKnowledge ? { search_knowledge: searchKnowledgeTool(ctx.searchKnowledge) } : {}),
 			// The learner-filesystem set is always-on (user-decided 2026-09,
 			// sources v1): the teacher locates and reads learner-referenced
 			// files on its own terms — nothing auto-injects. Read-only by

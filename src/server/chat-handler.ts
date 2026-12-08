@@ -77,6 +77,8 @@ import {
 } from "../core/input-events.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
+import { learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
+import { searchKnowledge } from "./huoran-knowledge.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -742,6 +744,7 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
+		extraSystemContext: learningMemoryPrompt(),
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -784,6 +787,8 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
+						rememberLearner: (input) => rememberLearnerFact(input),
+						searchKnowledge: (query) => searchKnowledge(query),
 					},
 					agentOpts,
 				)
@@ -798,6 +803,8 @@ export async function handleChatInput(
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						searchAvailable,
+						rememberLearner: (input) => rememberLearnerFact(input),
+						searchKnowledge: (query) => searchKnowledge(query),
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.
