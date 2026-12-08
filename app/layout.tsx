@@ -17,7 +17,7 @@ const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
 const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
 
 export const metadata: Metadata = {
-	metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://huoran.vercel.app"),
+	metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
 	title: "豁然 · 把不会的地方，讲到豁然开朗",
 	description: "会画、会记、会出题的中文学习工作台：边讲边画，记得你的卡点，也能把一章内容整理成讲义。",
 	openGraph: {

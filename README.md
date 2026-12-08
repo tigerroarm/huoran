@@ -70,6 +70,18 @@ npm test             # 单元测试
 npm run desktop:dev  # Electron 桌面壳
 ```
 
+## 部署
+
+最省事的是 Docker：
+
+```bash
+docker compose up -d --build
+```
+
+打开 <http://localhost:3000>，数据存在 `huoran-data` 卷里。也可以直接跑 Node，或者放到自己的服务器上；Nginx 配置、备份和升级步骤都在 [docs/deploy.md](docs/deploy.md)。
+
+这个项目有 56 个 API 路由，数据又落在本地文件，所以不适合直接丢到 Vercel Hobby。想做成多人共用的在线服务，得先把存储层换成数据库或对象存储。
+
 ## 数据存在哪里
 
 默认都在仓库的 `data/` 下，全部是普通 JSON，方便备份和迁移：

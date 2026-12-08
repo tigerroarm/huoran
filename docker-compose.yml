@@ -1,0 +1,14 @@
+services:
+  huoran:
+    build: .
+    image: huoran:local
+    ports:
+      - "3000:3000"
+    environment:
+      LH_DATA_DIR: /data
+    volumes:
+      - huoran-data:/data
+    restart: unless-stopped
+
+volumes:
+  huoran-data:
