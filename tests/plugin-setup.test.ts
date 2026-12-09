@@ -26,9 +26,9 @@ test("plugin setup generates SDKs before locked installs in deterministic source
 		const calls: { args: string[]; cwd: string }[] = [];
 		setupPlugins(root, { run: (args: string[], cwd: string) => { calls.push({ args, cwd }); } });
 		assert.deepEqual(calls, [
-			{ args: ["ci"], cwd: path.join(root, "plugins", "a-javascript") },
+			{ args: ["ci", "--include=dev"], cwd: path.join(root, "plugins", "a-javascript") },
 			{ args: ["run", "sdk"], cwd: path.join(root, "plugins", "z-types") },
-			{ args: ["ci"], cwd: path.join(root, "plugins", "z-types") },
+			{ args: ["ci", "--include=dev"], cwd: path.join(root, "plugins", "z-types") },
 		]);
 		assert.ok(calls.every(call => !call.args.some(arg => ["build", "install", "test"].includes(arg))), "Setup never builds, copies, enables or runs plugins");
 	});
@@ -57,7 +57,7 @@ test("plugin setup stops at a failed locked install", () => {
 		plugin("a-first"); plugin("z-later");
 		const calls: string[][] = [];
 		assert.throws(() => setupPlugins(root, { run: (args: string[]) => { calls.push(args); throw new Error("Locked install failed"); } }), /Locked install failed/);
-		assert.deepEqual(calls, [["ci"]]);
+		assert.deepEqual(calls, [["ci", "--include=dev"]]);
 	});
 });
 
