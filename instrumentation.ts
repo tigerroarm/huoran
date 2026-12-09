@@ -2,6 +2,9 @@
  * must not prevent access to existing learning data or teaching/practice. */
 export async function register() {
 	if (process.env.NEXT_RUNTIME === "nodejs") {
+		const { seedDemoData } = await import("./src/server/demo-seed.ts");
+		try { seedDemoData(); }
+		catch (error) { console.error("[demo] Seed failed:", error); }
 		const { initializeModelCatalog } = await import("./src/server/remote-model-catalog.ts");
 		initializeModelCatalog();
 		const { initializePlugins } = await import("./src/server/plugins.ts");

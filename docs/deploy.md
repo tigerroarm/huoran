@@ -2,13 +2,16 @@
 
 豁然是自带服务端的应用：聊天、记忆、讲义、知识图谱都要读写数据文件，不是纯静态站点。推荐用 Docker 跑在自己的服务器或 NAS 上，数据落在挂载卷里，升级和备份都简单。
 
-## 为什么不推荐 Vercel
+## 在线演示站
 
-- 项目有 56 个 API 路由，超出 Vercel Hobby 的函数数量限制。
-- 数据层是本地 JSON 文件。Serverless 只有 `/tmp` 可写，实例一换数据就没了。
-- 长连接流式输出、后台任务都需要常驻进程。
+<https://huoran.vercel.app> 部署在 Vercel Hobby 上，用来快速看界面和交互。它有两个硬限制：
 
-如果以后要做“多人共用的在线版”，需要先把存储层换成对象存储或数据库，那是另一件事，不是改个环境变量能解决的。
+- 数据写在 Serverless 实例的 `/tmp`，实例回收后聊天、记忆、讲义都会清空，也无法在多个实例之间共享。
+- 后台任务和长连接依赖常驻进程，Serverless 只能尽力而为。
+
+所以演示站只适合“点开看看”。要真正拿来学习，用下面的 Docker 方式。
+
+如果以后要做多人共用的在线版，需要先把存储层换成数据库或对象存储，那是另一件事。
 
 ## Docker Compose（推荐）
 
@@ -67,8 +70,17 @@ location / {
 | `PORT` | `3000` | 监听端口 |
 | `HOSTNAME` | `0.0.0.0` | 监听地址 |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:3000` | 对外域名，用于 Open Graph 图片等绝对地址；上线时记得改成真实域名 |
+| `LH_ALLOWED_HOSTS` | 空 | 用域名访问时必填。逗号分隔，例如 `huoran.example.com`；不填时 API 只接受 localhost 和 IP |
+| `LH_DEMO_SEED` | 空 | 设为 `1` 时，首次启动会把 `demo-data/` 里的示例聊天、记忆和讲义复制到数据目录。只适合演示站 |
 
 模型 Key 在界面里填，保存在 `LH_DATA_DIR` 下的 `auth.json`，不要提交到 Git。
+
+用 Nginx 反代到域名时，记得同时设置：
+
+```bash
+LH_ALLOWED_HOSTS=huoran.example.com
+NEXT_PUBLIC_SITE_URL=https://huoran.example.com
+```
 
 ## 桌面版
 

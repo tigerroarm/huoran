@@ -1,0 +1,239 @@
+{
+	"id": "chat_demo_canvas",
+	"title": "为什么导数能表示瞬时速度",
+	"createdAt": "2026-12-06T08:32:42.954617Z",
+	"updatedAt": "2026-12-06T08:32:42.954617Z",
+	"version": 2,
+	"kind": "teach",
+	"messages": [
+		{
+			"role": "user",
+			"content": [
+				{
+					"type": "text",
+					"text": "导数为什么能表示瞬时速度？我只会算，不会想。"
+				}
+			],
+			"timestamp": 1796545957954,
+			"id": "msg_demo_u1"
+		},
+		{
+			"role": "assistant",
+			"content": [
+				{
+					"type": "text",
+					"text": "先把两个量分开：平均速度对应“一段时间”，瞬时速度对应“一个时刻”。导数做的事情，就是把时间间隔缩到零，看平均速度最后趋近哪个数。"
+				},
+				{
+					"type": "toolCall",
+					"id": "call_study_demo",
+					"name": "study_ui",
+					"arguments": {
+						"version": 1,
+						"title": "为什么导数表示瞬时速度",
+						"subtitle": "把“一段时间”缩到一个点，平均速度就变成了瞬时速度。",
+						"layout": "focus",
+						"summary": "平均速度是位移差除以时间差。让时间差越来越小，平均速度就逼近某一时刻的瞬时速度，这个极限就是导数。",
+						"blocks": [
+							{
+								"type": "explain",
+								"title": "先抓住一句话",
+								"body": "导数不是另一套算法，它就是**平均速度的极限**。当时间间隔缩到几乎为零，平均速度就变成了某一刻的瞬时速度。"
+							},
+							{
+								"type": "steps",
+								"title": "三步看懂",
+								"items": [
+									"先算一段时间内的平均速度：$\\bar v=\\frac{\\Delta s}{\\Delta t}$",
+									"把 $\\Delta t$ 不断缩小，观察比值怎么变",
+									"如果比值稳定趋近一个数，这个数就是 $t$ 时刻的瞬时速度"
+								]
+							},
+							{
+								"type": "compare",
+								"leftTitle": "平均速度",
+								"leftItems": [
+									"对应一段时间",
+									"用总位移除以总时间",
+									"回答“这段路大概多快”"
+								],
+								"rightTitle": "瞬时速度",
+								"rightItems": [
+									"对应一个时刻",
+									"用导数 $s'(t)$",
+									"回答“这一刻速度表指多少”"
+								]
+							},
+							{
+								"type": "formula",
+								"title": "核心关系",
+								"formula": "v(t)=\\lim_{\\Delta t\\to 0}\\frac{s(t+\\Delta t)-s(t)}{\\Delta t}=s'(t)",
+								"note": "极限不是“近似”，它给出的是精确的瞬时速度。"
+							},
+							{
+								"type": "quiz",
+								"question": "汽车速度表在某一瞬间显示 60 km/h。它最接近下面哪个量？",
+								"options": [
+									"一段时间内的平均速度",
+									"某一时刻的瞬时速度",
+									"总路程"
+								],
+								"answer": "B",
+								"explanation": "速度表读的是当前这一刻的速度，也就是位移对时间的导数。"
+							},
+							{
+								"type": "flashcards",
+								"title": "随手记",
+								"cards": [
+									{
+										"front": "平均速度的公式",
+										"back": "位移差 ÷ 时间差"
+									},
+									{
+										"front": "瞬时速度怎么来",
+										"back": "让时间差趋于 0，取平均速度的极限"
+									},
+									{
+										"front": "导数在物理里的意思",
+										"back": "位置对时间的变化率"
+									}
+								]
+							}
+						],
+						"actions": [
+							{
+								"label": "换个生活例子",
+								"prompt": "用开车导航的例子再讲一遍平均速度和瞬时速度。"
+							},
+							{
+								"label": "出一道题",
+								"prompt": "出一道区分平均速度和瞬时速度的题，先别给答案。"
+							}
+						],
+						"sources": []
+					}
+				}
+			],
+			"api": "demo",
+			"provider": "demo",
+			"model": "demo",
+			"usage": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0,
+				"totalTokens": 0,
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"total": 0
+				}
+			},
+			"stopReason": "toolUse",
+			"timestamp": 1796545959954,
+			"thinkingLevel": "off",
+			"id": "msg_demo_a1"
+		},
+		{
+			"role": "toolResult",
+			"toolCallId": "call_study_demo",
+			"toolName": "study_ui",
+			"content": [
+				{
+					"type": "text",
+					"text": "讲解画布已生成"
+				}
+			],
+			"details": {
+				"version": 1,
+				"title": "为什么导数表示瞬时速度",
+				"subtitle": "把“一段时间”缩到一个点，平均速度就变成了瞬时速度。",
+				"layout": "focus",
+				"summary": "平均速度是位移差除以时间差。让时间差越来越小，平均速度就逼近某一时刻的瞬时速度，这个极限就是导数。",
+				"blocks": [
+					{
+						"type": "explain",
+						"title": "先抓住一句话",
+						"body": "导数不是另一套算法，它就是**平均速度的极限**。当时间间隔缩到几乎为零，平均速度就变成了某一刻的瞬时速度。"
+					},
+					{
+						"type": "steps",
+						"title": "三步看懂",
+						"items": [
+							"先算一段时间内的平均速度：$\\bar v=\\frac{\\Delta s}{\\Delta t}$",
+							"把 $\\Delta t$ 不断缩小，观察比值怎么变",
+							"如果比值稳定趋近一个数，这个数就是 $t$ 时刻的瞬时速度"
+						]
+					},
+					{
+						"type": "compare",
+						"leftTitle": "平均速度",
+						"leftItems": [
+							"对应一段时间",
+							"用总位移除以总时间",
+							"回答“这段路大概多快”"
+						],
+						"rightTitle": "瞬时速度",
+						"rightItems": [
+							"对应一个时刻",
+							"用导数 $s'(t)$",
+							"回答“这一刻速度表指多少”"
+						]
+					},
+					{
+						"type": "formula",
+						"title": "核心关系",
+						"formula": "v(t)=\\lim_{\\Delta t\\to 0}\\frac{s(t+\\Delta t)-s(t)}{\\Delta t}=s'(t)",
+						"note": "极限不是“近似”，它给出的是精确的瞬时速度。"
+					},
+					{
+						"type": "quiz",
+						"question": "汽车速度表在某一瞬间显示 60 km/h。它最接近下面哪个量？",
+						"options": [
+							"一段时间内的平均速度",
+							"某一时刻的瞬时速度",
+							"总路程"
+						],
+						"answer": "B",
+						"explanation": "速度表读的是当前这一刻的速度，也就是位移对时间的导数。"
+					},
+					{
+						"type": "flashcards",
+						"title": "随手记",
+						"cards": [
+							{
+								"front": "平均速度的公式",
+								"back": "位移差 ÷ 时间差"
+							},
+							{
+								"front": "瞬时速度怎么来",
+								"back": "让时间差趋于 0，取平均速度的极限"
+							},
+							{
+								"front": "导数在物理里的意思",
+								"back": "位置对时间的变化率"
+							}
+						]
+					}
+				],
+				"actions": [
+					{
+						"label": "换个生活例子",
+						"prompt": "用开车导航的例子再讲一遍平均速度和瞬时速度。"
+					},
+					{
+						"label": "出一道题",
+						"prompt": "出一道区分平均速度和瞬时速度的题，先别给答案。"
+					}
+				],
+				"sources": []
+			},
+			"isError": false,
+			"durationMs": 12,
+			"timestamp": 1796545960954,
+			"id": "msg_demo_r1"
+		}
+	]
+}

@@ -6,6 +6,10 @@
 
 它基于开源项目 [LearnHarness](https://github.com/amosblomqvist/learnharness) 改造，能力设计参考了 [DeepTutor](https://github.com/HKUDS/DeepTutor)，但没有集成它的 Python 运行时——我们只保留了真正对学生有用的那部分，并用轻量方式重做。
 
+在线试用：<https://huoran.vercel.app>
+
+> 演示站跑在 Vercel 的 Serverless 环境里，数据写在实例的临时目录，实例回收后会清空。长期使用请按下面的 Docker 方式自托管。
+
 ![豁然首页](docs/images/hero.webp)
 
 ## 它和普通 AI 问答有什么不同
@@ -72,15 +76,15 @@ npm run desktop:dev  # Electron 桌面壳
 
 ## 部署
 
-最省事的是 Docker：
+在线演示站是 <https://huoran.vercel.app>，可以直接点开看界面和交互。它不适合长期存数据：Serverless 实例的 `/tmp` 会随实例回收而清空。
+
+要长期用，最省事的是 Docker：
 
 ```bash
 docker compose up -d --build
 ```
 
 打开 <http://localhost:3000>，数据存在 `huoran-data` 卷里。也可以直接跑 Node，或者放到自己的服务器上；Nginx 配置、备份和升级步骤都在 [docs/deploy.md](docs/deploy.md)。
-
-这个项目有 56 个 API 路由，数据又落在本地文件，所以不适合直接丢到 Vercel Hobby。想做成多人共用的在线服务，得先把存储层换成数据库或对象存储。
 
 ## 数据存在哪里
 

@@ -1,0 +1,57 @@
+{
+	"version": 1,
+	"updatedAt": "2026-12-06T08:30:42.272679Z",
+	"profile": {
+		"name": "小林",
+		"stage": "高二",
+		"region": "人教版",
+		"examGoal": "期中考试把导数大题拿稳"
+	},
+	"entries": [
+		{
+			"id": "mem_demo_deriv",
+			"kind": "misconception",
+			"title": "把导数和“平均速度”混在一起",
+			"detail": "会算导数，但解释瞬时速度时仍用一段时间的位移差除以时间差，没有真正理解极限。",
+			"confidence": 0.9,
+			"createdAt": "2026-12-03T08:30:42.272679Z",
+			"updatedAt": "2026-12-06T07:45:42.272679Z"
+		},
+		{
+			"id": "mem_demo_lens",
+			"kind": "weakness",
+			"title": "楞次定律方向判断",
+			"detail": "每次都要从头推，遇到导体棒切割磁感线时容易把磁场方向和电流方向弄反。",
+			"confidence": 0.85,
+			"createdAt": "2026-12-04T08:30:42.272679Z",
+			"updatedAt": "2026-12-05T06:30:42.272679Z"
+		},
+		{
+			"id": "mem_demo_style",
+			"kind": "preference",
+			"title": "先给例子，再上公式",
+			"detail": "直接讲定义会走神；先看一个具体例子，再回头总结规律，接受得更快。",
+			"confidence": 0.8,
+			"createdAt": "2026-12-01T08:30:42.272679Z",
+			"updatedAt": "2026-12-04T08:30:42.272679Z"
+		},
+		{
+			"id": "mem_demo_goal",
+			"kind": "goal",
+			"title": "期中考试：导数与电磁感应",
+			"detail": "两周后期中，导数大题和电磁感应计算题是主要提分点。",
+			"confidence": 0.95,
+			"createdAt": "2026-11-30T08:30:42.272679Z",
+			"updatedAt": "2026-11-30T08:30:42.272679Z"
+		},
+		{
+			"id": "mem_demo_strength",
+			"kind": "strength",
+			"title": "函数图像读得很快",
+			"detail": "给函数图像能迅速判断单调性和极值位置，可以多用量图的方式讲导数。",
+			"confidence": 0.75,
+			"createdAt": "2026-11-30T08:30:42.272679Z",
+			"updatedAt": "2026-12-03T08:30:42.272679Z"
+		}
+	]
+}

@@ -1,0 +1,3 @@
+{
+	"buildCommand": "npm run plugins:setup && npm run build"
+}

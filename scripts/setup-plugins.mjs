@@ -27,7 +27,11 @@ export function setupPlugins(root, { run = runNpm } = {}) {
 	for (const { directory, manifest } of packages) {
 		console.log(`[plugin-setup] ${path.basename(directory)}`);
 		if (typeof manifest.scripts?.sdk === "string") run(["run", "sdk"], directory);
-		run(["ci"], directory);
+		// Vercel and other CI images export NODE_ENV=production, which makes
+		// `npm ci` skip devDependencies — including the generated plugin SDK
+		// (`learnharness-plugin-api`, a file: devDependency) that the plugin
+		// build and Next's type check both need.
+		run(["ci", "--include=dev"], directory);
 	}
 }
 
