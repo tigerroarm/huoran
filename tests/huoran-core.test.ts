@@ -13,6 +13,7 @@ import {
 	type HandbookRecord,
 } from "../src/core/handbook.ts";
 import { normalizeStudyUi, studyUiFallbackTitle } from "../src/core/study-ui.ts";
+import { studyUiInputSchema, studyUiTool } from "../src/agent/tools/study-ui.ts";
 
 describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
 	it("接受纯文本，并保留提问作为标题", () => {
@@ -68,6 +69,28 @@ describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
 		assert.equal(spec.blocks.length, 1);
 		assert.match(spec.blocks[0]?.body ?? "", /暂时没有生成/);
 		assert.equal(studyUiFallbackTitle("  为什么  导数能表示瞬时速度？  "), "为什么 导数能表示瞬时速度？");
+	});
+});
+
+describe("讲解画布工具", () => {
+	it("不把导数例题塞进其他课程的工具说明", () => {
+		assert.doesNotMatch(studyUiTool.description, /导数|瞬时速度|平均速度/);
+		assert.match(studyUiTool.description, /当前主题/);
+	});
+
+	it("继续接受结构化步骤和追问，而不添加未提供的知识", async () => {
+		assert.equal(studyUiTool.parameters, studyUiInputSchema);
+		assert.ok(studyUiTool.prepareArguments);
+		const prepared = studyUiTool.prepareArguments({
+			title: "二分查找",
+			blocks: '[{"type":"steps","items":["找中点","缩小区间"]}]',
+			actions: '[{"label":"继续","prompt":"怎么确定左边界？"}]',
+		});
+		const result = await studyUiTool.execute("study-ui-test", prepared);
+		const spec = normalizeStudyUi(prepared, "二分查找");
+		assert.deepEqual(spec.blocks[0]?.items, ["找中点", "缩小区间"]);
+		assert.deepEqual(spec.actions, [{ label: "继续", prompt: "怎么确定左边界？" }]);
+		assert.deepEqual(result.details, spec);
 	});
 });
 
