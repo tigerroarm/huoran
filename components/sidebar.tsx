@@ -846,6 +846,7 @@ function SessionsSidebar() {
 	const sidebar = (
 		<aside
 			id="sessions-sidebar"
+			data-home={pathname === "/" || undefined}
 			inert={!open}
 			onClick={drawer ? event => {
 				if (event.target instanceof Element && event.target.closest("a[href]")) toggle();
@@ -1249,7 +1250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider>
+			<InteractionLayersProvider nativePageTab={pathname === "/"}><SettingsDialogProvider>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —

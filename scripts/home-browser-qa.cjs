@@ -67,7 +67,7 @@ async function checkDrawer(page, width, id) {
 	await checkHome(page, width, true);
 	// 独立启动键盘路径，不借用触摸关闭后的焦点。
 	await page.reload({ waitUntil: 'networkidle2' });
-	await page.focus(open);
+	await tabTo(page, open);
 	const opener = await focused(open);
 	await page.keyboard.press('Enter');
 	await focused(close);
@@ -102,8 +102,48 @@ async function checkFocus(page, selector) {
 	await page.waitForSelector(selector + ':focus', { visible: true });
 	assert.ok(await page.$eval(selector, el => {
 		const style = getComputedStyle(el);
-		return el.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2;
+		const r = el.getBoundingClientRect();
+		return el.matches(':focus-visible') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) >= 2 &&
+			r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
 	}), '缺少键盘焦点 ' + selector);
+}
+
+async function tabTo(page, selector, reverse = false) {
+	if (reverse) await page.keyboard.down('Shift');
+	try {
+		// 保留实际按键，待事件传播结束后再读 defaultPrevented，区分拦截和焦点走错。
+		await page.evaluate(() => window.addEventListener('keydown', event => { window.qaTab = event; }, { capture: true, once: true }));
+		await page.keyboard.press('Tab');
+	} finally {
+		if (reverse) await page.keyboard.up('Shift');
+	}
+	const step = await page.evaluate(selector => {
+		const el = document.activeElement;
+		return { tag: el.tagName, label: el.dataset.testid || el.ariaLabel || el.getAttribute('href') || el.innerText?.trim().slice(0, 16),
+			prevented: window.qaTab?.defaultPrevented, matches: el.matches(selector) };
+	}, selector);
+	console.log(reverse ? 'Shift+Tab' : 'Tab', step);
+	assert.equal(step.prevented, false, 'Tab 被拦截');
+	assert.ok(step.matches, '焦点未到达 ' + selector);
+	await checkFocus(page, selector);
+}
+
+async function tabFromEntry(page) {
+	assert.ok(await page.evaluate(() => document.activeElement === document.body), '首页加载时焦点已被移动');
+	if (page.viewport().isMobile) await tabTo(page, open);
+	else {
+		await tabTo(page, sidebar + ' a[aria-label="回到工作台"]');
+		// 侧栏的插件入口和文件夹按钮按配置显示，逐个走到末尾的设置按钮。
+		const last = sidebar + ' button[data-testid="settings-entry"]';
+		for (let i = 0; i < 32 && !await page.$(last + ':focus'); i++) await tabTo(page, sidebar + ' :focus');
+		await checkFocus(page, last);
+	}
+	await tabTo(page, '.lh-home header a[href="/"]');
+	const settings = '.lh-home header a[href="/settings"]';
+	await tabTo(page, settings);
+	await tabTo(page, summary);
+	await tabTo(page, settings, true);
+	await tabTo(page, summary);
 }
 
 async function checkContrast(page) {
@@ -151,13 +191,12 @@ async function checkTrial(page, id, touch) {
 	page.on('request', record);
 	if (touch) await page.tap(summary);
 	else {
-		await page.focus('.lh-home header a[href="/settings"]');
-		await page.keyboard.press('Tab');
-		await checkFocus(page, summary);
+		await tabFromEntry(page);
+		await shot(page, 'focus-' + id);
 		await page.keyboard.press('Enter');
 	}
 	const status = trial + ' [role="status"]';
-	await page.waitForSelector(status, { visible: true });
+	await page.waitForFunction((selector, expected) => { const el = document.querySelector(selector); return !!el && el.closest('details').open === expected && el.checkVisibility({contentVisibilityAuto: true, visibilityProperty: true}) === expected; }, {}, status, true);
 	assert.ok(await page.$eval(trial + ' legend', el => el.innerText.includes('车速表')));
 	const answers = await page.$$(trial + ' button[aria-pressed]');
 	assert.equal(answers.length, 2);
@@ -178,8 +217,7 @@ async function checkTrial(page, id, touch) {
 		assert.ok(box.height >= 44 && box.width >= Math.min(page.viewport().width - 80, 300));
 		if (touch) await answer.tap();
 		else {
-			await page.keyboard.press('Tab');
-			await checkFocus(page, trial + ' button:nth-child(' + (index + 1) + ')');
+			await tabTo(page, trial + ' button:nth-child(' + (index + 1) + ')');
 			await page.keyboard.press(index ? 'Enter' : 'Space');
 		}
 		await page.waitForFunction((selector, text) => document.querySelector(selector)?.innerText.includes(text), {}, status, feedback);
@@ -192,17 +230,22 @@ async function checkTrial(page, id, touch) {
 	await checkContrast(page);
 	if (touch) await page.tap(summary);
 	else {
+		await tabTo(page, trial + ' button:first-child', true);
+		await tabTo(page, trial + ' button:last-child');
 		await page.keyboard.press('Escape');
 		await checkFocus(page, summary);
 	}
-	await page.waitForSelector(status, { hidden: true });
-	if (touch) await page.focus(summary);
+	await page.waitForFunction((selector, expected) => { const el = document.querySelector(selector); return !!el && el.closest('details').open === expected && el.checkVisibility({contentVisibilityAuto: true, visibilityProperty: true}) === expected; }, {}, status, false);
+	await tabTo(page, '.lh-question [role=group] button:first-child');
+	await tabTo(page, summary, true);
 	await page.keyboard.press('Space');
-	await page.waitForSelector(status, { visible: true });
+	await page.waitForFunction((selector, expected) => { const el = document.querySelector(selector); return !!el && el.closest('details').open === expected && el.checkVisibility({contentVisibilityAuto: true, visibilityProperty: true}) === expected; }, {}, status, true);
 	assert.ok(await page.$eval(status, el => el.innerText.includes('导数')));
 	await page.keyboard.press('Escape');
 	await checkFocus(page, summary);
-	await page.waitForSelector(status, { hidden: true });
+	await page.waitForFunction((selector, expected) => { const el = document.querySelector(selector); return !!el && el.closest('details').open === expected && el.checkVisibility({contentVisibilityAuto: true, visibilityProperty: true}) === expected; }, {}, status, false);
+	assert.ok(await page.$eval(summary, el => el.innerText.includes('免密钥试学')));
+	await shot(page, 'escape-' + id);
 	assert.deepEqual(await storage(), before);
 	page.off('request', record);
 	assert.deepEqual(writes, []);
@@ -222,7 +265,7 @@ async function checkDraft(page, locale) {
 	await page.keyboard.press('Enter');
 	await page.keyboard.up('Shift');
 	const draft = locale === 'en-US' ? 'Explain instantaneous speed in m/s.' : '用骑车的例子解释。';
-	await page.keyboard.insertText(draft);
+	await page.keyboard.sendCharacter(draft);
 	const previous = await value();
 	assert.ok(previous.endsWith('\n' + draft));
 	await page.click(modes + ':last-child');

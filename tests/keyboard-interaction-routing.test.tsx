@@ -4,6 +4,7 @@ import { afterEach, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
+import { Trial } from "../components/huoran/trial.tsx";
 import { formatBinding } from "../src/core/keyboard.ts";
 import { parseHTML } from "linkedom";
 import {
@@ -79,6 +80,39 @@ function Shortcuts() {
 	const router = { bfcacheId: "keyboard-fixture", back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
 	return <AppRouterContext.Provider value={router}><KeyboardShortcuts /></AppRouterContext.Provider>;
 }
+
+it("首页从页面入口到试学都保留双向 Tab，Escape 收起并把焦点交还入口", async () => {
+	const f = fixture();
+	const shortcuts: string[] = [];
+	const record = (event: Event) => { shortcuts.push(event.type); };
+	const names = ["lh:kbd-cycle-fields", "lh:kbd-cycle-thinking", "lh:kbd-abort-turn"];
+	for (const name of names) window.addEventListener(name, record);
+	try {
+		// 使用页面真实安装的窗口监听器。linkedom 不会执行浏览器的 Tab 移焦和原生展开。
+		await f.render(<InteractionLayersProvider nativePageTab>
+			<aside><button /></aside><header><a href="/settings">设置</a></header>
+			<Trial /><Shortcuts />
+		</InteractionLayersProvider>, false);
+		const trigger = document.querySelector("summary")!;
+		const answer = document.querySelector<HTMLButtonElement>(".lh-trial button")!;
+		for (const target of [document.body, document.querySelector("aside button")!, document.querySelector("header a")!, trigger, answer]) {
+			for (const shiftKey of [false, true]) {
+				const event = await f.key(target as HTMLElement, "Tab", { shiftKey });
+				assert.equal(event.defaultPrevented, false, target.tagName);
+			}
+		}
+		const details = document.querySelector("details")!;
+		details.open = true;
+		answer.focus();
+		const escape = await f.key(answer, "Escape");
+		assert.equal(escape.defaultPrevented, true);
+		assert.equal(details.open, false);
+		assert.equal(f.focus(), trigger);
+		assert.deepEqual(shortcuts, []);
+	} finally {
+		for (const name of names) window.removeEventListener(name, record);
+	}
+});
 
 it("one Escape closes only the cheat sheet's original owner and cannot reach abort fallback until the next event", async () => {
 	const f = fixture(); let aborts = 0;
