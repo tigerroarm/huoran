@@ -6,7 +6,7 @@ const root = path.resolve(process.argv[2]);
 const chrome = createRequire(path.join(root, 'browser-baseline/package.json'))('puppeteer-core');
 const sidebar = 'aside#sessions-sidebar';
 const open = 'button[aria-label="打开侧栏"]';
-const close = sidebar + '[role="dialog"] button[aria-label="收起侧栏"]';
+const close = '[role="dialog"][aria-label="侧栏导航"] #sessions-sidebar button[aria-label="收起侧栏"]';
 const summary = 'main details:has(legend) > summary';
 const shot = (page, name) => page.screenshot({ path: path.join(root, 'round3-' + name + '.png') });
 
@@ -86,10 +86,14 @@ async function run(browser, id, width, height, mobile) {
 	const trial = 'main details[open]:has(legend)';
 	await page.waitForSelector(trial + ' legend', { visible: true });
 	assert.ok(await page.$eval(trial + ' legend', el => el.innerText.includes('车速表')));
+	if (mobile) {
+		const question = await page.$eval(trial + ' legend', el => el.getBoundingClientRect().toJSON());
+		assert.ok(question.width >= width - 80 && question.height <= 100 && question.bottom <= height);
+	}
 	const answers = await page.$$(trial + ' button[aria-pressed]');
 	assert.equal(answers.length, 2);
 	for (const [label, feedback] of [['平均速度', '还差一点'], ['瞬时速度', '导数']]) {
-		const answer = answers[(await answers[0].evaluate(el => el.innerText.includes(label))) ? 0 : 1];
+		const answer = answers[(await answers[0].evaluate((el, text) => el.innerText.includes(text), label)) ? 0 : 1];
 		assert.ok(await answer.evaluate((el, label) => el.innerText.includes(label), label));
 		if (mobile) {
 			const box = await answer.boundingBox();
