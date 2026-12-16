@@ -281,13 +281,20 @@ describe("plan block render", () => {
 		assert.match(html, /<text[^>]*dominant-baseline="central"/);
 		// The probe is a hidden, out-of-flow sibling in the same font
 		// cascade. Its fixed viewport must not inherit the chart's scale.
-		const probe = html.match(/<\/svg><svg ([^>]*data-plan-probe=""[^>]*)><text class="text-xs font-medium">Hamburgefonstiv/);
-		assert.ok(probe, "the measuring probe follows the visible SVG as a sibling");
-		assert.match(probe[1]!, /aria-hidden="true" visibility="hidden"/);
-		assert.match(probe[1]!, /width="1" height="1"/);
-		assert.match(probe[1]!, /\babsolute\b/);
-		assert.match(probe[1]!, /font-family:var\(--font-prose\)/);
-		assert.doesNotMatch(probe[1]!, /viewBox=/);
+		const probe = diagram?.nextElementSibling;
+		assert.ok(probe?.matches('svg[data-plan-probe]'), "the measuring probe follows the visible SVG as a sibling");
+		assert.equal(probe.getAttribute("aria-hidden"), "true");
+		assert.equal(probe.getAttribute("visibility"), "hidden");
+		assert.equal(probe.getAttribute("width"), "1");
+		assert.equal(probe.getAttribute("height"), "1");
+		assert.ok(probe.classList.contains("absolute"));
+		assert.match(probe.getAttribute("style") ?? "", /font-family:var\(--font-prose\)/);
+		assert.equal(probe.hasAttribute("viewBox"), false);
+		const sentinel = probe.firstElementChild;
+		assert.ok(sentinel?.matches("text.text-xs.font-medium"));
+		assert.match(sentinel.textContent ?? "", /^Hamburgefonstiv/);
+		assert.equal(sentinel.getAttribute("text-rendering"), "geometricPrecision");
+		assert.equal(diagram?.querySelector('[data-testid="plan-node-a"] text')?.getAttribute("text-rendering"), "geometricPrecision");
 		// …plus the HTML block where the browser breaks lines: never inside a
 		// word, never hyphenated.
 		assert.match(html, /<foreignObject[^>]*><div class="text-xs font-medium" style="width:max-content;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none"><\/div><\/foreignObject>/);
