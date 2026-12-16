@@ -151,9 +151,11 @@ export function HuoranHome({
 									</Link>
 								</div>
 								<textarea
+									aria-label={mode === "practice" ? "练习要求" : "学习问题"}
 									value={topic}
 									onChange={(event) => setTopic(event.target.value)}
 									onKeyDown={(event) => {
+										if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
 										if (event.key === "Enter" && !event.shiftKey) {
 											event.preventDefault();
 											void start();
@@ -186,13 +188,14 @@ export function HuoranHome({
 										type="button"
 										onClick={() => void start()}
 										disabled={busy || !topic.trim()}
-										className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2.5 text-[13px] text-background transition-transform hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-35"
+										className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2.5 text-[13px] text-background motion-safe:transition-transform motion-safe:hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-35"
 									>
-										{busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PenLineIcon className="size-3.5" />}
+										{busy ? <Loader2Icon className="size-3.5 motion-safe:animate-spin" /> : <PenLineIcon className="size-3.5" />}
 										{busy ? "正在开一个学习记录…" : "开始"}
 									</button>
 								</div>
 							</div>
+							{!configured && <p className="mt-2 px-2 text-xs text-muted-foreground">点示例只会填入问题，不会保存。连接模型后点“开始”创建学习记录。</p>}
 							{error && <p role="alert" className="mt-2 px-2 text-[12.5px] text-[var(--lh-error)]">没有打开成功。再点一次，或检查一下模型连接。</p>}
 
 							<div className="mt-4 flex max-w-[640px] flex-wrap gap-2">
@@ -200,7 +203,7 @@ export function HuoranHome({
 									<button
 										key={suggestion}
 										type="button"
-										onClick={() => setTopic(suggestion)}
+										onClick={() => { setTopic(suggestion); setError(false); }}
 										className="rounded-full border border-border/70 bg-card/40 px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-clay)] hover:text-foreground"
 									>
 										{suggestion}

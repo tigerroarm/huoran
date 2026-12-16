@@ -223,13 +223,12 @@ function makeQuestionStopper(kind: AgentKind) {
 	};
 }
 
-function isEmptyLengthResponse(message: AssistantMessage): boolean {
+function isEmptyLengthResponse(message: AssistantMessage, model: Model<Api>): boolean {
 	if (message.stopReason !== "length") return false;
-	return !message.content.some(
-		(block) =>
-			block.type === "toolCall" ||
-			(block.type === "text" && block.text.trim().length > 0),
-	);
+	if (message.content.some((block) => block.type === "toolCall")) return false;
+	// 自定义端点可能把工具起始标记拆成多个文本块。已有正文时保留完整回复。
+	const text = message.content.map((block) => block.type === "text" ? block.text : "").join("").trim();
+	return !text || (model.provider === CUSTOM_PROVIDER.id && text === "<tool_call>");
 }
 
 function emptyLengthErrorMessage(model: Model<Api>): string {
@@ -242,9 +241,10 @@ function emptyLengthErrorMessage(model: Model<Api>): string {
 }
 
 function normalizeEmptyLengthResponse(message: AssistantMessage, model: Model<Api>): AssistantMessage {
-	if (!isEmptyLengthResponse(message)) return message;
+	if (!isEmptyLengthResponse(message, model)) return message;
 	return {
 		...message,
+		content: message.content.filter((block) => block.type !== "text"),
 		stopReason: "error",
 		errorMessage: emptyLengthErrorMessage(model),
 	};

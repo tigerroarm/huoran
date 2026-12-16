@@ -982,8 +982,13 @@ body {
 	transition: transform 180ms ease, border-color 180ms ease, background-color 180ms ease;
 }
 
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+	.lh-card-lift:hover {
+		transform: translateY(-2px);
+	}
+}
+
 .lh-card-lift:hover {
-	transform: translateY(-2px);
 	border-color: color-mix(in srgb, var(--lh-clay) 38%, var(--border));
 	background: var(--card);
 }
