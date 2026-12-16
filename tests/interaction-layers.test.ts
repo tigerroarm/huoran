@@ -85,6 +85,23 @@ describe("interaction layer ordering and close ownership", () => {
 		assert.equal(parentCloses, 0);
 	});
 
+	it("keeps drawer Tab local even when Radix cancels the boundary key", () => {
+		const { store, add, key } = fixture();
+		const { root } = add("drawer", "modal");
+		root.dataset.loopTab = "true";
+		const tab = key("Tab");
+		Object.defineProperty(tab, "target", { value: root.firstChild });
+		store.captureKeyDown(tab);
+		assert.equal(tab.defaultPrevented, false);
+		tab.preventDefault();
+		add("child", "modal", "drawer");
+		assert.equal(store.isNativeTab(tab), true);
+		const nested = key("Tab");
+		Object.defineProperty(nested, "target", { value: root.firstChild });
+		store.captureKeyDown(nested);
+		assert.equal(nested.defaultPrevented, true);
+	});
+
 	it("prevents native Tab without stopping target propagation", () => {
 		const { store, document, key } = fixture();
 		const target = document.getElementById("invoker")!;

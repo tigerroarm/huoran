@@ -1,14 +1,16 @@
-// node scripts/round3-visual.cjs <案件目录>，复用既有浏览器依赖和正式构建服务。
+// QA_ORIGIN=http://127.0.0.1:3000 CHROME_PATH=/path/to/chrome QA_SCREENSHOTS=artifacts node scripts/home-browser-qa.cjs
+// 默认使用系统稳定版 Chrome。不指定截图目录时只跑断言。
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { createRequire } = require('node:module');
-const root = path.resolve(process.argv[2]);
-const chrome = createRequire(path.join(root, 'browser-baseline/package.json'))('puppeteer-core');
+const chrome = require('puppeteer-core');
+const origin = process.env.QA_ORIGIN || 'http://127.0.0.1:3000';
+const root = process.env.QA_SCREENSHOTS;
+if (root) require('node:fs').mkdirSync(root, { recursive: true });
 const sidebar = 'aside#sessions-sidebar';
 const open = 'button[aria-label="打开侧栏"]';
 const close = '[role="dialog"][aria-label="侧栏导航"] #sessions-sidebar button[aria-label="收起侧栏"]';
 const summary = 'main details:has(legend) > summary';
-const shot = (page, name) => page.screenshot({ path: path.join(root, 'round3-' + name + '.png') });
+const shot = (page, name) => root && page.screenshot({ path: path.join(root, name + '.png') });
 
 async function checkHome(page, width, mobile) {
 	await page.waitForSelector(summary, { visible: true });
@@ -55,10 +57,17 @@ async function checkDrawer(page) {
 	await focused(close);
 	await page.keyboard.press('Tab');
 	assert.ok(await page.$eval(sidebar, el => el.contains(document.activeElement) && !document.activeElement.matches('[aria-label="收起侧栏"]')));
+	await focused(sidebar + ' [data-testid="new-session"]');
+	const first = sidebar + ' a[aria-label="回到工作台"]';
+	const last = sidebar + ' button[data-testid="settings-entry"]';
 	await page.keyboard.down('Shift');
-	await page.keyboard.press('Tab');
+	for (const target of [close, first, last]) {
+		await page.keyboard.press('Tab');
+		await focused(target);
+	}
 	await page.keyboard.up('Shift');
-	await focused(close);
+	await page.keyboard.press('Tab');
+	await focused(first);
 	await page.keyboard.press('Escape');
 	await focused(open);
 	await checkHome(page, 390, true);
@@ -72,7 +81,7 @@ async function run(browser, id, width, height, mobile) {
 	await page.setViewport({ width, height, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1 });
 	await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9' });
 	if (mobile) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-	const response = await page.goto('http://127.0.0.1:38472/', { waitUntil: 'networkidle2', timeout: 90000 });
+	const response = await page.goto(origin, { waitUntil: 'networkidle2', timeout: 90000 });
 	assert.equal(response.status(), 200);
 	await checkHome(page, width, mobile);
 	await shot(page, 'after-' + id);
@@ -115,7 +124,7 @@ async function run(browser, id, width, height, mobile) {
 
 (async () => {
 	const browser = await chrome.launch({
-		executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
 		headless: true, args: ['--lang=zh-CN', '--no-first-run', '--disable-background-networking'],
 	});
 	try {

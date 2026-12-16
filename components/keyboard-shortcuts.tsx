@@ -4,7 +4,7 @@
  * Keyboard shortcuts — window-bubble fallback and registry dispatch.
  * Shared interaction layers own early event snapshots and dismissal:
  *
- * - Tab is DEAD: browser tab-focus navigation is abandoned by owner decision
+ * - Outside opt-in focus loops, browser Tab navigation is disabled
  *   (2026-09-17). Provider capture prevents native defaults without stopping
  *   leaf handlers. Explicit field/row and thinking cycles remain scoped.
  * - Escape reaches dictation cancellation / turn abort only if no original
@@ -100,6 +100,7 @@ export function KeyboardShortcuts() {
 			// Provider capture already suppressed native Tab without stopping
 			// target propagation. Keep the legacy unprovided fixture fallback.
 			if (e.key === "Tab") {
+				if (controller?.isNativeTab(e)) return;
 				if (!controller) e.preventDefault();
 				if (e.shiftKey) {
 					if (!dispatchFocusedPluginShortcut("cycle-thinking", controller))

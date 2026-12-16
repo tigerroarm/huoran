@@ -197,6 +197,7 @@ export function createInteractionLayers() {
 		}
 		return snapshot;
 	};
+	const nativeTabs = new WeakSet<KeyboardEvent>();
 	const store = {
 		subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
 		getSnapshot: () => layers,
@@ -357,9 +358,17 @@ export function createInteractionLayers() {
 		captureKeyDown(event: KeyboardEvent) {
 			// Observe original ownership for action shortcuts too: a leaf closing
 			// a foreground must not expose the background to the same key.
-			snapshotEscape(event);
+			const { owner } = snapshotEscape(event);
 			capturePluginQuestionKey(event);
-			if (event.key === "Tab") event.preventDefault();
+			if (event.key !== "Tab") return;
+			// Radix 在边界会取消默认行为，冒泡时仍需跳过全局快捷键。
+			const root = owner?.rootRef.current;
+			if (owner?.kind === "modal" && root?.dataset.loopTab === "true" && root.contains(event.target as Node | null)) {
+				nativeTabs.add(event);
+			} else event.preventDefault();
+		},
+		isNativeTab(event: KeyboardEvent) {
+			return nativeTabs.has(event);
 		},
 		getEventOwner(event: KeyEvent): InteractionLayer | null { return snapshotEscape(event).owner; },
 		isEscapeOwned(event: KeyEvent): boolean {

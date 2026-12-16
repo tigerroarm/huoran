@@ -1231,7 +1231,7 @@ function SessionsSidebar() {
 	);
 	if (!drawer) return sidebar;
 	return (
-		<HostDialog open={open} onClose={toggle} aria-label="侧栏导航" initialFocusRef={closeButton}
+		<HostDialog loopTab open={open} onClose={toggle} aria-label="侧栏导航" initialFocusRef={closeButton}
 			backdropProps={{ className: "fixed inset-0 bg-black/30" }} frame={<div className="w-fit bg-background" />}>
 			{sidebar}
 		</HostDialog>
