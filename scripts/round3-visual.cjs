@@ -1,0 +1,123 @@
+// node scripts/round3-visual.cjs <案件目录>，复用既有浏览器依赖和正式构建服务。
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const root = path.resolve(process.argv[2]);
+const chrome = createRequire(path.join(root, 'browser-baseline/package.json'))('puppeteer-core');
+const sidebar = 'aside#sessions-sidebar';
+const open = 'button[aria-label="打开侧栏"]';
+const close = sidebar + '[role="dialog"] button[aria-label="收起侧栏"]';
+const summary = 'main details:has(legend) > summary';
+const shot = (page, name) => page.screenshot({ path: path.join(root, 'round3-' + name + '.png') });
+
+async function checkHome(page, width, mobile) {
+	await page.waitForSelector(summary, { visible: true });
+	await page.evaluate(() => document.fonts.ready);
+	const sizes = await page.evaluate((sidebar, summary) => {
+		const rect = selector => document.querySelector(selector)?.getBoundingClientRect().toJSON();
+		return { viewport: innerWidth, height: innerHeight, scroll: document.documentElement.scrollWidth,
+			side: rect(sidebar), main: rect('main'), title: rect('main h1'), trial: rect(summary) };
+	}, sidebar, summary);
+	console.log(sizes);
+	assert.equal(sizes.viewport, width);
+	assert.ok(sizes.scroll <= width + 1);
+	assert.ok(await page.$eval(summary, el => el.innerText.includes('免密钥试学')));
+	for (const box of [sizes.title, sizes.trial]) {
+		assert.ok(box.left >= 0 && box.right <= width && box.top >= 0 && box.bottom <= sizes.height);
+	}
+	assert.ok(sizes.trial.width >= 180 && sizes.trial.height >= 44 && sizes.trial.height <= 64);
+	if (mobile) {
+		// 文档不溢出也可能只剩一条窄栏，直接检查标题和试学入口所在的可用空间。
+		assert.ok(sizes.main.width >= width - 80 && sizes.title.width >= width - 80);
+		assert.ok(sizes.title.height > 0 && sizes.title.height <= 100);
+		assert.ok(!sizes.side?.width || sizes.side.right <= 0 || sizes.side.left >= width);
+	} else {
+		assert.ok(sizes.side.width >= 200 && sizes.side.right <= sizes.main.left + 1);
+		assert.ok(sizes.title.width >= 500);
+	}
+}
+
+async function checkDrawer(page) {
+	const focused = selector => page.waitForSelector(selector + ':focus', { visible: true });
+	for (const selector of [open, close]) {
+		const button = await page.waitForSelector(selector, { visible: true });
+		const box = await button.boundingBox();
+		assert.ok(box.width >= 40 && box.height >= 40, selector);
+		if (selector === close) {
+			await focused(close);
+			await shot(page, 'drawer-mobile');
+		}
+		await button.tap();
+	}
+	await focused(open);
+	await checkHome(page, 390, true);
+	await page.keyboard.press('Enter');
+	await focused(close);
+	await page.keyboard.press('Tab');
+	assert.ok(await page.$eval(sidebar, el => el.contains(document.activeElement) && !document.activeElement.matches('[aria-label="收起侧栏"]')));
+	await page.keyboard.down('Shift');
+	await page.keyboard.press('Tab');
+	await page.keyboard.up('Shift');
+	await focused(close);
+	await page.keyboard.press('Escape');
+	await focused(open);
+	await checkHome(page, 390, true);
+}
+
+async function run(browser, id, width, height, mobile) {
+	const context = await browser.createBrowserContext();
+	const page = await context.newPage();
+	const errors = [];
+	page.on('pageerror', error => errors.push(String(error)));
+	await page.setViewport({ width, height, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1 });
+	await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9' });
+	if (mobile) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+	const response = await page.goto('http://127.0.0.1:38472/', { waitUntil: 'networkidle2', timeout: 90000 });
+	assert.equal(response.status(), 200);
+	await checkHome(page, width, mobile);
+	await shot(page, 'after-' + id);
+	if (mobile) {
+		await checkDrawer(page);
+		await page.tap(summary);
+	} else {
+		await page.focus(summary);
+		await page.keyboard.press('Enter');
+	}
+	const trial = 'main details[open]:has(legend)';
+	await page.waitForSelector(trial + ' legend', { visible: true });
+	assert.ok(await page.$eval(trial + ' legend', el => el.innerText.includes('车速表')));
+	const answers = await page.$$(trial + ' button[aria-pressed]');
+	assert.equal(answers.length, 2);
+	for (const [label, feedback] of [['平均速度', '还差一点'], ['瞬时速度', '导数']]) {
+		const answer = answers[(await answers[0].evaluate(el => el.innerText.includes(label))) ? 0 : 1];
+		assert.ok(await answer.evaluate((el, label) => el.innerText.includes(label), label));
+		if (mobile) {
+			const box = await answer.boundingBox();
+			assert.ok(box.width >= width - 80 && box.height >= 44);
+			await answer.tap();
+		} else await answer.click();
+		await page.waitForFunction((selector, text) => document.querySelector(selector)?.innerText.includes(text), {}, trial + ' [role=status]', feedback);
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+	}
+	await shot(page, 'trial-' + id);
+	await page.reload({ waitUntil: 'networkidle2' });
+	await checkHome(page, width, mobile);
+	assert.equal(await page.$(trial), null);
+	assert.equal(await page.$('main details button[aria-pressed=true]'), null);
+	assert.deepEqual(errors, []);
+	console.log(id, 'trial: wrong → correct → reload reset');
+	await context.close();
+}
+
+(async () => {
+	const browser = await chrome.launch({
+		executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+		headless: true, args: ['--lang=zh-CN', '--no-first-run', '--disable-background-networking'],
+	});
+	try {
+		await run(browser, 'desktop', 1440, 900, false);
+		await run(browser, 'mobile', 390, 844, true);
+	} finally {
+		await browser.close();
+	}
+})().catch(error => { console.error(error); process.exitCode = 1; });
