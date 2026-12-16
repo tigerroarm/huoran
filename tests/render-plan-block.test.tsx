@@ -282,7 +282,7 @@ describe("plan block render", () => {
 		// The probe is a hidden, out-of-flow sibling in the same font
 		// cascade. Its fixed viewport must not inherit the chart's scale.
 		const probe = diagram?.nextElementSibling;
-		assert.ok(probe?.matches('svg[data-plan-probe]'), "the measuring probe follows the visible SVG as a sibling");
+		assert.ok(probe && probe.matches('svg[data-plan-probe]'), "the measuring probe follows the visible SVG as a sibling");
 		assert.equal(probe.getAttribute("aria-hidden"), "true");
 		assert.equal(probe.getAttribute("visibility"), "hidden");
 		assert.equal(probe.getAttribute("width"), "1");
@@ -291,7 +291,7 @@ describe("plan block render", () => {
 		assert.match(probe.getAttribute("style") ?? "", /font-family:var\(--font-prose\)/);
 		assert.equal(probe.hasAttribute("viewBox"), false);
 		const sentinel = probe.firstElementChild;
-		assert.ok(sentinel?.matches("text.text-xs.font-medium"));
+		assert.ok(sentinel && sentinel.matches("text.text-xs.font-medium"));
 		assert.match(sentinel.textContent ?? "", /^Hamburgefonstiv/);
 		assert.equal(sentinel.getAttribute("text-rendering"), "geometricPrecision");
 		assert.equal(diagram?.querySelector('[data-testid="plan-node-a"] text')?.getAttribute("text-rendering"), "geometricPrecision");
