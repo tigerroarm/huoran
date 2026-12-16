@@ -1,3 +1,4 @@
+import { parseHTML } from "linkedom";
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
@@ -244,6 +245,13 @@ describe("plan block render", () => {
 		};
 		const html = renderToStaticMarkup(<PlanBlock data={data} onOpen={() => {}} />);
 		assert.match(html, /data-testid="plan-block-full"/);
+		const { document } = parseHTML(html);
+		const diagram = document.querySelector('[data-testid=plan-block-full] svg[role="img"]');
+		assert.equal(diagram?.getAttribute("aria-label"), "学习计划图");
+		for (const node of data.nodes) {
+			const lines: NodeListOf<Element> | undefined = diagram?.querySelectorAll(`[data-testid="plan-node-${node.id}"] text`);
+			assert.equal(Array.from(lines ?? [], line => line.textContent).join(" "), node.title);
+		}
 		// Borderless: the wrapper carries no border/rounded chrome.
 		assert.ok(!/data-testid="plan-block-full"[^>]*border/.test(html), "no wrapping chrome");
 		// Fills the column UP TO the chat-font cap: the svg is w-full +

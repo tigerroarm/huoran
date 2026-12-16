@@ -65,6 +65,10 @@ test("contributor and CI entry points prepare plugins before typechecking or bui
 	const root = path.resolve(import.meta.dirname, "..");
 	const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 	assert.equal(pkg.scripts["plugins:setup"], "node scripts/setup-plugins.mjs");
+	const docker = readFileSync(path.join(root, "Dockerfile"), "utf8");
+	const setupAt = docker.indexOf("RUN npm run plugins:setup");
+	assert.ok(docker.includes("COPY . .") && docker.indexOf("COPY . .") < setupAt && setupAt < docker.indexOf("RUN npm run build"),
+		"Docker must prepare source plugins after copying them and before building");
 	for (const workflow of ["ci.yml", "release.yml"]) {
 		const source = readFileSync(path.join(root, ".github", "workflows", workflow), "utf8");
 		for (const section of source.split("- run: npm ci").slice(1)) {

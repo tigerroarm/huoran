@@ -36,7 +36,7 @@ npm run dev
 
 ## 用 Docker 运行
 
-安装 Docker 和 Compose 后，在仓库根目录运行以下命令。若开发服务已占用 3000 端口，请先停止它。
+镜像构建时会自动安装源码插件依赖并准备 SDK。安装 Docker 和 Compose 后，在仓库根目录运行以下命令。若开发服务已占用 3000 端口，请先停止它。
 
 ~~~bash
 docker compose up -d --build
