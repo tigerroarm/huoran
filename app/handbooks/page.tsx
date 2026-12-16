@@ -1,6 +1,6 @@
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { HandbookStudio } from "@/components/huoran/handbook-studio";
-import { listHandbooks } from "@/src/server";
+import { isHandbookModelConfigured, listHandbooks } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +17,7 @@ export default function HandbooksPage() {
 				title="把一章内容，整理成能带走的讲义"
 				description="先排目录，再一章一章写。每章都有步骤、易错提醒、检查题和记忆卡；写完可以导出 Markdown，打印或放进笔记本都行。"
 			/>
-			<HandbookStudio initial={listHandbooks()} />
+			<HandbookStudio initial={listHandbooks()} modelConfigured={isHandbookModelConfigured()} />
 		</HuoranPageShell>
 	);
 }

@@ -63,7 +63,7 @@
  * camera never moves.
  */
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GraphFolderFilterControl, useGraphFolderSelection } from "@/components/graph-folder-filter";
 import { useSourceDirectory } from "@/components/source-directory";
@@ -981,7 +981,9 @@ export function GraphView({
 	onPracticeSelectionChange,
 	onChainSelectClose,
 	folderFilterSlot,
+	emptyState,
 }: {
+	emptyState?: ReactNode;
 	/** Where the folder filter control portals: the home header's top-left
 	 *  chrome, after the sidebar toggle. Absent → no folder filter control. */
 	folderFilterSlot?: HTMLElement | null;
@@ -1528,12 +1530,15 @@ export function GraphView({
 			{isEmpty ? (
 				// The empty graph keeps the first action clear without zero-valued statistics.
 				<div className="flex h-full w-full items-center justify-center px-4">
-					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
-						<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
-						<div className="text-lg font-medium text-foreground">知识地图</div>
-						<div className="max-w-sm text-sm">
-							<p>新建会话，开始学习。</p>
-							<p className="mt-1 text-xs">用回形针附加资料，或直接拖进来。</p>
+					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground group/empty">
+						{snapshot && emptyState}
+						<div className="flex flex-col items-center gap-3 md:group-has-[[data-atlas-empty]]/empty:hidden">
+							<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
+							<div className="text-lg font-medium text-foreground">知识地图</div>
+							<div className="max-w-sm text-sm">
+								<p>新建会话，开始学习。</p>
+								<p className="mt-1 text-xs">用回形针附加资料，或直接拖进来。</p>
+							</div>
 						</div>
 					</div>
 				</div>

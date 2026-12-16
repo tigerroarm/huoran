@@ -11,9 +11,9 @@ import {
 	ChevronDownIcon,
 	CompassIcon,
 	Loader2Icon,
-	SettingsIcon,
 } from "lucide-react";
 import { HuoranBrand } from "./brand";
+import { HuoranSettingsButton } from "./settings-button";
 import { SidebarToggle, useSidebar } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { openModelPicker, selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
@@ -107,13 +107,7 @@ export function HuoranHome({
 						</Link>
 					</nav>}
 					<div className="ml-auto flex items-center gap-1">
-						<Link
-							href="/settings"
-							aria-label="设置"
-							className="grid size-11 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<SettingsIcon className="size-4" />
-						</Link>
+						<HuoranSettingsButton size="size-11" />
 					</div>
 				</header>
 

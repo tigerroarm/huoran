@@ -27,7 +27,7 @@ it("未连接时题干先于试学入口，自选题和示例各自保留", () =
 	assert.ok(home.querySelector('textarea[aria-label="学习问题"]'));
 	assert.ok(home.querySelector('[data-testid="setup-cta"]'));
 	assert.equal(home.querySelectorAll("details:not([open]) > button").length, 3);
-	assert.ok(home.querySelector('a[href="/settings"]'));
+	assert.ok(home.querySelector('button[data-testid="huoran-settings-entry"]'));
 });
 
 it("已连接时直接提问，保留已有学习档案", () => {

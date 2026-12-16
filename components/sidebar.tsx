@@ -1250,7 +1250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider nativePageTab={pathname === "/"}><SettingsDialogProvider>
+			<InteractionLayersProvider nativePageTab={pathname === "/" || pathname === "/memory" || pathname === "/handbooks" || pathname.startsWith("/handbooks/")}><SettingsDialogProvider>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —

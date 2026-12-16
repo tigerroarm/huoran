@@ -139,8 +139,20 @@ async function tabFromEntry(page) {
 		await checkFocus(page, last);
 	}
 	await tabTo(page, '.lh-home header a[href="/"]');
-	const settings = '.lh-home header a[href="/settings"]';
+	const settings = '.lh-home header button[data-testid="huoran-settings-entry"]';
 	await tabTo(page, settings);
+	if (!page.viewport().isMobile) {
+		const url = page.url();
+		const dialog = '[data-testid=settings-dialog]';
+		await page.keyboard.press('Enter');
+		await page.waitForSelector(dialog, { visible: true });
+		await page.waitForFunction(sel => document.querySelector(sel)?.contains(document.activeElement), {}, dialog);
+		assert.equal(page.url(), url);
+		await page.keyboard.press('Escape');
+		await page.waitForSelector(dialog, { hidden: true });
+		await checkFocus(page, settings);
+		assert.equal(page.url(), url);
+	}
 	await tabTo(page, summary);
 	await tabTo(page, settings, true);
 	await tabTo(page, summary);

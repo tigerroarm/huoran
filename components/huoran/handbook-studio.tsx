@@ -13,7 +13,7 @@ const IDEAS = [
 	"宏观经济学里的乘数效应",
 ];
 
-export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
+export function HandbookStudio({ initial, modelConfigured }: { initial: HandbookSummary[]; modelConfigured: boolean }) {
 	const router = useRouter();
 	const [handbooks, setHandbooks] = useState(initial);
 	const [topic, setTopic] = useState("");
@@ -87,11 +87,12 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 								className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2 text-[13px] text-background transition-opacity hover:opacity-90 disabled:opacity-35"
 							>
 								{busy ? <Loader2Icon className="size-3.5 animate-spin" /> : null}
-								{busy ? "先排目录…" : "生成讲义"}
+								{busy ? "先排目录…" : modelConfigured ? "生成讲义" : "生成离线底稿"}
 								{!busy && <ArrowRightIcon className="size-3.5" />}
 							</button>
 						</div>
 					</div>
+					{!modelConfigured && <p className="mt-2 px-2 text-sm text-muted-foreground">还没连接讲义模型。免密钥可生成通用目录和练习框架，不会按主题写正文。</p>}
 					{error && <p role="alert" className="mt-2 px-2 text-[12.5px] text-[var(--lh-error)]">{error}</p>}
 					<div className="mt-4 flex flex-wrap gap-2">
 						{IDEAS.map((idea) => (

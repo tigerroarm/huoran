@@ -91,6 +91,10 @@ interface Completion {
 	model: string;
 }
 
+export function isHandbookModelConfigured(): boolean {
+	return Boolean(effectiveSettings().models.strong);
+}
+
 async function completeText(system: string, user: string): Promise<Completion | null> {
 	const effective = effectiveSettings();
 	const strong = effective.models.strong;
@@ -353,6 +357,7 @@ export async function createHandbook(input: {
 	let title = `${topic}：从看懂到会做`;
 	let outline = fallbackOutline(topic);
 	let model: string | undefined;
+	let outlineBy: HandbookRecord["outlineBy"] = "template";
 
 	const completion = await completeText(
 		OUTLINE_SYSTEM,
@@ -361,7 +366,10 @@ export async function createHandbook(input: {
 	if (completion) {
 		const parsed = extractJson(completion.text) as Record<string, unknown> | null;
 		const proposed = normalizeOutline(parsed?.outline);
-		if (proposed.length >= 3) outline = proposed;
+		if (proposed.length >= 3) {
+			outline = proposed;
+			outlineBy = "model";
+		}
 		if (typeof parsed?.title === "string" && parsed.title.trim()) title = parsed.title.trim().slice(0, 120);
 		model = completion.model;
 	}
@@ -374,6 +382,7 @@ export async function createHandbook(input: {
 		...(input.audience ? { audience: input.audience.slice(0, 120) } : {}),
 		status: "outline",
 		outline,
+		outlineBy,
 		chapters: [],
 		createdAt: now,
 		updatedAt: now,
