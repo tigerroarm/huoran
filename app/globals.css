@@ -1086,3 +1086,20 @@ body {
 		animation: none;
 	}
 }
+
+.lh-home :is(button, a, textarea, summary):focus-visible {
+	outline: 2px solid var(--foreground);
+	outline-offset: 3px;
+}
+
+.lh-home :is(header, .lh-ask, main > section:first-child) :is(button, a) {
+	min-height: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-home :is(button, a, svg) {
+		transition: none;
+		transform: none;
+		translate: none;
+	}
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { Trial } from "./trial";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, type ReactNode } from "react";
@@ -9,7 +10,6 @@ import {
 	BrainIcon,
 	CompassIcon,
 	Loader2Icon,
-	MessageSquareTextIcon,
 	PenLineIcon,
 	SettingsIcon,
 	SparklesIcon,
@@ -17,7 +17,7 @@ import {
 import { HuoranBrand } from "./brand";
 import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
-import { openModelPicker, selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
+import { openModelPicker, selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
 import { SessionStarter } from "@/components/start-session";
 import type { ChatSummary } from "@/src/core";
 import { MEMORY_KIND_LABEL, type LearnerMemory } from "@/src/core";
@@ -53,6 +53,8 @@ export function HuoranHome({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState(false);
 	const [setupOpen, setSetupOpen] = useState(false);
+	const needsSetup = !configured || zeroKeys;
+	const empty = !recent.length && !memory.entries.length && !handbookCount;
 	const starter = useRef(new SessionStarter());
 
 	const topMemory = useMemo(() => {
@@ -88,7 +90,7 @@ export function HuoranHome({
 	};
 
 	return (
-		<div className="lh-paper lh-grain relative min-h-dvh overflow-x-hidden">
+		<div className="lh-home lh-paper lh-grain relative min-h-dvh overflow-x-hidden">
 			<div className="relative z-10">
 				<header className="mx-auto flex w-full max-w-[1180px] items-center gap-3 px-6 py-6 md:px-10">
 					<SidebarToggle />
@@ -105,19 +107,10 @@ export function HuoranHome({
 						</Link>
 					</nav>
 					<div className="ml-auto flex items-center gap-1">
-						{(zeroKeys || !configured) && (
-							<button
-								type="button"
-								onClick={() => setSetupOpen(true)}
-								className="hidden items-center gap-1.5 rounded-full border border-border bg-card/60 px-3 py-1.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-							>
-								<SettingsIcon className="size-3.5" /> 连接模型
-							</button>
-						)}
 						<Link
 							href="/settings"
 							aria-label="设置"
-							className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							className="grid size-11 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 						>
 							<SettingsIcon className="size-4" />
 						</Link>
@@ -125,24 +118,20 @@ export function HuoranHome({
 				</header>
 
 				<main className="mx-auto w-full max-w-[1180px] px-6 pb-16 md:px-10">
-					<section className="grid gap-10 pt-10 lg:grid-cols-[minmax(0,1fr)_318px] lg:gap-16 lg:pt-16">
-						<div className="lh-rise">
-							<p className="lh-kicker">豁然 · 中国学生的学习工作台</p>
-							<h1 className="lh-display mt-5 text-[42px] text-foreground sm:text-[54px] md:text-[60px]">
+					<section className={empty ? "mx-auto max-w-[640px] pt-4 md:pt-10" : "grid gap-10 pt-10 lg:grid-cols-[minmax(0,1fr)_318px] lg:gap-16 lg:pt-16"}>
+						<div className="min-w-0">
+							<h1 className="lh-display mt-5 text-[36px] text-foreground sm:text-[54px] md:text-[52px]">
 								今天想弄懂什么？
 							</h1>
-							<p className="mt-5 max-w-[520px] text-[14px] leading-7 text-muted-foreground md:text-[15px]">
-								可以问一道题，也可以直接说“这一步我没懂”。它会边讲边画，把前后关系接起来；
-								讲过的卡点，下次会先补上。
-							</p>
+							{needsSetup && <Trial />}
 
 							<div className="lh-ask mt-8 max-w-[640px] p-2">
-								<div className="flex items-center justify-between px-2 pt-1.5">
-									<div className="lh-seg" role="tablist" aria-label="学习方式">
-										<button type="button" role="tab" aria-selected={mode === "teach"} data-active={mode === "teach"} onClick={() => setMode("teach")}>
+								<div className="flex flex-wrap items-center justify-between px-2 pt-1.5">
+									<div className="lh-seg" role="group" aria-label="学习方式">
+										<button type="button" aria-pressed={mode === "teach"} data-active={mode === "teach"} onClick={() => setMode("teach")}>
 											学新知识
 										</button>
-										<button type="button" role="tab" aria-selected={mode === "practice"} data-active={mode === "practice"} onClick={() => setMode("practice")}>
+										<button type="button" aria-pressed={mode === "practice"} data-active={mode === "practice"} onClick={() => setMode("practice")}>
 											刷题巩固
 										</button>
 									</div>
@@ -163,21 +152,11 @@ export function HuoranHome({
 									}}
 									rows={3}
 									placeholder={mode === "practice" ? "比如：给我三道电磁感应的判断题，先别给答案。" : "比如：导数为什么能表示瞬时速度？我只会算，不会想。"}
-									className="mt-2 w-full resize-none bg-transparent px-3 py-2.5 text-[16px] leading-7 text-foreground outline-none placeholder:text-muted-foreground/55"
+									className="mt-2 w-full resize-none bg-transparent px-3 py-2.5 text-[16px] leading-7 text-foreground outline-none placeholder:text-foreground/75"
 								/>
 								<div className="flex items-center justify-between gap-3 px-1.5 pb-1.5">
 									<div className="flex items-center gap-2">
-										{zeroKeys ? (
-											<ZeroKeysPill inline onOpen={() => setSetupOpen(true)} />
-										) : !configured ? (
-											<button
-												type="button"
-												data-testid="setup-cta"
-												onClick={() => setSetupOpen(true)}
-												className="text-[12px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
-											>
-												先连接一个模型
-											</button>
+										{needsSetup ? (<span className="text-sm">自选问题需要模型</span>
 										) : (
 											<span className="hidden text-[11.5px] text-muted-foreground/70 sm:inline">
 												Enter 发送 · Shift + Enter 换行
@@ -186,16 +165,16 @@ export function HuoranHome({
 									</div>
 									<button
 										type="button"
-										onClick={() => void start()}
-										disabled={busy || !topic.trim()}
-										className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2.5 text-[13px] text-background motion-safe:transition-transform motion-safe:hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-35"
+										data-testid={needsSetup ? "setup-cta" : undefined} onClick={() => needsSetup ? setSetupOpen(true) : void start()}
+										disabled={busy || (!needsSetup && !topic.trim())}
+										className={needsSetup ? "inline-flex items-center gap-2 shrink-0 rounded-lg border border-foreground px-4 text-sm" : "inline-flex items-center gap-2 rounded-lg bg-foreground px-4 py-2.5 text-sm text-background disabled:opacity-35"}
 									>
 										{busy ? <Loader2Icon className="size-3.5 motion-safe:animate-spin" /> : <PenLineIcon className="size-3.5" />}
-										{busy ? "正在开一个学习记录…" : "开始"}
+										{busy ? "正在开一个学习记录…" : needsSetup ? "连接模型" : "开始"}
 									</button>
 								</div>
 							</div>
-							{!configured && <p className="mt-2 px-2 text-xs text-muted-foreground">点示例只会填入问题，不会保存。连接模型后点“开始”创建学习记录。</p>}
+							{needsSetup && <p className="mt-3 text-sm leading-6">设置完成后，回到这里点“开始”。下方示例只填入问题。</p>}
 							{error && <p role="alert" className="mt-2 px-2 text-[12.5px] text-[var(--lh-error)]">没有打开成功。再点一次，或检查一下模型连接。</p>}
 
 							<div className="mt-4 flex max-w-[640px] flex-wrap gap-2">
@@ -204,7 +183,7 @@ export function HuoranHome({
 										key={suggestion}
 										type="button"
 										onClick={() => { setTopic(suggestion); setError(false); }}
-										className="rounded-full border border-border/70 bg-card/40 px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-clay)] hover:text-foreground"
+										className="rounded-md border border-border bg-card/40 px-3 py-2 text-left text-sm text-foreground transition-colors hover:border-[var(--lh-clay)] hover:text-foreground"
 									>
 										{suggestion}
 									</button>
@@ -212,7 +191,7 @@ export function HuoranHome({
 							</div>
 						</div>
 
-						<aside className="lh-rise space-y-3 [animation-delay:120ms]">
+						{!empty && <aside className="space-y-3">
 							<div className="lh-card p-5">
 								<div className="flex items-center justify-between">
 									<div className="flex items-center gap-2">
@@ -253,10 +232,10 @@ export function HuoranHome({
 								</span>
 								<ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
 							</Link>
-						</aside>
+						</aside>}
 					</section>
 
-					<div className="lh-hairline mt-14" />
+					{recent.length > 0 && <><div className="lh-hairline mt-14" />
 
 					<section className="pt-10">
 						<div className="flex items-end justify-between gap-4">
@@ -268,12 +247,6 @@ export function HuoranHome({
 								新开一页 <ArrowRightIcon className="size-3.5" />
 							</Link>
 						</div>
-						{recent.length === 0 ? (
-							<div className="mt-6 rounded-2xl border border-dashed border-border/80 px-6 py-12 text-center">
-								<MessageSquareTextIcon className="mx-auto size-5 text-muted-foreground/50" />
-								<p className="mt-3 text-[13px] text-muted-foreground">从上面那道问题开始，这里会出现你的学习记录。</p>
-							</div>
-						) : (
 							<div className="mt-6 grid gap-3 md:grid-cols-3">
 								{recent.slice(0, 3).map((chat, index) => (
 									<Link key={chat.id} href={`/chat/${chat.id}`} className="lh-card lh-card-lift group flex flex-col justify-between p-5">
@@ -291,8 +264,7 @@ export function HuoranHome({
 									</Link>
 								))}
 							</div>
-						)}
-					</section>
+					</section></>}
 
 					<section className="pt-14">
 						<p className="lh-kicker">四种用法</p>
