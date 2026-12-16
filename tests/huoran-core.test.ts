@@ -13,6 +13,7 @@ import {
 	type HandbookRecord,
 } from "../src/core/handbook.ts";
 import { normalizeStudyUi, studyUiFallbackTitle } from "../src/core/study-ui.ts";
+import { studyUiInputSchema, studyUiTool } from "../src/agent/tools/study-ui.ts";
 
 describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
 	it("接受纯文本，并保留提问作为标题", () => {
@@ -68,6 +69,62 @@ describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
 		assert.equal(spec.blocks.length, 1);
 		assert.match(spec.blocks[0]?.body ?? "", /暂时没有生成/);
 		assert.equal(studyUiFallbackTitle("  为什么  导数能表示瞬时速度？  "), "为什么 导数能表示瞬时速度？");
+	});
+});
+
+describe("讲解画布工具", () => {
+	it("不把导数例题塞进其他课程的工具说明", () => {
+		assert.doesNotMatch(studyUiTool.description, /导数|瞬时速度|平均速度/);
+		assert.match(studyUiTool.description, /当前主题/);
+	});
+
+	it("继续接受结构化步骤和追问，而不添加未提供的知识", async () => {
+		assert.equal(studyUiTool.parameters, studyUiInputSchema);
+		assert.ok(studyUiTool.prepareArguments);
+		const prepared = studyUiTool.prepareArguments({
+			title: "二分查找",
+			blocks: '[{"type":"steps","items":["找中点","缩小区间"]}]',
+			actions: '[{"label":"继续","prompt":"怎么确定左边界？"}]',
+		});
+		const result = await studyUiTool.execute("study-ui-test", prepared);
+		const spec = normalizeStudyUi(prepared, "二分查找");
+		assert.deepEqual(spec.blocks[0]?.items, ["找中点", "缩小区间"]);
+		assert.deepEqual(spec.actions, [{ label: "继续", prompt: "怎么确定左边界？" }]);
+		assert.deepEqual(result.details, spec);
+	});
+});
+
+describe("讲解画布：结构化选择题兼容", () => {
+	const encoded = ['{"label":"右半段","value":"b"}', '{"label":"左半段","value":"a"}'];
+
+	it("旧画布记录只显示选项文字，保留明确的正确选项", () => {
+		const saved = { type: "quiz", question: "中点小于目标值，去哪一边？", options: encoded, answer: "B" };
+		const block = normalizeStudyUi({ blocks: [saved] }).blocks[0]!;
+		assert.equal(block.type, "quiz");
+		assert.deepEqual(block.options, ["右半段", "左半段"]);
+		assert.equal(block.answer, "右半段");
+		assert.deepEqual(normalizeStudyUi({ blocks: [block] }).blocks[0], block);
+	});
+
+	it("不把缺题干、混合格式或答案冲突的历史输出当成可判分练习", () => {
+		const cases = [
+			{ title: "练习题", options: encoded, answer: "a" },
+			{ question: "去哪一边？", options: [encoded[0], "左半段"], answer: "b" },
+			{ question: "去哪一边？", options: ['{"label":"右半段"}', encoded[1]], answer: "b" },
+			{ question: "去哪一边？", options: ['{"label":"a","value":"b"}', encoded[1]], answer: "a" },
+			{ question: "第几个？", options: ['{"label":"2","value":"first"}', '{"label":"3","value":"second"}'], answer: "first" },
+		];
+		for (const value of cases) {
+			const block = normalizeStudyUi({ blocks: [{ type: "quiz", ...value }] }).blocks[0]!;
+			assert.deepEqual([block.type, block.body, block.options, block.answer], ["explain", value.question ?? value.title, undefined, undefined]);
+		}
+	});
+
+	it("普通文本选项和与选项协议无关的 JSON 字面量保持原样", () => {
+		const options = ['{"x":1}', "另一条思路"];
+		const block = normalizeStudyUi({ blocks: [{ type: "quiz", question: "哪一个是 JSON？", options, answer: "A" }] }).blocks[0]!;
+		assert.deepEqual(block.options, options);
+		assert.equal(block.answer, "A");
 	});
 });
 

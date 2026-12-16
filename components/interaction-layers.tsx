@@ -197,6 +197,7 @@ export function createInteractionLayers() {
 		}
 		return snapshot;
 	};
+	const nativeTabs = new WeakSet<KeyboardEvent>();
 	const store = {
 		subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
 		getSnapshot: () => layers,
@@ -354,12 +355,22 @@ export function createInteractionLayers() {
 			}
 			return anchor?.ownerDocument.body ?? (typeof document === "undefined" ? null : document.body);
 		},
-		captureKeyDown(event: KeyboardEvent) {
+		captureKeyDown(event: KeyboardEvent, nativePageTab = false) {
 			// Observe original ownership for action shortcuts too: a leaf closing
 			// a foreground must not expose the background to the same key.
-			snapshotEscape(event);
+			const { owner } = snapshotEscape(event);
 			capturePluginQuestionKey(event);
-			if (event.key === "Tab") event.preventDefault();
+			if (event.key !== "Tab") return;
+			// 首页的首次 Tab 从 body 开始，之后可能先经过侧栏。前台弹层仍按原规则处理。
+			const pageTab = nativePageTab && !owner && !event.ctrlKey && !event.metaKey && !event.altKey && !pluginQuestionKeySuppressed(event);
+			// Radix 在边界会取消默认行为，冒泡时仍需跳过全局快捷键。
+			const root = owner?.rootRef.current;
+			if (pageTab || (owner?.kind === "modal" && root?.dataset.loopTab === "true" && root.contains(event.target as Node | null))) {
+				nativeTabs.add(event);
+			} else event.preventDefault();
+		},
+		isNativeTab(event: KeyboardEvent) {
+			return nativeTabs.has(event);
 		},
 		getEventOwner(event: KeyEvent): InteractionLayer | null { return snapshotEscape(event).owner; },
 		isEscapeOwned(event: KeyEvent): boolean {
@@ -408,10 +419,10 @@ export type InteractionLayersController = ReturnType<typeof createInteractionLay
 const LayersContext = createContext<InteractionLayersController | null>(null);
 export const InteractionLayerOwner = createContext<LayerId | null>(null);
 
-export function InteractionLayersProvider({ children }: { children: ReactNode }) {
+export function InteractionLayersProvider({ children, nativePageTab = false }: { children: ReactNode; nativePageTab?: boolean }) {
 	const [controller] = useState(createInteractionLayers);
 	useLayoutEffect(() => {
-		const capture = (event: KeyboardEvent) => controller.captureKeyDown(event);
+		const capture = (event: KeyboardEvent) => controller.captureKeyDown(event, nativePageTab);
 		const bubble = (event: KeyboardEvent) => { if (event.key === "Escape") controller.dispatchEscape(event); };
 		const focus = () => controller.observeFocus();
 		// Capture observes original ownership. Native Tab prevention never stops propagation.
@@ -423,7 +434,7 @@ export function InteractionLayersProvider({ children }: { children: ReactNode })
 			document.removeEventListener("keydown", bubble);
 			document.removeEventListener("focusin", focus, true);
 		};
-	}, [controller]);
+	}, [controller, nativePageTab]);
 	return <LayersContext.Provider value={controller}>{children}</LayersContext.Provider>;
 }
 

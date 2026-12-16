@@ -48,6 +48,7 @@ export interface HandbookChapter {
 export type HandbookStatus = "outline" | "writing" | "ready" | "failed";
 
 export interface HandbookRecord {
+	outlineBy?: "model" | "template";
 	version: typeof HANDBOOK_VERSION;
 	id: string;
 	title: string;
@@ -188,8 +189,22 @@ export function handbookSummary(record: HandbookRecord): HandbookSummary {
 	};
 }
 
+export function handbookDraftNotice(record: HandbookRecord): string | undefined {
+	const outlineIsTemplate = record.outlineBy === "template" ||
+		(record.outlineBy === undefined && !record.model);
+	const templateChapters = record.chapters.filter((chapter) => chapter.generatedBy === "template").length;
+	if (!outlineIsTemplate && templateChapters === 0) return;
+	if (outlineIsTemplate && templateChapters === record.chapters.length) {
+		return "离线底稿：这是通用目录和练习框架，不是按主题写成的讲义。";
+	}
+	const parts = [outlineIsTemplate ? "目录" : "", templateChapters ? `${templateChapters} 章正文` : ""].filter(Boolean);
+	return `部分内容是模板底稿：${parts.join("、")}是通用框架，需要补充主题内容。`;
+}
+
 export function handbookMarkdown(record: HandbookRecord): string {
 	const lines: string[] = [`# ${record.title}`, ""];
+	const draft = handbookDraftNotice(record);
+	if (draft) lines.push(`> **${draft}**`, "");
 	if (record.audience) lines.push(`> 适合：${record.audience}`, "");
 	for (const chapter of record.chapters) {
 		lines.push(`## ${chapter.index + 1}. ${chapter.title}`, "");

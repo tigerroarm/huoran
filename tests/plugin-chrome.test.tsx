@@ -91,6 +91,8 @@ describe("explicit plugin chrome", () => {
 				ctx.placeAction({ id: "second", actionId: "run", location: "graph" });
 			} }, graph(true));
 			const rail = () => f!.document.querySelector('[data-testid="plugin-graph-actions"]')!;
+			assert.ok(rail().classList.contains("lh-plugin-graph-closed"), "900px starts with the drawer closed");
+			await f.resize(1200);
 			assert.ok(rail().classList.contains("top-11"), "visible folder filter owns the first 44px");
 			assert.ok(!rail().classList.contains("lh-plugin-graph-closed"));
 			await f.render(graph(false));

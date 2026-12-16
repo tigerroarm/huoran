@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { handbookDraftNotice } from "@/src/core";
+
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, CheckIcon, DownloadIcon, Loader2Icon, RefreshCwIcon, SparklesIcon } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
@@ -15,6 +17,7 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 	const total = record.outline.length;
 	const done = record.chapters.length;
 	const ready = done >= total;
+	const draft = handbookDraftNotice(record);
 
 	const generate = async () => {
 		if (running.current) return;
@@ -98,6 +101,7 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 				<header className="border-b border-border/70 pb-8">
 					<p className="lh-kicker">智能讲义 · {record.topic}</p>
 					<h1 className="lh-display mt-4 text-[36px] leading-tight text-foreground md:text-[46px]">{record.title}</h1>
+					{draft && <p className="mt-4 rounded-lg border border-border bg-card px-4 py-3 text-sm text-foreground">{draft}</p>}
 					{record.audience && <p className="mt-4 text-[13px] text-muted-foreground">写给：{record.audience}</p>}
 				</header>
 
@@ -154,8 +158,8 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 					{ready && (
 						<section className="rounded-2xl border border-border/70 bg-card/50 p-6 text-center">
 							<CheckIcon className="mx-auto size-5 text-[var(--lh-green)]" />
-							<p className="lh-display-soft mt-3 text-[19px] text-foreground">整本写完了</p>
-							<p className="mt-1 text-[12.5px] text-muted-foreground">回去做一遍检查题；卡住的地方，直接去工作台问。</p>
+							<p className="lh-display-soft mt-3 text-[19px] text-foreground">{draft ? "底稿已整理好" : "整本写完了"}</p>
+							<p className="mt-1 text-[12.5px] text-muted-foreground">{draft ? "可以导出底稿，再补充具体例题和讲解。" : "回去做一遍检查题；卡住的地方，直接去工作台问。"}</p>
 							<div className="mt-4 flex flex-wrap items-center justify-center gap-2">
 								<a href={`/api/huoran/handbooks/${record.id}/export`} className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3.5 py-1.5 text-[12px] text-background">
 									<DownloadIcon className="size-3.5" /> 导出 Markdown

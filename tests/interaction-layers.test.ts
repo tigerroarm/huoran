@@ -85,6 +85,44 @@ describe("interaction layer ordering and close ownership", () => {
 		assert.equal(parentCloses, 0);
 	});
 
+	it("keeps drawer Tab local even when Radix cancels the boundary key", () => {
+		const { store, add, key } = fixture();
+		const { root } = add("drawer", "modal");
+		root.dataset.loopTab = "true";
+		const tab = key("Tab");
+		Object.defineProperty(tab, "target", { value: root.firstChild });
+		store.captureKeyDown(tab);
+		assert.equal(tab.defaultPrevented, false);
+		tab.preventDefault();
+		add("child", "modal", "drawer");
+		assert.equal(store.isNativeTab(tab), true);
+		const nested = key("Tab");
+		Object.defineProperty(nested, "target", { value: root.firstChild });
+		store.captureKeyDown(nested);
+		assert.equal(nested.defaultPrevented, true);
+	});
+
+	it("首页原生 Tab 不穿透前台层，也不接管其他组合键或离开后的页面", () => {
+		const { store, add, key } = fixture();
+		const check = (native: boolean, options = {}, home = true) => {
+			const event = Object.assign(key("Tab"), options);
+			store.captureKeyDown(event, home);
+			assert.equal(store.isNativeTab(event), native);
+			assert.equal(event.defaultPrevented, !native);
+		};
+		check(true);
+		check(true, { shiftKey: true });
+		for (const modifier of ["ctrlKey", "metaKey", "altKey", "isComposing"]) check(false, { [modifier]: true });
+		for (const kind of ["modal", "popup", "view"] as const) {
+			const layer = add(kind, kind);
+			check(false);
+			check(false, { shiftKey: true });
+			layer.unregister();
+			check(true);
+		}
+		check(false, {}, false);
+	});
+
 	it("prevents native Tab without stopping target propagation", () => {
 		const { store, document, key } = fixture();
 		const target = document.getElementById("invoker")!;

@@ -101,6 +101,46 @@ function stringList(value: unknown, limit = MAX_ITEMS): string[] | undefined {
 	return out.length > 0 ? out : undefined;
 }
 
+/** Models sometimes serialize a choice object as a string. Only this known
+ * shape is decoded; ordinary answer text can itself be a JSON literal. */
+function quizChoice(value: unknown): { structured: boolean; label?: string; value?: string } {
+	let candidate = value;
+	if (typeof candidate === "string") {
+		const trimmed = candidate.trim();
+		if (!trimmed.startsWith("{")) return { structured: false };
+		const looksLikeChoice = /^\{\s*"(?:label|value)"\s*:/.test(trimmed);
+		if (trimmed.length > 1200) return { structured: looksLikeChoice };
+		try { candidate = JSON.parse(trimmed) as unknown; }
+		catch { return { structured: looksLikeChoice }; }
+	}
+	const fields = record(candidate);
+	if (!fields || (!Object.hasOwn(fields, "label") && !Object.hasOwn(fields, "value"))) return { structured: false };
+	if (Object.keys(fields).length !== 2 || !Object.hasOwn(fields, "label") || !Object.hasOwn(fields, "value")) return { structured: true };
+	const label = text(fields.label, 1200), alias = text(fields.value, 1600);
+	return { structured: true, label, value: alias };
+}
+
+function normalizeStructuredQuiz(item: Record<string, unknown>, block: StudyUiBlock): StudyUiBlock {
+	if (!Array.isArray(item.options)) return block;
+	const choices = item.options.slice(0, MAX_ITEMS).map(quizChoice);
+	if (!choices.some((choice) => choice.structured)) return block;
+	if (block.question && choices.length >= 2 && choices.every((choice) => choice.structured && choice.label && choice.value)) {
+		const labels = choices.map((choice) => choice.label!);
+		const aliases = choices.map((choice) => choice.value!.toLowerCase());
+		const answer = block.answer?.toLowerCase();
+		const matches = choices.map((choice, index) => answer === aliases[index] || answer === choice.label!.toLowerCase() ? index : -1).filter((index) => index >= 0);
+		const match = matches.length === 1 ? matches[0] : undefined;
+		if (new Set(aliases).size === choices.length && new Set(labels.map((label) => label.toLowerCase())).size === choices.length && match !== undefined) {
+			const label = labels[match]!;
+			// QuizBlock also understands positional labels and numbers. A decoded
+			// label must not mark a different choice through either shorthand.
+			const clashes = labels.some((_, index) => index !== match && (label.toLowerCase() === String.fromCharCode(97 + index) || label === String(index + 1)));
+			if (!clashes) return { ...block, options: labels, answer: label };
+		}
+	}
+	return { type: "explain", title: block.question ? block.title : undefined, body: block.question ?? block.body ?? block.title ?? "这道练习暂时无法显示。" };
+}
+
 function rows(value: unknown): string[][] | undefined {
 	if (!Array.isArray(value)) return undefined;
 	const out = value.slice(0, MAX_ROWS).flatMap((row) => {
@@ -161,6 +201,11 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 		answer: text(item.answer, 1600),
 		explanation: text(item.explanation, 2400),
 	};
+
+	if (type === "quiz") {
+		const quiz = normalizeStructuredQuiz(item, block);
+		if (quiz !== block) return quiz;
+	}
 
 	// 弱模型常见退化：只给 title，不给内容。这里不丢弃它，而是把
 	// title 当作正文，让画布至少保留信息。

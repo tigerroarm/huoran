@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { HostDialog } from "@/components/host-dialog";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
@@ -35,7 +36,7 @@ import { InteractionLayersProvider, useInteractionLayers, useOptionalInteraction
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 
 /**
- * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
+ * Desktop sidebar: no backdrop, no focus theft. It
  * sits inline next to the content and can stay open while working in a
  * session. Open state persists across pages (provider lives in the root
  * layout) and across reloads (localStorage).
@@ -54,8 +55,7 @@ const STORAGE_KEY = "lh:sidebar-open";
  * preference. Opening the sidebar while narrow asks the Electron shell to
  * widen the window to the threshold (window.lh.expandWindow, IPC in
  * electron/main.cjs) — the resize listener flips `narrow` and the sidebar
- * appears. In the plain browser there is no window to widen and no
- * suppression — a narrow tab opens the sidebar if the user says so.
+ * appears. Narrow browser tabs use a temporary drawer instead.
  *
  * Mirrors SIDEBAR_AUTOCLOSE in electron/main.cjs — keep in sync.
  */
@@ -104,7 +104,8 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ drawer: boolean; open: boolean; toggle: () => void }>({
+	drawer: false,
 	open: false,
 	toggle: () => {},
 });
@@ -127,6 +128,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// mismatch); the stored value is applied after mount.
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
+	const [drawerOpen, setDrawerOpen] = useState(false);
+	const drawer = narrow && !IS_ELECTRON;
+	const pathname = usePathname();
+	useEffect(() => { setDrawerOpen(false); }, [pathname]);
 	const [mounted, setMounted] = useState(false);
 
 	useEffect(() => {
@@ -162,14 +167,22 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// Both this and the mount effect land before the first paint, so a
 	// narrow window never flashes the open sidebar on load.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
-		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
+		const onResize = () => {
+			const small = window.innerWidth < SIDEBAR_AUTOCLOSE;
+			setNarrow(small);
+			if (!small) setDrawerOpen(false);
+		};
 		onResize();
 		window.addEventListener("resize", onResize);
 		return () => window.removeEventListener("resize", onResize);
 	}, []);
 
 	const toggle = useCallback(() => {
+		// 手机抽屉只在本页临时打开，保留桌面侧栏偏好。
+		if (drawer) {
+			setDrawerOpen(value => !value);
+			return;
+		}
 		// Opening while narrow (auto-closed, or the user's own closed-at-
 		// narrow): ask the shell to widen to the threshold — the resize
 		// listener flips `narrow` and the sidebar appears. The preference
@@ -185,7 +198,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
 			return !v;
 		});
-	}, [narrow, open]);
+	}, [drawer, narrow, open]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -201,9 +214,9 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ drawer, open: drawer ? drawerOpen : open && !narrow, toggle }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
-			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
+			<div className={cn("flex h-dvh", mounted && !drawer && "motion-safe:[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -221,12 +234,12 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, toggle } = useSidebar();
+	const { open, toggle, drawer } = useSidebar();
 	return (
 		<span
 			className={cn(
 				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
+				drawer ? "size-11" : open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
 			)}
 		>
 			<Hint label="打开侧栏" action="toggle-sidebar">
@@ -234,10 +247,16 @@ export function SidebarToggle() {
 				variant="ghost"
 				size="icon"
 				aria-label="打开侧栏"
-				aria-hidden={open}
-				tabIndex={open ? -1 : 0}
-				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				aria-haspopup={drawer ? "dialog" : undefined}
+				aria-expanded={open}
+				aria-hidden={open && !drawer}
+				tabIndex={open && !drawer ? -1 : 0}
+				onClick={event => {
+					// 触摸激活不一定聚焦按钮，先让 HostDialog 能记录实际发起者。
+					if (drawer && !open) event.currentTarget.focus({ preventScroll: true });
+					toggle();
+				}}
+				className={cn("sidebar-motion duration-200", drawer ? "size-11" : open ? "pointer-events-none opacity-0" : "opacity-100")}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -421,7 +440,8 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, toggle, drawer } = useSidebar();
+	const closeButton = useRef<HTMLButtonElement>(null);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -823,12 +843,18 @@ function SessionsSidebar() {
 		);
 	});
 
-	return (
+	const sidebar = (
 		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+			id="sessions-sidebar"
+			data-home={pathname === "/" || undefined}
+			inert={!open}
+			onClick={drawer ? event => {
+				if (event.target instanceof Element && event.target.closest("a[href]")) toggle();
+			} : undefined}
+			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", drawer ? "h-dvh w-72 max-w-screen" : open ? "w-72" : "w-0")}
 			aria-hidden={!open}
 		>
-			<div className="lh-sidebar flex h-full w-72 flex-col border-r">
+			<div className="lh-sidebar flex h-full w-72 max-w-screen flex-col border-r">
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -862,9 +888,10 @@ function SessionsSidebar() {
 						<Button
 							variant="ghost"
 							size="icon"
+							ref={closeButton}
 							aria-label="收起侧栏"
 							onClick={toggle}
-							className="lh-no-drag"
+							className={cn("lh-no-drag", drawer && "size-11")}
 						>
 							<PanelLeftCloseIcon className="size-4" />
 						</Button>
@@ -1207,6 +1234,13 @@ function SessionsSidebar() {
 				/>
 			</aside>
 	);
+	if (!drawer) return sidebar;
+	return (
+		<HostDialog loopTab open={open} onClose={toggle} aria-label="侧栏导航" initialFocusRef={closeButton}
+			backdropProps={{ className: "fixed inset-0 bg-black/30" }} frame={<div className="w-fit bg-background" />}>
+			{sidebar}
+		</HostDialog>
+	);
 }
 
 /** The app frame: sidebar inline + content. Rendered once in the root layout. */
@@ -1216,7 +1250,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 	return (
 		<HostRouteLifetimeProvider pathname={pathname}>
 		<HostContentRootContext.Provider value={contentRoot}>
-			<InteractionLayersProvider><SettingsDialogProvider>
+			<InteractionLayersProvider nativePageTab={pathname === "/" || pathname === "/memory" || pathname === "/handbooks" || pathname.startsWith("/handbooks/")}><SettingsDialogProvider>
 				<SessionsSidebar />
 				<FilePathDropZone className="relative isolate min-w-0 flex-1" onContentRoot={setContentRoot}>{children}</FilePathDropZone>
 				{/* The single document-level keydown listener (keyboard wave A) —

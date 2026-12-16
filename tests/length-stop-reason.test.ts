@@ -198,6 +198,21 @@ describe("empty length-truncated foreground turns (issue #642)", () => {
 		assert.equal(endsInFailedTurn(chatStore.getChat(chat.id)!.messages), true);
 	});
 
+	it("offers retry for a split tool marker truncated by a custom endpoint", async () => {
+		const { engine } = scripted(
+			[() => fauxAssistantMessage([fauxText("<tool_"), fauxText("call>")], { stopReason: "length" })],
+			{ provider: CUSTOM_PROVIDER.id },
+		);
+		const chat = createConfiguredChat("Test: truncated tool marker");
+		assert.equal((await turn(engine, chat.id, { type: "text", text: "plan" })).status, 200);
+		const messages = chatStore.getChat(chat.id)!.messages;
+		const last = messages.at(-1);
+		assert.equal(last?.role, "assistant");
+		assert.equal(last.stopReason, "error");
+		assert.deepEqual(last.content, []);
+		assert.equal(endsInFailedTurn(messages), true);
+	});
+
 	it("preserves partial visible text when stopReason is length", async () => {
 		const { engine } = scripted([
 			() =>

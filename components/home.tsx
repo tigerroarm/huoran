@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
@@ -167,7 +168,7 @@ export function Home({
 	};
 
 	return (
-		<div className="relative h-dvh">
+		<div className="group/atlas relative h-dvh">
 			{/* Window-drag strip (merged chrome, owner 2026-09-17): a dedicated
 			    mask element, deliberately FIRST in the DOM. Electron's app-region
 			    mask resolves by DOM order — a no-drag element subtracts only drag
@@ -191,6 +192,16 @@ export function Home({
 				{rendering ? (
 					<GraphView
 						folderFilterSlot={folderFilterSlot}
+						emptyState={!configured && pathname === "/atlas" ? (
+							<section data-atlas-empty className="hidden max-w-md text-foreground md:block" aria-labelledby="atlas-empty-title">
+								<h1 id="atlas-empty-title" className="lh-display text-3xl">知识地图还没有内容</h1>
+								<p className="mt-3 text-sm leading-6 text-muted-foreground">学过的概念和它们的关系会出现在这里。先试一道题，不用密钥；要从自己的资料提取概念，需要连接模型。</p>
+								<div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+									<Link href="/" className="rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-background">去免密钥试学</Link>
+									<button type="button" onClick={() => setSetupOpen(true)} className="rounded-lg border border-border px-4 py-2 text-sm">连接模型</button>
+								</div>
+							</section>
+						) : undefined}
 						chainSelectOpen={chainSelectOpen}
 						practiceSelection={pickedIds}
 						onPracticeSelectionChange={setPracticeProps}
@@ -211,7 +222,7 @@ export function Home({
 			    OVER the graph (no gradient: the graph runs clean under it to the
 			    bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
 			    px-4) so nothing shifts when a session starts (owner). */}
-			<div className="pointer-events-none absolute inset-x-0 bottom-0 pb-5">
+			<div className="pointer-events-none absolute inset-x-0 bottom-0 pb-5 md:group-has-[[data-atlas-empty]]/atlas:hidden">
 				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
 					{/* The pick bar (owner vision, 2026-10-04): the chain
 					    table's selection is PERSISTENT — picked

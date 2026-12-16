@@ -198,7 +198,17 @@ const TooltipTrigger = React.forwardRef<HTMLButtonElement, React.ComponentPropsW
       document.addEventListener("pointerup", pointerUp, { once: true })
     }}
     onFocus={event => { onFocus?.(event); if (!event.defaultPrevented && !pointerDown.current) context.immediate() }}
-    onBlur={event => { onBlur?.(event); if (!event.defaultPrevented) context.close() }}
+    onBlur={event => {
+      onBlur?.(event)
+      if (event.defaultPrevented) return
+      const trigger = event.currentTarget
+      // 抽屉换焦时 activeElement 短暂为 body，此时移除提示会触发 FocusScope 的容器补焦。
+      if (context.open && trigger.closest('[data-loop-tab="true"] #sessions-sidebar')) {
+        setTimeout(() => {
+          if (trigger.isConnected && !trigger.contains(trigger.ownerDocument.activeElement)) context.close()
+        }, 0)
+      } else context.close()
+    }}
     onClick={event => { onClick?.(event); if (!event.defaultPrevented) context.close() }}
   /></Popper.Anchor>
 })

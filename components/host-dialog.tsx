@@ -23,6 +23,7 @@ export interface HostDialogProps {
 	layerId?: LayerId;
 	ownerId?: LayerId | null;
 	openingLease?: OpeningLease;
+	loopTab?: boolean;
 	initialFocusRef?: RefObject<HTMLElement | null>;
 	/** Context to focus if the original opener is no longer eligible. */
 	returnFocusFallback?: HTMLElement;
@@ -48,7 +49,7 @@ function assignRef(ref: Ref<HTMLElement> | undefined, node: HTMLElement | null) 
 
 function OpenHostDialog({
 	onClose, layerId, ownerId, openingLease, initialFocusRef, headingRef, returnFocusFallback,
-	frame = <div />, backdropProps = {}, children, ...labels
+	loopTab = false, frame = <div />, backdropProps = {}, children, ...labels
 }: HostDialogProps) {
 	const controller = useInteractionLayers();
 	const boundaryRef = useRef<HTMLDivElement>(null);
@@ -144,7 +145,7 @@ function OpenHostDialog({
 	return createPortal(
 		<InteractionLayerOwner.Provider value={layer.id}>
 			<RemoveScroll enabled={layer.active} forwardProps>
-				<FocusScope asChild loop={false} trapped={layer.active}
+				<FocusScope asChild loop={loopTab && layer.active} trapped={layer.active}
 					onMountAutoFocus={event => { event.preventDefault(); }}
 					onUnmountAutoFocus={event => { event.preventDefault(); }}>
 					<div ref={boundaryRef} role="dialog" tabIndex={-1}
@@ -153,6 +154,7 @@ function OpenHostDialog({
 						aria-labelledby={labels["aria-labelledby"] ?? frame.props["aria-labelledby"]}
 						aria-describedby={labels["aria-describedby"] ?? frame.props["aria-describedby"]}
 						aria-hidden={!layer.active || undefined} inert={!layer.active}
+						data-loop-tab={loopTab && layer.active || undefined}
 						data-interaction-layer={layer.id}
 						style={{ position: "fixed", inset: 0, zIndex: INTERACTION_LAYER_Z_BASE + layer.order }}>
 						{/* Local stacking contexts keep caller backdrop/frame z-index
