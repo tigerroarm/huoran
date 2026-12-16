@@ -9,7 +9,10 @@ if (root) require('node:fs').mkdirSync(root, { recursive: true });
 const sidebar = 'aside#sessions-sidebar';
 const open = 'button[aria-label="打开侧栏"]';
 const close = '[role="dialog"][aria-label="侧栏导航"] #sessions-sidebar button[aria-label="收起侧栏"]';
-const summary = 'main details:has(legend) > summary';
+const trial = '.lh-trial';
+const summary = trial + ' summary';
+const entry = '.lh-question textarea';
+const theme = process.env.QA_THEME; // 实际服务端主题，不能只模拟 prefers-color-scheme。
 const shot = (page, name) => root && page.screenshot({ path: path.join(root, name + '.png') });
 
 async function checkHome(page, width, mobile) {
@@ -18,13 +21,18 @@ async function checkHome(page, width, mobile) {
 	const sizes = await page.evaluate((sidebar, summary) => {
 		const rect = selector => document.querySelector(selector)?.getBoundingClientRect().toJSON();
 		return { viewport: innerWidth, height: innerHeight, scroll: document.documentElement.scrollWidth,
-			side: rect(sidebar), main: rect('main'), title: rect('main h1'), trial: rect(summary) };
+			side: rect(sidebar), main: rect('main'), title: rect('.lh-trial > div'), heading: rect('main h1'), trial: rect(summary),
+			question: rect('.lh-trial legend'), composer: rect('.lh-question') };
 	}, sidebar, summary);
-	console.log(sizes);
+	console.log('layout', width, 'trial top', sizes.trial.top, 'composer height', sizes.composer.height);
+	assert.ok(sizes.composer.height > 0 && sizes.composer.height < 200);
+	assert.ok(sizes.heading.height > 0 && sizes.heading.height <= 54);
+	assert.ok(await page.$eval('.lh-time-axis', el => el.children.length === 11 && el.clientWidth > 0));
+	assert.ok(sizes.question.width >= Math.min(500, width - 80) && sizes.question.height <= 100);
 	assert.equal(sizes.viewport, width);
 	assert.ok(sizes.scroll <= width + 1);
 	assert.ok(await page.$eval(summary, el => el.innerText.includes('免密钥试学')));
-	for (const box of [sizes.title, sizes.trial]) {
+	for (const box of [sizes.title, sizes.question, sizes.trial, sizes.composer]) {
 		assert.ok(box.left >= 0 && box.right <= width && box.top >= 0 && box.bottom <= sizes.height);
 	}
 	assert.ok(sizes.trial.width >= 180 && sizes.trial.height >= 44 && sizes.trial.height <= 64);
@@ -39,7 +47,7 @@ async function checkHome(page, width, mobile) {
 	}
 }
 
-async function checkDrawer(page) {
+async function checkDrawer(page, width, id) {
 	const focused = selector => page.waitForSelector(selector + ':focus', { visible: true });
 	for (const selector of [open, close]) {
 		const button = await page.waitForSelector(selector, { visible: true });
@@ -51,12 +59,12 @@ async function checkDrawer(page) {
 		}), selector);
 		if (selector === close) {
 			await focused(close);
-			await shot(page, 'drawer-mobile');
+			await shot(page, 'drawer-' + id);
 		}
 		await button.tap();
 	}
 	await focused(open);
-	await checkHome(page, 390, true);
+	await checkHome(page, width, true);
 	// 独立启动键盘路径，不借用触摸关闭后的焦点。
 	await page.reload({ waitUntil: 'networkidle2' });
 	await page.focus(open);
@@ -87,66 +95,207 @@ async function checkDrawer(page) {
 	await focused(open);
 	assert.ok(await opener.evaluate(el => el === document.activeElement));
 	await page.waitForSelector(close, { hidden: true });
-	await checkHome(page, 390, true);
+	await checkHome(page, width, true);
 }
 
-async function run(browser, id, width, height, mobile) {
-	const context = await browser.createBrowserContext();
-	const page = await context.newPage();
+async function checkFocus(page, selector) {
+	await page.waitForSelector(selector + ':focus', { visible: true });
+	assert.ok(await page.$eval(selector, el => {
+		const style = getComputedStyle(el);
+		return el.matches(':focus-visible') && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2;
+	}), '缺少键盘焦点 ' + selector);
+}
+
+async function checkContrast(page) {
+	// 让浏览器把主题的 color-mix 转成 sRGB，按实际实底计算文字对比度。
+	const ratios = await page.evaluate(() => {
+		const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+		function luminance(color) {
+			ctx.clearRect(0, 0, 1, 1);
+			ctx.fillStyle = color;
+			ctx.fillRect(0, 0, 1, 1);
+			const pixels = ctx.getImageData(0, 0, 1, 1).data;
+			if (pixels[3] !== 255) throw Error('Expected opaque color: ' + color);
+			const [r, g, b] = Array.from(pixels, v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+		}
+		function ratio(el, pseudo) {
+			let bg = el;
+			while (getComputedStyle(bg).backgroundColor === 'rgba(0, 0, 0, 0)') bg = bg.parentElement;
+			const a = luminance(getComputedStyle(el, pseudo).color);
+			const b = luminance(getComputedStyle(bg).backgroundColor);
+			return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+		}
+		const results = [];
+		for (const el of document.querySelectorAll('.lh-trial *, .lh-question *, .lh-home main > nav a')) {
+			if (!el.getClientRects().length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+			results.push([el.innerText.slice(0, 12), ratio(el)]);
+		}
+		results.push(['placeholder', ratio(document.querySelector('.lh-question textarea'), '::placeholder')]);
+		return results;
+	});
+	for (const [label, ratio] of ratios) assert.ok(ratio >= 4.5, label + ' contrast ' + ratio);
+	console.log('最低文字对比度', Math.min(...ratios.map(row => row[1])).toFixed(2));
+}
+
+async function checkTrial(page, id, touch) {
+	const writes = [];
+	const record = req => {
+		const url = new URL(req.url());
+		if (!['GET', 'HEAD'].includes(req.method()) || (url.protocol.startsWith('http') && url.origin !== new URL(origin).origin)) {
+			writes.push([req.method(), url.pathname]);
+		}
+	};
+	const storage = () => page.evaluate(() => [Object.entries(localStorage), Object.entries(sessionStorage)]);
+	const before = await storage();
+	page.on('request', record);
+	if (touch) await page.tap(summary);
+	else {
+		await page.focus('.lh-home header a[href="/settings"]');
+		await page.keyboard.press('Tab');
+		await checkFocus(page, summary);
+		await page.keyboard.press('Enter');
+	}
+	const status = trial + ' [role="status"]';
+	await page.waitForSelector(status, { visible: true });
+	assert.ok(await page.$eval(trial + ' legend', el => el.innerText.includes('车速表')));
+	const answers = await page.$$(trial + ' button[aria-pressed]');
+	assert.equal(answers.length, 2);
+	const positions = () => page.$$eval('.lh-trial legend, .lh-trial button, .lh-trial [role=status]', els =>
+		els.map(el => {
+			const r = el.getBoundingClientRect();
+			if (r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth || el.scrollWidth > el.clientWidth + 1) {
+				throw Error('试题超出可读区域 ' + el.innerText);
+			}
+			return r.top;
+		}));
+	const start = await positions();
+	await shot(page, 'question-' + id);
+	for (const [index, label, feedback] of [[0, '平均速度', '还差一点'], [1, '瞬时速度', '导数']]) {
+		const answer = answers[index];
+		assert.ok(await answer.evaluate((el, label) => el.innerText.includes(label), label));
+		const box = await answer.boundingBox();
+		assert.ok(box.height >= 44 && box.width >= Math.min(page.viewport().width - 80, 300));
+		if (touch) await answer.tap();
+		else {
+			await page.keyboard.press('Tab');
+			await checkFocus(page, trial + ' button:nth-child(' + (index + 1) + ')');
+			await page.keyboard.press(index ? 'Enter' : 'Space');
+		}
+		await page.waitForFunction((selector, text) => document.querySelector(selector)?.innerText.includes(text), {}, status, feedback);
+		assert.deepEqual(await page.$$eval('.lh-trial button', els => els.map(el => el.getAttribute('aria-pressed'))),
+			index ? ['false', 'true'] : ['true', 'false']);
+		assert.deepEqual(await positions(), start);
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+		await shot(page, (index ? 'trial-' : 'wrong-') + id);
+	}
+	await checkContrast(page);
+	if (touch) await page.tap(summary);
+	else {
+		await page.keyboard.press('Escape');
+		await checkFocus(page, summary);
+	}
+	await page.waitForSelector(status, { hidden: true });
+	if (touch) await page.focus(summary);
+	await page.keyboard.press('Space');
+	await page.waitForSelector(status, { visible: true });
+	assert.ok(await page.$eval(status, el => el.innerText.includes('导数')));
+	await page.keyboard.press('Escape');
+	await checkFocus(page, summary);
+	await page.waitForSelector(status, { hidden: true });
+	assert.deepEqual(await storage(), before);
+	page.off('request', record);
+	assert.deepEqual(writes, []);
+}
+
+async function checkDraft(page, locale) {
+	const modes = '.lh-question [role=group] button';
+	const example = '.lh-examples';
+	await page.click(example + ' summary');
+	await page.click(example + ' button');
+	const value = () => page.$eval(entry, el => el.value);
+	assert.ok((await value()).includes('导数'));
+	assert.equal(await page.$('[data-testid=setup-dialog]'), null);
+	await page.focus(entry);
+	await page.$eval(entry, el => el.setSelectionRange(el.value.length, el.value.length));
+	await page.keyboard.down('Shift');
+	await page.keyboard.press('Enter');
+	await page.keyboard.up('Shift');
+	const draft = locale === 'en-US' ? 'Explain instantaneous speed in m/s.' : '用骑车的例子解释。';
+	await page.keyboard.insertText(draft);
+	const previous = await value();
+	assert.ok(previous.endsWith('\n' + draft));
+	await page.click(modes + ':last-child');
+	assert.equal(await value(), previous);
+	await page.focus(entry);
+	await page.keyboard.press('Enter');
+	await page.waitForSelector('[data-testid="setup-stage-keys"]', { visible: true });
+	await page.keyboard.press('Escape');
+	await page.waitForSelector('[data-testid="setup-dialog"]', { hidden: true });
+	await checkFocus(page, entry);
+	assert.equal(await value(), previous);
+	assert.equal(await page.$eval(modes + ':last-child', el => el.getAttribute('aria-pressed')), 'true');
+}
+
+async function run(browser, page, id, width, height, locale) {
+	const mobile = width < 600;
 	const errors = [];
 	page.on('pageerror', error => errors.push(String(error)));
 	await page.setViewport({ width, height, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1 });
-	await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9' });
-	if (mobile) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+	const client = await page.createCDPSession();
+	await client.send('Emulation.setUserAgentOverride', { userAgent: await browser.userAgent(), acceptLanguage: locale });
+	await client.send('Emulation.setLocaleOverride', { locale });
+	await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: mobile ? 'reduce' : 'no-preference' }]);
 	const response = await page.goto(origin, { waitUntil: 'networkidle2', timeout: 90000 });
 	assert.equal(response.status(), 200);
+	assert.equal(await page.evaluate(() => navigator.language), locale);
+	const mode = await page.evaluate(() => document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+	if (theme) assert.equal(mode, theme);
+	console.log(id, locale, mode);
 	await checkHome(page, width, mobile);
 	await shot(page, 'after-' + id);
-	if (mobile) {
-		await checkDrawer(page);
-		await page.tap(summary);
-	} else {
-		await page.focus(summary);
-		await page.keyboard.press('Enter');
-	}
-	const trial = 'main details[open]:has(legend)';
-	await page.waitForSelector(trial + ' legend', { visible: true });
-	assert.ok(await page.$eval(trial + ' legend', el => el.innerText.includes('车速表')));
-	if (mobile) {
-		const question = await page.$eval(trial + ' legend', el => el.getBoundingClientRect().toJSON());
-		assert.ok(question.width >= width - 80 && question.height <= 100 && question.bottom <= height);
-	}
-	const answers = await page.$$(trial + ' button[aria-pressed]');
-	assert.equal(answers.length, 2);
-	for (const [label, feedback] of [['平均速度', '还差一点'], ['瞬时速度', '导数']]) {
-		const answer = answers[(await answers[0].evaluate((el, text) => el.innerText.includes(text), label)) ? 0 : 1];
-		assert.ok(await answer.evaluate((el, label) => el.innerText.includes(label), label));
-		if (mobile) {
-			const box = await answer.boundingBox();
-			assert.ok(box.width >= width - 80 && box.height >= 44);
-			await answer.tap();
-		} else await answer.click();
-		await page.waitForFunction((selector, text) => document.querySelector(selector)?.innerText.includes(text), {}, trial + ' [role=status]', feedback);
-		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-	}
-	await shot(page, 'trial-' + id);
+	await checkContrast(page);
+	if (mobile) assert.ok(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches &&
+		[...document.querySelectorAll('.lh-home header a, .lh-trial *, .lh-question *')].every(el => {
+			const style = getComputedStyle(el);
+			return style.transitionDuration === '0s' && style.animationName === 'none';
+		})));
+	if (mobile && locale === 'zh-CN') await checkDrawer(page, width, id);
+	await checkTrial(page, id, mobile && locale === 'zh-CN');
+	await checkDraft(page, locale);
+	await page.$eval('.lh-home', el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
 	await page.reload({ waitUntil: 'networkidle2' });
 	await checkHome(page, width, mobile);
-	assert.equal(await page.$(trial), null);
-	assert.equal(await page.$('main details button[aria-pressed=true]'), null);
+	assert.equal(await page.$(trial + ' details[open]'), null);
+	assert.equal(await page.$(trial + ' button[aria-pressed=true]'), null);
 	assert.deepEqual(errors, []);
-	console.log(id, 'trial: wrong → correct → reload reset');
-	await context.close();
+	console.log(id, 'trial: wrong → correct → collapse → draft → setup → reload reset');
 }
 
 (async () => {
 	const browser = await chrome.launch({
 		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-		headless: true, args: ['--lang=zh-CN', '--no-first-run', '--disable-background-networking'],
+		headless: true, args: ['--no-first-run', '--disable-background-networking'],
 	});
 	try {
-		await run(browser, 'desktop', 1440, 900, false);
-		await run(browser, 'mobile', 390, 844, true);
+		const failures = [];
+		for (const locale of ['zh-CN', 'en-US']) {
+			for (const [label, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844], ['narrow', 320, 568]]) {
+				const id = label + (locale === 'en-US' ? '-en' : '');
+				const context = await browser.createBrowserContext();
+				const page = await context.newPage();
+				try {
+					await run(browser, page, id, width, height, locale);
+				} catch (error) {
+					console.error(id, error);
+					failures.push(id);
+					if (root) await shot(page, 'failed-' + id).catch(console.error);
+				} finally {
+					await context.close();
+				}
+			}
+		}
+		assert.deepEqual(failures, [], 'Chrome 验收未通过 ' + failures.join(', '));
 	} finally {
 		await browser.close();
 	}
