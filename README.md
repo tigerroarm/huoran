@@ -16,18 +16,19 @@
 
 ## 在本机运行
 
-安装 Node.js 22 或更高版本和 Git，然后运行以下命令。
+安装 Node.js 22 或更高版本和 Git，然后运行以下命令。首次启动前，必须用 `npm run plugins:setup` 安装源码插件的依赖并准备 SDK。
 
 ~~~bash
 git clone --branch huoran-v1 https://github.com/tigerroarm/huoran.git
 cd huoran
 npm ci
+npm run plugins:setup
 npm run dev
 ~~~
 
 打开 [本机首页](http://localhost:3000)。没有 API Key 也能浏览界面、选择示例问题、查看已有讲义。新安装的工作区默认没有学习记录。要生成讲解、练习或讲义，需要连接可用的模型。
 
-点击右上角的“连接模型”，按提示配置模型服务。回到首页，粘贴上面的问题，按 Enter 发送。按 Shift + Enter 可以换行。使用远程模型时，服务商会收到请求内容，并可能按用量收费。
+点击首页提问框右下角的“连接模型”，按提示配置模型服务。回到首页，粘贴上面的问题，按 Enter 发送。按 Shift + Enter 可以换行。使用远程模型时，服务商会收到请求内容，并可能按用量收费。
 
 ## 保存学习记录
 
