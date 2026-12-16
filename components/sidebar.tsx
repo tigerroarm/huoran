@@ -251,7 +251,11 @@ export function SidebarToggle() {
 				aria-expanded={open}
 				aria-hidden={open && !drawer}
 				tabIndex={open && !drawer ? -1 : 0}
-				onClick={toggle}
+				onClick={event => {
+					// 触摸激活不一定聚焦按钮，先让 HostDialog 能记录实际发起者。
+					if (drawer && !open) event.currentTarget.focus({ preventScroll: true });
+					toggle();
+				}}
 				className={cn("sidebar-motion duration-200", drawer ? "size-11" : open ? "pointer-events-none opacity-0" : "opacity-100")}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle

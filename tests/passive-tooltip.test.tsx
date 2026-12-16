@@ -109,6 +109,18 @@ afterEach(async () => {
 	if (disposeGlobals) { await act(async () => { mock.timers.tick(0); }); disposeGlobals(); disposeGlobals = null; }
 });
 
+it("keeps the drawer hint mounted through blur until focus settles", async () => {
+	const f = fixture();
+	await f.render(<div data-loop-tab="true"><aside id="sessions-sidebar"><TooltipProvider>{hint()}</TooltipProvider><button id="next" /></aside></div>);
+	const trigger = element("[data-testid='trigger-one']");
+	await f.focus(trigger);
+	await f.event(trigger, "focusout");
+	assert.ok(content());
+	await f.focus(element("#next"));
+	await f.advance(0);
+	assert.equal(content(), null);
+});
+
 it("waits a cold 500ms, opens focus immediately, and never creates an interaction owner", async () => {
 	const f = fixture();
 	await f.render(<TooltipProvider>{hint()}</TooltipProvider>);

@@ -45,6 +45,10 @@ async function checkDrawer(page) {
 		const button = await page.waitForSelector(selector, { visible: true });
 		const box = await button.boundingBox();
 		assert.ok(box.width >= 40 && box.height >= 40, selector);
+		assert.ok(await button.evaluate(el => {
+			const r = el.getBoundingClientRect();
+			return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+		}), selector);
 		if (selector === close) {
 			await focused(close);
 			await shot(page, 'drawer-mobile');
@@ -53,15 +57,26 @@ async function checkDrawer(page) {
 	}
 	await focused(open);
 	await checkHome(page, 390, true);
+	// 独立启动键盘路径，不借用触摸关闭后的焦点。
+	await page.reload({ waitUntil: 'networkidle2' });
+	await page.focus(open);
+	const opener = await focused(open);
 	await page.keyboard.press('Enter');
 	await focused(close);
 	await page.keyboard.press('Tab');
 	assert.ok(await page.$eval(sidebar, el => el.contains(document.activeElement) && !document.activeElement.matches('[aria-label="收起侧栏"]')));
-	await focused(sidebar + ' [data-testid="new-session"]');
+	const route = ['button[data-testid="new-session"]', 'button[data-testid="new-session-practice"]',
+		'a[href="/handbooks"]', 'a[href="/memory"]', 'a[href="/atlas"]', 'input[data-testid="session-search"]']
+		.map(selector => sidebar + ' ' + selector);
+	await focused(route[0]);
+	for (const target of route.slice(1)) {
+		await page.keyboard.press('Tab');
+		await focused(target);
+	}
 	const first = sidebar + ' a[aria-label="回到工作台"]';
 	const last = sidebar + ' button[data-testid="settings-entry"]';
 	await page.keyboard.down('Shift');
-	for (const target of [close, first, last]) {
+	for (const target of [...route.slice(0, -1).reverse(), close, first, last]) {
 		await page.keyboard.press('Tab');
 		await focused(target);
 	}
@@ -70,6 +85,8 @@ async function checkDrawer(page) {
 	await focused(first);
 	await page.keyboard.press('Escape');
 	await focused(open);
+	assert.ok(await opener.evaluate(el => el === document.activeElement));
+	await page.waitForSelector(close, { hidden: true });
 	await checkHome(page, 390, true);
 }
 
