@@ -125,7 +125,7 @@ const NODE_COLOR_TOKEN = "--primary";
 
 /** Per-device graph camera persistence (zoom+pan view state). v1 in the
  *  key: the stored shape is the renderer's d3 transform {k, x, y}. */
-const CAMERA_STORAGE_KEY = "lh.graph.camera.v1";
+const CAMERA_STORAGE_KEY = "lh.graph.camera.v2";
 
 // ---- Render settings (the settings-panel controls) ------------------------
 //
@@ -1378,6 +1378,11 @@ export function GraphView({
 				}
 			}, 250);
 		};
+		const dock = document.querySelector<HTMLElement>("[data-atlas-dock]");
+		const canvasBox = canvas.getBoundingClientRect();
+		const bottomInset = dock
+			? Math.max(40, canvasBox.bottom - dock.getBoundingClientRect().top + 16)
+			: 40;
 		const renderer = new GraphCanvasRenderer(
 			canvas,
 			{
@@ -1426,6 +1431,7 @@ export function GraphView({
 			},
 			initialCamera,
 		);
+		renderer.setBottomInset(bottomInset);
 		rendererRef.current = renderer;
 		return () => {
 			rendererRef.current = null;
