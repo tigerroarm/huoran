@@ -71,7 +71,7 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
+import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon, XIcon } from "lucide-react";
 import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
@@ -1522,6 +1522,8 @@ export function GraphView({
 		if (!selected || !card || !container) return;
 		return observeNodeCardPosition(card, container, selected.anchor);
 	}, [selected, isEmpty]);
+	const closeNodeCard = useCallback(() => setSelected(null), []);
+	usePopoverDismiss(cardRef, selected !== null && !isEmpty, closeNodeCard);
 
 	const folderFilter = folderFilterSlot && !isEmpty && organization ? createPortal(
 		<GraphFolderFilterControl organization={organization} listed={listedFolders}
@@ -1691,7 +1693,18 @@ export function GraphView({
 					// over home.tsx's drag surface (2026-09-17).
 					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
 				>
-					<NodeCardText name={selected.node.name} statement={selected.node.statement} />
+					<button
+						type="button"
+						aria-label="关闭"
+						data-testid="node-card-close"
+						onClick={closeNodeCard}
+						className="absolute right-2 top-2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					>
+						<XIcon className="size-4" aria-hidden="true" />
+					</button>
+					<div className="pr-6">
+						<NodeCardText name={selected.node.name} statement={selected.node.statement} />
+					</div>
 					{selected.sourceIds.length > 0 ? (
 						<div className="mt-3 flex flex-col gap-1">
 							<div className="text-xs text-muted-foreground">会话</div>
