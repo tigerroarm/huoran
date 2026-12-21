@@ -43,6 +43,17 @@ describe("opening message storage", () => {
 		assert.deepEqual(readOpeningPromptEntry("c-img")?.images, images);
 	});
 
+	it("still hands over a photo when sessionStorage cannot hold the image payload", () => {
+		const images = [{ type: "image" as const, data: "x".repeat(200), mimeType: "image/png" }];
+		const setItem = storage.setItem;
+		storage.setItem = (key, value) => {
+			if (value.includes(images[0]!.data)) throw new Error("quota");
+			setItem(key, value);
+		};
+		assert.equal(stashOpeningPrompt("c-big", "看这张图片", false, images), true);
+		assert.deepEqual(readOpeningPromptEntry("c-big"), { text: "看这张图片", attempted: false, images });
+	});
+
 	it("treats a legacy raw-text stash conservatively as a possibly attempted send", () => {
 		data.set("lh.openingPrompt.old", "teach me logic");
 		assert.deepEqual(readOpeningPromptEntry("old"), { text: "teach me logic", attempted: true });

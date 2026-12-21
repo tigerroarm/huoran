@@ -21,6 +21,8 @@ export interface OpeningPrompt {
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const keyFor = (id: string) => `lh.openingPrompt.${id}`;
+/** Same-tab handover for photos that do not fit in sessionStorage. */
+const openingImages = new Map<string, OpeningImage[]>();
 
 function readImages(value: unknown): OpeningImage[] | undefined {
 	if (!Array.isArray(value) || value.length === 0 || value.length > 4) return undefined;
@@ -35,14 +37,26 @@ function readImages(value: unknown): OpeningImage[] | undefined {
 	return images;
 }
 
+function writeOpeningPrompt(id: string, value: string): boolean {
+	const storage = globalThis.sessionStorage;
+	storage.setItem(keyFor(id), value);
+	return storage.getItem(keyFor(id)) === value;
+}
+
 export function stashOpeningPrompt(id: string, text: string, attempted = false, images?: readonly OpeningImage[]): boolean {
 	try {
 		const kept = images ?? readOpeningPromptEntry(id)?.images;
+		if (kept?.length) openingImages.set(id, [...kept]);
+		else openingImages.delete(id);
 		const value = JSON.stringify({ text, attempted, ...(kept?.length ? { images: [...kept] } : {}) } satisfies OpeningPrompt);
 		// Catch both the storage getter and its methods (quota/security errors).
-		const storage = globalThis.sessionStorage;
-		storage.setItem(keyFor(id), value);
-		return storage.getItem(keyFor(id)) === value;
+		try {
+			if (writeOpeningPrompt(id, value)) return true;
+		} catch { /* A photo can exceed the sessionStorage quota. */ }
+		// The prompt text still has to survive. Images stay in this tab's memory.
+		if (!kept?.length) return false;
+		const textOnly = JSON.stringify({ text, attempted } satisfies OpeningPrompt);
+		return writeOpeningPrompt(id, textOnly);
 	} catch {
 		return false;
 	}
@@ -58,7 +72,8 @@ export function readOpeningPromptEntry(id: string): OpeningPrompt | undefined {
 				entry.text.length > 0 && "attempted" in entry && typeof entry.attempted === "boolean") {
 				const images = "images" in entry ? readImages(entry.images) : undefined;
 				if ("images" in entry && entry.images !== undefined && !images) return { text: entry.text, attempted: entry.attempted };
-				return { text: entry.text, attempted: entry.attempted, ...(images ? { images } : {}) };
+				const kept = images ?? openingImages.get(id);
+				return { text: entry.text, attempted: entry.attempted, ...(kept?.length ? { images: kept } : {}) };
 			}
 		} catch { /* Old raw-text stashes have no proof that sending never began. */ }
 		return { text: value, attempted: true };
@@ -72,6 +87,7 @@ export function readOpeningPrompt(id: string): string | undefined {
 }
 
 export function clearOpeningPrompt(id: string): boolean {
+	openingImages.delete(id);
 	try {
 		globalThis.sessionStorage.removeItem(keyFor(id));
 		return true;

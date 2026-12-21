@@ -856,10 +856,17 @@ export function Chat({
 		}
 		setOpeningError(false);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
+		const submittedImages = imagesRef.current.map((image) => image.data);
 		void prepareText(captureNative ? undefined : prompt, () => {
 			clearOpeningPrompt(chatId);
 			openingDraftRef.current = null;
 			if (draftRef.current === submitted) draftRef.current = null;
+			// The opening text never entered the composer, so the usual
+			// "draft still matches" clear does not run. Drop the sent photo
+			// unless the learner attached something newer meanwhile.
+			if (submittedImages.length > 0 && imagesRef.current.length === submittedImages.length && imagesRef.current.every((image, index) => image.data === submittedImages[index])) {
+				setImages([]);
+			}
 		}, captured => {
 			submitted = captured; openingDraftRef.current = captured;
 			const saved = stashOpeningPrompt(chatId, captured, true);
