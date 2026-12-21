@@ -482,7 +482,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-6 py-5" data-testid="setup-stage-pickers">
 						<p className="text-xs text-muted-foreground">
-							为每个档位选择模型。三档都选好后才能开始对话。
+							先选主力模型。轻量和视觉如果还空着，会先用同一个模型，之后可以改。三档都有模型后才能开始对话。
 						</p>
 						{SLOT_ORDER.map((slot) => {
 							const entry = picked[slot];
@@ -551,15 +551,30 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 														vision={slot === "vision"}
 														onPick={(m) => {
 															editedSlots.current.add(slot);
-															setPicked((prev) => ({ ...prev, [slot]: m }));
+															const canSee = m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id;
+															setPicked((prev) => {
+																const next = { ...prev, [slot]: m };
+																// First setup: one usable model is enough to start.
+																// Empty cheap/vision slots follow the strong pick
+																// until the student changes them.
+																if (slot === "strong") {
+																	if (!prev.cheap) next.cheap = m;
+																	if (!prev.vision && canSee) next.vision = m;
+																}
+																return next;
+															});
 															// Auto-populate (chunk 2, owner: "populate
 															// everywhere"): no explicit level → the
 															// ordering's level for the fresh pick; an
 															// explicit one rides (Save clamps server-side).
-															setLevels((prev) => ({
-																...prev,
-																[slot]: populateLevel(prev[slot], m.supportedLevels),
-															}));
+															setLevels((prev) => {
+																const next = { ...prev, [slot]: populateLevel(prev[slot], m.supportedLevels) };
+																if (slot === "strong") {
+																	if (!picked.cheap) next.cheap = populateLevel(prev.cheap, m.supportedLevels);
+																	if (!picked.vision && canSee) next.vision = populateLevel(prev.vision, m.supportedLevels);
+																}
+																return next;
+															});
 															setOpenMenu(null);
 														}}
 														footer={slotCatalog && slotCatalog.length === 0 && slot === "vision" ? "暂无支持图片输入的模型。请先添加提供视觉模型的服务商密钥。" : undefined}
