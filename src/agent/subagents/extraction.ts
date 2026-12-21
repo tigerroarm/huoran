@@ -412,7 +412,9 @@ how its conclusion follows from what is more established — do not submit conne
 derivation.`,
 	knowledge: `The graph holds TRUE ideas about the world, nothing else — never anything about the learner, the
 teacher, or this reading: not "the learner understands X" but X. A misconception enters as its TRUE
-correction. Each statement is one self-contained idea at full precision.`,
+correction. Each statement is one self-contained idea at full precision. Write every name and
+statement in the language of the source. A Chinese note or lesson stays in Chinese; do not translate
+it into English.`,
 	standalone: `Every idea must stand
 alone for a reader who never saw this source: names and statements may not lean on the source's own
 scaffolding (claim numbering, axiom tags, arc labels); a claim that only matters as part of how this

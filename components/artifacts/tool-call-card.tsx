@@ -23,6 +23,16 @@ interface ToolCallPart {
 	errorText?: string;
 }
 
+const TOOL_LABEL: Record<string, string> = {
+	read: "阅读资料",
+	ls: "查看文件夹",
+	find: "查找文件",
+	grep: "搜索资料",
+	show_image: "查看图片",
+	list_sessions: "学习记录",
+	list_propositions: "知识地图",
+};
+
 /** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
  *  find/grep — shown as given, never resolved (the absolute path lands in
  *  the expanded view when present in the output). */
@@ -75,7 +85,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
 				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
-					{tool}
+					{TOOL_LABEL[tool] ?? tool}
 				</span>
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />

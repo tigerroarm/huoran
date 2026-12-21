@@ -226,12 +226,12 @@ function Block({ block }: { block: HandbookBlock }) {
 		return (
 			<div className="rounded-xl border border-border bg-card/50 p-5">
 				<p className="lh-kicker">检查题</p>
-				<p className="mt-2 text-[14px] font-medium leading-6 text-foreground">{block.question ?? block.title}</p>
+				<div className="lh-prose mt-2 text-[14px] font-medium leading-6 text-foreground"><HostMarkdown text={block.question ?? block.title ?? ""} /></div>
 				<div className="mt-4 space-y-2">
 					{(block.options ?? []).map((option) => (
 						<div key={option.label} className="flex items-start gap-2.5 rounded-lg border border-border/70 px-3 py-2 text-[13px] text-foreground/85">
 							<span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-border text-[10.5px] text-muted-foreground">{option.label}</span>
-							<span className="leading-6">{option.text}</span>
+							<div className="lh-prose leading-6"><HostMarkdown text={option.text} /></div>
 						</div>
 					))}
 				</div>
@@ -241,7 +241,7 @@ function Block({ block }: { block: HandbookBlock }) {
 					</button>
 				) : (
 					<div className="mt-4 rounded-lg bg-[var(--lh-green-soft)]/60 px-3.5 py-3 text-[12.5px] leading-6 text-foreground/85">
-						<p><strong className="font-medium">答案：</strong>{block.answer}</p>
+						<div className="lh-prose"><span className="font-medium">答案：</span><HostMarkdown text={block.answer ?? ""} /></div>
 						{block.explanation && <div className="lh-prose mt-1"><HostMarkdown text={block.explanation} /></div>}
 					</div>
 				)}
@@ -262,7 +262,7 @@ function Block({ block }: { block: HandbookBlock }) {
 							className="min-h-[92px] rounded-xl border border-border bg-card/45 px-4 py-3 text-left transition-colors hover:border-[var(--lh-clay)]"
 						>
 							<p className="text-[10.5px] tracking-[0.12em] text-muted-foreground">记忆卡 · {flipped === index ? "背面" : "正面"}</p>
-							<p className="mt-2 text-[13px] leading-6 text-foreground/85">{flipped === index ? card.back : card.front}</p>
+							<div className="lh-prose mt-2 text-[13px] leading-6 text-foreground/85"><HostMarkdown text={flipped === index ? card.back : card.front} /></div>
 						</button>
 					))}
 				</div>
@@ -277,7 +277,7 @@ function Block({ block }: { block: HandbookBlock }) {
 				<ol className="mt-4 flex flex-wrap items-stretch gap-2">
 					{(block.items ?? []).map((item, index) => (
 						<li key={`${item}-${index}`} className="flex items-center gap-2">
-							<span className="rounded-lg border border-border bg-background/60 px-3 py-2 text-[12px] text-foreground/80">{item}</span>
+							<div className="lh-prose rounded-lg border border-border bg-background/60 px-3 py-2 text-[12px] text-foreground/80"><HostMarkdown text={item} /></div>
 							{index < (block.items?.length ?? 0) - 1 && <span className="text-muted-foreground/40">→</span>}
 						</li>
 					))}
@@ -300,7 +300,7 @@ function Block({ block }: { block: HandbookBlock }) {
 					{block.items.map((item, index) => (
 						<li key={`${item}-${index}`} className="flex gap-2.5 text-[13.5px] leading-7 text-foreground/85">
 							<span className="mt-[11px] size-1 shrink-0 rounded-full bg-[var(--lh-clay)]" />
-							<span>{item}</span>
+							<div className="lh-prose min-w-0"><HostMarkdown text={item} /></div>
 						</li>
 					))}
 				</ul>
