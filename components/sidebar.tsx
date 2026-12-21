@@ -104,8 +104,9 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ open: boolean; overlay: boolean; toggle: () => void }>({
 	open: false,
+	overlay: false,
 	toggle: () => {},
 });
 
@@ -151,18 +152,19 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		void window.lh?.getZoom?.().then(setZoomVar);
 
 		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open (first run introduces the sidebar).
-		setOpen(stored === null ? true : stored === "1");
+		const narrowNow = window.innerWidth < SIDEBAR_AUTOCLOSE;
+		// Default: open on a wide first visit. A narrow browser starts closed
+		// so the page itself stays readable; the student can still open it.
+		setOpen(stored === null ? !narrowNow || IS_ELECTRON : stored === "1");
+		setNarrow(narrowNow);
 		setMounted(true);
 		return () => off?.();
 	}, []);
 
-	// Narrow-window auto-close/auto-restore (see SIDEBAR_AUTOCLOSE note):
-	// fires only on actual resizes — a boolean compare, no layout work.
-	// Both this and the mount effect land before the first paint, so a
-	// narrow window never flashes the open sidebar on load.
+	// Narrow-window behavior. Electron auto-closes and restores, because the
+	// shell can widen the window. A narrow browser keeps the sidebar as an
+	// overlay so opening it does not squeeze the page.
 	useEffect(() => {
-		if (!IS_ELECTRON) return; // plain-browser tabs open freely
 		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
 		onResize();
 		window.addEventListener("resize", onResize);
@@ -176,9 +178,9 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		// persists like any other open, so a restart at a narrow width
 		// still auto-restores when widened.
 		if (narrow && !open) {
-			localStorage.setItem(STORAGE_KEY, "0");
+			localStorage.setItem(STORAGE_KEY, "1");
 			setOpen(true);
-			window.lh?.expandWindow();
+			if (IS_ELECTRON) window.lh?.expandWindow();
 			return;
 		}
 		setOpen((v) => {
@@ -201,7 +203,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: IS_ELECTRON ? open && !narrow : open, overlay: !IS_ELECTRON && narrow, toggle }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -421,7 +423,7 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, overlay, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -824,8 +826,16 @@ function SessionsSidebar() {
 	});
 
 	return (
+		<>
+		{overlay && open && (
+			<button type="button" aria-label="关闭侧栏" className="fixed inset-0 z-30 bg-background/50" onClick={toggle} />
+		)}
 		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
+			className={cn(
+				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				overlay ? "fixed inset-y-0 left-0 z-40 shadow-xl" : "",
+				open ? "w-72" : "w-0",
+			)}
 			aria-hidden={!open}
 		>
 			<div className="lh-sidebar flex h-full w-72 flex-col border-r">
@@ -1206,6 +1216,7 @@ function SessionsSidebar() {
 					onDeleted={onFolderDeleted}
 				/>
 			</aside>
+		</>
 	);
 }
 

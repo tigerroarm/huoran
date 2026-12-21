@@ -128,7 +128,7 @@ it("PDF notices and failures survive per-file requests, in selection order", asy
 			...(file.name === "a.pdf" ? { ok: false, outcome: "failed", error: "OCR not supported yet." } : {}) }] });
 	};
 	await mount(); await submit([new File(["a"], "a.pdf"), new File(["b"], "b.md"), new File(["c"], "c.pdf")]);
-	assert.deepEqual(current.notices, ["c.pdf: Scanned pages may have errors."]); assert.deepEqual(current.errors, ["a.pdf: OCR not supported yet."]);
+	assert.deepEqual(current.notices, ["c.pdf: Scanned pages may have errors."]); assert.deepEqual(current.errors, ["a.pdf: 这份 PDF 没有可提取的文字。扫描件暂时不能导入。"]);
 });
 for (const [status, error] of [[413, "Too big. Max 25 MB."], [413, "Import request is too large. Select fewer files."], [400, "Could not read the upload. It may be incomplete; please select the files again."]] as const) it(`server refusal remains readable (${error})`, async () => {
 	globalThis.fetch = async () => Response.json({ results: [], error }, { status });
@@ -142,7 +142,7 @@ it("25 MiB is per file, not per selection; oversized files fail locally while sm
 	await mount();
 	const half = new Uint8Array(MAX_IMPORT_BYTES / 2 + 1);
 	await submit([new File([new Uint8Array(MAX_IMPORT_BYTES + 1)], "textbook.pdf"), new File([half], "a.pdf"), new File([half], "b.pdf")]);
-	assert.deepEqual(sent, ["a.pdf", "b.pdf"]); assert.deepEqual(current.errors, ["textbook.pdf: Too big. Max 25 MB."]);
+	assert.deepEqual(sent, ["a.pdf", "b.pdf"]); assert.deepEqual(current.errors, ["textbook.pdf: 文件太大，最大 25 MB。"]);
 });
 it("picker stays enabled during imports, offers Files/Folder, and keeps PDF support", () => {
 	const html = renderToStaticMarkup(<NotesImportControl importing onImportFiles={() => {}} />);
@@ -163,11 +163,11 @@ it("graph menu clearly distinguishes extraction from lesson material, above unch
 	await act(async () => { trigger.click(); });
 	const menu = host.querySelector('[role="menu"]')!;
 	assert.equal(menu.getAttribute("aria-label"), "导入资料，生成知识地图");
-	assert.equal(menu.querySelector("p")!.textContent, "上课用的资料，请先附到会话里。");
+	assert.equal(menu.querySelector("p")!.textContent, "选文件或文件夹，导入后可以按原文来问。");
 	assert.equal(menu.getAttribute("aria-describedby"), menu.querySelector("p")!.id);
 	assert.ok(menu.className.includes("w-52"), "compact width wraps the short hint");
 	assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) => item.textContent), ["文件", "文件夹"]);
-	assert.equal(menu.firstElementChild!.textContent, "上课用的资料，请先附到会话里。");
+	assert.equal(menu.firstElementChild!.textContent, "选文件或文件夹，导入后可以按原文来问。");
 	const inputs = host.querySelectorAll<HTMLInputElement>('input[type="file"]');
 	let filesClicks = 0, folderClicks = 0;
 	inputs[0]!.click = () => { filesClicks++; }; inputs[1]!.click = () => { folderClicks++; };

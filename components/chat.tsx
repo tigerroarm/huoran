@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useChatSession } from "@/components/session";
 import { usePlugins } from "./plugins";
@@ -1768,6 +1769,11 @@ export function Chat({
 					) : (
 						<PhaseChip phase={phases.at(-1) ?? "probe"} />
 					)}
+					<nav aria-label="学习入口" className="lh-no-drag hidden items-center gap-2 text-xs text-muted-foreground md:flex">
+						<Link href="/" className="hover:text-foreground">工作台</Link>
+						<Link href="/handbooks" className="hover:text-foreground">讲义</Link>
+						<Link href="/memory" className="hover:text-foreground">记忆</Link>
+					</nav>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
