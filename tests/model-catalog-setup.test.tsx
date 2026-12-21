@@ -107,15 +107,15 @@ test("cached setup is immediately usable; fresh metadata/untouched slots update 
 	assert.equal(requests.length, 2);
 	assert.ok(element("setup-stage-pickers"));
 	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
-	assert.equal(element("setup-trigger-strong").textContent, "fixture · model:free▾");
+	assert.equal(element("setup-trigger-strong").textContent, "fixture · Model free▾");
 	await click("setup-trigger-strong"); await click("model-option-claude-opus-5-5");
 	await click("setup-thinking-strong"); await click("thinking-option-medium");
 	const fresh = catalog(); fresh.slots.cheap = { model: { provider: b.provider, id: b.id }, thinkingLevel: "off" };
 	fresh.models[1] = { ...b, supportedLevels: ["off", "medium", "high"] };
 	await answer(1, fresh);
-	assert.equal(element("setup-trigger-strong").textContent, "fixture · claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-strong").textContent, "fixture · Claude Opus 5.5▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "中▾");
-	assert.equal(element("setup-trigger-cheap").textContent, "fixture · claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-cheap").textContent, "fixture · Claude Opus 5.5▾");
 	await click("setup-thinking-strong"); assert.deepEqual(levels(), ["关闭", "中✓", "高"]);
 	await click("setup-thinking-strong");
 	await act(async () => snapshot.refresh()); await answer(2, null);
@@ -204,10 +204,10 @@ test("a partial setup's model/thinking edits survive exclusive provider recovery
 	await act(async () => notifySettingsSaved("keys")); await answer(2, { ...before, models: [], providers: [] });
 	assert.ok(element("setup-stage-keys")); assert.equal(document.querySelector('[data-testid="setup-stage-pickers"]'), null);
 	await act(async () => notifySettingsSaved("keys")); await answer(3, before);
-	assert.equal(element("setup-trigger-strong").textContent, "fixture · claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-strong").textContent, "fixture · Claude Opus 5.5▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "中▾");
 	await render(<Reader />); await render(<><Reader />{setup()}</>);
-	assert.equal(element("setup-trigger-strong").textContent, "fixture · model:free▾");
+	assert.equal(element("setup-trigger-strong").textContent, "fixture · Model free▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "低▾"); await answer(4, before);
 });
 
@@ -217,7 +217,7 @@ test("Agent opens with cached thinking metadata; refresh and disconnect never cl
 	let changed: ModelsSettings | undefined;
 	await render(<><Reader /><AgentSection agent={undefined} models={models} graph={undefined} compaction={undefined} onSectionChange={() => true} onModelsChange={(next) => { changed = next; }} onCompactionChange={() => true} /></>);
 	await click("slot-thinking-strong"); assert.deepEqual(levels(), ["关闭", "低✓", "高"]);
-	assert.equal(element("slot-model-strong").textContent, "fixture · model:free▾");
+	assert.equal(element("slot-model-strong").textContent, "fixture · Model free▾");
 	await answer(1, catalog());
 	await act(async () => notifySettingsSaved("keys")); await answer(2, catalog(false));
 	assert.equal(element("slot-thinking-strong").textContent, "低▾");

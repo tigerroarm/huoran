@@ -33,11 +33,11 @@ describe("CitationChip", () => {
 });
 
 describe("CitationQuoteCard", () => {
-	it("shows the full quote, the comment and a Go to source button", async () => {
+	it("shows the full quote, the comment and a button that opens the source", async () => {
 		const { CitationQuoteCard } = await import("../components/citation-chip.tsx");
 		const document = documentFor(<CitationQuoteCard citation={{ ...citation, text: "line one\nline two", comment: "why?" }} onOpenSource={() => {}} />);
 		assert.equal(document.querySelector("blockquote")!.textContent, "line one\nline two");
 		assert.match(document.body.textContent!, /why\?/);
-		assert.equal(document.querySelector("button")!.textContent, "Go to source");
+		assert.equal(document.querySelector("button")!.textContent, "打开出处");
 	});
 });

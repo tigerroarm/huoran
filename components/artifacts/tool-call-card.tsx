@@ -31,6 +31,8 @@ const TOOL_LABEL: Record<string, string> = {
 	show_image: "查看图片",
 	list_sessions: "学习记录",
 	list_propositions: "知识地图",
+	search_knowledge: "查找资料",
+	remember_learner: "记下学习记忆",
 };
 
 /** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
@@ -43,6 +45,7 @@ function headlineArg(tool: string, input: unknown): string {
 		return p;
 	}
 	if (typeof inp.pattern === "string") return inp.pattern;
+	if (tool === "search_knowledge" && typeof inp.query === "string") return inp.query;
 	// list_propositions: the session id is the call's subject — the
 	// collapsed line reads "list_propositions chat_…". Shown as given
 	// (the id is exactly what list_sessions reported to the model).

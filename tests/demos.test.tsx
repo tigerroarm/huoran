@@ -1128,6 +1128,11 @@ describe("tool + renderer registry wiring", () => {
 		assert.match(html, /阅读资料/);
 		assert.match(html, /data-tool="read"/);
 		assert.match(html, /notes\/calculus\.md/);
+		const knowledge = renderToStaticMarkup(<ToolCallCard part={{ type: "tool-search_knowledge", state: "output-available", toolCallId: "c-search", input: { query: "瞬时速度" }, output: "瞬时速度是平均速度的极限值" } as never} />);
+		assert.match(knowledge, /查找资料/);
+		assert.match(knowledge, /瞬时速度/);
+		const knowledgeHeadline = knowledge.split("<summary")[1]?.split("</summary>")[0] ?? "";
+		assert.doesNotMatch(knowledgeHeadline, /search_knowledge|SEARCH_KNOWLEDGE/);
 		// expandable payload: input JSON + output text
 		assert.match(html, /输入/);
 		assert.match(html, /输出/);

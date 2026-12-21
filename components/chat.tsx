@@ -1929,7 +1929,12 @@ export function Chat({
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
-												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+												if (part.pluginProblem) {
+													// The dock already shows the active problem. Repeating the
+													// statement in the transcript makes the student read it twice.
+													if (activeProblem?.toolCallId && part.toolCallId === activeProblem.toolCallId) return null;
+													return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+												}
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 												const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 												// The step boundary where teaching begins (round 8): when
@@ -2011,6 +2016,12 @@ export function Chat({
 															);
 														}
 														return null;
+													}
+													case "tool-problem": {
+														// Same rule as a pending quiz: the active problem lives in
+														// the dock. After it ends, the transcript keeps the statement.
+														if (activeProblem?.toolCallId && part.toolCallId === activeProblem.toolCallId) return null;
+														return <ToolPartRenderer key={pi} part={part} />;
 													}
 													default: {
 														// Built-in presentation stays authoritative; plugin renderers

@@ -47,6 +47,20 @@ export function studentModelName(name: string): string {
 	return stripped || trimmed;
 }
 
+/** Closed model controls show the catalog name when it is known, and the
+ *  id only while the catalog has not loaded or the entry is gone. */
+export function studentModelLabel(id: string, catalogName?: string | null): string {
+	const name = catalogName?.trim();
+	return name ? studentModelName(name) : prettyModel(id);
+}
+
+/** A stored `provider:id` stamp, rewritten for a student to read. */
+export function studentModelStamp(stamp: string): string {
+	const { provider, id } = splitQualified(stamp);
+	const model = prettyModel(id);
+	return provider ? `${providerDisplayName(provider)} · ${model}` : model;
+}
+
 /** Student-facing provider names. Catalog ids stay on the wire. */
 export function providerDisplayName(id: string): string {
 	if (id === "opencode") return "OpenCode Zen";

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, CheckIcon, DownloadIcon, Loader2Icon, RefreshCwIcon, SparklesIcon } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
+import { providerDisplayName, splitQualified, studentModelName, studentModelStamp } from "@/components/usage-format";
 import type { HandbookBlock, HandbookRecord } from "@/src/core";
 
 export function HandbookReader({ initial }: { initial: HandbookRecord }) {
@@ -11,6 +12,7 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const running = useRef(false);
+	const [modelLabel, setModelLabel] = useState(record.model ? studentModelStamp(record.model) : "");
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
@@ -47,6 +49,24 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 			setWorking(false);
 		}
 	};
+
+	useEffect(() => {
+		const stamp = record.model;
+		if (!stamp) {
+			setModelLabel("");
+			return;
+		}
+		setModelLabel(studentModelStamp(stamp));
+		let cancelled = false;
+		void fetch("/api/models").then(async (response) => {
+			if (!response.ok) return;
+			const body = await response.json() as { models?: Array<{ provider: string; id: string; name: string }> };
+			const { provider, id } = splitQualified(stamp);
+			const hit = body.models?.find((model) => model.id === id && (!provider || model.provider === provider));
+			if (!cancelled && hit) setModelLabel(`${providerDisplayName(hit.provider)} · ${studentModelName(hit.name)}`);
+		}).catch(() => {});
+		return () => { cancelled = true; };
+	}, [record.model]);
 
 	useEffect(() => {
 		if (ready || error) return;
@@ -111,7 +131,7 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 				>
 					<DownloadIcon className="size-3.5" /> 导出 Markdown
 				</a>
-				{record.model && <p className="mt-3 px-1 text-[10.5px] leading-5 text-muted-foreground/70">模型：{record.model}</p>}
+				{modelLabel && <p className="mt-3 px-1 text-[10.5px] leading-5 text-muted-foreground/70">模型：{modelLabel}</p>}
 			</aside>
 
 			<article className="min-w-0">

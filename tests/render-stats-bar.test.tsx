@@ -5,7 +5,7 @@ import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx"
 import { sessionCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
-import { prettyModel, providerDisplayName, studentModelName, studentProviderError } from "../components/usage-format.ts";
+import { prettyModel, providerDisplayName, studentModelLabel, studentModelName, studentModelStamp, studentProviderError } from "../components/usage-format.ts";
 import type { ChatSettings, TurnUsage } from "../src/core/contracts.ts";
 
 // The stats bar: folds only (no cost math in the component), the "—"
@@ -104,6 +104,9 @@ describe("stats bar", () => {
 		assert.equal(studentModelName("DeepSeek V4.1 Flash 1017"), "DeepSeek V4.1 Flash");
 		assert.equal(studentModelName("DeepSeek V4.1 Flash"), "DeepSeek V4.1 Flash");
 		assert.equal(studentModelName("GPT-4"), "GPT-4");
+		assert.equal(studentModelLabel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1017"), "DeepSeek V4.1 Flash");
+		assert.equal(studentModelLabel("deepseek-v4.1-flash"), "deepseek-v4.1-flash");
+		assert.equal(studentModelStamp("opencode-go:deepseek-v4.1-flash"), "OpenCode Go · deepseek-v4.1-flash");
 	});
 
 	it("names the two OpenCode catalogs and rewrites the Go billing miss", () => {
