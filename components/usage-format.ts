@@ -37,3 +37,19 @@ export function prettyModel(id: string, qualified = false): string {
 	const short = bare.includes("/") ? bare.slice(bare.lastIndexOf("/") + 1) : bare;
 	return provider ? `${short} · ${provider}` : short;
 }
+
+/** Student-facing provider names. Catalog ids stay on the wire. */
+export function providerDisplayName(id: string): string {
+	if (id === "opencode") return "OpenCode Zen";
+	if (id === "opencode-go") return "OpenCode Go";
+	return id;
+}
+
+/** A Go key opens both OpenCode catalogs. Picking the Zen twin fails with a
+ *  billing error the student cannot act on unless the sentence says so. */
+export function studentProviderError(message: string): string {
+	if (message.includes("Switch to an OpenCode Go model") || message.includes("billed from your balance, not your Go subscription")) {
+		return "这个密钥是 OpenCode Go 的。刚才用到了 OpenCode Zen 的模型，所以没有走 Go 套餐。请改选名称里带 OpenCode Go 的模型。";
+	}
+	return message;
+}

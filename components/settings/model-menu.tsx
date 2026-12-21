@@ -22,7 +22,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
 import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
-import { formatTokens } from "@/components/usage-format";
+import { formatTokens, providerDisplayName } from "@/components/usage-format";
 import { SearchMenuList } from "./search-menu-list";
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
@@ -104,7 +104,7 @@ export function ModelMenuList({
 						</span>
 					</span>
 					<span className="flex items-center justify-between gap-2 text-muted-foreground">
-						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)}（订阅）` : m.provider} · {m.id}</span>
+						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)}（订阅）` : providerDisplayName(m.provider)} · {m.id}</span>
 						<span className="shrink-0 tabular-nums">{m.contextWindow === null ? "—" : formatTokens(m.contextWindow)}</span>
 					</span>
 				</>}
@@ -238,7 +238,11 @@ export function ProviderMenuList({
 								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 							}`}
 						>
-							<span className="truncate text-card-foreground">{p.label}</span>
+							<span className="min-w-0 truncate text-card-foreground">
+								{p.label}
+								{p.id === "opencode" ? <span className="ml-1 text-muted-foreground">按余额计费</span> : null}
+								{p.id === "opencode-go" ? <span className="ml-1 text-muted-foreground">Go 套餐</span> : null}
+							</span>
 							<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{p.envVar}</span>
 						</button>
 					</li>

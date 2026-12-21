@@ -41,7 +41,7 @@ import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import type React from "react";
 import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER } from "@/src/core";
-import { prettyModel } from "@/components/usage-format";
+import { prettyModel, providerDisplayName } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
@@ -211,7 +211,7 @@ export function SetupKeysBody({
 					<div className="flex max-w-96 flex-col gap-2">
 						<div className="flex items-center gap-2">
 							<input
-								type="text"
+								type="password"
 								value={value}
 								onChange={(e) => onValue(e.target.value)}
 								onKeyDown={(e) => {
@@ -520,7 +520,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
 												className="flex h-7 min-w-40 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
 											>
-												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : "选择模型…"}</span>
+												<span className="min-w-0 flex-1 truncate">{entry ? `${providerDisplayName(entry.provider)} · ${prettyModel(entry.id)}` : "选择模型…"}</span>
 												<span aria-hidden className="text-muted-foreground">
 													▾
 												</span>
