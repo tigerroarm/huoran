@@ -38,6 +38,15 @@ export function prettyModel(id: string, qualified = false): string {
 	return provider ? `${short} · ${provider}` : short;
 }
 
+/** Catalog display names sometimes end with a four-digit build tag, such as
+ *  "DeepSeek V4.1 Flash 1017". Students pick by the model name; the tag stays
+ *  searchable on the raw catalog name. */
+export function studentModelName(name: string): string {
+	const trimmed = name.trim();
+	const stripped = trimmed.replace(/ \d{4}$/, "");
+	return stripped || trimmed;
+}
+
 /** Student-facing provider names. Catalog ids stay on the wire. */
 export function providerDisplayName(id: string): string {
 	if (id === "opencode") return "OpenCode Zen";

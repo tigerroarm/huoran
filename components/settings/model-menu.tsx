@@ -22,7 +22,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
 import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
-import { formatTokens, providerDisplayName } from "@/components/usage-format";
+import { formatTokens, providerDisplayName, studentModelName } from "@/components/usage-format";
 import { SearchMenuList } from "./search-menu-list";
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
@@ -85,7 +85,7 @@ export function ModelMenuList({
 			<SearchMenuList
 				items={visionItems}
 				itemKey={(m) => `${m.provider}/${m.id}`}
-				searchTerms={(m) => [m.provider, m.id, m.name]}
+				searchTerms={(m) => [m.provider, m.id, m.name, studentModelName(m.name)]}
 				compare={(a, b) => a.id.localeCompare(b.id)}
 				prioritize={vision ? (m) => m.input.includes("image") : undefined}
 				isSelected={(m) => m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider)}
@@ -98,7 +98,7 @@ export function ModelMenuList({
 				empty="没有匹配的模型。"
 				renderItem={(m) => <>
 					<span className="flex items-center justify-between gap-2">
-						<span className="truncate text-card-foreground">{m.name}</span>
+						<span className="truncate text-card-foreground">{studentModelName(m.name)}</span>
 						<span className="shrink-0 tabular-nums text-muted-foreground" title={m.provider === CLAUDE_CODE_PROVIDER ? "费用由你的 Claude Code 配置决定，豁然不做估算。" : subscriptionLabel(`${m.provider}:${m.id}`) ? "订阅连接" : m.cost ? "每百万输入/输出 token 的美元价格" : "暂无价格"}>
 							{m.provider === CLAUDE_CODE_PROVIDER ? "CLI 计费" : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost)}
 						</span>
