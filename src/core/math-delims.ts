@@ -149,8 +149,106 @@ export function healOverescapedCommands(text: string): string {
 	return text.includes("\\\\") ? mapMathContent(text, recoverCommandRuns) : text;
 }
 
+function skipBracedGroup(text: string, start: number): number {
+	if (text[start] !== "{") return start;
+	let depth = 0;
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === "\\") { i++; continue; }
+		if (text[i] === "{") depth++;
+		else if (text[i] === "}") {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+	}
+	return start;
+}
+
+/** Models sometimes write `\Delta t` in a quiz option and forget `$...$`.
+ *  The option renderer only treats delimited spans as math, so the student
+ *  sees the raw command. Wrap a known command, plus a short argument the
+ *  command can parse, and leave ordinary prose alone. */
+function wrapProseBareTex(prose: string): string {
+	let out = "";
+	let i = 0;
+	while (i < prose.length) {
+		const prev = i > 0 ? prose[i - 1]! : "";
+		if (prose[i] === "\\" && prev !== "\\" && !/[A-Za-z0-9]/.test(prev)) {
+			const name = /^[A-Za-z]{2,}/.exec(prose.slice(i + 1))?.[0];
+			if (name && knownTexCommand(name)) {
+				let end = i + 1 + name.length;
+				let consumedBrace = false;
+				while (prose[end] === "{") {
+					const next = skipBracedGroup(prose, end);
+					if (next === end) break;
+					end = next;
+					consumedBrace = true;
+				}
+				if (!consumedBrace) {
+					const spaced = /^[ \t]+([A-Za-z])(?![A-Za-z])/.exec(prose.slice(end));
+					if (spaced) end += spaced[0].length;
+				}
+				const equality = /^[ \t]*=[ \t]*-?\d+(?:\.\d+)?/.exec(prose.slice(end));
+				if (equality) end += equality[0].length;
+				const body = prose.slice(i, end);
+				if (canParseTex(body, false)) {
+					out += `$${body}$`;
+					i = end;
+					continue;
+				}
+				if (canParseTex(`\\${name}`, false)) {
+					out += `$\\${name}$`;
+					i += 1 + name.length;
+					continue;
+				}
+			}
+		}
+		out += prose[i];
+		i++;
+	}
+	return out;
+}
+
+export function wrapBareTexCommands(text: string): string {
+	return readContentSpans(text).map((span) => span.kind === "prose" ? wrapProseBareTex(span.raw) : span.raw).join("");
+}
+
+/** Display math closes only when `$$` sits alone on its line. Models often
+ *  open with `$$\bar v=...` and close with `=4+\Delta t$$`, which leaves the
+ *  student looking at raw TeX. Put those fences on their own lines. */
+export function frameDisplayMathFences(text: string): string {
+	if (!text.includes("$$")) return text;
+	const lines = text.split("\n");
+	const out: string[] = [];
+	let inDisplay = false;
+	let inFence = false;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (/^(```|~~~)/.test(trimmed)) inFence = !inFence;
+		if (inFence) { out.push(line); continue; }
+		const indent = /^[ \t]*/.exec(line)?.[0] ?? "";
+		if (!inDisplay && trimmed.startsWith("$$") && trimmed !== "$$" && !trimmed.endsWith("$$")) {
+			out.push(`${indent}$$`, `${indent}${trimmed.slice(2)}`);
+			inDisplay = true;
+			continue;
+		}
+		if (!inDisplay && trimmed === "$$") {
+			inDisplay = true;
+			out.push(line);
+			continue;
+		}
+		if (inDisplay && trimmed !== "$$" && trimmed.endsWith("$$")) {
+			out.push(`${indent}${trimmed.slice(0, -2).trimEnd()}`, `${indent}$$`);
+			inDisplay = false;
+			continue;
+		}
+		if (inDisplay && trimmed === "$$") inDisplay = false;
+		out.push(line);
+	}
+	return out.join("\n");
+}
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	return wrapBareTexCommands(healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(frameDisplayMathFences(text)))));
 }

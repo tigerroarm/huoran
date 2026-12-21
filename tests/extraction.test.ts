@@ -1504,7 +1504,7 @@ describe("the extractor redesign (owner, 2026-09-30): chains are the deliverable
 		// session-only anchor rule. Notes-only changes must not alter it.
 		assert.equal(
 			createHash("sha256").update(EXTRACTOR_INSTRUCTIONS, "utf8").digest("hex"),
-			"a8bddd7d47130ed5e39ffe7d8d0ed6efdd6b30407d52cd9838e7be2e465089a6",
+			"3cccf69661b123612bb73f6fd4a6575d980f07b7b507373de923aa5ca475e1c4",
 		);
 	});
 
@@ -1515,6 +1515,7 @@ describe("the extractor redesign (owner, 2026-09-30): chains are the deliverable
 		assert.doesNotMatch(notes, /source teaches by arguing|everything derives from the foundations|An idea earns its place only|what a reference on it would teach/);
 		assert.match(notes, /Each chain is premises that JOINTLY entail a conclusion/);
 		assert.match(notes, /"chains": \[\] when the source makes no arguments/);
+		assert.match(notes, /A Chinese note or lesson stays in Chinese/);
 	});
 
 	it("the session runner still receives the unchanged teaching-session instructions", async () => {

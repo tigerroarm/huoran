@@ -15,6 +15,14 @@ export interface HandbookQuizOption {
 	text: string;
 }
 
+/** The badge already shows A/B/C. Drop the same letter when the model wrote it into the option text. */
+export function handbookOptionText(label: string, text: string): string {
+	const trimmed = text.trim();
+	const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const stripped = trimmed.replace(new RegExp(`^${escaped}(?:\\.|、|．|\\)|）|:|：)\\s*`), "");
+	return stripped || trimmed;
+}
+
 export interface HandbookBlock {
 	id: string;
 	type: HandbookBlockType;
@@ -129,11 +137,15 @@ function normalizeBlock(raw: unknown): HandbookBlock | undefined {
 	const options = Array.isArray(item.options)
 		? item.options
 			.map((option, index) => {
-				if (typeof option === "string") return { label: String.fromCharCode(65 + index), text: option.slice(0, 400) };
+				if (typeof option === "string") {
+					const label = String.fromCharCode(65 + index);
+					return { label, text: handbookOptionText(label, option.slice(0, 400)) };
+				}
 				if (!option || typeof option !== "object") return undefined;
 				const o = option as Record<string, unknown>;
+				const label = cleanText(o.label, 4) ?? String.fromCharCode(65 + index);
 				const text = cleanText(o.text ?? o.label, 400);
-				return text ? { label: cleanText(o.label, 4) ?? String.fromCharCode(65 + index), text } : undefined;
+				return text ? { label, text: handbookOptionText(label, text) } : undefined;
 			})
 			.filter((option): option is HandbookQuizOption => Boolean(option))
 			.slice(0, 6)
@@ -205,7 +217,7 @@ export function handbookMarkdown(record: HandbookRecord): string {
 				lines.push(`> **${block.title ?? "提示"}**`, `> ${(block.body ?? "").replace(/\n/g, "\n> ")}`, "");
 			} else if (block.type === "quiz") {
 				lines.push(`### 检查题：${block.question ?? block.title ?? ""}`, "");
-				for (const option of block.options ?? []) lines.push(`- ${option.label}. ${option.text}`);
+				for (const option of block.options ?? []) lines.push(`- ${option.label}. ${handbookOptionText(option.label, option.text)}`);
 				if (block.answer) lines.push("", `**答案：** ${block.answer}`);
 				if (block.explanation) lines.push("", block.explanation);
 				lines.push("");

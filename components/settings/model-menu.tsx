@@ -22,7 +22,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
 import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
-import { formatTokens } from "@/components/usage-format";
+import { formatTokens, providerDisplayName, studentModelName } from "@/components/usage-format";
 import { SearchMenuList } from "./search-menu-list";
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
@@ -85,7 +85,7 @@ export function ModelMenuList({
 			<SearchMenuList
 				items={visionItems}
 				itemKey={(m) => `${m.provider}/${m.id}`}
-				searchTerms={(m) => [m.provider, m.id, m.name]}
+				searchTerms={(m) => [m.provider, m.id, m.name, studentModelName(m.name)]}
 				compare={(a, b) => a.id.localeCompare(b.id)}
 				prioritize={vision ? (m) => m.input.includes("image") : undefined}
 				isSelected={(m) => m.id === effectiveId && m.provider === (effectiveProvider ?? m.provider)}
@@ -98,13 +98,13 @@ export function ModelMenuList({
 				empty="没有匹配的模型。"
 				renderItem={(m) => <>
 					<span className="flex items-center justify-between gap-2">
-						<span className="truncate text-card-foreground">{m.name}</span>
+						<span className="truncate text-card-foreground">{studentModelName(m.name)}</span>
 						<span className="shrink-0 tabular-nums text-muted-foreground" title={m.provider === CLAUDE_CODE_PROVIDER ? "费用由你的 Claude Code 配置决定，豁然不做估算。" : subscriptionLabel(`${m.provider}:${m.id}`) ? "订阅连接" : m.cost ? "每百万输入/输出 token 的美元价格" : "暂无价格"}>
 							{m.provider === CLAUDE_CODE_PROVIDER ? "CLI 计费" : subscriptionLabel(`${m.provider}:${m.id}`) ?? priceLabel(m.cost)}
 						</span>
 					</span>
 					<span className="flex items-center justify-between gap-2 text-muted-foreground">
-						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)}（订阅）` : m.provider} · {m.id}</span>
+						<span className="truncate">{subscriptionLabel(`${m.provider}:${m.id}`) ? `${subscriptionLabel(`${m.provider}:${m.id}`)}（订阅）` : providerDisplayName(m.provider)} · {m.id}</span>
 						<span className="shrink-0 tabular-nums">{m.contextWindow === null ? "—" : formatTokens(m.contextWindow)}</span>
 					</span>
 				</>}
@@ -238,7 +238,11 @@ export function ProviderMenuList({
 								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 							}`}
 						>
-							<span className="truncate text-card-foreground">{p.label}</span>
+							<span className="min-w-0 truncate text-card-foreground">
+								{p.label}
+								{p.id === "opencode" ? <span className="ml-1 text-muted-foreground">按余额计费</span> : null}
+								{p.id === "opencode-go" ? <span className="ml-1 text-muted-foreground">Go 套餐</span> : null}
+							</span>
 							<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{p.envVar}</span>
 						</button>
 					</li>

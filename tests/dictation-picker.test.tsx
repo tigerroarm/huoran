@@ -105,36 +105,36 @@ afterEach(async () => { await dispose?.(); restore?.(); dispose = undefined; res
 test("an initial load failure is visible and opening the menu again can retry", async () => {
 	const f = await fixture(true);
 	await click(trigger());
-	assert.match(menu()!.querySelector('[role="alert"]')!.textContent!, /Could not load/);
+	assert.match(menu()!.querySelector('[role="alert"]')!.textContent!, /没能读取听写语言/);
 	f.state.failRead = false;
 	await click(trigger());
 	await click(trigger());
 	assert.equal(menu()!.querySelector('[role="alert"]'), null);
 	await search("Polish");
 	await key(input(), "Enter");
-	assert.match(trigger().textContent!, /Polish/);
+	assert.match(trigger().textContent!, /波兰语/);
 });
 
 test("the real picker searches by language, chooses with Arrow/Enter, and restores focus", async () => {
 	const f = await fixture();
-	assert.match(trigger().textContent!, /English/);
+	assert.match(trigger().textContent!, /英语/);
 	for (const token of ["h-7", "rounded-sm", "border-border", "bg-background", "font-ui", "text-xs"]) {
 		assert.ok(trigger().className.split(" ").includes(token), `shared settings trigger: ${token}`);
 	}
 	await click(trigger());
 	assert.match(input().className, /lh-input/);
 	assert.equal(document.activeElement, input());
-	assert.equal(document.querySelector('[data-testid="dictation-language-list"] button')!.textContent, "Multilingual");
+	assert.equal(document.querySelector('[data-testid="dictation-language-list"] button')!.textContent, "多语");
 	await search("Polish");
 	assert.equal(document.querySelectorAll('[data-testid="dictation-language-list"] button').length, 1);
 	await key(input(), "ArrowDown");
 	await key(input(), "Enter");
 	assert.deepEqual(f.state.writes, ["pl"]);
-	assert.match(trigger().textContent!, /Polish/);
+	assert.match(trigger().textContent!, /波兰语/);
 	assert.equal(menu(), null);
 	assert.equal(document.activeElement, trigger());
 	await f.remount();
-	assert.match(trigger().textContent!, /Polish/);
+	assert.match(trigger().textContent!, /波兰语/);
 });
 
 test("Enter on a focused option preserves native button activation", async () => {
@@ -155,7 +155,7 @@ test("Enter on a focused option preserves native button activation", async () =>
 	assert.equal(prevented, false, "focused option Enter must retain its native click");
 	assert.deepEqual(f.state.writes, ["multi"]);
 	assert.equal(menu(), null);
-	assert.match(trigger().textContent!, /Multilingual/);
+	assert.match(trigger().textContent!, /多语/);
 });
 
 test("empty results cannot save; Escape and outside click close the menu without closing settings", async () => {
@@ -183,12 +183,12 @@ test("failed saves retain the confirmed choice and the same menu can retry", asy
 	await click(trigger());
 	await search("Polish");
 	await key(input(), "Enter");
-	assert.match(trigger().textContent!, /English/);
-	assert.match(menu()!.querySelector('[role="alert"]')!.textContent!, /Could not save/);
+	assert.match(trigger().textContent!, /英语/);
+	assert.match(menu()!.querySelector('[role="alert"]')!.textContent!, /没能保存听写语言/);
 	f.state.failWrite = false;
 	await click(byTest("dictation-language-pl"));
 	assert.equal(menu(), null);
-	assert.match(trigger().textContent!, /Polish/);
+	assert.match(trigger().textContent!, /波兰语/);
 	assert.deepEqual(f.state.writes, ["pl", "pl"]);
 });
 
@@ -206,7 +206,7 @@ test("a remounted picker stays disabled throughout an outstanding save", async (
 	f.state.record.dictation = { language: "multi" };
 	await act(async () => { complete(Response.json({ settings: f.state.record })); });
 	assert.equal(trigger().disabled, false);
-	assert.match(trigger().textContent!, /Multilingual/);
+	assert.match(trigger().textContent!, /多语/);
 	assert.deepEqual(f.state.writes, ["multi"]);
 });
 
@@ -296,7 +296,7 @@ test("the shared model menu preserves ranking, provider identity, keyboard clamp
 	assert.match(document.body.textContent!, /没有匹配的模型/);
 });
 
-test("clearing each search restores the complete catalog order with Multilingual first", async () => {
+test("clearing each search restores the complete catalog order with 多语 first", async () => {
 	await fixture();
 	await click(trigger());
 	const order = () => [...document.querySelectorAll('[data-testid="dictation-language-list"] button')].map((item) => item.getAttribute("data-testid")!.replace("dictation-language-", ""));

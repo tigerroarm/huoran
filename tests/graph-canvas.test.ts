@@ -115,6 +115,21 @@ describe("fitTransform", () => {
 		const t = fitTransform({ minX: 5, maxX: 5, minY: 5, maxY: 5 }, 100, 100, 10);
 		assert.ok(t.k > 0 && Number.isFinite(t.k));
 	});
+
+	test("keeps node discs inside the padding, including a taller bottom inset", () => {
+		const bbox = { minX: -16.5, maxX: 16.5, minY: -15.5, maxY: 15.5 };
+		const radius = 2;
+		const pad = { top: 40, right: 40, bottom: 160, left: 40 };
+		const t = fitTransform(bbox, 1152, 900, pad, radius);
+		const left = (bbox.minX - radius) * t.k + t.x;
+		const right = (bbox.maxX + radius) * t.k + t.x;
+		const top = (bbox.minY - radius) * t.k + t.y;
+		const bottom = (bbox.maxY + radius) * t.k + t.y;
+		assert.ok(left >= pad.left - 1e-6, `left=${left}`);
+		assert.ok(right <= 1152 - pad.right + 1e-6, `right=${right}`);
+		assert.ok(top >= pad.top - 1e-6, `top=${top}`);
+		assert.ok(bottom <= 900 - pad.bottom + 1e-6, `bottom=${bottom}`);
+	});
 });
 
 describe("arrowGeometry", () => {

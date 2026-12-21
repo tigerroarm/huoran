@@ -23,6 +23,18 @@ interface ToolCallPart {
 	errorText?: string;
 }
 
+const TOOL_LABEL: Record<string, string> = {
+	read: "阅读资料",
+	ls: "查看文件夹",
+	find: "查找文件",
+	grep: "搜索资料",
+	show_image: "查看图片",
+	list_sessions: "学习记录",
+	list_propositions: "知识地图",
+	search_knowledge: "查找资料",
+	remember_learner: "记下学习记忆",
+};
+
 /** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
  *  find/grep — shown as given, never resolved (the absolute path lands in
  *  the expanded view when present in the output). */
@@ -33,6 +45,7 @@ function headlineArg(tool: string, input: unknown): string {
 		return p;
 	}
 	if (typeof inp.pattern === "string") return inp.pattern;
+	if (tool === "search_knowledge" && typeof inp.query === "string") return inp.query;
 	// list_propositions: the session id is the call's subject — the
 	// collapsed line reads "list_propositions chat_…". Shown as given
 	// (the id is exactly what list_sessions reported to the model).
@@ -75,7 +88,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
 				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
-					{tool}
+					{TOOL_LABEL[tool] ?? tool}
 				</span>
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />

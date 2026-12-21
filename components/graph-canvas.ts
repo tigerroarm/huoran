@@ -442,19 +442,40 @@ export function labelAlpha(
 	return clamp01(1 - (ratio - labelZoom) / span);
 }
 
-/** The camera transform that frames `bbox` in a w×h viewport with padding. */
+export type FitPadding = number | { top: number; right: number; bottom: number; left: number };
+
+function fitPadding(padding: FitPadding): { top: number; right: number; bottom: number; left: number } {
+	return typeof padding === "number"
+		? { top: padding, right: padding, bottom: padding, left: padding }
+		: padding;
+}
+
+/** The camera transform that frames `bbox` in a w×h viewport with padding.
+ *  `radius` is the node disc radius in world units: the frame includes the
+ *  discs, so a small graph does not zoom until the circles hang off the
+ *  canvas. Asymmetric padding leaves room for chrome that covers the canvas,
+ *  such as the question box docked over the bottom of the map. */
 export function fitTransform(
 	bbox: { minX: number; maxX: number; minY: number; maxY: number },
 	w: number,
 	h: number,
-	padding: number,
+	padding: FitPadding,
+	radius = 0,
 ): { x: number; y: number; k: number } {
-	const bw = Math.max(bbox.maxX - bbox.minX, 1e-6);
-	const bh = Math.max(bbox.maxY - bbox.minY, 1e-6);
-	const k = Math.min((w - 2 * padding) / bw, (h - 2 * padding) / bh);
+	const pad = fitPadding(padding);
+	const r = Math.max(radius, 0);
+	const bw = Math.max(bbox.maxX - bbox.minX, 1e-6) + 2 * r;
+	const bh = Math.max(bbox.maxY - bbox.minY, 1e-6) + 2 * r;
+	const availW = Math.max(w - pad.left - pad.right, 1);
+	const availH = Math.max(h - pad.top - pad.bottom, 1);
+	const k = Math.min(availW / bw, availH / bh);
 	const cx = (bbox.minX + bbox.maxX) / 2;
 	const cy = (bbox.minY + bbox.maxY) / 2;
-	return { x: w / 2 - cx * k, y: h / 2 - cy * k, k };
+	return {
+		x: pad.left + availW / 2 - cx * k,
+		y: pad.top + availH / 2 - cy * k,
+		k,
+	};
 }
 
 /** The arrowhead geometry for a directed edge a→b: shaft endpoints
@@ -598,6 +619,8 @@ export class GraphCanvasRenderer {
 	private viewH = 0;
 	/** The k that frames the whole graph — the label-gate's "1×". */
 	private kFit = 1;
+	/** Extra bottom clearance, in CSS px, for chrome drawn over the canvas. */
+	private bottomInset = 40;
 	/** World-space bounds of the current nodes — fit() and the resize-time
 	 *  kFit refresh share it (computed once per setData, not per resize). */
 	private worldBBox: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
@@ -889,15 +912,34 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
+	/** Room under the graph for the docked question box. Call before the
+	 *  first fit; a later change does not move a camera the student already
+	 *  placed. */
+	setBottomInset(px: number): void {
+		this.bottomInset = Number.isFinite(px) ? Math.max(40, px) : 40;
+	}
+
+	private fitFrame(): { x: number; y: number; k: number } | null {
+		if (!this.worldBBox) return null;
+		const w = this.canvas.clientWidth;
+		const h = this.canvas.clientHeight;
+		if (w < 10 || h < 10) return null;
+		const radius = this.settings?.nodeSize ?? 2;
+		return fitTransform(this.worldBBox, w, h, {
+			top: 40,
+			right: 40,
+			bottom: this.bottomInset,
+			left: 40,
+		}, radius);
+	}
+
 	/** Frame the whole graph (padding included). Keeps the camera on later
 	 *  setData calls — call fit() only for an explicit re-frame (the
 	 *  first-ever open; afterwards the caller-persisted camera wins). */
 	fit(): void {
 		if (!this.data || this.data.nodes.length === 0 || !this.worldBBox) return;
-		const w = this.canvas.clientWidth;
-		const h = this.canvas.clientHeight;
-		if (w < 10 || h < 10) return; // layout not ready yet; the ResizeObserver retries
-		const t = fitTransform(this.worldBBox, w, h, 40);
+		const t = this.fitFrame();
+		if (!t) return; // layout not ready yet; the ResizeObserver retries
 		this.kFit = t.k;
 		this.hasFit = true;
 		select(this.canvas).call(
@@ -910,10 +952,8 @@ export class GraphCanvasRenderer {
 	 *  viewport. kFit feeds ONLY zoomRatioOf now (the 2026-09-15 pivot
 	 *  removed it from geometry) — so this never touches geoVersion. */
 	private refreshFitZoom(): void {
-		if (!this.worldBBox) return;
-		const w = this.canvas.clientWidth;
-		const h = this.canvas.clientHeight;
-		if (w >= 10 && h >= 10) this.kFit = fitTransform(this.worldBBox, w, h, 40).k;
+		const t = this.fitFrame();
+		if (t) this.kFit = t.k;
 	}
 
 	destroy(): void {
@@ -1719,10 +1759,36 @@ export class GraphCanvasRenderer {
 				ctx.arc(n.x, n.y, glowOuter, 0, Math.PI * 2);
 				ctx.arc(n.x, n.y, nodeR, 0, Math.PI * 2, true);
 				ctx.fill("evenodd");
+				// Hover names stay a constant screen size. World-sized labels
+				// grow with the camera, and a small graph fits by zooming in
+				// until those names no longer fit on the canvas.
 				ctx.save();
+				const dpr = this.canvas.clientWidth > 0 ? this.canvas.width / this.canvas.clientWidth : 1;
+				ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 				ctx.globalAlpha = this.hoverFade;
-				ctx.font = this.worldLabelFont;
-				drawNameLines(ctx, n.x, n.y, this.labelLines.get(n.id) ?? [], this.world, data.colors.hoverText);
+				const fontPx = settings.clusterLabelSize;
+				ctx.font = `${LABEL_WEIGHT} ${fontPx}px ${data.fontFamily}`;
+				const lines = wrapLabel(ctx, n.label, Math.min(360, Math.max(160, w - 48)));
+				const lineH = fontPx * LABEL_LINE_HEIGHT;
+				const labelH = lines.length * lineH;
+				let textW = 0;
+				for (const line of lines) textW = Math.max(textW, ctx.measureText(line).width);
+				const half = textW / 2;
+				let sx = n.x * k + this.transform.x;
+				sx = Math.min(Math.max(sx, half + 8), w - half - 8);
+				const nodeBottom = n.y * k + this.transform.y + nodeR * k + LABEL_GAP * k;
+				const floor = h - this.bottomInset;
+				// Names sit under the node unless that would put them under
+				// the docked question box; then they sit above the node.
+				const top = nodeBottom + labelH > floor
+					? n.y * k + this.transform.y - nodeR * k - LABEL_GAP * k - labelH
+					: nodeBottom;
+				ctx.fillStyle = data.colors.hoverText;
+				ctx.textAlign = "center";
+				ctx.textBaseline = "top";
+				for (let i = 0; i < lines.length; i++) {
+					ctx.fillText(lines[i]!, sx, top + i * lineH);
+				}
 				ctx.restore();
 			}
 		}

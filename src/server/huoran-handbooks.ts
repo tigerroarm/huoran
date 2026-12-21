@@ -155,13 +155,13 @@ const CHAPTER_SYSTEM = `你是一位中国的一线老师，正在写讲义中�
 - 例子用中国学生熟悉的情境和题型，不用英文人名、美元、棒球。
 - 公式用 LaTeX：行内 $...$，独立 $$...$$。
 - 不写空话，不写“综上所述”，不重复章标题。
-- 讲完一个难点，立刻给一个很小的检查题。
+- 讲完一个难点，立刻给一个很小的检查题。选项文字不要再写 A、B、C，页面会自己标字母。
 
 只输出 JSON，不要 Markdown 代码块：
 {"summary":"这一章的三句话总结","blocks":[
 {"type":"section","title":"小节标题","body":"正文，可含 LaTeX","items":["要点"]},
 {"type":"callout","title":"提醒","body":"最容易错的地方","tone":"warning"},
-{"type":"quiz","question":"题干","options":["A选项","B选项","C选项"],"answer":"B","explanation":"为什么"},
+{"type":"quiz","question":"题干","options":["第一个选项","第二个选项","第三个选项"],"answer":"B","explanation":"为什么"},
 {"type":"flashcards","title":"记忆卡","cards":[{"front":"正面","back":"背面"}]},
 {"type":"figure","title":"结构图","items":["第一步","第二步","第三步"]}
 ]}`;

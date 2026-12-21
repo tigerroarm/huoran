@@ -18,6 +18,7 @@ import { SetupDialog } from "@/components/setup-dialog";
 import { Hint } from "@/components/ui/hint";
 import { cn } from "@/lib/utils";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
+import { studentProviderError } from "@/components/usage-format";
 import { useStickToBottomContext, type StickToBottomContext } from "use-stick-to-bottom";
 import {
 	Conversation,
@@ -855,10 +856,17 @@ export function Chat({
 		}
 		setOpeningError(false);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
+		const submittedImages = imagesRef.current.map((image) => image.data);
 		void prepareText(captureNative ? undefined : prompt, () => {
 			clearOpeningPrompt(chatId);
 			openingDraftRef.current = null;
 			if (draftRef.current === submitted) draftRef.current = null;
+			// The opening text never entered the composer, so the usual
+			// "draft still matches" clear does not run. Drop the sent photo
+			// unless the learner attached something newer meanwhile.
+			if (submittedImages.length > 0 && imagesRef.current.length === submittedImages.length && imagesRef.current.every((image, index) => image.data === submittedImages[index])) {
+				setImages([]);
+			}
 		}, captured => {
 			submitted = captured; openingDraftRef.current = captured;
 			const saved = stashOpeningPrompt(chatId, captured, true);
@@ -867,6 +875,8 @@ export function Chat({
 		}).then(accepted => {
 			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
 				applyText(prompt);
+				const images = readOpeningPromptEntry(chatId)?.images;
+				if (images?.length) setImages(images);
 			}
 		});
 	};
@@ -885,6 +895,7 @@ export function Chat({
 					return;
 				}
 				openingDraftRef.current = prompt!;
+				if (entry?.images?.length) setImages(entry.images);
 				if (entry?.attempted || initiallyInFlight) {
 					applyText(prompt!); // Interrupted start: the learner explicitly resends.
 					return;
@@ -1918,7 +1929,12 @@ export function Chat({
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
 											{m.parts.map((part, pi) => {
-												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+												if (part.pluginProblem) {
+													// The dock already shows the active problem. Repeating the
+													// statement in the transcript makes the student read it twice.
+													if (activeProblem?.toolCallId && part.toolCallId === activeProblem.toolCallId) return null;
+													return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
+												}
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 												const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 												// The step boundary where teaching begins (round 8): when
@@ -2001,6 +2017,12 @@ export function Chat({
 														}
 														return null;
 													}
+													case "tool-problem": {
+														// Same rule as a pending quiz: the active problem lives in
+														// the dock. After it ends, the transcript keeps the statement.
+														if (activeProblem?.toolCallId && part.toolCallId === activeProblem.toolCallId) return null;
+														return <ToolPartRenderer key={pi} part={part} />;
+													}
 													default: {
 														// Built-in presentation stays authoritative; plugin renderers
 														// extend only the generic native-tool fallback slot.
@@ -2051,7 +2073,7 @@ export function Chat({
 							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
 							{error && (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-									<span>出了点问题：{error.message}</span>
+									<span>出了点问题：{studentProviderError(error.message)}</span>
 									{retryable && (
 										<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
 											重试

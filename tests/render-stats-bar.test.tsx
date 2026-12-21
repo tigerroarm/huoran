@@ -5,7 +5,7 @@ import { StatsBar, formatContextMeasurement } from "../components/stats-bar.tsx"
 import { sessionCost } from "../src/server/pricing.ts";
 import { catalogLimits } from "../components/model-picker.tsx";
 import type { ModelCatalogEntry, ModelCatalogResponse } from "../src/core/contracts.ts";
-import { prettyModel } from "../components/usage-format.ts";
+import { prettyModel, providerDisplayName, studentModelLabel, studentModelName, studentModelStamp, studentProviderError } from "../components/usage-format.ts";
 import type { ChatSettings, TurnUsage } from "../src/core/contracts.ts";
 
 // The stats bar: folds only (no cost math in the component), the "—"
@@ -98,6 +98,26 @@ describe("stats bar", () => {
 		assert.equal(prettyModel("claude-opus-5-5"), "claude-opus-5-5");
 		assert.equal(prettyModel("model:free"), "model:free");
 		assert.equal(prettyModel("model:variant:free"), "model:variant:free");
+	});
+
+	it("drops a trailing catalog build tag from the name students read", () => {
+		assert.equal(studentModelName("DeepSeek V4.1 Flash 1017"), "DeepSeek V4.1 Flash");
+		assert.equal(studentModelName("DeepSeek V4.1 Flash"), "DeepSeek V4.1 Flash");
+		assert.equal(studentModelName("GPT-4"), "GPT-4");
+		assert.equal(studentModelLabel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1017"), "DeepSeek V4.1 Flash");
+		assert.equal(studentModelLabel("deepseek-v4.1-flash"), "deepseek-v4.1-flash");
+		assert.equal(studentModelStamp("opencode-go:deepseek-v4.1-flash"), "OpenCode Go · deepseek-v4.1-flash");
+	});
+
+	it("names the two OpenCode catalogs and rewrites the Go billing miss", () => {
+		assert.equal(providerDisplayName("opencode"), "OpenCode Zen");
+		assert.equal(providerDisplayName("opencode-go"), "OpenCode Go");
+		assert.equal(providerDisplayName("deepseek"), "deepseek");
+		assert.equal(
+			studentProviderError('402: {"message":"This model is from OpenCode API, which is billed from your balance, not your Go subscription. Your balance is empty. Switch to an OpenCode Go model, or add balance: https://opencode.ai/console/billing"}'),
+			"这个密钥是 OpenCode Go 的。刚才用到了 OpenCode Zen 的模型，所以没有走 Go 套餐。请改选名称里带 OpenCode Go 的模型。",
+		);
+		assert.equal(studentProviderError("network down"), "network down");
 	});
 
 	it("provider-qualified stamps (usage contract, model-slots wave)", () => {

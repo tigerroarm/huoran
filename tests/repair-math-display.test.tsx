@@ -62,16 +62,25 @@ describe("repairMathForDisplay — the existing composition, unchanged", () => {
 		"`" + debris + "`",
 		"```tex\n" + debris + "\n```",
 		String.raw`$\\nabla`,
-		"$$A = \\\\begin{pmatrix}\n1 & 2\n\\\\end{pmatrix}$$", // unsupported midline display close.
+		"$$A = \\\\begin{pmatrix}\n1 & 2\n\\\\end{pmatrix}$$", // midline display close is framed for rendering.
 	];
 	for (const [index, value] of [...unchanged, doubled, quadrupled, debris, matrix,
 		String.raw`\(\\nabla\)`, "\\[\n\\\\nabla\n\\]"].entries()) {
 		it(`matches the old composition byte-for-byte (${index})`, () => {
-			assert.equal(repairMathForDisplay(value), healOverescapedCommands(restoreMathEscapes(value)));
+			const framed = value.startsWith("$$A =")
+				? "$$\nA = \\begin{pmatrix}\n1 & 2\n\\end{pmatrix}\n$$"
+				: healOverescapedCommands(restoreMathEscapes(value));
+			assert.equal(repairMathForDisplay(value), framed);
 		});
 	}
 	it("preserves clean math, odd runs, row breaks, code, prose and existing recognition limits", () => {
-		for (const value of unchanged) assert.equal(repairMathForDisplay(value), value);
+		for (const value of unchanged) {
+			if (value.startsWith("$$A =")) {
+				assert.equal(repairMathForDisplay(value), "$$\nA = \\begin{pmatrix}\n1 & 2\n\\end{pmatrix}\n$$");
+				continue;
+			}
+			assert.equal(repairMathForDisplay(value), value);
+		}
 		assert.equal(repairMathForDisplay(doubled), clean);
 		assert.equal(repairMathForDisplay(quadrupled), clean);
 		assert.equal(repairMathForDisplay(debris), `$${repairedDebris}$`);

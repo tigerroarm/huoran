@@ -63,6 +63,18 @@ export function answerForPresentation(answer: QuestionAnswerData, input: unknown
 	const recoveredLabels = original.map((o) => repairMathForDisplay(o.label));
 	bindUnique(saved.map((option) => original.flatMap((o, oi) =>
 		o.label === option.label || recoveredLabels[oi] === option.label ? [oi] : [])));
+	// Some saved quizzes kept only the displayed letter. The call still has
+	// the sentence, so a letter-only row can take that sentence back.
+	bindUnique(saved.map((option) => {
+		const letter = option.label.trim();
+		if (!/^[A-Z]$/.test(letter)) return [];
+		if (answer.optionOrder) {
+			const mapped = displayedOptionLetter(answer.optionOrder, option.index);
+			const originalIndex = mapped === letter ? answer.optionOrder[letter] : undefined;
+			return originalIndex && originalIndex >= 1 && originalIndex <= original.length ? [originalIndex - 1] : [];
+		}
+		return optionLetterAt(option.index) === letter && option.index <= original.length ? [option.index - 1] : [];
+	}));
 	// A bijection with one remaining pair has no ordering ambiguity. With
 	// multiple unmatched rows, keep their snapshots rather than guess.
 	if (saved.length === original.length && bindings.size === saved.length - 1) {

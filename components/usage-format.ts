@@ -37,3 +37,42 @@ export function prettyModel(id: string, qualified = false): string {
 	const short = bare.includes("/") ? bare.slice(bare.lastIndexOf("/") + 1) : bare;
 	return provider ? `${short} · ${provider}` : short;
 }
+
+/** Catalog display names sometimes end with a four-digit build tag, such as
+ *  "DeepSeek V4.1 Flash 1017". Students pick by the model name; the tag stays
+ *  searchable on the raw catalog name. */
+export function studentModelName(name: string): string {
+	const trimmed = name.trim();
+	const stripped = trimmed.replace(/ \d{4}$/, "");
+	return stripped || trimmed;
+}
+
+/** Closed model controls show the catalog name when it is known, and the
+ *  id only while the catalog has not loaded or the entry is gone. */
+export function studentModelLabel(id: string, catalogName?: string | null): string {
+	const name = catalogName?.trim();
+	return name ? studentModelName(name) : prettyModel(id);
+}
+
+/** A stored `provider:id` stamp, rewritten for a student to read. */
+export function studentModelStamp(stamp: string): string {
+	const { provider, id } = splitQualified(stamp);
+	const model = prettyModel(id);
+	return provider ? `${providerDisplayName(provider)} · ${model}` : model;
+}
+
+/** Student-facing provider names. Catalog ids stay on the wire. */
+export function providerDisplayName(id: string): string {
+	if (id === "opencode") return "OpenCode Zen";
+	if (id === "opencode-go") return "OpenCode Go";
+	return id;
+}
+
+/** A Go key opens both OpenCode catalogs. Picking the Zen twin fails with a
+ *  billing error the student cannot act on unless the sentence says so. */
+export function studentProviderError(message: string): string {
+	if (message.includes("Switch to an OpenCode Go model") || message.includes("billed from your balance, not your Go subscription")) {
+		return "这个密钥是 OpenCode Go 的。刚才用到了 OpenCode Zen 的模型，所以没有走 Go 套餐。请改选名称里带 OpenCode Go 的模型。";
+	}
+	return message;
+}

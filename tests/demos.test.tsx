@@ -1092,7 +1092,8 @@ describe("tool + renderer registry wiring", () => {
 			output: "2 proposition(s) born in this session:\n- Kepler's laws — solid (as of 2026-09-20)\n- Tidal locking — shaky (as of 2026-09-21)",
 		};
 		const html = renderToStaticMarkup(<ToolCallCard part={propPart as never} />);
-		assert.match(html, /list_propositions/);
+		assert.match(html, /知识地图/);
+		assert.match(html, /data-tool="list_propositions"/);
 		assert.match(html, /chat_mtiudjao_776beada/); // the collapsed headline
 		assert.match(html, /Kepler&#x27;s laws/); // the row output, verbatim (apostrophe HTML-escaped)
 		assert.ok(html.includes("<details"), "collapsed by default");
@@ -1107,7 +1108,8 @@ describe("tool + renderer registry wiring", () => {
 			output: "3 session(s) in the knowledge graph, most recent first:\n1. Orbital mechanics (chat, 8 propositions, born 2026-09-18)",
 		};
 		const html2 = renderToStaticMarkup(<ToolCallCard part={sessPart as never} />);
-		assert.match(html2, /list_sessions/);
+		assert.match(html2, /学习记录/);
+		assert.match(html2, /data-tool="list_sessions"/);
 		assert.match(html2, /Orbital mechanics/);
 		const headline = html2.split("<summary")[1]?.split("</summary>")[0] ?? "";
 		assert.doesNotMatch(headline, /Orbital/, "the collapsed line shows the tool name only — no noise");
@@ -1123,8 +1125,14 @@ describe("tool + renderer registry wiring", () => {
 		};
 		const html = renderToStaticMarkup(<ToolCallCard part={part as never} />);
 		// collapsed headline: tool name + path as given
-		assert.match(html, /read/);
+		assert.match(html, /阅读资料/);
+		assert.match(html, /data-tool="read"/);
 		assert.match(html, /notes\/calculus\.md/);
+		const knowledge = renderToStaticMarkup(<ToolCallCard part={{ type: "tool-search_knowledge", state: "output-available", toolCallId: "c-search", input: { query: "瞬时速度" }, output: "瞬时速度是平均速度的极限值" } as never} />);
+		assert.match(knowledge, /查找资料/);
+		assert.match(knowledge, /瞬时速度/);
+		const knowledgeHeadline = knowledge.split("<summary")[1]?.split("</summary>")[0] ?? "";
+		assert.doesNotMatch(knowledgeHeadline, /search_knowledge|SEARCH_KNOWLEDGE/);
 		// expandable payload: input JSON + output text
 		assert.match(html, /输入/);
 		assert.match(html, /输出/);
