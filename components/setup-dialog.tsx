@@ -177,7 +177,7 @@ export function SetupKeysBody({
 	return (
 		<div className="flex flex-col gap-3 px-6 py-5" data-testid="setup-stage-keys">
 			<p className="text-xs text-muted-foreground">
-				先选择 AI 服务商并粘贴 API 密钥，然后再选模型。
+				先选择服务商并粘贴 API 密钥。保存后还要选好主力、轻量、视觉三个模型，才能开始上课。
 			</p>
 			<div className="flex flex-col gap-2">
 				<div ref={menuAnchor} className="relative max-w-96">

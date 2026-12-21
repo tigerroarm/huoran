@@ -78,7 +78,7 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		);
 		assert.ok(html.indexOf('data-testid="setup-key-provider"') < html.indexOf('data-testid="chatgpt-login"'), "API keys remain primary, ChatGPT is secondary");
 		assert.doesNotMatch(html, /chatgpt-privacy-notice|OpenAI privacy|Manage usage/);
-		assert.ok(html.includes("先选择 AI 服务商并粘贴 API 密钥，然后再选模型。"));
+		assert.ok(html.includes("先选择服务商并粘贴 API 密钥。保存后还要选好主力、轻量、视觉三个模型，才能开始上课。"));
 		assert.doesNotMatch(html, /First, add|keys unlock|—/);
 		assert.ok(html.includes('data-testid="setup-key-provider"'));
 		assert.ok(html.includes("选择服务商…"));

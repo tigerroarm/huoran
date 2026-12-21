@@ -121,7 +121,7 @@ export function NotesImportControl({ importing, onImportFiles }: { importing: bo
 			</Hint>
 			{open && (
 				<div ref={panelRef} role="menu" aria-label="导入资料，生成知识地图" aria-describedby={hintId} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="absolute right-0 top-full mt-1 w-52 rounded-lg border bg-card p-1 shadow-lg">
-					<div role="none"><p id={hintId} className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">上课用的资料，请先附到会话里。</p></div>
+					<div role="none"><p id={hintId} className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">选文件或文件夹，导入后可以按原文来问。</p></div>
 					{choices.map(([label, input]) => <button key={label} type="button" role="menuitem" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-accent"
 						onClick={() => { setOpen(false); input.current?.click(); }}>{label}</button>)}
 				</div>
