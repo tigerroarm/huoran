@@ -151,7 +151,7 @@ afterEach(async () => { await cleanup?.(); cleanup = undefined; });
 
 /** linkedom has no Selection/default editing actions. The shim tests our offset
  * contract, NOT browser caret navigation or the native IME implementation. */
-async function fixture(initial: string, singleLine = false) {
+async function fixture(initial: string, singleLine = false, onImagePaste?: (files: File[]) => void) {
 	const { window: win, document: doc } = parseHTML("<html><body><div id='root'></div><button id='elsewhere'></button></body></html>");
 	let active: Element = doc.body;
 	Object.defineProperty(doc, "activeElement", { get: () => active });
@@ -177,7 +177,7 @@ async function fixture(initial: string, singleLine = false) {
 	const writes: string[] = [];
 	let keys = 0;
 	function draw() {
-		reactRoot.render(<PathInput ref={ref} singleLine={singleLine} value={value} onValueChange={(next) => { writes.push(next); value = next; draw(); }} onKeyDown={() => { keys++; }} />);
+		reactRoot.render(<PathInput ref={ref} singleLine={singleLine} value={value} onValueChange={(next) => { writes.push(next); value = next; draw(); }} onKeyDown={() => { keys++; }} onImagePaste={onImagePaste} />);
 	}
 	await act(async () => { draw(); });
 	cleanup = async () => {
@@ -519,8 +519,10 @@ test("plaintext paste ignores HTML and copy/cut use full token source in either 
 
 test("image/file-only paste prevents native insertion without deleting selected text or chips", async () => {
 	const source = "plain `/course/notes.pdf` end";
-	const f = await fixture(source);
-	const clipboardData = { types: ["Files", "image/png"], getData: () => "" };
+	const pasted: File[] = [];
+	const f = await fixture(source, false, (files) => { pasted.push(...files); });
+	const image = new File([new Uint8Array([137, 80, 78, 71])], "题.png", { type: "image/png" });
+	const clipboardData = { types: ["Files", "image/png"], files: [image], getData: () => "" };
 	for (const [anchor, focus] of [[0, 5], [6, source.length - 4]]) {
 		f.select(anchor!, focus!);
 		const paste = await f.event("paste", { clipboardData });
@@ -529,6 +531,8 @@ test("image/file-only paste prevents native insertion without deleting selected 
 		assert.equal(readPathInput(f.root), source);
 	}
 	assert.deepEqual(f.writes, []);
+	assert.equal(pasted.length, 2);
+	assert.equal(pasted[0]?.name, "题.png");
 	assert.equal(f.root.querySelectorAll(`[${PATH_SOURCE_ATTRIBUTE}]`).length, 1);
 });
 
