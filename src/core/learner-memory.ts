@@ -164,7 +164,7 @@ export function upsertMemoryEntry(
 	const existingIndex = memory.entries.findIndex((item) => fingerprint(item) === key);
 	const entries = existingIndex >= 0
 		? memory.entries.map((item, index) => index === existingIndex
-			? { ...item, detail: entry.detail, confidence: Math.max(item.confidence, entry.confidence), updatedAt: now, ...(entry.tags ? { tags: entry.tags } : {}) }
+			? { ...item, detail: entry.detail, confidence: Math.max(item.confidence, entry.confidence), updatedAt: now, ...(entry.tags ? { tags: entry.tags } : {}), ...(entry.sourceChatId ? { sourceChatId: entry.sourceChatId } : {}) }
 			: item)
 		: [...memory.entries, entry];
 	return {

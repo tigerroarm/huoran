@@ -26,7 +26,7 @@ describe("AbortTurnBody", () => {
 			<AbortTurnBody mode="question" onClose={() => {}} onConfirm={() => {}} />,
 		);
 		assert.match(html, /要跳过这道题吗？/);
-		assert.match(html, /跳过后，老师会继续往下讲。/);
+		assert.match(html, /跳过后会先停在这里。你再发一句话，老师才会接着讲。/);
 		assert.match(html, /跳过/);
 		// the abort copy must not leak into the dismissal mode
 		assert.ok(!html.includes("要停止这一轮吗"));

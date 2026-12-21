@@ -42,6 +42,9 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 	const [saved, setSaved] = useState(false);
 	const [adding, setAdding] = useState(false);
 	const [draft, setDraft] = useState({ kind: "weakness" as LearnerMemoryKind, title: "", detail: "" });
+	const [editingId, setEditingId] = useState<string | null>(null);
+	const [editDraft, setEditDraft] = useState({ kind: "weakness" as LearnerMemoryKind, title: "", detail: "" });
+	const [actionError, setActionError] = useState<string | null>(null);
 
 	const grouped = useMemo(() => {
 		return KIND_ORDER
@@ -51,22 +54,50 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 
 	const persistProfile = async () => {
 		setSaving(true);
+		setActionError(null);
 		const next = await save({ profile });
 		setSaving(false);
 		if (next) {
 			setMemory(next);
 			setSaved(true);
 			window.setTimeout(() => setSaved(false), 1600);
+		} else {
+			setActionError("档案没有保存成功。刚才填的内容还在。");
 		}
 	};
 
 	const remove = async (entry: LearnerMemoryEntry) => {
+		const previous = memory;
+		setActionError(null);
 		setMemory((current) => ({ ...current, entries: current.entries.filter((item) => item.id !== entry.id) }));
 		const response = await fetch(`${API}?id=${encodeURIComponent(entry.id)}`, { method: "DELETE" });
 		if (response.ok) {
 			const data = await response.json() as { memory?: LearnerMemory };
 			if (data.memory) setMemory(data.memory);
+			return;
 		}
+		setMemory(previous);
+		setActionError("这条记忆没有删掉。");
+	};
+
+	const saveEdit = async (entry: LearnerMemoryEntry) => {
+		const title = editDraft.title.trim();
+		const detail = editDraft.detail.trim();
+		if (!title || !detail) return;
+		setSaving(true);
+		setActionError(null);
+		const next = await save({
+			entries: memory.entries.map((item) => item.id === entry.id
+				? { ...item, kind: editDraft.kind, title, detail, updatedAt: new Date().toISOString() }
+				: item),
+		});
+		setSaving(false);
+		if (!next) {
+			setActionError("这条记忆没有改成功。");
+			return;
+		}
+		setMemory(next);
+		setEditingId(null);
 	};
 
 	const add = async () => {
@@ -88,6 +119,8 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 			setMemory(next);
 			setDraft({ kind: draft.kind, title: "", detail: "" });
 			setAdding(false);
+		} else {
+			setActionError("这条记忆没有记下来。");
 		}
 	};
 
@@ -97,7 +130,9 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 		if (response.ok) {
 			const data = await response.json() as { memory?: LearnerMemory };
 			if (data.memory) setMemory(data.memory);
+			return;
 		}
+		setActionError("记忆没有清空。");
 	};
 
 	return (
@@ -126,6 +161,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 				<section className="rounded-2xl border border-border/70 bg-card/40 p-5">
 					<p className="text-[12px] leading-6 text-muted-foreground">
 						记忆会跟着你走，但不会替你做判断。每条都能改、能删；模型每轮只读到压缩后的画像。
+						{actionError && <span className="mt-2 block text-[var(--lh-error)]">{actionError}</span>}
 					</p>
 					<button
 						type="button"
@@ -223,6 +259,37 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 											key={entry.id}
 											className="group relative rounded-xl border border-border/70 bg-card/50 px-4 py-3.5 transition-colors hover:border-border"
 										>
+											{editingId === entry.id ? (
+												<div>
+													<div className="flex flex-wrap gap-1.5">
+														{LEARNER_MEMORY_KINDS.map((kind) => (
+															<button
+																key={kind}
+																type="button"
+																onClick={() => setEditDraft({ ...editDraft, kind })}
+																className={`rounded-full border px-2.5 py-1 text-[11.5px] ${editDraft.kind === kind ? "border-foreground/40 bg-foreground text-background" : "border-border text-muted-foreground"}`}
+															>
+																{MEMORY_KIND_LABEL[kind]}
+															</button>
+														))}
+													</div>
+													<input
+														value={editDraft.title}
+														onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })}
+														className="mt-3 w-full rounded-lg border border-border bg-background/60 px-3 py-2 text-[13px] outline-none focus:border-[var(--lh-clay)]"
+													/>
+													<textarea
+														value={editDraft.detail}
+														onChange={(event) => setEditDraft({ ...editDraft, detail: event.target.value })}
+														rows={3}
+														className="mt-2 w-full resize-none rounded-lg border border-border bg-background/60 px-3 py-2 text-[13px] leading-6 outline-none focus:border-[var(--lh-clay)]"
+													/>
+													<div className="mt-3 flex justify-end gap-2">
+														<button type="button" onClick={() => setEditingId(null)} className="rounded-lg px-3 py-1.5 text-[12.5px] text-muted-foreground">取消</button>
+														<button type="button" disabled={saving || !editDraft.title.trim() || !editDraft.detail.trim()} onClick={() => void saveEdit(entry)} className="rounded-lg bg-foreground px-3 py-1.5 text-[12.5px] text-background disabled:opacity-40">保存</button>
+													</div>
+												</div>
+											) : (
 											<div className="flex items-start justify-between gap-4">
 												<div className="min-w-0">
 													<h4 className="text-[13.5px] font-medium text-foreground">{entry.title}</h4>
@@ -231,19 +298,30 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 														<span className="rounded-full px-2 py-0.5" style={{ background: KIND_TONE[entry.kind].bg, color: KIND_TONE[entry.kind].text }}>
 															把握 {Math.round(entry.confidence * 100)}%
 														</span>
-														{entry.sourceChatId && <span>来自一次学习记录</span>}
+														{entry.sourceChatId && <a href={`/chat/${entry.sourceChatId}`} className="underline underline-offset-2">来自一次学习记录</a>}
 														<span>{formatDate(entry.updatedAt)}</span>
 													</div>
 												</div>
-												<button
-													type="button"
-													aria-label={`删除：${entry.title}`}
-													onClick={() => void remove(entry)}
-													className="shrink-0 rounded-md p-1.5 text-muted-foreground/50 opacity-0 transition-opacity hover:text-[var(--lh-error)] group-hover:opacity-100"
-												>
-													<Trash2Icon className="size-3.5" />
-												</button>
+												<div className="flex shrink-0 items-center">
+													<button
+														type="button"
+														aria-label={`修改：${entry.title}`}
+														onClick={() => { setEditingId(entry.id); setEditDraft({ kind: entry.kind, title: entry.title, detail: entry.detail }); }}
+														className="rounded-md px-2 py-1 text-[11.5px] text-muted-foreground hover:text-foreground"
+													>
+														修改
+													</button>
+													<button
+														type="button"
+														aria-label={`删除：${entry.title}`}
+														onClick={() => void remove(entry)}
+														className="rounded-md p-1.5 text-muted-foreground/50 hover:text-[var(--lh-error)]"
+													>
+														<Trash2Icon className="size-3.5" />
+													</button>
+												</div>
 											</div>
+											)}
 										</article>
 									))}
 								</div>

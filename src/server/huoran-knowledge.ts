@@ -2,11 +2,12 @@
  * 资料检索：先在知识图谱里找，再退回资料文件名。
  *
  * 这里刻意不引入向量库。学生导入的课件、笔记和真题已经被 LearnHarness
- * 抽成一句句“可判断的命题”，中文查询用二元组打分就能覆盖大多数课堂
- * 问答；真的找不到时，模型应该明说“资料里没有”，而不是编。
+ * 抽成一句句“可判断的命题”，导入时另存一份正文。中文查询用二元组
+ * 给命题和原文打分；真的找不到时，模型应该明说“资料里没有”，而不是编。
  */
 
 import type { GraphNode, NotesSource } from "../core/contracts.ts";
+import { noteSnippet, readNoteText } from "./huoran-note-text.ts";
 import { stores } from "./stores.ts";
 
 export interface KnowledgeHit {
@@ -66,15 +67,16 @@ export function searchKnowledge(query: string, limit = 6): KnowledgeHit[] {
 
 	for (const source of sources) {
 		const name = source.filePath.split(/[\\/]/).pop() ?? source.filePath;
-		const score = scoreText(source.filePath, parts);
+		const body = readNoteText(source.id);
+		const score = Math.max(scoreText(source.filePath, parts), body ? scoreText(body, parts) : 0);
 		if (score <= 0) continue;
 		hits.push({
 			id: source.id,
 			title: name,
-			statement: source.filePath,
+			statement: body ? noteSnippet(body, q) : source.filePath,
 			score,
 			kind: "资料",
-			detail: "你导入的资料文件",
+			detail: body ? "你导入的资料原文" : "你导入的资料文件",
 		});
 	}
 

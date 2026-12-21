@@ -101,7 +101,8 @@ async function completeText(system: string, user: string): Promise<Completion | 
 		const stream = engine.streamFn(
 			engine.model,
 			normalizeContext({ systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }),
-			{},
+			// OpenCode Go 拒绝没有会话标识的请求。讲义生成不挂在某一堂课上，但仍要带上这个标识。
+			{ sessionId: `handbook_${crypto.randomUUID()}` },
 		);
 		let text = "";
 		for await (const event of stream) {
@@ -361,9 +362,11 @@ export async function createHandbook(input: {
 	if (completion) {
 		const parsed = extractJson(completion.text) as Record<string, unknown> | null;
 		const proposed = normalizeOutline(parsed?.outline);
-		if (proposed.length >= 3) outline = proposed;
+		if (proposed.length >= 3) {
+			outline = proposed;
+			model = completion.model;
+		}
 		if (typeof parsed?.title === "string" && parsed.title.trim()) title = parsed.title.trim().slice(0, 120);
-		model = completion.model;
 	}
 
 	const record: HandbookRecord = {
@@ -422,6 +425,7 @@ export async function generateNextChapter(id: string): Promise<{ record: Handboo
 			`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
 		);
 		let chapter = fallbackChapter(record, index);
+		let usedModel = false;
 		if (completion) {
 			const parsed = extractJson(completion.text) as Record<string, unknown> | null;
 			const blocks = normalizeHandbookBlocks(parsed?.blocks);
@@ -432,13 +436,14 @@ export async function generateNextChapter(id: string): Promise<{ record: Handboo
 					blocks,
 					generatedBy: "model",
 				};
+				usedModel = true;
 			}
 		}
 		const next = writeHandbook({
 			...record,
 			status: record.chapters.length + 1 >= record.outline.length ? "ready" : "writing",
 			chapters: [...record.chapters, chapter],
-			...(completion ? { model: completion.model } : {}),
+			...(usedModel && completion ? { model: completion.model } : {}),
 		});
 		return { record: next, added: true, pending: false };
 	} catch (error) {
@@ -456,6 +461,11 @@ export async function generateNextChapter(id: string): Promise<{ record: Handboo
 export async function regenerateChapter(id: string, index: number): Promise<HandbookRecord | null> {
 	const record = readHandbook(id);
 	if (!record || !Number.isInteger(index) || index < 0 || index >= record.outline.length) return null;
-	const trimmed: HandbookRecord = { ...record, chapters: record.chapters.filter((chapter) => chapter.index < index) };
+	const trimmed: HandbookRecord = {
+		...record,
+		status: "writing",
+		error: undefined,
+		chapters: record.chapters.filter((chapter) => chapter.index < index),
+	};
 	return writeHandbook(trimmed);
 }

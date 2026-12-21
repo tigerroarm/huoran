@@ -43,9 +43,10 @@ docker compose up -d --build
 
 ```bash
 npm ci
+npm run plugins:setup
 npm run build
 node scripts/build-server.mjs
-LH_DATA_DIR=/var/lib/huoran PORT=3000 node .next/standalone/server.js
+LH_DATA_DIR=/var/lib/huoran LH_AUTH_FILE=/var/lib/huoran/auth.json PORT=3000 node .next/standalone/server.js
 ```
 
 前面可以放 Nginx 或 Caddy 做 HTTPS 反向代理。流式回答用的是普通 HTTP 流，记得关掉代理缓冲：
@@ -73,7 +74,9 @@ location / {
 | `LH_ALLOWED_HOSTS` | 空 | 用域名访问时必填。逗号分隔，例如 `huoran.example.com`；不填时 API 只接受 localhost 和 IP |
 | `LH_DEMO_SEED` | 空 | 设为 `1` 时，首次启动会把 `demo-data/` 里的示例聊天、记忆和讲义复制到数据目录。只适合演示站 |
 
-模型 Key 在界面里填，保存在 `LH_DATA_DIR` 下的 `auth.json`，不要提交到 Git。
+模型 Key 在界面里填。Docker 和上面的 Node 启动方式把密钥写到数据目录里的 `auth.json`，不要提交到 Git。本机直接 `npm run dev` 时，密钥默认在仓库根目录的 `auth.json`。
+
+容器里的 `localhost` 是容器自己。本机模型服务请填 `http://host.docker.internal:11434/v1` 这类地址。
 
 用 Nginx 反代到域名时，记得同时设置：
 

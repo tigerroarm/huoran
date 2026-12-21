@@ -87,7 +87,7 @@ import { NativeSubscriptionBackgroundAccess } from "./subscription-connections";
  *  with the resolved default (owner: the hint ALWAYS names the default). */
 const SLOT_META: Record<ModelSlotName, { label: string; roster: string }> = {
 	strong: { label: "主力模型", roster: "学习会话主要使用的模型" },
-	cheap: { label: "经济模型", roster: "负责调研、演示生成和批改的后台助手" },
+	cheap: { label: "轻量模型", roster: "负责调研、演示生成和批改的后台助手" },
 	vision: { label: "视觉模型", roster: "负责绘图和读取 PDF 的后台助手" },
 };
 

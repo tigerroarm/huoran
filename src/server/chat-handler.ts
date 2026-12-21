@@ -774,6 +774,8 @@ export async function handleChatInput(
 							searchAvailable,
 						},
 						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
+						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						searchKnowledge: (query) => searchKnowledge(query),
 					},
 					agentOpts,
 				)
@@ -787,7 +789,7 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact(input),
+						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
 					},
 					agentOpts,
@@ -803,7 +805,7 @@ export async function handleChatInput(
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact(input),
+						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
