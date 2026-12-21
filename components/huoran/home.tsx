@@ -20,6 +20,8 @@ import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
 import { SessionStarter } from "@/components/start-session";
+import { readComposerImage } from "@/components/composer";
+import type { OpeningImage } from "@/components/opening-prompt";
 import type { ChatSummary } from "@/src/core";
 import { MEMORY_KIND_LABEL, type LearnerMemory } from "@/src/core";
 
@@ -51,6 +53,7 @@ export function HuoranHome({
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [topic, setTopic] = useState("");
+	const [images, setImages] = useState<OpeningImage[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState(false);
 	const [setupOpen, setSetupOpen] = useState(false);
@@ -62,7 +65,7 @@ export function HuoranHome({
 	}, [memory.entries]);
 
 	const start = async () => {
-		const text = topic.trim();
+		const text = topic.trim() || (images.length > 0 ? "看这张图片" : "");
 		if (!text || busy) return;
 		if (!configured || zeroKeys) {
 			setSetupOpen(true);
@@ -77,7 +80,7 @@ export function HuoranHome({
 		setError(false);
 		try {
 			const target = await starter.current.start(
-				{ title: text, ...(mode === "practice" ? { kind: "practice" as const } : {}) },
+				{ title: text, ...(mode === "practice" ? { kind: "practice" as const } : {}), ...(images.length ? { images } : {}) },
 				fetch,
 				JSON.stringify(catalog?.slots.strong),
 			);
@@ -145,9 +148,34 @@ export function HuoranHome({
 										<CompassIcon className="size-3.5" /> 从知识地图选
 									</Link>
 								</div>
+								{images.length > 0 && (
+									<div className="flex flex-wrap gap-1.5 px-2 pt-2" data-testid="home-images">
+										{images.map((image, index) => (
+											<button
+												key={`${image.mimeType}-${index}`}
+												type="button"
+												aria-label={`移除第 ${index + 1} 张图片`}
+												onClick={() => setImages(images.filter((_, item) => item !== index))}
+												className="relative"
+											>
+												<img src={`data:${image.mimeType};base64,${image.data}`} alt="" className="h-14 w-14 rounded-lg object-cover" />
+												<span aria-hidden className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] leading-none text-background">×</span>
+											</button>
+										))}
+									</div>
+								)}
 								<textarea
 									value={topic}
 									onChange={(event) => setTopic(event.target.value)}
+									onPaste={(event) => {
+										const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+										if (files.length === 0) return;
+										event.preventDefault();
+										void Promise.all(files.slice(0, 4).map(readComposerImage)).then((next) => {
+											const accepted = next.filter((image): image is OpeningImage => image !== null);
+											if (accepted.length) setImages((current) => [...current, ...accepted].slice(0, 4));
+										});
+									}}
 									onKeyDown={(event) => {
 										if (event.key === "Enter" && !event.shiftKey) {
 											event.preventDefault();
@@ -180,7 +208,7 @@ export function HuoranHome({
 									<button
 										type="button"
 										onClick={() => void start()}
-										disabled={busy || !topic.trim()}
+										disabled={busy || (!topic.trim() && images.length === 0)}
 										className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2.5 text-[13px] text-background transition-transform hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-35"
 									>
 										{busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PenLineIcon className="size-3.5" />}

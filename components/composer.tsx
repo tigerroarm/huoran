@@ -187,6 +187,7 @@ export function Composer({
 							className="relative"
 						>
 							<img src={`data:${image.mimeType};base64,${image.data}`} alt="" className="h-14 w-14 rounded-lg object-cover" />
+							<span aria-hidden className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] leading-none text-background">×</span>
 						</button>
 					))}
 				</div>
@@ -277,7 +278,7 @@ export function Composer({
 
 const COMPOSER_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
-async function readComposerImage(file: File): Promise<{ type: "image"; data: string; mimeType: string } | null> {
+export async function readComposerImage(file: File): Promise<{ type: "image"; data: string; mimeType: string } | null> {
 	if (!COMPOSER_IMAGE_TYPES.has(file.type) || file.size > 8 * 1024 * 1024) return null;
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	let binary = "";

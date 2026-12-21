@@ -149,8 +149,71 @@ export function healOverescapedCommands(text: string): string {
 	return text.includes("\\\\") ? mapMathContent(text, recoverCommandRuns) : text;
 }
 
+function skipBracedGroup(text: string, start: number): number {
+	if (text[start] !== "{") return start;
+	let depth = 0;
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === "\\") { i++; continue; }
+		if (text[i] === "{") depth++;
+		else if (text[i] === "}") {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+	}
+	return start;
+}
+
+/** Models sometimes write `\Delta t` in a quiz option and forget `$...$`.
+ *  The option renderer only treats delimited spans as math, so the student
+ *  sees the raw command. Wrap a known command, plus a short argument the
+ *  command can parse, and leave ordinary prose alone. */
+function wrapProseBareTex(prose: string): string {
+	let out = "";
+	let i = 0;
+	while (i < prose.length) {
+		const prev = i > 0 ? prose[i - 1]! : "";
+		if (prose[i] === "\\" && prev !== "\\" && !/[A-Za-z0-9]/.test(prev)) {
+			const name = /^[A-Za-z]{2,}/.exec(prose.slice(i + 1))?.[0];
+			if (name && knownTexCommand(name)) {
+				let end = i + 1 + name.length;
+				let consumedBrace = false;
+				while (prose[end] === "{") {
+					const next = skipBracedGroup(prose, end);
+					if (next === end) break;
+					end = next;
+					consumedBrace = true;
+				}
+				if (!consumedBrace) {
+					const spaced = /^[ \t]+([A-Za-z])(?![A-Za-z])/.exec(prose.slice(end));
+					if (spaced) end += spaced[0].length;
+				}
+				const equality = /^[ \t]*=[ \t]*-?\d+(?:\.\d+)?/.exec(prose.slice(end));
+				if (equality) end += equality[0].length;
+				const body = prose.slice(i, end);
+				if (canParseTex(body, false)) {
+					out += `$${body}$`;
+					i = end;
+					continue;
+				}
+				if (canParseTex(`\\${name}`, false)) {
+					out += `$\\${name}$`;
+					i += 1 + name.length;
+					continue;
+				}
+			}
+		}
+		out += prose[i];
+		i++;
+	}
+	return out;
+}
+
+export function wrapBareTexCommands(text: string): string {
+	return readContentSpans(text).map((span) => span.kind === "prose" ? wrapProseBareTex(span.raw) : span.raw).join("");
+}
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text)));
+	return wrapBareTexCommands(healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text))));
 }

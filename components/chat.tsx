@@ -867,6 +867,8 @@ export function Chat({
 		}).then(accepted => {
 			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
 				applyText(prompt);
+				const images = readOpeningPromptEntry(chatId)?.images;
+				if (images?.length) setImages(images);
 			}
 		});
 	};
@@ -885,6 +887,7 @@ export function Chat({
 					return;
 				}
 				openingDraftRef.current = prompt!;
+				if (entry?.images?.length) setImages(entry.images);
 				if (entry?.attempted || initiallyInFlight) {
 					applyText(prompt!); // Interrupted start: the learner explicitly resends.
 					return;

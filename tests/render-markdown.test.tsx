@@ -15,7 +15,7 @@ import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageResponse } from "../components/ai-elements/message.tsx";
 import { MermaidError } from "../components/mermaid-error.tsx";
-import { transformMathDelimiters, healOverescapedCommands } from "../src/core/math-delims.ts";
+import { transformMathDelimiters, healOverescapedCommands, repairMathForDisplay } from "../src/core/math-delims.ts";
 
 /** Render through MessageResponse in static mode (no streaming/remend artifacts). */
 function render(md: string): string {
@@ -451,6 +451,31 @@ describe("over-escaped command heal — doubled backslashes in tool args (owner 
 		assert.ok(html.includes("mathbb"), "mathbb renders (double-struck class)");
 		assert.ok(html.includes("×"), "times renders");
 		assert.ok(!html.includes("katex-error"), "no KaTeX errors");
+	});
+});
+
+describe("bare TeX in quiz options", () => {
+	it("wraps an undelimited command the live probe left in an option", () => {
+		assert.equal(
+			repairMathForDisplay("$2$ 只是近似值，\\Delta t 越小越接近，但永远差一点"),
+			"$2$ 只是近似值，$\\Delta t$ 越小越接近，但永远差一点",
+		);
+		assert.equal(
+			repairMathForDisplay("$2$ 是近似值，只有把 \\Delta t=0 代进去算出的才是精确值"),
+			"$2$ 是近似值，只有把 $\\Delta t=0$ 代进去算出的才是精确值",
+		);
+	});
+
+	it("leaves already delimited math, prose, and code unchanged", () => {
+		assert.equal(repairMathForDisplay("趋近 $2$"), "趋近 $2$");
+		assert.equal(repairMathForDisplay("把时间段取得足够短"), "把时间段取得足够短");
+		assert.equal(repairMathForDisplay("`$\\Delta t$` 在代码里"), "`$\\Delta t$` 在代码里");
+		assert.equal(repairMathForDisplay("path C:\\Users\\amos"), "path C:\\Users\\amos");
+	});
+
+	it("is stable when display repair runs twice", () => {
+		const once = repairMathForDisplay("只有把 \\Delta t=0 代进去");
+		assert.equal(repairMathForDisplay(once), once);
 	});
 });
 
