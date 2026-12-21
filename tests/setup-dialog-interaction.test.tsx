@@ -161,12 +161,14 @@ describe("setup polish interactions", () => {
 
 	it("model and thinking dropdowns keep outside-click dismissal and model guidance uses two sentences", async () => {
 		await mount({ keyed: true });
-		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "为每个档位选择模型。三档都选好后才能开始对话。");
+		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "先选主力模型。轻量和视觉如果还空着，会先用同一个模型，之后可以改。三档都有模型后才能开始对话。");
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="model-option-fixture-text"]'));
+		assert.match(element('[data-testid="setup-trigger-cheap"]').textContent ?? "", /fixture-text/);
+		assert.equal(element('[data-testid="setup-trigger-vision"]').textContent?.includes("选择模型"), true);
 		await click(element('[data-testid="setup-thinking-strong"]'));
 		assert.ok(document.querySelector('[data-testid="setup-thinking-menu-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
