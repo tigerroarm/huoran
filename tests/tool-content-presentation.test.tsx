@@ -149,6 +149,39 @@ test("historical source join restores matrices while retaining recorded order, a
 	assert.deepEqual({ answer, input }, before);
 });
 
+test("a saved quiz that kept only option letters gets the call's sentences back", () => {
+	const source = {
+		question: "瞬时速度是什么？",
+		options: [
+			{ label: "把时间段取得足够短", value: "a" },
+			{ label: "平均速度趋近的目标值", value: "b" },
+			{ label: "把分母直接改成 0", value: "c" },
+		],
+		correctAnswer: "b",
+		explanation: "极限是趋近的目标。",
+	};
+	const answer: QuestionAnswerData = {
+		kind: "quiz",
+		questionText: source.question,
+		options: [{ index: 1, label: "A" }, { index: 2, label: "B" }, { index: 3, label: "C" }],
+		answers: [{ index: 1, label: "A", value: "a" }],
+		correct: false,
+		correctIndices: [2],
+		dontKnow: false,
+		explanation: source.explanation,
+		answeredAt: "synthetic",
+	};
+	assert.deepEqual(answerForPresentation(answer, source).options?.map((option) => option.label), [
+		"把时间段取得足够短",
+		"平均速度趋近的目标值",
+		"把分母直接改成 0",
+	]);
+	const html = renderToStaticMarkup(<AnsweredCard answer={answer} input={source} />);
+	assert.match(html, /把时间段取得足够短/);
+	assert.match(html, /平均速度趋近的目标值/);
+	assert.match(html, /把分母直接改成 0/);
+});
+
 test("historical ambiguous options and absent/invalid original calls retain their snapshots", () => {
 	const source = { ...input, options: [...input.options, { label: String.raw`$\begin{matrix}x\\y\end{matrix}$`, value: "c" }] };
 	const answer = { ...historical(), answers: [], dontKnow: true, options: [
