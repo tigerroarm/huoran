@@ -33,6 +33,8 @@ export type PathInputProps = Omit<React.HTMLAttributes<HTMLDivElement>, "childre
 	fileInsertion?: boolean;
 	/** Native text-input semantics: strip CR/LF and leave Enter to the caller. */
 	singleLine?: boolean;
+	/** Image files from the clipboard. The text field itself stays unchanged. */
+	onImagePaste?: (files: File[]) => void;
 };
 
 type Controller = {
@@ -51,13 +53,13 @@ export function pathInputClassName(singleLine: boolean): string {
 }
 
 export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(function PathInput({
-	value, onValueChange, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, className,
+	value, onValueChange, placeholder, autoFocus, defaultDropTarget = false, fileInsertion = true, singleLine = false, onImagePaste, className,
 	onKeyDown, onFocus, onBlur, onInput, onPaste, onCopy, onCut,
 	onCompositionStart, onCompositionEnd, ...props
 }, forwardedRef) {
 	const rootRef = React.useRef<HTMLDivElement>(null);
 	const controllerRef = React.useRef<Controller | null>(null);
-	const callbacks = React.useRef({ onValueChange, singleLine, fileInsertion });
+	const callbacks = React.useRef({ onValueChange, singleLine, fileInsertion, onImagePaste });
 	const composing = React.useRef(false);
 	const [chips, setChips] = React.useState<ChipHost[]>([]);
 	// Keep this text child immutable: SSR/hydration gets the complete draft,
@@ -65,7 +67,7 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 	const initial = React.useRef({ value: normalizePathInputValue(value, singleLine), autoFocus, singleLine });
 
 	React.useImperativeHandle(forwardedRef, () => rootRef.current!, []);
-	React.useLayoutEffect(() => { callbacks.current = { onValueChange, singleLine, fileInsertion }; }, [onValueChange, singleLine, fileInsertion]);
+	React.useLayoutEffect(() => { callbacks.current = { onValueChange, singleLine, fileInsertion, onImagePaste }; }, [onValueChange, singleLine, fileInsertion, onImagePaste]);
 
 	React.useLayoutEffect(() => {
 		const root = rootRef.current!;
@@ -249,6 +251,8 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 			if (event.defaultPrevented) return;
 			event.preventDefault();
 			const text = event.clipboardData?.getData("text/plain") ?? "";
+			const images = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+			if (images.length > 0) callbacks.current.onImagePaste?.(images);
 			// Image/file/HTML-only clipboard contents are not text replacement.
 			if (text === "") return;
 			if (composing.current) pendingPaste.push(text);

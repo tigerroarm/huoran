@@ -61,6 +61,8 @@ export function ChatSessionComposer({
 	nextProblem,
 	onNext,
 	pendingInput = false,
+	images = [],
+	onImagesChange,
 }: {
 	busy: boolean;
 	value: string;
@@ -77,10 +79,12 @@ export function ChatSessionComposer({
 	nextProblem?: boolean;
 	onNext?: () => void;
 	pendingInput?: boolean;
+	images?: readonly { data: string; mimeType: string }[];
+	onImagesChange?: (images: { type: "image"; data: string; mimeType: string }[]) => void;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
-	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput);
+	const canSend = sendAllowed && (draft.trim().length > 0 || dictationActive || pendingInput || images.length > 0);
 	const applyDraft = useCallback((next: string) => {
 		setDraft(next);
 		onChange(next);
@@ -100,6 +104,8 @@ export function ChatSessionComposer({
 			placeholder={placeholder}
 			nextProblem={nextProblem}
 			onNext={onNext}
+			images={images}
+			onImagesChange={onImagesChange}
 		/>
 	);
 }
@@ -119,6 +125,8 @@ export function Composer({
 	onNext,
 	defaultDropTarget = true,
 	fileInsertion = true,
+	images = [],
+	onImagesChange,
 }: {
 	busy: boolean;
 	value: string;
@@ -147,6 +155,8 @@ export function Composer({
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
+	images?: readonly { data: string; mimeType: string }[];
+	onImagesChange?: (images: { type: "image"; data: string; mimeType: string }[]) => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -160,18 +170,41 @@ export function Composer({
 	return (
 		<form
 			data-testid="composer"
-			className="flex items-end gap-1.5 p-1.5"
+			className="flex flex-col gap-1 p-1.5"
 			onSubmit={(e) => {
 				e.preventDefault();
 				act();
 			}}
 		>
+			{images.length > 0 && (
+				<div className="flex flex-wrap gap-1.5 px-1 pb-1" data-testid="composer-images">
+					{images.map((image, index) => (
+						<button
+							key={`${image.mimeType}-${index}`}
+							type="button"
+							aria-label={`移除第 ${index + 1} 张图片`}
+							onClick={() => onImagesChange?.(images.filter((_, item) => item !== index).map((item) => ({ type: "image" as const, data: item.data, mimeType: item.mimeType })))}
+							className="relative"
+						>
+							<img src={`data:${image.mimeType};base64,${image.data}`} alt="" className="h-14 w-14 rounded-lg object-cover" />
+						</button>
+					))}
+				</div>
+			)}
+			<div className="flex items-end gap-1.5">
 			<PathInput
 				ref={editorRef}
 				value={value}
 				onValueChange={onChange}
 				defaultDropTarget={defaultDropTarget}
 				fileInsertion={fileInsertion}
+				onImagePaste={(files) => {
+					if (!onImagesChange) return;
+					void Promise.all(files.slice(0, 4).map(readComposerImage)).then((next) => {
+						const accepted = next.filter((image): image is { type: "image"; data: string; mimeType: string } => image !== null);
+						if (accepted.length) onImagesChange([...images, ...accepted].slice(0, 4).map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })));
+					});
+				}}
 				onKeyDown={(e) => {
 					if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
 					// Esc ends dictation before anything else Esc might someday mean
@@ -237,6 +270,17 @@ export function Composer({
 						{busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-5" />}
 					</button>
 				)}
+			</div>
 		</form>
 	);
+}
+
+const COMPOSER_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+async function readComposerImage(file: File): Promise<{ type: "image"; data: string; mimeType: string } | null> {
+	if (!COMPOSER_IMAGE_TYPES.has(file.type) || file.size > 8 * 1024 * 1024) return null;
+	const bytes = new Uint8Array(await file.arrayBuffer());
+	let binary = "";
+	for (const byte of bytes) binary += String.fromCharCode(byte);
+	return { type: "image", data: btoa(binary), mimeType: file.type };
 }
