@@ -477,5 +477,14 @@ describe("bare TeX in quiz options", () => {
 		const once = repairMathForDisplay("只有把 \\Delta t=0 代进去");
 		assert.equal(repairMathForDisplay(once), once);
 	});
+
+	it("puts a multiline display formula's fences on their own lines", () => {
+		const raw = "平均速度：\n$$\\bar v=\\frac{s(2+\\Delta t)-s(2)}{\\Delta t}\n=4+\\Delta t$$\n这里能约掉。";
+		assert.equal(
+			repairMathForDisplay(raw),
+			"平均速度：\n$$\n\\bar v=\\frac{s(2+\\Delta t)-s(2)}{\\Delta t}\n=4+\\Delta t\n$$\n这里能约掉。",
+		);
+		assert.equal(repairMathForDisplay("$$s(2)=9$$"), "$$s(2)=9$$");
+	});
 });
 

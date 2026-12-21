@@ -142,8 +142,8 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 							<div className="flex items-start justify-between gap-4">
 								<div>
 									<p className="lh-kicker">第 {chapter.index + 1} 章</p>
-									<h2 className="lh-display-soft mt-2 text-[26px] text-foreground md:text-[30px]">{chapter.title}</h2>
-									{chapter.goal && <p className="mt-2 text-[13px] leading-6 text-muted-foreground">这一章要解决：{chapter.goal}</p>}
+									<div className="lh-prose mt-2 text-[26px] text-foreground md:text-[30px]"><HostMarkdown text={chapter.title} /></div>
+									{chapter.goal && <div className="lh-prose mt-2 text-[13px] leading-6 text-muted-foreground"><HostMarkdown text={`这一章要解决：${chapter.goal}`} /></div>}
 								</div>
 								<button
 									type="button"
@@ -216,7 +216,7 @@ function Block({ block }: { block: HandbookBlock }) {
 				<div className="flex items-center gap-2 text-[10.5px] tracking-[0.12em] text-foreground/60">
 					<span className="size-1.5 rounded-full" style={{ background: tone.border }} /> {tone.label}
 				</div>
-				{block.title && <p className="mt-1.5 text-[13.5px] font-medium text-foreground">{block.title}</p>}
+				{block.title && <div className="lh-prose mt-1.5 text-[13.5px] font-medium text-foreground"><HostMarkdown text={block.title} /></div>}
 				{block.body && <div className="lh-prose mt-1 text-[13.5px] leading-7 text-foreground/85"><HostMarkdown text={block.body} /></div>}
 			</aside>
 		);
@@ -252,7 +252,7 @@ function Block({ block }: { block: HandbookBlock }) {
 	if (block.type === "flashcards") {
 		return (
 			<div>
-				{block.title && <h3 className="mb-3 text-[13px] tracking-[0.1em] text-muted-foreground">{block.title}</h3>}
+				{block.title && <div className="lh-prose mb-3 text-[13px] tracking-[0.1em] text-muted-foreground"><HostMarkdown text={block.title} /></div>}
 				<div className="grid gap-2.5 sm:grid-cols-2">
 					{(block.cards ?? []).map((card, index) => (
 						<button
@@ -273,7 +273,7 @@ function Block({ block }: { block: HandbookBlock }) {
 	if (block.type === "figure") {
 		return (
 			<div className="rounded-xl border border-border/70 bg-card/35 p-5">
-				{block.title && <h3 className="text-[13px] font-medium text-foreground">{block.title}</h3>}
+				{block.title && <div className="lh-prose text-[13px] font-medium text-foreground"><HostMarkdown text={block.title} /></div>}
 				<ol className="mt-4 flex flex-wrap items-stretch gap-2">
 					{(block.items ?? []).map((item, index) => (
 						<li key={`${item}-${index}`} className="flex items-center gap-2">
@@ -289,7 +289,7 @@ function Block({ block }: { block: HandbookBlock }) {
 
 	return (
 		<section>
-			{block.title && <h3 className="lh-display-soft text-[19px] text-foreground">{block.title}</h3>}
+			{block.title && <div className="lh-prose text-[19px] text-foreground"><HostMarkdown text={block.title} /></div>}
 			{block.body && (
 				<div className="lh-prose mt-2 text-[14px] leading-8 text-foreground/88">
 					<HostMarkdown text={block.body} />

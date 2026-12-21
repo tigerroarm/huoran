@@ -212,8 +212,43 @@ export function wrapBareTexCommands(text: string): string {
 	return readContentSpans(text).map((span) => span.kind === "prose" ? wrapProseBareTex(span.raw) : span.raw).join("");
 }
 
+/** Display math closes only when `$$` sits alone on its line. Models often
+ *  open with `$$\bar v=...` and close with `=4+\Delta t$$`, which leaves the
+ *  student looking at raw TeX. Put those fences on their own lines. */
+export function frameDisplayMathFences(text: string): string {
+	if (!text.includes("$$")) return text;
+	const lines = text.split("\n");
+	const out: string[] = [];
+	let inDisplay = false;
+	let inFence = false;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (/^(```|~~~)/.test(trimmed)) inFence = !inFence;
+		if (inFence) { out.push(line); continue; }
+		const indent = /^[ \t]*/.exec(line)?.[0] ?? "";
+		if (!inDisplay && trimmed.startsWith("$$") && trimmed !== "$$" && !trimmed.endsWith("$$")) {
+			out.push(`${indent}$$`, `${indent}${trimmed.slice(2)}`);
+			inDisplay = true;
+			continue;
+		}
+		if (!inDisplay && trimmed === "$$") {
+			inDisplay = true;
+			out.push(line);
+			continue;
+		}
+		if (inDisplay && trimmed !== "$$" && trimmed.endsWith("$$")) {
+			out.push(`${indent}${trimmed.slice(0, -2).trimEnd()}`, `${indent}$$`);
+			inDisplay = false;
+			continue;
+		}
+		if (inDisplay && trimmed === "$$") inDisplay = false;
+		out.push(line);
+	}
+	return out.join("\n");
+}
+
 /** Presentation-only, language-independent recovery. Shape parsing, saved
  * identities, grading and model history must use the unprojected source. */
 export function repairMathForDisplay(text: string): string {
-	return wrapBareTexCommands(healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(text))));
+	return wrapBareTexCommands(healOverescapedCommands(restoreMathEscapes(recoverDocumentLayout(frameDisplayMathFences(text)))));
 }
