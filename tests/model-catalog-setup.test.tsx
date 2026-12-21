@@ -217,7 +217,7 @@ test("Agent opens with cached thinking metadata; refresh and disconnect never cl
 	let changed: ModelsSettings | undefined;
 	await render(<><Reader /><AgentSection agent={undefined} models={models} graph={undefined} compaction={undefined} onSectionChange={() => true} onModelsChange={(next) => { changed = next; }} onCompactionChange={() => true} /></>);
 	await click("slot-thinking-strong"); assert.deepEqual(levels(), ["关闭", "低✓", "高"]);
-	assert.equal(element("slot-model-strong").textContent, "model:free▾");
+	assert.equal(element("slot-model-strong").textContent, "fixture · model:free▾");
 	await answer(1, catalog());
 	await act(async () => notifySettingsSaved("keys")); await answer(2, catalog(false));
 	assert.equal(element("slot-thinking-strong").textContent, "低▾");
