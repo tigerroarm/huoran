@@ -18,7 +18,7 @@ import { HuoranBrand } from "./brand";
 import { HuoranSettingsButton } from "./settings-button";
 import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
-import { openModelPicker, selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
+import { selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
 import { SessionStarter } from "@/components/start-session";
 import type { ChatSummary } from "@/src/core";
 import { MEMORY_KIND_LABEL, type LearnerMemory } from "@/src/core";
@@ -70,7 +70,7 @@ export function HuoranHome({
 		}
 		const strong = catalog?.slots.strong?.model;
 		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
-			openModelPicker();
+			setSetupOpen(true);
 			return;
 		}
 		setBusy(true);
@@ -304,7 +304,7 @@ export function HuoranHome({
 							<Feature
 								icon={<CompassIcon className="size-4" />}
 								title="用你的资料回答"
-								body="课件、笔记、真题拖进来；回答优先引用你自己的材料。"
+								body="到知识地图点「导入资料…」。导入后的原文可以被问到。"
 								href="/atlas"
 							/>
 							<Feature

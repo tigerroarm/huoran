@@ -9,6 +9,7 @@ const TABS = [
 	{ href: "/", label: "工作台" },
 	{ href: "/handbooks", label: "智能讲义" },
 	{ href: "/memory", label: "学习记忆" },
+	{ href: "/atlas", label: "知识地图" },
 ] as const;
 
 /** 子页面共用的纸面外壳：左侧是全局侧栏开关，右侧是三个主入口。 */
@@ -61,8 +62,8 @@ export function HuoranPageShell({
 
 				<footer className="mx-auto flex w-full max-w-[1180px] items-center justify-between px-6 pb-10 text-[11.5px] text-muted-foreground md:px-10">
 					<span>豁然 · 把不会的地方，讲到豁然开朗。</span>
-					<Link href="/atlas" className="inline-flex items-center gap-1.5 hover:text-foreground">
-						<ArrowLeftIcon className="size-3" /> 知识地图
+					<Link href="/" className="inline-flex items-center gap-1.5 hover:text-foreground">
+						<ArrowLeftIcon className="size-3" /> 返回工作台
 					</Link>
 				</footer>
 			</div>

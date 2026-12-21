@@ -194,6 +194,7 @@ export function handbookMarkdown(record: HandbookRecord): string {
 	for (const chapter of record.chapters) {
 		lines.push(`## ${chapter.index + 1}. ${chapter.title}`, "");
 		if (chapter.goal) lines.push(`**这一章要解决：** ${chapter.goal}`, "");
+		if (chapter.generatedBy === "template") lines.push("> 这一章是离线骨架，还没有按主题写完整。", "");
 		for (const block of chapter.blocks) {
 			if (block.type === "section") {
 				if (block.title) lines.push(`### ${block.title}`, "");
@@ -211,6 +212,11 @@ export function handbookMarkdown(record: HandbookRecord): string {
 			} else if (block.type === "flashcards") {
 				lines.push(`### 记忆卡：${block.title ?? ""}`, "");
 				for (const card of block.cards ?? []) lines.push(`- **${card.front}**：${card.back}`);
+				lines.push("");
+			} else if (block.type === "figure") {
+				if (block.title) lines.push(`### ${block.title}`, "");
+				for (const item of block.items ?? []) lines.push(`- ${item}`);
+				if (block.body) lines.push("", block.body);
 				lines.push("");
 			}
 		}

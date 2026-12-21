@@ -15,6 +15,7 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 	const total = record.outline.length;
 	const done = record.chapters.length;
 	const ready = done >= total;
+	const skeletonCount = record.chapters.filter((chapter) => chapter.generatedBy === "template").length;
 
 	const generate = async () => {
 		if (running.current) return;
@@ -26,6 +27,16 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 			const data = await response.json() as { handbook?: HandbookRecord; added?: boolean; pending?: boolean; error?: string };
 			if (!response.ok || !data.handbook) {
 				setError(data.error ?? "这一章没写出来。可以再试一次。");
+				return;
+			}
+			if (data.handbook.status === "failed") {
+				setRecord(data.handbook);
+				setError(data.handbook.error || "这一章没写出来。可以再试一次。");
+				return;
+			}
+			if (data.pending) {
+				setRecord(data.handbook);
+				setError("这一章还在写。稍等一下再试。");
 				return;
 			}
 			setRecord(data.handbook);
@@ -46,14 +57,23 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 
 	const rewrite = async (index: number) => {
 		if (!window.confirm(`从第 ${index + 1} 章开始重写？后面已经写好的章节会被清掉。`)) return;
-		await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
+		const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ index }),
 		});
+		if (!rewritten.ok) {
+			setError("没能从这一章重写。已经写好的内容还在。");
+			return;
+		}
 		const response = await fetch(`/api/huoran/handbooks/${record.id}`);
 		const data = await response.json() as { handbook?: HandbookRecord };
-		if (data.handbook) setRecord(data.handbook);
+		if (data.handbook) {
+			setError(null);
+			setRecord(data.handbook);
+		} else {
+			setError("重写已经开始，但没能重新读到这本讲义。");
+		}
 	};
 
 	return (
@@ -101,9 +121,18 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 					{record.audience && <p className="mt-4 text-[13px] text-muted-foreground">写给：{record.audience}</p>}
 				</header>
 
-				{record.error && (
+				{(error || record.error) && (
 					<div className="mt-6 rounded-xl border border-[var(--lh-error)]/30 bg-[var(--lh-error)]/5 px-4 py-3 text-[12.5px] text-[var(--lh-error)]">
-						{record.error}
+						<p>{error || record.error}</p>
+						{!ready && (
+							<button
+								type="button"
+								onClick={() => { setError(null); void generate(); }}
+								className="mt-2 text-[12px] underline underline-offset-4"
+							>
+								再试一次
+							</button>
+						)}
 					</div>
 				)}
 
@@ -154,8 +183,8 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 					{ready && (
 						<section className="rounded-2xl border border-border/70 bg-card/50 p-6 text-center">
 							<CheckIcon className="mx-auto size-5 text-[var(--lh-green)]" />
-							<p className="lh-display-soft mt-3 text-[19px] text-foreground">整本写完了</p>
-							<p className="mt-1 text-[12.5px] text-muted-foreground">回去做一遍检查题；卡住的地方，直接去工作台问。</p>
+							<p className="lh-display-soft mt-3 text-[19px] text-foreground">{skeletonCount > 0 ? "目录写完了，还有章节是骨架" : "整本写完了"}</p>
+							<p className="mt-1 text-[12.5px] text-muted-foreground">{skeletonCount > 0 ? `有 ${skeletonCount} 章还是离线骨架。配好模型后，点对应章节的“重写”。` : "回去做一遍检查题；卡住的地方，直接去工作台问。"}</p>
 							<div className="mt-4 flex flex-wrap items-center justify-center gap-2">
 								<a href={`/api/huoran/handbooks/${record.id}/export`} className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3.5 py-1.5 text-[12px] text-background">
 									<DownloadIcon className="size-3.5" /> 导出 Markdown

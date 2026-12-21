@@ -35,7 +35,7 @@ const COPY: Record<AbortMode, { title: string; line: string; action: string }> =
 	},
 	question: {
 		title: "要跳过这道题吗？",
-		line: "跳过后，老师会继续往下讲。",
+		line: "跳过后会先停在这里。你再发一句话，老师才会接着讲。",
 		action: "跳过",
 	},
 	problem: {

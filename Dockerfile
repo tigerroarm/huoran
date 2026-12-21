@@ -13,7 +13,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build && node scripts/build-server.mjs
+RUN npm run plugins:setup && npm run build && node scripts/build-server.mjs
 
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
@@ -21,7 +21,8 @@ ENV NODE_ENV=production \
 	NEXT_TELEMETRY_DISABLED=1 \
 	PORT=3000 \
 	HOSTNAME=0.0.0.0 \
-	LH_DATA_DIR=/data
+	LH_DATA_DIR=/data \
+	LH_AUTH_FILE=/data/auth.json
 RUN groupadd -g 1001 huoran \
 	&& useradd -u 1001 -g huoran -m huoran \
 	&& mkdir -p /data \

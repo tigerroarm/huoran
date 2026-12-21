@@ -8,13 +8,23 @@ const hiddenInFolder = (file: File): boolean => file.webkitRelativePath.split("/
 /** From the last dot of the file name, lower-cased. A dot that starts the name (".DS_Store") or ends it ("notes.") is not an extension. */
 const extensionLabel = (name: string): string => {
 	const dot = name.lastIndexOf(".");
-	return dot > 0 && dot < name.length - 1 ? name.slice(dot).toLowerCase() : "no extension";
+	return dot > 0 && dot < name.length - 1 ? name.slice(dot).toLowerCase() : "没有扩展名";
 };
 /** One line per reason for a whole pick, so a big folder cannot flood the error list. */
 const unsupportedSummary = (extensions: readonly string[]): string =>
-	`Skipped ${extensions.length} ${extensions.length === 1 ? "file that isn't" : "files that aren't"} text, Markdown, or PDF (${[...new Set(extensions)].join(", ")}).`;
+	`跳过了 ${extensions.length} 个不是文本、Markdown 或 PDF 的文件（${[...new Set(extensions)].join("、")}）。`;
+function studentImportError(message: string): string {
+	if (message.includes("No model configured") || message.includes("models_not_configured")) return "还没配好模型。先连接模型，再导入资料。";
+	if (message.includes("No ") && message.includes("key")) return "这个模型还没有可用的密钥。先到设置里补上。";
+	if (message === "This file isn't plain text.") return "这个文件不是纯文本。";
+	if (message === "OCR not supported yet.") return "这份 PDF 没有可提取的文字。扫描件暂时不能导入。";
+	if (message === "Could not open this PDF.") return "这份 PDF 打不开。";
+	if (message.startsWith("Too long.")) return "这份 PDF 太长，最多 1000 页。";
+	if (message.startsWith("Too big.")) return "文件太大，最大 25 MB。";
+	return message;
+}
 const unsafeSummary = (count: number): string =>
-	`Skipped ${count} ${count === 1 ? "file with a name" : "files with names"} the import can't use (e.g. a ':' in the name).`;
+	`跳过了 ${count} 个文件名不能导入的文件（例如名字里有冒号）。`;
 export interface ImportQueueSnapshot {
 	importing: boolean;
 	errors: string[];
@@ -47,10 +57,10 @@ export function createNotesImportQueue(post: (files: readonly File[]) => Promise
 			void (async () => {
 				try {
 					const [r] = await send(file);
-					if (!r) throw new Error("Invalid import response. Check the graph before retrying.");
+					if (!r) throw new Error("导入响应无效。请到知识地图检查后再试。");
 					if (!r.ok) {
 						const details = [r.provider, r.missing?.join(", "), r.slots?.join(", ")].filter(Boolean);
-						failures.set(index, `${r.filePath}: ${r.error}${r.code ? `\n${[r.code, ...details].join(" — ")}` : ""}`);
+						failures.set(index, `${r.filePath}: ${studentImportError(r.error ?? "导入失败。")}${r.code ? `\n${[r.code, ...details].join(" — ")}` : ""}`);
 					} else if (r.notice) notices.set(index, `${r.filePath}: ${r.notice}`);
 				} catch (error) {
 					// Never retry an ambiguous response: the merge may have committed.
@@ -77,7 +87,7 @@ export function createNotesImportQueue(post: (files: readonly File[]) => Promise
 				if (file.webkitRelativePath && hiddenInFolder(file)) continue;
 				if (!validNotesPath(path, file.name)) unsafe.push(index);
 				else if (!IMPORT_EXTENSIONS.test(file.name)) unsupported.push({ index, extension: extensionLabel(file.name) });
-				else if (file.size > MAX_IMPORT_BYTES) failures.set(index, `${path}: Too big. Max 25 MB.`);
+				else if (file.size > MAX_IMPORT_BYTES) failures.set(index, `${path}: 文件太大，最大 25 MB。`);
 				else pending.push({ file, index });
 			}
 			if (unsafe.length > 0) failures.set(unsafe[0]!, unsafeSummary(unsafe.length));

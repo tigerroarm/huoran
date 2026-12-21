@@ -42,6 +42,14 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	ask_user_question: "正在出题…",
 	explain: "正在出题…",
 	recall: "正在出题…",
+	study_ui: "正在画讲解画布…",
+	show_image: "正在打开图片…",
+	problem: "正在出练习题…",
+	conclude: "正在揭晓这道题…",
+	remember_learner: "正在记下学习记忆…",
+	search_knowledge: "正在查你的资料…",
+	list_sessions: "正在查看学习记录…",
+	list_propositions: "正在查看知识地图…",
 };
 
 function activityLabel(tool: string): string {
