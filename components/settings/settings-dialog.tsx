@@ -130,6 +130,17 @@ export function SettingsDialogProvider({
 	const close = useCallback((): CloseOutcome => { setShow(false); return "closed"; }, []);
 	useEffect(() => window.lh?.onOpenSettings?.((section) => open(section)), [open]);
 	useEffect(() => {
+		// Linkedom test windows have no location. The real browser always does.
+		const href = window.location?.href;
+		if (!href) return;
+		const url = new URL(href);
+		if (url.searchParams.get("settings") !== "1") return;
+		open();
+		url.searchParams.delete("settings");
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		window.history?.replaceState(null, "", next);
+	}, [open]);
+	useEffect(() => {
 		const onPluginSettings = (event: Event) => {
 			const pluginId: unknown = (event as CustomEvent<unknown>).detail;
 			if (typeof pluginId === "string") open(`plugin:${pluginId}`);
