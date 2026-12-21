@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, CheckIcon, DownloadIcon, Loader2Icon, RefreshCwIcon, SparklesIcon } from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
 import { providerDisplayName, splitQualified, studentModelName, studentModelStamp } from "@/components/usage-format";
-import type { HandbookBlock, HandbookRecord } from "@/src/core";
+import { handbookOptionText, type HandbookBlock, type HandbookRecord } from "@/src/core";
 
 export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 	const [record, setRecord] = useState(initial);
@@ -251,13 +251,13 @@ function Block({ block }: { block: HandbookBlock }) {
 					{(block.options ?? []).map((option) => (
 						<div key={option.label} className="flex items-start gap-2.5 rounded-lg border border-border/70 px-3 py-2 text-[13px] text-foreground/85">
 							<span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-border text-[10.5px] text-muted-foreground">{option.label}</span>
-							<div className="lh-prose leading-6"><HostMarkdown text={option.text} /></div>
+							<div className="lh-prose leading-6"><HostMarkdown text={handbookOptionText(option.label, option.text)} /></div>
 						</div>
 					))}
 				</div>
 				{!revealed ? (
-					<button type="button" onClick={() => setRevealed(true)} className="mt-4 text-[12px] text-[var(--lh-clay)]">
-						先自己想，再点开答案
+					<button type="button" onClick={() => setRevealed(true)} className="mt-4 rounded-lg border border-[var(--lh-clay)]/40 px-3 py-1.5 text-[12px] text-[var(--lh-clay)] transition-colors hover:bg-[var(--lh-clay)]/10">
+						点开答案
 					</button>
 				) : (
 					<div className="mt-4 rounded-lg bg-[var(--lh-green-soft)]/60 px-3.5 py-3 text-[12.5px] leading-6 text-foreground/85">

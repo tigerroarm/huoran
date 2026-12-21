@@ -149,6 +149,13 @@ describe("智能讲义：目录、章节与导出都能降级", () => {
 			{ label: "A", text: "读题" },
 			{ label: "B", text: "套公式" },
 		]);
+		const prefixed = normalizeHandbookBlocks([
+			{ type: "quiz", question: "平均速度是多少？", options: ["A. 0.45 km/min", "B. 0.4 km/min"], answer: "A" },
+		]);
+		assert.deepEqual(prefixed[0]?.options, [
+			{ label: "A", text: "0.45 km/min" },
+			{ label: "B", text: "0.4 km/min" },
+		]);
 		assert.equal(blocks[1]?.type, "section");
 		assert.equal(blocks[1]?.body, "先判断题型。");
 	});
