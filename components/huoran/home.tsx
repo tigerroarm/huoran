@@ -15,6 +15,7 @@ import {
 	SparklesIcon,
 } from "lucide-react";
 import { HuoranBrand } from "./brand";
+import { HuoranSettingsButton } from "./settings-button";
 import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { openModelPicker, selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
@@ -114,13 +115,7 @@ export function HuoranHome({
 								<SettingsIcon className="size-3.5" /> 连接模型
 							</button>
 						)}
-						<Link
-							href="/settings"
-							aria-label="设置"
-							className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<SettingsIcon className="size-4" />
-						</Link>
+						<HuoranSettingsButton />
 					</div>
 				</header>
 
@@ -326,7 +321,7 @@ export function HuoranHome({
 						<span className="flex items-center gap-4">
 							<Link href="/handbooks" className="hover:text-foreground">智能讲义</Link>
 							<Link href="/memory" className="hover:text-foreground">学习记忆</Link>
-							<Link href="/settings" className="hover:text-foreground">设置</Link>
+							<HuoranSettingsButton variant="text" />
 							<span>豁然 · 开源</span>
 						</span>
 					</footer>

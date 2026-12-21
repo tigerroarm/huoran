@@ -157,12 +157,12 @@ export function KeyboardShortcuts() {
 					handlersRef.current.router.push("/chat/new");
 					break;
 				case "open-settings":
-					// Settings-app wave: the dialog is the surface, the URL is
-					// gone — /settings redirects to the draft shell.
+					// Settings-app wave: the dialog is the surface. /settings
+					// redirects home with ?settings=1 so the dialog still opens.
 					handlersRef.current.openSettings();
 					break;
 				case "jump-graph":
-					handlersRef.current.router.push("/");
+					handlersRef.current.router.push("/atlas");
 					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);

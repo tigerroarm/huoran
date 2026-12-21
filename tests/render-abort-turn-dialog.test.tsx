@@ -15,21 +15,21 @@ describe("AbortTurnBody", () => {
 			<AbortTurnBody mode="turn" onClose={() => {}} onConfirm={() => {}} />,
 		);
 		assert.ok(html.includes('data-testid="abort-turn-dialog"'));
-		assert.match(html, /Abort this turn\?/);
-		assert.match(html, /The partial answer stays in the transcript\./);
-		assert.match(html, /Cancel/);
-		assert.match(html, /Abort/);
+		assert.match(html, /要停止这一轮吗？/);
+		assert.match(html, /已经写出的部分会留在记录里。/);
+		assert.match(html, /取消/);
+		assert.match(html, /停止/);
 	});
 
 	it("question mode: names the dismissal, the skip, Dismiss", () => {
 		const html = renderToStaticMarkup(
 			<AbortTurnBody mode="question" onClose={() => {}} onConfirm={() => {}} />,
 		);
-		assert.match(html, /Dismiss this question\?/);
-		assert.match(html, /Skipped — the teacher moves on without it\./);
-		assert.match(html, /Dismiss/);
+		assert.match(html, /要跳过这道题吗？/);
+		assert.match(html, /跳过后，老师会继续往下讲。/);
+		assert.match(html, /跳过/);
 		// the abort copy must not leak into the dismissal mode
-		assert.ok(!html.includes("Abort this turn"));
+		assert.ok(!html.includes("要停止这一轮吗"));
 	});
 
 	it("the confirm action is the destructive pair, never the cancel", () => {
