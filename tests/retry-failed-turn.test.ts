@@ -36,7 +36,7 @@ const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
 const { subscribe } = await import("../src/core/events.ts");
 const { buildAnswer, normalizeOptions, resolveCorrect } = await import("../src/core/question-core.ts");
-const { ChatInputError, endsInFailedTurn, failedResponseAtEnd, inputAppends, parseChatInput, retryDrops } = await import("../src/core/input-events.ts");
+const { ChatInputError, endsInFailedTurn, failedResponseAtEnd, inputAppends, isProbeHandoffContextOverflow, parseChatInput, retryDrops } = await import("../src/core/input-events.ts");
 const { INTERRUPTED_TEXT, asAgentMessages, hasProbeDone, newHandoffMessage, newPlanBlockMessage, newUserMessage, reconstructRequestCause, toLlmMessages } = await import("../src/core/native-messages.ts");
 const { phaseAt3Lh } = await import("../src/core/phases.ts");
 const { newCompactionMarker } = await import("../src/core/compaction.ts");
@@ -372,6 +372,65 @@ describe("failed-response Retry (issue #110)", () => {
 		assert.equal((await turn(engine, chat.id, { type: "retry" }, factory)).status, 200);
 		assert.ok(built);
 		assertPreserved(before, chatStore.getChat(chat.id)!.messages);
+	});
+});
+
+describe("Probe-handoff context overflow recognition (pure)", () => {
+	const observedContextOverflow =
+		'400: {"code":400,"message":"request (16276 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":16276,"n_ctx":8192}';
+	const customOverflow = (overrides: Partial<Extract<LhMessage, { role: "assistant" }>> = {}): LhMessage => ({
+		...fauxAssistantMessage("", { stopReason: "error", errorMessage: observedContextOverflow }),
+		id: "custom-overflow",
+		api: "openai-completions",
+		provider: "custom",
+		...overrides,
+	});
+
+	it("recognizes the observed persisted shape and optional displayed error equality", () => {
+		const persisted = JSON.parse(JSON.stringify([
+			newUserMessage("hi"),
+			newHandoffMessage("chat_overflow"),
+			customOverflow(),
+		])) as LhMessage[];
+		assert.equal(isProbeHandoffContextOverflow(persisted), true);
+		assert.equal(isProbeHandoffContextOverflow(persisted, observedContextOverflow), true);
+		assert.equal(isProbeHandoffContextOverflow(persisted, "different displayed error"), false);
+	});
+
+	it("rejects normal handoff, learner turn and non-context failures", () => {
+		const handoff = newHandoffMessage("chat_overflow");
+		const normal = { ...fauxAssistantMessage("Plan ready."), id: "normal", api: "openai-completions", provider: "custom" } as LhMessage;
+		assert.equal(isProbeHandoffContextOverflow([newUserMessage("hi"), handoff, normal]), false);
+		assert.equal(isProbeHandoffContextOverflow([newUserMessage("hi"), handoff, newUserMessage("follow up"), customOverflow()]), false);
+		assert.equal(isProbeHandoffContextOverflow([newUserMessage("hi"), customOverflow()]), false);
+		assert.equal(isProbeHandoffContextOverflow([
+			newUserMessage("hi"),
+			handoff,
+			customOverflow({ errorMessage: "400: {\"code\":500,\"message\":\"boom\",\"type\":\"server_error\"}" }),
+		]), false);
+	});
+
+	it("requires custom OpenAI-compatible provider and exact bounded context-overflow JSON", () => {
+		const handoff = newHandoffMessage("chat_overflow");
+		const check = (errorMessage: string, overrides: Partial<Extract<LhMessage, { role: "assistant" }>> = {}) =>
+			isProbeHandoffContextOverflow([
+				newUserMessage("hi"),
+				handoff,
+				customOverflow({ errorMessage, ...overrides }),
+			]);
+		for (const errorMessage of [
+			observedContextOverflow.replace('"code":400', '"code":422'),
+			observedContextOverflow.replace('"type":"exceed_context_size_error"', '"type":"invalid_request_error"'),
+			observedContextOverflow.replace('"n_prompt_tokens":16276', '"n_prompt_tokens":8192'),
+			observedContextOverflow.replace('"n_ctx":8192', '"n_ctx":0'),
+			observedContextOverflow.replace('"n_prompt_tokens":16276', '"n_prompt_tokens":"16276"'),
+			`upstream ${observedContextOverflow}`,
+			`${observedContextOverflow} trailing`,
+			"400: {not-json}",
+			`400: ${JSON.stringify({ code: 400, message: "x".repeat(4096), type: "exceed_context_size_error", n_prompt_tokens: 16276, n_ctx: 8192 })}`,
+		]) assert.equal(check(errorMessage), false);
+		assert.equal(check(observedContextOverflow, { provider: "openrouter" }), false);
+		assert.equal(check(observedContextOverflow, { api: "openai-responses" }), false);
 	});
 });
 
