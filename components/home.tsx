@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
 import { CornerDownLeftIcon, DumbbellIcon } from "lucide-react";
 import { GraphView } from "@/components/graph-view";
@@ -243,6 +244,9 @@ export function Home({
 							)
 						)}
 					/>
+					{(!configured || zeroKeys) && pathname === "/atlas" && (
+						<p className="mb-2 rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground">还可以先回工作台<Link href="/#trial" className="ml-1 font-medium text-foreground underline underline-offset-4">免密钥试学</Link>，导入资料和正式开课需要连接模型。</p>
+					)}
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
 					<form
 						data-attachment-composer=""

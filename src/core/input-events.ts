@@ -32,6 +32,7 @@ import type { QuestionAnswerData } from "./question-core.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { validatePluginSubmissionImageArray, validatePluginSubmissionImages, type PluginSubmissionImages, type PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import type { LhMessage } from "./native-messages.ts";
+import { CUSTOM_PROVIDER } from "./auth-keys.ts";
 import {
 	activeProblemOf,
 	activeProblemOccurrenceOf,
@@ -403,6 +404,51 @@ export function failedResponseAtEnd(messages: readonly LhMessage[]): Extract<LhM
 		return m.role === "assistant" && m.stopReason === "error" ? m : undefined;
 	}
 	return undefined;
+}
+
+const MAX_CUSTOM_OPENAI_ERROR_CHARS = 4096;
+const CUSTOM_OPENAI_400_PREFIX = "400: ";
+
+function isCustomOpenAiContextOverflow(errorMessage: string): boolean {
+	if (
+		errorMessage.length > MAX_CUSTOM_OPENAI_ERROR_CHARS ||
+		!errorMessage.startsWith(`${CUSTOM_OPENAI_400_PREFIX}{`) ||
+		!errorMessage.endsWith("}")
+	) return false;
+	let body: unknown;
+	try {
+		body = JSON.parse(errorMessage.slice(CUSTOM_OPENAI_400_PREFIX.length));
+	} catch {
+		return false;
+	}
+	if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+	const payload = body as Record<string, unknown>;
+	const promptTokens = payload.n_prompt_tokens;
+	const contextSize = payload.n_ctx;
+	return payload.code === 400
+		&& payload.type === "exceed_context_size_error"
+		&& typeof promptTokens === "number" && Number.isSafeInteger(promptTokens)
+		&& typeof contextSize === "number" && Number.isSafeInteger(contextSize)
+		&& promptTokens > contextSize && contextSize > 0;
+}
+
+export function isProbeHandoffContextOverflow(
+	messages: readonly LhMessage[],
+	expectedDisplayedError?: string,
+): boolean {
+	const { ids, before } = failedTail(messages);
+	if (ids.size === 0 || !before || before.role !== "custom" || before.customType !== "probe-handoff") return false;
+	const failure = failedResponseAtEnd(messages);
+	if (
+		!failure ||
+		!ids.has(failure.id) ||
+		failure.provider !== CUSTOM_PROVIDER.id ||
+		failure.api !== "openai-completions"
+	) return false;
+	const errorMessage = failure.errorMessage;
+	if (typeof errorMessage !== "string") return false;
+	if (expectedDisplayedError !== undefined && errorMessage !== expectedDisplayedError) return false;
+	return isCustomOpenAiContextOverflow(errorMessage);
 }
 
 /** Does the record end in a failure with input that can be retried?

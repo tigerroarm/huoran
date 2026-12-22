@@ -9,6 +9,7 @@ import { it } from "node:test";
 
 const require = createRequire(import.meta.url);
 const { dismissalStore, selectMessage, startMessages } = require("../electron/startup-messages.cjs");
+const fixtureFeedUrl = "https://announcements.example.invalid/startup-messages.json";
 const first = { id: "a", title: "First", publishedAt: "2026-11-01T00:00:00Z", bodyMarkdown: "**First**" };
 const newest = { ...first, id: "b", title: "Newest", publishedAt: "2026-11-02T00:00:00Z" };
 const feed = (...messages: unknown[]) => ({ schemaVersion: 1, messages });
@@ -41,6 +42,20 @@ it("validates the whole v1 feed including byte lengths, IDs and actual UTC dates
 	assert.ok(selectMessage(feed({ ...newest, title: "é".repeat(128), bodyMarkdown: "😀".repeat(8192), id: "x".repeat(96) }), new Set()));
 });
 
+it("默认无第一方公告源，不发任何网络请求、不改历史状态", async () => {
+	const win = fakeWindow();
+	let calls = 0;
+	const service = startMessages(win, {
+		read: async () => assert.fail("disabled feed must not read dismissals"),
+		write: async () => assert.fail("disabled feed must not modify dismissals"),
+	}, { fetchImpl: async () => { calls++; return Response.json(feed(newest)); } });
+	win.emit("ready-to-show");
+	assert.equal(await service.take(), null);
+	assert.equal(await service.dismiss(newest.id), false);
+	assert.equal(calls, 0);
+	assert.equal(win.listenerCount("ready-to-show"), 0);
+});
+
 it("fetches once without credentials and offers only the latest message across launches", async t => {
 	const profile = await mkdtemp(join(tmpdir(), "lh-startup-message-"));
 	t.after(() => rm(profile, { recursive: true, force: true }));
@@ -48,7 +63,7 @@ it("fetches once without credentials and offers only the latest message across l
 	let messages = [first, newest];
 	const fetchImpl = async (url: string, init: RequestInit) => {
 		requests++;
-		assert.equal(url, "https://learnharness.ai/startup-messages.json");
+		assert.equal(url, fixtureFeedUrl);
 		assert.equal(init.redirect, "error");
 		assert.equal(init.credentials, "omit");
 		assert.equal(init.referrerPolicy, "no-referrer");
@@ -56,7 +71,7 @@ it("fetches once without credentials and offers only the latest message across l
 	};
 	const launch = () => {
 		const win = fakeWindow();
-		const service = startMessages(win, dismissalStore(profile), { fetchImpl });
+		const service = startMessages(win, dismissalStore(profile), { feedUrl: fixtureFeedUrl, fetchImpl });
 		win.emit("ready-to-show");
 		return service;
 	};
@@ -85,7 +100,7 @@ it("returns silently for HTTP, JSON, UTF-8, and streamed oversize failures", asy
 	}), { headers: { "Content-Length": "100", "Content-Encoding": "gzip" } });
 	for (const response of [new Response("", { status: 404 }), new Response("{"), new Response(Uint8Array.of(0xff)), oversized]) {
 		const win = fakeWindow();
-		const service = startMessages(win, emptyStore(), { fetchImpl: async () => response });
+		const service = startMessages(win, emptyStore(), { feedUrl: fixtureFeedUrl, fetchImpl: async () => response });
 		win.emit("ready-to-show");
 		assert.equal(await service.take(), null);
 	}
@@ -113,6 +128,7 @@ it("skips and aborts when the first window is no longer quiet or the deadline el
 		const win = fakeWindow();
 		let aborted = false;
 		const service = startMessages(win, emptyStore(), {
+			feedUrl: fixtureFeedUrl,
 			windowMs: 15,
 			fetchImpl: (_url: string, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => { aborted = true; reject(signal.reason); })),
 		});
@@ -128,7 +144,7 @@ it("skips and aborts when the first window is no longer quiet or the deadline el
 
 it("allows the same-URL history update during hydration without cancelling startup", async () => {
 	const win = fakeWindow();
-	const service = startMessages(win, emptyStore(), { fetchImpl: async () => Response.json(feed(newest)) });
+	const service = startMessages(win, emptyStore(), { feedUrl: fixtureFeedUrl, fetchImpl: async () => Response.json(feed(newest)) });
 	const url = "http://127.0.0.1:9000/";
 	win.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url });
 	win.emit("ready-to-show");
@@ -139,7 +155,7 @@ it("allows the same-URL history update during hydration without cancelling start
 it("waits for paint and first focus within the startup window without focusing the window itself", async () => {
 	const win = fakeWindow();
 	win.isFocused = () => false;
-	const service = startMessages(win, emptyStore(), { fetchImpl: async () => Response.json(feed(newest)) });
+	const service = startMessages(win, emptyStore(), { feedUrl: fixtureFeedUrl, fetchImpl: async () => Response.json(feed(newest)) });
 	let settled = false;
 	const result = service.take().then((offer: unknown) => { settled = true; return offer; });
 	await new Promise<void>(resolve => setImmediate(resolve));

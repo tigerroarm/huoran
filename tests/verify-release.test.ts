@@ -167,6 +167,8 @@ describe("release gate — packaging-config drift guard", () => {
 		["win target", (config) => { (config.win as Record<string, unknown>).target = [{ target: "appx", arch: ["x64"] }]; }],
 		["linux targets", (config) => { (config.linux as Record<string, unknown>).target = [{ target: "AppImage", arch: ["x64"] }]; }],
 		["publish provider", (config) => { config.publish = [{ provider: "github", releaseType: "prerelease" }]; }],
+		["publish owner", (config) => { (config.publish as Record<string, unknown>[])[0]!.owner = "amosblomqvist"; }],
+		["publish repository", (config) => { (config.publish as Record<string, unknown>[])[0]!.repo = "learnharness"; }],
 		["package name", () => { /* pkg checked below */ }],
 	];
 	for (const [label, mutate] of drifts) {

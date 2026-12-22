@@ -70,23 +70,18 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"- 中文要像老师当面讲，短句，具体，不堆术语。\n" +
 		"- 公式用 $...$ 或 $$...$$；不要输出 HTML、React 或脚本。\n" +
 		"- 如果内容很长，画布只保留骨架，完整解释放在正文里。\n\n" +
-		"示例：\n" +
-		"```json\n" +
-		JSON.stringify({
-			title: "为什么导数表示瞬时速度",
-			subtitle: "从平均速度逼近到瞬时速度",
-			summary: "平均速度是位移差除以时间差。让时间差越来越小，平均速度就逼近某一刻的瞬时速度。",
-			blocks: [
-				{ type: "steps", title: "三步理解", items: ["先算一段时间内的平均速度", "把时间差缩短", "观察比值趋于哪个数"] },
-				{ type: "formula", title: "核心式", formula: "v(t)=\\lim_{\\Delta t\\to 0}\\frac{s(t+\\Delta t)-s(t)}{\\Delta t}=s'(t)", note: "极限不是近似，它给出某一刻的速度。" },
-				{ type: "compare", leftTitle: "平均速度", leftItems: ["对应一段时间", "用总位移除以总时间"], rightTitle: "瞬时速度", rightItems: ["对应一个时刻", "用导数"] },
-			],
-			actions: [
-				{ label: "换个例子", prompt: "用一个生活里的例子再讲一遍导数和瞬时速度。" },
-				{ label: "出一道题", prompt: "出一道判断平均速度和瞬时速度的题，先别给答案。" },
-			],
-		}, null, 2) +
-		"\n```",
+		"结构：\n" +
+		"- 顶层按需填写 title（短而具体）、subtitle（一句话说明困惑）、summary（完整讲解的兜底）、blocks、actions、sources；" +
+		"layout 可填 focus 或 split，省略时由 blocks 推断。\n" +
+		"- 每个 block 必须有 type 与可读内容，按类型只填对应字段：" +
+		"explain/note 用 body（note 可作补充）；steps/timeline/keypoints 用 items；" +
+		"compare 用 leftTitle/leftItems 与 rightTitle/rightItems；formula 用 formula 与 note；" +
+		"flashcards 用 cards（每张含 front、back）；quiz 用 question、options、answer 与 explanation；table 用 columns 与二维数组 rows。\n" +
+		"- actions 每项含 label 与 prompt，写成能直接点击的下一步追问。\n\n" +
+		"内容依据：\n" +
+		"- 所有标题、正文、例子、公式、题目、选项和 actions 都必须紧扣学生这次的问题、当前主题、上面的讲解或本轮查到的材料，沿用同一套术语和具体语境。\n" +
+		"- 不要照搬任何固定例题或模板内容，也不要为了填满结构编造与当前问题无关的事实、公式或题目；本轮材料不足以支撑某类卡片时就省略它，不要硬凑。\n" +
+		"- sources 只列本轮实际依据的资料；没有就省略，不要编造来源。",
 	parameters: studyUiInputSchema,
 	prepareArguments: ((args: unknown) => {
 		if (typeof args !== "object" || args === null || Array.isArray(args)) return args;
