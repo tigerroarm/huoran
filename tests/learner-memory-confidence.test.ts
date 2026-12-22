@@ -55,6 +55,17 @@ describe("学习记忆：置信度与证据绑定", () => {
 		assert.equal(after.entries[0]?.sourceChatId, "lesson_1");
 	});
 
+	it("同置信度的相同判断不会抹掉已知来源", () => {
+		const after = upsertMemoryEntry(prior(), {
+			kind: "misconception",
+			title: "因果掩码",
+			detail: "明确把缓存长度漏掉",
+			confidence: 0.9,
+		});
+		assert.equal(after.entries[0]?.sourceChatId, "lesson_1");
+		assert.deepEqual(after.entries[0]?.tags, ["漏缓存长度"]);
+	});
+
 	it("没有来源的新内容不能继承旧内容的会话链接", () => {
 		const after = upsertMemoryEntry(prior(), {
 			kind: "misconception",
