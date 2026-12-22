@@ -16,6 +16,7 @@ export interface KnowledgeHit {
 	statement: string;
 	score: number;
 	kind: "命题" | "资料";
+	evidence: "proposition" | "source-text" | "source-name";
 	detail?: string;
 }
 
@@ -61,6 +62,7 @@ export function searchKnowledge(query: string, limit = 6): KnowledgeHit[] {
 			statement: node.statement,
 			score: score + Math.min(1.5, node.provenance.length * 0.3),
 			kind: "命题",
+			evidence: "proposition",
 			detail: node.provenance.length > 0 ? `在 ${node.provenance.length} 次学习里出现过` : undefined,
 		});
 	}
@@ -68,21 +70,24 @@ export function searchKnowledge(query: string, limit = 6): KnowledgeHit[] {
 	for (const source of sources) {
 		const name = source.filePath.split(/[\\/]/).pop() ?? source.filePath;
 		const body = readNoteText(source.id);
-		const score = Math.max(scoreText(source.filePath, parts), body ? scoreText(body, parts) : 0);
+		const bodyScore = body ? scoreText(body, parts) : 0;
+		const score = Math.max(scoreText(source.filePath, parts), bodyScore);
 		if (score <= 0) continue;
 		hits.push({
 			id: source.id,
 			title: name,
-			statement: body ? noteSnippet(body, q) : source.filePath,
+			statement: body && bodyScore > 0
+				? noteSnippet(body, q, 180, parts) : name,
 			score,
 			kind: "资料",
-			detail: body ? "你导入的资料原文" : "你导入的资料文件",
+			evidence: bodyScore > 0 ? "source-text" : "source-name",
+			detail: bodyScore > 0 ? "你导入的资料原文" : "仅资料文件名或路径匹配，不能作为原文证据",
 		});
 	}
 
 	return hits
 		.sort((a, b) => b.score - a.score)
-		.filter((hit, index, all) => all.findIndex((item) => item.title === hit.title) === index)
+		.filter((hit, index, all) => all.findIndex((item) => item.id === hit.id) === index)
 		.slice(0, Math.max(1, Math.min(limit, 12)));
 }
 
@@ -93,8 +98,8 @@ export function knowledgePrompt(query: string): string {
 		return "资料库检索：没有找到直接相关的材料。回答时要说明这是通用讲解；如果学生问了具体页码或原文，先请他把那一段贴上来。";
 	}
 	return [
-		"资料库检索结果（优先用这些命题回答；引用时说“你导入的资料里提到”，不要编页码）：",
-		...hits.map((hit, index) => `${index + 1}. [${hit.kind}] ${hit.title}：${hit.statement.slice(0, 260)}`),
+		"资料库检索结果（命题并非原文；仅 source-text 是实际命中的正文片段；source-name 不能作为原文证据，不要编页码）：",
+		...hits.map((hit, index) => `${index + 1}. [${hit.kind}/${hit.evidence}/${hit.id}] ${hit.title}：${hit.statement.slice(0, 260)}`),
 	].join("\n");
 }
 
