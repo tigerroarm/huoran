@@ -47,11 +47,16 @@ export function deleteNoteText(sourceIds: Iterable<string>): void {
 }
 
 /** 从正文里截一段包含查询词的原文，找不到就返回开头。 */
-export function noteSnippet(text: string, query: string, radius = 180): string {
+export function noteSnippet(text: string, query: string, radius = 180, matchedTerms: string[] = []): string {
 	const haystack = text.replace(/\s+/g, " ").trim();
 	if (!haystack) return "";
 	const needle = query.trim().slice(0, 40);
-	const at = needle ? haystack.toLowerCase().indexOf(needle.toLowerCase()) : -1;
+	const lower = haystack.toLowerCase();
+	const full = needle ? lower.indexOf(needle.toLowerCase()) : -1;
+	// Language questions often contain framing words. Prefer the full needle,
+	// otherwise use the same terms that gave the body a positive search score.
+	const termAt = matchedTerms.map((term) => lower.indexOf(term.toLowerCase())).find((position) => position >= 0);
+	const at = full >= 0 ? full : termAt ?? -1;
 	const start = at < 0 ? 0 : Math.max(0, at - 40);
 	const snippet = haystack.slice(start, start + radius);
 	return `${start > 0 ? "…" : ""}${snippet}${start + radius < haystack.length ? "…" : ""}`;
