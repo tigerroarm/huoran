@@ -12,6 +12,7 @@ const prior = () => upsertMemoryEntry(emptyLearnerMemory(), {
 	detail: "明确把缓存长度漏掉",
 	confidence: 0.9,
 	sourceChatId: "lesson_1",
+	tags: ["漏缓存长度"],
 });
 
 describe("学习记忆：置信度与证据绑定", () => {
@@ -62,5 +63,6 @@ describe("学习记忆：置信度与证据绑定", () => {
 			confidence: 0.8,
 		});
 		assert.equal(after.entries[0]?.sourceChatId, undefined);
+		assert.equal(after.entries[0]?.tags, undefined);
 	});
 });

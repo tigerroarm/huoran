@@ -172,7 +172,7 @@ export function upsertMemoryEntry(
 			// Identical claims can retain their strongest evidence (including its source).
 			if (sameDetail && entry.confidence < item.confidence) return item;
 			// A changed claim must not inherit the old claim's confidence or provenance.
-			return { ...item, detail: entry.detail, confidence: entry.confidence, updatedAt: now, ...(entry.tags ? { tags: entry.tags } : {}), sourceChatId: entry.sourceChatId };
+			return { ...item, detail: entry.detail, confidence: entry.confidence, updatedAt: now, tags: entry.tags ?? (sameDetail ? item.tags : undefined), sourceChatId: entry.sourceChatId };
 		})
 		: [...memory.entries, entry];
 	return {
