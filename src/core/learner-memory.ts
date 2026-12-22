@@ -163,9 +163,17 @@ export function upsertMemoryEntry(
 	const key = fingerprint(entry);
 	const existingIndex = memory.entries.findIndex((item) => fingerprint(item) === key);
 	const entries = existingIndex >= 0
-		? memory.entries.map((item, index) => index === existingIndex
-			? { ...item, detail: entry.detail, confidence: Math.max(item.confidence, entry.confidence), updatedAt: now, ...(entry.tags ? { tags: entry.tags } : {}), ...(entry.sourceChatId ? { sourceChatId: entry.sourceChatId } : {}) }
-			: item)
+		? memory.entries.map((item, index) => {
+			if (index !== existingIndex) return item;
+			const sameDetail = item.detail === entry.detail;
+			// An unconfirmed suggestion is not evidence against a confirmed memory.
+			// Keep the original claim, confidence, timestamp and source together.
+			if (entry.confidence < 0.35 && item.confidence >= 0.35) return item;
+			// Identical claims can retain their strongest evidence (including its source).
+			if (sameDetail && entry.confidence < item.confidence) return item;
+			// A changed claim must not inherit the old claim's confidence or provenance.
+			return { ...item, detail: entry.detail, confidence: entry.confidence, updatedAt: now, ...(entry.tags ? { tags: entry.tags } : {}), sourceChatId: entry.sourceChatId };
+		})
 		: [...memory.entries, entry];
 	return {
 		...memory,
