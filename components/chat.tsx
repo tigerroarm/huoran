@@ -121,6 +121,7 @@ import {
 	dismissedAnswer,
 	endsInFailedTurn,
 	findPendingToolCall,
+	isProbeHandoffContextOverflow,
 	phaseAt3,
 	phaseTimeline,
 	teachStepIndex,
@@ -1128,6 +1129,7 @@ export function Chat({
 	// "error" too: a dropped stream leaves the model there, and send()
 	// recovers from it. Later compaction requires new input instead.
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
+	const handoffContextOverflow = !!error && isProbeHandoffContextOverflow(nativeMessages, error.message);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
 	const pendingTextTarget = textTarget();
@@ -2049,7 +2051,21 @@ export function Chat({
 								<PendingTurnIndicator evaluating={evaluating} />
 							)}
 							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-							{error && (
+							{error && (handoffContextOverflow ? (
+								<div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
+									<span>前面的学习记录已保存。当前模型的上下文不够生成新计划。换一个支持更长上下文的模型后，可以重试。</span>
+									<div className="flex shrink-0 items-center gap-2">
+										<Button variant="outline" size="xs" onClick={openModelPicker}>
+											选择更大上下文的模型
+										</Button>
+										{retryable && (
+											<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
+												重试
+											</Button>
+										)}
+									</div>
+								</div>
+							) : (
 								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
 									<span>出了点问题：{error.message}</span>
 									{retryable && (
@@ -2058,7 +2074,7 @@ export function Chat({
 										</Button>
 									)}
 								</div>
-							)}
+							))}
 						</div>
 
 						{/* The dock's reserved tail (DockOverlay reports its height):

@@ -12,36 +12,55 @@ import { AppearanceProvider } from "../components/settings/appearance.tsx";
 import { SettingsDialogProvider } from "../components/settings/settings-dialog.tsx";
 import { SidebarProvider } from "../components/sidebar.tsx";
 import { DEFAULT_THEME } from "../src/core/themes.ts";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { newHandoffMessage, newUserMessage, type LhMessage } from "../src/core/native-messages.ts";
 
 // `next dev` server-renders every chat page with React's development build,
 // which seals each useRef object (Object.seal). A property assigned to a ref
 // afterwards throws "object is not extensible" and the page returns 500.
 // Production builds skip the seal, so only dev broke. This renders the chat
 // the same way, inside the providers app/layout.tsx and AppShell give it.
+function renderChat(initialMessages: LhMessage[]) {
+	const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
+	return renderToString(
+		<AppRouterContext.Provider value={router}>
+		<PathnameContext.Provider value="/chat/chat_dev_render">
+		<ServerEventsProvider>
+			<PluginsProvider>
+				<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}>
+					<SidebarProvider>
+						<ActivityProvider>
+							<InteractionLayersProvider>
+								<SettingsDialogProvider>
+									<Chat chatId="chat_dev_render" title="Dev render" kind="teach" initialMessages={initialMessages} initialConfigured={false} />
+								</SettingsDialogProvider>
+							</InteractionLayersProvider>
+						</ActivityProvider>
+					</SidebarProvider>
+				</AppearanceProvider>
+			</PluginsProvider>
+		</ServerEventsProvider>
+		</PathnameContext.Provider>
+		</AppRouterContext.Provider>,
+	);
+}
 describe("chat server render (React development build)", () => {
 	it("renders an empty teaching chat without throwing", () => {
-		const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} };
-		const html = renderToString(
-			<AppRouterContext.Provider value={router}>
-			<PathnameContext.Provider value="/chat/chat_dev_render">
-			<ServerEventsProvider>
-				<PluginsProvider>
-					<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}>
-						<SidebarProvider>
-							<ActivityProvider>
-								<InteractionLayersProvider>
-									<SettingsDialogProvider>
-										<Chat chatId="chat_dev_render" title="Dev render" kind="teach" initialMessages={[]} initialConfigured={false} />
-									</SettingsDialogProvider>
-								</InteractionLayersProvider>
-							</ActivityProvider>
-						</SidebarProvider>
-					</AppearanceProvider>
-				</PluginsProvider>
-			</ServerEventsProvider>
-			</PathnameContext.Provider>
-			</AppRouterContext.Provider>,
-		);
-		assert.match(html, /Dev render/);
+		assert.match(renderChat([]), /Dev render/);
+	});
+	it("gives a persisted custom handoff overflow a model-selection recovery action", () => {
+		const input = newUserMessage("hi");
+		const handoff = newHandoffMessage("chat_dev_render");
+		const failure: LhMessage = {
+			...fauxAssistantMessage("", { stopReason: "error", errorMessage: '400: {"code":400,"type":"exceed_context_size_error","n_prompt_tokens":16708,"n_ctx":16384}' }),
+			id: "handoff-overflow",
+			provider: "custom",
+			api: "openai-completions",
+		};
+		const html = renderChat([input, handoff, failure]);
+		assert.match(html, /前面的学习记录已保存/);
+		assert.match(html, /选择更大上下文的模型/);
+		assert.match(html, /data-testid="retry-failed-turn"/);
+		assert.doesNotMatch(html, /exceed_context_size_error/);
 	});
 });
