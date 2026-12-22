@@ -54,7 +54,9 @@ import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers
  *  classes only (size + weight) — the probe measures with exactly these.
  *  font-medium is the HEAVIEST weight any status draws (the current node,
  *  TEXT.current below), so every box fits its text at any status and the
- *  layout never shifts when the current step moves (owner, #671 design). */
+ *  layout never shifts when the current step moves (owner, #671 design).
+ *  The probe and drawn labels opt into geometricPrecision so Chromium
+ *  does not substitute different hinted emoji advances at a scaled viewBox. */
 const LABEL_TYPE = "text-xs";
 const PROBE_TYPE = `${LABEL_TYPE} font-medium`;
 /** A fixed sample for size/visibility changes. It cannot represent every
@@ -83,8 +85,8 @@ export function PlanLayoutProbe({ probe }: { probe: PlanProbe }) {
 			className="pointer-events-none absolute top-0 left-0 overflow-hidden"
 			style={{ fontFamily: "var(--font-prose)" }}
 		>
-			<text ref={probe.sentinel} className={PROBE_TYPE}>{SENTINEL_TEXT}</text>
-			<text ref={probe.measurer} className={PROBE_TYPE} />
+			<text textRendering="geometricPrecision" ref={probe.sentinel} className={PROBE_TYPE}>{SENTINEL_TEXT}</text>
+			<text textRendering="geometricPrecision" ref={probe.measurer} className={PROBE_TYPE} />
 			<foreignObject width={1} height={1} overflow="visible">
 				<div
 					ref={probe.breaker}
@@ -490,6 +492,7 @@ export function PlanDiagram({
 								x={w / 2}
 								y={y0 + i * layout.lineH}
 								textAnchor="middle"
+								textRendering="geometricPrecision"
 								dominantBaseline="central"
 								className={monochrome ? MONO_TEXT : TEXT[status]}
 							>
