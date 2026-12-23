@@ -126,21 +126,21 @@ export function GraphFolderFilterControl({ organization, listed, selected, onCha
 						setOpen(!open);
 					}}
 					className={cn(
-						"flex h-9 items-center gap-1.5 rounded-xl transition-colors hover:bg-accent",
+						"flex h-9 items-center gap-1.5 rounded-[10px] transition-colors hover:bg-accent",
 						activeCount > 0
-							? "border border-primary/60 bg-card/85 px-2.5 text-foreground shadow-lg backdrop-blur"
+							? "border border-[var(--accent-primary)] bg-[var(--bg-elevated)] px-2.5 text-[var(--text-primary)]"
 							: cn("w-[38px] justify-center", open ? "text-foreground" : "text-muted-foreground hover:text-foreground"),
 					)}
 				>
-					<FunnelIcon aria-hidden="true" className={cn("size-4 shrink-0", activeCount > 0 && "text-primary")} />
+					<FunnelIcon aria-hidden="true" className={cn("size-4 shrink-0", activeCount > 0 && "text-[var(--accent-primary)]")} />
 					{soleName !== null
 						? <span data-testid="graph-folder-filter-name" className="max-w-40 truncate text-xs">{soleName}</span>
-						: activeCount > 0 && <span className="text-xs tabular-nums">{activeCount}</span>}
+						: activeCount > 0 && <span className="lh-tabular font-mono text-xs">{activeCount}</span>}
 				</button>
 			</Hint>
 			{open && (
 				<div ref={panelRef} role="group" aria-label="按文件夹筛选" tabIndex={-1} data-testid="graph-folder-filter-panel" style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-					className="absolute left-0 top-full mt-2 flex max-h-[60vh] w-64 flex-col rounded-xl border bg-card/85 p-2 shadow-lg backdrop-blur">
+					className="absolute left-0 top-full mt-2 flex max-h-[60vh] w-64 flex-col rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 shadow-[var(--shadow-capsule)]">
 					<div className="mb-1 flex items-center justify-between gap-2 px-2">
 						<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">文件夹筛选</span>
 						{activeCount > 0 && (

@@ -115,3 +115,4 @@ export * from "./plugin-agents.ts";
 export * from "./study-ui.ts";
 export * from "./learner-memory.ts";
 export * from "./handbook.ts";
+export * from "./home-dashboard.ts";

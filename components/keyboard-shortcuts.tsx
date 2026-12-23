@@ -50,6 +50,7 @@ export { kbdEventForAction };
 const KEYBOARD_ACTION_LABELS_ZH: Record<string, string> = {
 	"toggle-dictation": "切换语音输入",
 	"open-settings": "打开设置",
+	"open-command-palette": "全局搜索与命令面板",
 	"open-model-picker": "选择模型",
 	"cycle-thinking": "切换思考档位",
 	"toggle-sidebar": "显示或隐藏会话侧栏",
@@ -163,6 +164,10 @@ export function KeyboardShortcuts() {
 					break;
 				case "jump-graph":
 					handlersRef.current.router.push("/atlas");
+					break;
+				case "open-command-palette":
+					e.preventDefault();
+					window.dispatchEvent(new CustomEvent(kbdEventForAction(action)));
 					break;
 				case "cheat-sheet":
 					handlersRef.current.setCheatOpen(true);

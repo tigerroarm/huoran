@@ -146,9 +146,12 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			    cards' label row — owner round, 2026-10-05) + the statement,
 			    markdown + LaTeX rendered, capped by the measured column
 			    (--dock-max-h; the old fixed 40vh cut long problems short). */}
-			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3 pb-2">
-				<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">题目</div>
-				<div className="lh-prose text-[15px]">
+			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3.5 pb-2.5">
+				<div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
+					<span className="size-1.5 rounded-full bg-[var(--accent-primary)]" aria-hidden="true" />
+					题目
+				</div>
+				<div className="lh-prose font-title text-[16px] font-semibold leading-relaxed tracking-[-0.01em] text-[var(--text-primary)]">
 					<ToolContentResponse>{input.statement}</ToolContentResponse>
 				</div>
 			</div>
@@ -159,9 +162,9 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			    Shift+Enter makes a newline — less to decide about. */}
 			<div
 				data-testid="practice-thinking-field"
-				className="m-1.5 rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"
+				className="m-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent-primary)]/60"
 			>
-				<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+				<div className="px-2.5 pt-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
 					你的思考
 				</div>
 				<PathInput
@@ -190,15 +193,14 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 					}}
 					placeholder="在这里推演，想到什么写什么。"
 					className={cn(
-						"field-sizing-content lh-input max-h-64 min-h-16 w-full resize-none bg-transparent px-2.5 pb-2 outline-none placeholder:text-muted-foreground",
+						"field-sizing-content lh-input max-h-64 min-h-16 w-full resize-none bg-transparent px-2.5 pb-2 outline-none placeholder:text-[var(--text-muted)]",
 					)}
 				/>
 				{/* The submit row (owner round 4, 2026-10-05): IDENTICAL to the
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
-				    one p-1 row. Corner radii concentric: shell 16 − m-1.5 (6) =
-				    field 10 − p-1 (4) = button 6. */}
+				    one p-1 row. */}
 				<div className="flex items-center justify-between gap-2 p-1">
-					<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
+					<span aria-hidden className="pl-1.5 font-mono text-[11px] text-[var(--text-muted)] lh-tabular">
 						{compactionRunning ? "正在压缩会话…" : "↵ 提交 · ⇧↵ 换行"}
 					</span>
 					<Button
@@ -206,7 +208,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 						data-testid="practice-send"
 						disabled={(customInput ? !customInput.ready : (!thinking.trim() && !hasPendingInput)) || compactionRunning || preparing}
 						onClick={() => submit()}
-						className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
+						className="ml-auto h-9 rounded-[8px] px-3.5 text-sm font-medium"
 					>
 						{customInput ? "提交" : "提交思路"}
 					</Button>

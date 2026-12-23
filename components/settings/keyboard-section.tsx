@@ -45,6 +45,7 @@ const SCOPES: { scope: KeyScope; label: string }[] = [
 const KEYBOARD_ACTION_LABELS: Partial<Record<KeyAction, string>> = {
 	"toggle-dictation": "切换语音输入",
 	"open-settings": "打开设置",
+	"open-command-palette": "全局搜索与命令面板",
 	"open-model-picker": "选择模型",
 	"cycle-thinking": "切换思考强度",
 	"toggle-sidebar": "显示或收起侧栏",

@@ -349,8 +349,8 @@ function PluginDialog({ title, content, onClose, runtime, opener }: PluginDialog
 		return "closed";
 	};
 	return <HostDialog open onClose={close} ownerId={ownerId.current} aria-label={title}
-		backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm" }}
-		frame={<div data-plugin-ui-dialog="" tabIndex={-1} className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border bg-card shadow-lg outline-none" />}>
+		backdropProps={{ className: "fixed inset-0 z-50 flex items-center justify-center bg-black/25 dark:bg-black/45" }}
+		frame={<div data-plugin-ui-dialog="" tabIndex={-1} className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--shadow-capsule)] outline-none" />}>
 		<div data-plugin-ui-dialog-scroll="" className="min-h-0 overflow-y-auto p-5">
 			<PluginContent content={content} runtime={runtime} />
 		</div>

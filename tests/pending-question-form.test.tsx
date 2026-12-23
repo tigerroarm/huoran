@@ -38,11 +38,11 @@ for (const reusedId of [false, true]) {
 			const old = question("old", "q1", "OLD question");
 			await render([old]);
 			const oldForm = host.querySelector('[data-testid="question-dock"]');
-			await act(async () => { host.querySelector<HTMLButtonElement>('[role="radio"]')!.click(); });
-			assert.ok(host.querySelector('[role="radio"][aria-checked="true"]'));
+			await act(async () => { host.querySelector<HTMLButtonElement>('[data-question-options] [role="radio"]')!.click(); });
+			assert.ok(host.querySelector('[data-question-options] [role="radio"][aria-checked="true"]'));
 			await render([old, question("new", reusedId ? "q1" : "q2", "NEW question")]);
 			assert.notEqual(host.querySelector('[data-testid="question-dock"]'), oldForm);
-			assert.equal(host.querySelector('[role="radio"][aria-checked="true"]'), null);
+			assert.equal(host.querySelector('[data-question-options] [role="radio"][aria-checked="true"]'), null);
 			assert.match(host.textContent!, /NEW question/);
 			assert.doesNotMatch(host.textContent!, /OLD question/);
 		} finally { await act(async () => root.unmount()); host.remove(); }
@@ -82,7 +82,7 @@ test("live question validation → turn_end placeholder → canonical sync keeps
 		assert.ok(form);
 		const occurrence = pendingQuestionOf(model.getState().nativeMessages)!;
 		await act(async () => {
-			host.querySelector<HTMLButtonElement>('[role="radio"]')!.click();
+			host.querySelector<HTMLButtonElement>('[data-question-options] [role="radio"]')!.click();
 			const editor = host.querySelector<HTMLElement>('[data-testid="thinking-field"] [data-file-path-input]')!;
 			editor.textContent = "Keep my typed reasoning";
 			editor.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -93,7 +93,7 @@ test("live question validation → turn_end placeholder → canonical sync keeps
 		assert.deepEqual(pendingQuestionOf(model.getState().nativeMessages), occurrence, "exact native occurrence stays pending");
 		await act(async () => { model.setMessages([saved]); });
 		assert.ok(host.querySelector('[data-testid="question-dock"]') === form, "canonical save must not reset the form either");
-		assert.ok(host.querySelector('[role="radio"][aria-checked="true"]'));
+		assert.ok(host.querySelector('[data-question-options] [role="radio"][aria-checked="true"]'));
 		assert.equal(host.querySelector('[data-testid="thinking-field"] [data-file-path-input]')!.textContent, "Keep my typed reasoning");
 		await act(async () => { host.querySelector('form')!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
 		assert.equal(submitted?.thinking, "Keep my typed reasoning", "the React form state, not only DOM text, survived");
@@ -122,11 +122,11 @@ test("saving a unique live question preserves its mounted form and selection", a
 	try {
 		await render([live]);
 		const form = host.querySelector('[data-testid="question-dock"]');
-		await act(async () => { host.querySelector<HTMLButtonElement>('[role="radio"]')!.click(); });
+		await act(async () => { host.querySelector<HTMLButtonElement>('[data-question-options] [role="radio"]')!.click(); });
 		// Append-only adoption can briefly retain the live copy beside the saved one.
 		await render([saved, live]);
 		await render([saved]);
 		assert.equal(host.querySelector('[data-testid="question-dock"]'), form);
-		assert.ok(host.querySelector('[role="radio"][aria-checked="true"]'));
+		assert.ok(host.querySelector('[data-question-options] [role="radio"][aria-checked="true"]'));
 	} finally { await act(async () => root.unmount()); host.remove(); }
 });

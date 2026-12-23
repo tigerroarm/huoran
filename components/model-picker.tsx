@@ -231,8 +231,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		[chatId, models, save, saveChat],
 	);
 
-	// Shortcut seams (keyboard wave A): ⌘K opens the model menu (the
-	// universal command convention); Shift+Tab cycles the thinking level
+	// Shortcut seams (keyboard wave A): ⌘⇧M opens the model menu (⌘K now
+	// opens the global command palette); Shift+Tab cycles the thinking level
 	// up the ladder (wrapping) — the owner's replacement for browser
 	// tab-focus. Both work from any focus, including mid-typing.
 	useEffect(() => {
@@ -275,7 +275,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 		apply(m.provider, m.id, nextLevel);
 	};
 
-	// Stale-while-revalidate on manual open too (⌘K covers the keyboard
+	// Stale-while-revalidate on manual open too (⌘⇧M covers the keyboard
 	// path above): the cached list shows instantly, the fresh federation
 	// swaps in when it lands.
 	const openMenu = (kind: "model" | "thinking") => {

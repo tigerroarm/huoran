@@ -71,8 +71,33 @@ import { NotesImportControl, NotesImportErrors, NotesImportNotices, useNotesImpo
 import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
-import { FileTextIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, type GraphCostSummary, type GraphNode, type GraphSnapshot } from "@/src/core";
+import {
+	ArrowRightIcon,
+	FileTextIcon,
+	FolderIcon,
+	ListTreeIcon,
+	Loader2Icon,
+	PanelRightCloseIcon,
+	PanelRightOpenIcon,
+	SearchIcon,
+	SettingsIcon,
+	SparklesIcon,
+	TargetIcon,
+	WaypointsIcon,
+} from "lucide-react";
+import {
+	graphFolderIds,
+	graphFolderVisibleIds,
+	incrementalLayout,
+	MEMORY_KIND_LABEL,
+	propositionSessionHref,
+	type GraphCostSummary,
+	type GraphNode,
+	type GraphSnapshot,
+	type LearnerMemory,
+	type LearnerMemoryEntry,
+} from "@/src/core";
+import { IMPORT_ACCEPT } from "@/lib/notes-import-limits.ts";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
@@ -240,6 +265,58 @@ function tokenHex(cssVar: string): string {
 	return value ? cssColorToHex(value) : "#888888";
 }
 
+/** Composite a potentially translucent CSS token over a solid base token so
+ *  Canvas 2D always receives an opaque #rrggbb fill. */
+function blendTokenHex(baseVar: string, overlayVar: string): string {
+	const style = getComputedStyle(document.documentElement);
+	const base = style.getPropertyValue(baseVar).trim();
+	const overlay = style.getPropertyValue(overlayVar).trim();
+	if (!overlay) return base ? cssColorToHex(base) : "#888888";
+	const canvas = document.createElement("canvas");
+	canvas.width = canvas.height = 1;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) return cssColorToHex(overlay);
+	if (base) {
+		ctx.fillStyle = base;
+		ctx.fillRect(0, 0, 1, 1);
+	}
+	ctx.fillStyle = overlay;
+	ctx.fillRect(0, 0, 1, 1);
+	const { data } = ctx.getImageData(0, 0, 1, 1);
+	return `#${[data[0]!, data[1]!, data[2]!]
+		.map((v) => v.toString(16).padStart(2, "0"))
+		.join("")}`;
+}
+
+function tokenizeStuckText(text: string): string[] {
+	const cleaned = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+	if (!cleaned) return [];
+	const out = new Set<string>();
+	for (const part of cleaned.split(/\s+/)) {
+		if (part.length >= 2) out.add(part);
+		if (/[\u4e00-\u9fff]{3,}/.test(part)) {
+			for (let i = 0; i < part.length - 1; i++) out.add(part.slice(i, i + 2));
+		}
+	}
+	return [...out];
+}
+
+function nodeMatchesStuck(node: Pick<GraphNode, "name" | "statement">, stuckEntries: readonly LearnerMemoryEntry[]): boolean {
+	if (stuckEntries.length === 0) return false;
+	const haystack = `${node.name} ${node.statement}`.toLowerCase();
+	for (const entry of stuckEntries) {
+		const tokens = tokenizeStuckText(entry.title);
+		let hits = 0;
+		for (const token of tokens) {
+			if (haystack.includes(token)) {
+				hits++;
+				if (hits >= 2 || (token.length >= 3 && hits >= 1)) return true;
+			}
+		}
+	}
+	return false;
+}
+
 // ---- Component ------------------------------------------------------------
 
 interface Selection {
@@ -387,7 +464,7 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 	// the pill and this panel must agree).
 	const { unpricedRuns } = displayCostTotals(costs);
 	return (
-		<div className="w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border bg-card/95 p-3 text-xs shadow-lg backdrop-blur">
+		<div className="w-80 max-w-[calc(100vw-1.5rem)] rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-xs shadow-[var(--shadow-capsule)]">
 			<div className="mb-2 flex items-baseline justify-between">
 				<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
 					知识地图生成费用
@@ -469,7 +546,7 @@ function GraphSettingsControl({
 				type="button"
 				aria-expanded={open}
 				onClick={() => setOpen((o) => !o)}
-				className={`flex size-9 items-center justify-center rounded-xl border bg-card/85 shadow-lg backdrop-blur transition-colors hover:bg-accent ${
+				className={`flex size-9 items-center justify-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-colors hover:bg-accent ${
 					open ? "text-foreground" : "text-muted-foreground hover:text-foreground"
 				}`}
 			>
@@ -488,7 +565,7 @@ function GraphSettingsControl({
 				// (pr-2.5) -> scrollbar -> 10px (p-2.5) -> panel edge. The
 				// scrollbar itself does NOT move: it stays pinned at the same
 				// distance from the panel's right border.
-				<div ref={panelRef} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="absolute right-0 top-full mt-2 flex max-h-[60vh] w-72 flex-col rounded-xl border bg-card/85 p-2.5 shadow-lg backdrop-blur">
+				<div ref={panelRef} style={{ zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }} className="absolute right-0 top-full mt-2 flex max-h-[60vh] w-72 flex-col rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-capsule)]">
 					<div className="flex flex-col gap-2 overflow-y-auto pr-2.5">
 							{/* Size/zoom/region sliders: LADDER-mapped 0-100, step 10 (11
 							    stops, every DEFAULT dead-center at 50, every value a nice
@@ -864,7 +941,7 @@ export function GraphChromeRow({
 	return (
 		<>
 			{!isEmpty && (
-				<div className="graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+				<div className="graph-chrome-fade-in w-56 min-w-0 shrink rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1 py-[3px]">
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
 						label="搜索节点"
@@ -880,7 +957,7 @@ export function GraphChromeRow({
 							placeholder="搜索节点…"
 							aria-label="搜索节点"
 							spellCheck={false}
-							className="h-7 w-full rounded-lg border bg-background pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-ring"
+							className="h-7 w-full rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--accent-primary)]"
 						/>
 					</div>
 					</Hint>
@@ -891,13 +968,13 @@ export function GraphChromeRow({
 			)}
 			{/* The chain table (chains overlay, owner plan 2026-09-29). Own
 			    container (36px band), between the search and Import. */}
-			<div className="graph-chrome-fade-in shrink-0 rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+			<div className="graph-chrome-fade-in shrink-0 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1 py-[3px]">
 					<Hint label="查看全部推理链" side="bottom">
 						<button
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
+							className="flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
 						>
 							<ListTreeIcon className="size-3" />
 							推理链
@@ -1130,6 +1207,27 @@ export function GraphView({
 				if (!cancelled) setSnapshot(data);
 			})
 			.catch((err) => console.error("[graph] fetch failed:", err));
+		return () => {
+			cancelled = true;
+		};
+	}, [refreshTick]);
+
+	// Solid right-side drawer state (desktop default open; user-collapsible)
+	// plus real learner stuck points from GET /api/huoran/memory (zero fake mastery).
+	const [drawerOpen, setDrawerOpen] = useState(true);
+	const [stuckEntries, setStuckEntries] = useState<LearnerMemoryEntry[]>([]);
+	const quickImportRef = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		let cancelled = false;
+		fetch("/api/huoran/memory")
+			.then((res) => (res.ok ? (res.json() as Promise<{ memory?: LearnerMemory }>) : null))
+			.then((data) => {
+				if (cancelled || !data?.memory) return;
+				setStuckEntries(
+					data.memory.entries.filter((e) => e.kind === "weakness" || e.kind === "misconception"),
+				);
+			})
+			.catch(() => {});
 		return () => {
 			cancelled = true;
 		};
@@ -1460,6 +1558,7 @@ export function GraphView({
 				x: positions.get(n.id)?.x ?? 0,
 				y: positions.get(n.id)?.y ?? 0,
 				label: n.name,
+				stuck: nodeMatchesStuck(n, stuckEntries),
 			})),
 			edges: snapshot.edges.map((e) => ({ from: e.from, to: e.to })),
 			logicalEdges: snapshot.logicalEdges.map((e) => ({ from: e.from, to: e.to })),
@@ -1470,12 +1569,21 @@ export function GraphView({
 				edge: tokenHex("--muted-foreground"),
 				label: tokenHex("--muted-foreground"),
 				hoverText: tokenHex("--foreground"),
+				nodeFill: tokenHex("--bg-elevated"),
+				nodeBorder: tokenHex("--border-strong"),
+				accentBorder: tokenHex("--accent-primary"),
+				stuckBorder: tokenHex("--semantic-stuck"),
+				stuckFill: blendTokenHex("--bg-elevated", "--semantic-stuck-bg"),
 				clusterLightness: CLUSTER_LIGHTNESS[resolvedMode],
 			},
 			// Match the app typography (Geist via the body's stack).
 			fontFamily: getComputedStyle(document.body).fontFamily,
 		});
-	}, [snapshot, isEmpty, resolvedMode, colors]);
+	}, [snapshot, isEmpty, resolvedMode, colors, stuckEntries]);
+
+	useEffect(() => {
+		rendererRef.current?.setSelectedId(selected?.node.id ?? null);
+	}, [selected, isEmpty]);
 
 	// Feed #2 — settings: just marks the frame dirty. No rebuild, no
 	// re-layout, no camera touch (the whole point of the new renderer).
@@ -1523,240 +1631,443 @@ export function GraphView({
 		folderFilterSlot,
 	) : null;
 
+	const importedSources = useMemo(() => {
+		const files = snapshot?.fileSources ?? {};
+		const folderById = new Map((organization?.folders ?? []).map((f) => [f.id, f.name]));
+		return Object.entries(files).map(([id, filePath]) => {
+			const placement = organization?.placements?.[id];
+			const folderName = placement?.folderId ? folderById.get(placement.folderId) ?? null : null;
+			const label = placement?.name?.trim() || filePath.split(/[\\/]/).pop() || filePath;
+			return { id, label, filePath, folderName };
+		});
+	}, [snapshot?.fileSources, organization]);
+
 	return (
-		<div className="relative h-full w-full">
-			{isEmpty ? (
-				// The empty graph keeps the first action clear without zero-valued statistics.
-				<div className="flex h-full w-full items-center justify-center px-4">
-					<div className="flex flex-col items-center gap-3 text-center text-muted-foreground">
-						<WaypointsIcon className="size-10 opacity-40" strokeWidth={1.25} />
-						<div className="text-lg font-medium text-foreground">知识地图</div>
-						<div className="max-w-sm text-sm">
-							<p>新建会话，开始学习。</p>
-							<p className="mt-1 text-xs">用回形针附加资料，或直接拖进来。</p>
-						</div>
-					</div>
-				</div>
-			) : (
-				<div ref={containerRef} className="relative h-full w-full">
-					{/* THE single canvas: every layer (hulls, edges, nodes, both
-					    label systems, hover) draws into it, once per frame. */}
-					<canvas ref={canvasRef} className="block h-full w-full touch-none" />
-					{/* The context menu's anchor: a zero-size point at the
-					    right-click position (canvas-relative == container-relative,
-					    the canvas fills this div). */}
-					{ctxNode !== null && (
-						<div
-							ref={ctxAnchorRef}
-							style={{ position: "absolute", left: ctxNode.x, top: ctxNode.y, width: 0, height: 0 }}
-						/>
-					)}
-				</div>
-			)}
-
-			{/* The node context menu (node interlude): Delete is its one action
-			    (the same MenuShell discipline as the sidebar's session menu —
-			    placement, focus, arrow cycling; the dismissal effect above owns
-			    the contract). */}
-			{ctxNode !== null && (
-				<MenuShell
-					anchorRef={ctxAnchorRef}
-					onClose={() => { setCtxNode(null); return "closed"; }}
-					testid="node-context-menu"
-					preferredSide="down"
-					menuClass="flex w-fit flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
-				>
-					<button
-						type="button"
-						data-testid="ctx-node-delete"
-						onClick={() => {
-							setDeletingNode({ id: ctxNode.id, name: ctxNode.name });
-							setCtxNode(null);
-						}}
-						className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
-					>
-						删除
-					</button>
-				</MenuShell>
-			)}
-
-			{/* The full-death confirm dialog (node interlude) — portaled to
-			    body by the component itself, lives here for state locality. */}
-			<DeleteNodeDialog
-				nodes={deletingNode ? [deletingNode] : null}
-				onClose={() => setDeletingNode(null)}
-				onDeleted={(nodeIds, graphRevision) => {
-					// Close the dialog; close the detail card if it pointed here
-					// (the refetch would close it anyway, but the same frame
-					// should not show a card for a node the user just killed).
-					setDeletingNode(null);
-					if (selected && nodeIds.includes(selected.node.id)) setSelected(null);
-					// The wave-6 chain: every listener refetches on this. Clusters
-					// shrink / unrender below the minimum on the server's read.
-					window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
+		<div className="flex h-full w-full overflow-hidden bg-[var(--bg-canvas)]">
+			<input
+				ref={quickImportRef}
+				type="file"
+				multiple
+				accept={IMPORT_ACCEPT}
+				className="hidden"
+				onChange={(event) => {
+					onImportFiles(event.target.files);
+					event.target.value = "";
 				}}
 			/>
 
+			<div className="relative min-w-0 flex-1">
+				{isEmpty ? (
+					// Intentional editorial empty state — preserves exact guidance strings pinned by tests.
+					<div className="flex h-full w-full items-center justify-center px-6">
+						<div className="flex max-w-md flex-col items-center text-center">
+							<svg
+								aria-hidden="true"
+								viewBox="0 0 220 92"
+								className="mb-6 h-[92px] w-[220px]"
+								fill="none"
+							>
+								<path
+									d="M66 46 Q 94 24, 118 32"
+									stroke="var(--border-strong)"
+									strokeWidth="1.2"
+									strokeDasharray="3 3"
+								/>
+								<path
+									d="M66 46 Q 96 68, 128 62"
+									stroke="var(--border-strong)"
+									strokeWidth="1.2"
+								/>
+								<path
+									d="M158 32 Q 174 36, 178 46"
+									stroke="var(--border-strong)"
+									strokeWidth="1.2"
+								/>
+								<rect
+									x="18"
+									y="30"
+									width="48"
+									height="32"
+									rx="8"
+									fill="var(--bg-elevated)"
+									stroke="var(--border-strong)"
+									strokeWidth="1"
+								/>
+								<circle cx="42" cy="46" r="3.5" fill="var(--accent-primary)" />
+								<rect
+									x="118"
+									y="16"
+									width="42"
+									height="28"
+									rx="8"
+									fill="var(--bg-elevated)"
+									stroke="var(--border-hairline)"
+									strokeWidth="1"
+								/>
+								<circle cx="139" cy="30" r="3" fill="var(--text-muted)" />
+								<rect
+									x="128"
+									y="50"
+									width="44"
+									height="28"
+									rx="8"
+									fill="var(--bg-elevated)"
+									stroke="var(--semantic-stuck)"
+									strokeWidth="1"
+								/>
+								<circle cx="150" cy="64" r="3" fill="var(--semantic-stuck)" />
+								<rect
+									x="176"
+									y="34"
+									width="28"
+									height="24"
+									rx="7"
+									fill="var(--bg-elevated)"
+									stroke="var(--border-hairline)"
+									strokeWidth="1"
+								/>
+								<circle cx="190" cy="46" r="2.5" fill="var(--text-muted)" />
+							</svg>
+							<p className="lh-tabular font-mono text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+								知识地图
+							</p>
+							<h2 className="font-title mt-2.5 text-[22px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]">
+								从一份资料或一次对话开始搭建知识地图
+							</h2>
+							<div className="mt-3 max-w-sm text-sm text-[var(--text-secondary)]">
+								<p>新建会话，开始学习。</p>
+								<p className="mt-1 text-xs">用回形针附加资料，或直接拖进来。</p>
+							</div>
+							<div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+								<button
+									type="button"
+									onClick={() => quickImportRef.current?.click()}
+									className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90"
+								>
+									<WaypointsIcon className="size-3.5" /> 导入资料…
+								</button>
+								<Link
+									href="/"
+									className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2 text-[12.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+								>
+									<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" /> 讲解画布
+								</Link>
+							</div>
+						</div>
+					</div>
+				) : (
+					<div ref={containerRef} className="relative h-full w-full">
+						{/* THE single canvas: every layer (hulls, edges, nodes, both
+						    label systems, hover) draws into it, once per frame. */}
+						<canvas ref={canvasRef} className="block h-full w-full touch-none" />
+						{/* The context menu's anchor: a zero-size point at the
+						    right-click position (canvas-relative == container-relative,
+						    the canvas fills this div). */}
+						{ctxNode !== null && (
+							<div
+								ref={ctxAnchorRef}
+								style={{ position: "absolute", left: ctxNode.x, top: ctxNode.y, width: 0, height: 0 }}
+							/>
+						)}
+					</div>
+				)}
 
+				{/* The node context menu */}
+				{ctxNode !== null && (
+					<MenuShell
+						anchorRef={ctxAnchorRef}
+						onClose={() => { setCtxNode(null); return "closed"; }}
+						testid="node-context-menu"
+						preferredSide="down"
+						menuClass="flex w-fit flex-col gap-0.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-xs shadow-[var(--shadow-capsule)]"
+					>
+						<button
+							type="button"
+							data-testid="ctx-node-delete"
+							onClick={() => {
+								setDeletingNode({ id: ctxNode.id, name: ctxNode.name });
+								setCtxNode(null);
+							}}
+							className="flex items-center rounded-[6px] px-2.5 py-1.5 text-left text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+						>
+							删除
+						</button>
+					</MenuShell>
+				)}
 
-			<PluginGraphActions folderFilterVisible={folderFilter !== null} />
+				<DeleteNodeDialog
+					nodes={deletingNode ? [deletingNode] : null}
+					onClose={() => setDeletingNode(null)}
+					onDeleted={(nodeIds, graphRevision) => {
+						setDeletingNode(null);
+						if (selected && nodeIds.includes(selected.node.id)) setSelected(null);
+						window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { graphRevision } }));
+					}}
+				/>
 
-			{/* Legend + filters: search box and per-state toggle rows. */}
-			{/* Top-right controls — separate floating containers (owner,
-			    graph-view round 2). Row order (2026-09-17): search,
-			    coverage, import, gear — coverage sits between search and
-			    import; the gear keeps the corner. items-start (not center)
-			    so the search container's no-match note can grow downward
-			    without shifting its siblings — every control is 36px tall
-			    (header band, 2026-09-20), top alignment pins the row.
-			    Coverage renders even when the graph is EMPTY — an empty
-			    graph with unextracted sessions is exactly when it matters
-			    (extract → the graph gains nodes).
-			    lh-no-drag (2026-09-17): home.tsx's floating drag strip
-			    underlays this row — Electron's drag mask ignores z-index,
-			    so without an explicit carve-out the controls were
-			    unclickable in the desktop app (owner report). The old
-			    flex-wrap (narrow-window wave, 2026-09-17) folded the row
-			    onto two lines below the sidebar threshold — owner rejected
-			    it (2026-09-20): one row always, the search shrinks (see
-			    the header-band comment on the column below). */}
-			{/* Header band (owner, 2026-09-20): the controls sit IN the
-			    header's visual row — top-2 aligns with the sidebar toggle's
-			    band (header py-2, toggle h-9), every control slimmed to 36px.
-			    The width cap lives HERE on the absolute element (100% resolves
-			    against the full-bleed parent) — the row NEVER wraps (owner
-			    rejected the two-row fold); in narrow windows the search is
-			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
-			{/* z-20 (2026-09-20): the row paints above the cost number below
-			    it — without this, the later-in-DOM cost control layered over
-			    the settings/coverage dropdowns (owner report), still hoverable
-			    and clickable on top of them. The row is a stacking context, so
-			    its open dropdowns cover the number; clicks land on the panel. */}
-			<div className="relative z-20 flex min-w-0 items-start gap-2">
-				{/* The actions row (empty-graph chrome wave, owner 2026-09-25):
-				    Import Notes always — the empty graph's entry point; search +
-				    settings only when nodes exist, fading in on their mount. */}
-				{folderFilter}
-				<GraphChromeRow
-					isEmpty={isEmpty}
-					query={query}
-					onQuery={setQuery}
-					noMatch={snapshot !== null && visibleIds.size === 0 && query.trim() !== ""}
-					importing={importing}
-					searchInputRef={searchInputRef}
-					onImportFiles={onImportFiles}
-					settings={settings}
-					changeSettings={changeSettings}
-					onOpenChains={() => setChainsOpen(true)}
+				<PluginGraphActions folderFilterVisible={folderFilter !== null} />
+
+				{/* Top-right floating matte controls */}
+				<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
+					<div className="relative z-20 flex min-w-0 items-start gap-2">
+						{folderFilter}
+						<GraphChromeRow
+							isEmpty={isEmpty}
+							query={query}
+							onQuery={setQuery}
+							noMatch={snapshot !== null && visibleIds.size === 0 && query.trim() !== ""}
+							importing={importing}
+							searchInputRef={searchInputRef}
+							onImportFiles={onImportFiles}
+							settings={settings}
+							changeSettings={changeSettings}
+							onOpenChains={() => setChainsOpen(true)}
+						/>
+						<Hint label={drawerOpen ? "收起资料与卡点栏" : "展开资料与卡点栏"} side="bottom">
+							<button
+								type="button"
+								aria-label={drawerOpen ? "收起资料与卡点栏" : "展开资料与卡点栏"}
+								aria-expanded={drawerOpen}
+								data-testid="toggle-atlas-drawer"
+								onClick={() => setDrawerOpen((open) => !open)}
+								className="flex size-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+							>
+								{drawerOpen ? <PanelRightCloseIcon className="size-4" /> : <PanelRightOpenIcon className="size-4" />}
+							</button>
+						</Hint>
+					</div>
+
+					<NotesImportErrors errors={notesImport.errors} />
+					<NotesImportNotices notices={notesImport.notices} />
+					{costs && costs.runs.length > 0 && <GraphCostControl costs={costs} />}
+					{pipelineRuns.map((run) => (
+						<div
+							key={run.id}
+							className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs text-muted-foreground"
+						>
+							<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+							<span>{pipelinePhaseLabel(run.phase)}</span>
+							<span className="max-w-48 truncate text-foreground">{run.title}</span>
+							<span className="lh-tabular font-mono">{Math.max(0, Math.round((Date.now() - run.startedAt) / 1000))} 秒</span>
+						</div>
+					))}
+				</div>
+
+				{selected && !isEmpty && (
+					<div
+						ref={cardRef}
+						style={{ visibility: "hidden", left: 0, top: 0 }}
+						className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 text-left shadow-[var(--shadow-capsule)]"
+					>
+						<NodeCardText name={selected.node.name} statement={selected.node.statement} />
+						{selected.sourceIds.length > 0 ? (
+							<div className="mt-3 flex flex-col gap-1 border-t border-[var(--border-hairline)] pt-2.5">
+								<div className="text-[11px] font-medium tracking-[0.06em] text-[var(--text-muted)]">来源</div>
+								{selected.sourceIds.map((sourceId) => {
+									if (snapshot?.fileSources?.[sourceId] !== undefined) {
+										return (
+											<div key={sourceId} className="flex items-center gap-1.5">
+												<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+												<span className="min-w-0 flex-1 truncate px-1.5 py-1 text-xs text-muted-foreground">
+													{snapshot.fileSources[sourceId]}
+												</span>
+											</div>
+										);
+									}
+									return (
+										<div key={sourceId} className="flex items-center gap-1.5">
+											<Link
+												href={propositionSessionHref(selected.node, sourceId)}
+												scroll={false}
+												className="min-w-0 flex-1 truncate rounded-[6px] px-1.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
+											>
+												{snapshot?.sessions[sourceId] ?? sourceId}
+											</Link>
+										</div>
+									);
+								})}
+							</div>
+						) : (
+							<div className="mt-3 text-xs text-muted-foreground">尚无会话记录。</div>
+						)}
+					</div>
+				)}
+
+				{/* Chain table overlay stays LAST inside the stage for Electron drag-region order */}
+				<ChainTableOverlay
+					open={chainsOpen}
+					nodes={snapshot?.propositions ?? []}
+					chains={snapshot?.chains ?? []}
+					sessions={snapshot?.sessions ?? {}}
+					fileSources={snapshot?.fileSources ?? {}}
+					onClose={() => {
+						setChainsOpen(false);
+						onChainSelectClose?.();
+					}}
+					selectMode={chainSelectOpen}
+					controlledSelection={practiceSelection}
+					onSelectionChange={(ids) => {
+						const props = snapshot?.propositions ?? [];
+						const picked: { id: string; name: string; statement: string }[] = [];
+						for (const id of ids) {
+							const n = props.find((node) => node.id === id);
+							if (n) picked.push({ id: n.id, name: n.name, statement: n.statement });
+						}
+						onPracticeSelectionChange?.(picked);
+					}}
 				/>
 			</div>
 
-			<NotesImportErrors errors={notesImport.errors} />
-			<NotesImportNotices notices={notesImport.notices} />
-			{/* Top-right tail (owner, 2026-09-20): the pipeline cost number —
-			    just a number, hover-highlighted, dropdown breakdown — then
-			    the running-pipeline pills under it. Lives BELOW the actions
-			    row so narrow windows can never push it over the composer
-			    the way the old bottom-left stack did; the whole top-right
-			    cluster is one column, right-aligned. */}
-			{costs && costs.runs.length > 0 && <GraphCostControl costs={costs} />}
-			{pipelineRuns.map((run) => (
-				<div
-					key={run.id}
-					className="flex items-center gap-2 rounded-full border bg-card/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur"
+			{/* Solid matte right-side drawer: imported sources + linked learner stuck points */}
+			{drawerOpen && (
+				<aside
+					aria-label="资料与关联卡点"
+					data-testid="atlas-right-drawer"
+					className="lh-no-drag hidden h-full w-[280px] shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-shell)] lg:flex"
 				>
-					<Loader2Icon className="size-3.5 shrink-0 animate-spin" />
-					<span>{pipelinePhaseLabel(run.phase)}</span>
-					<span className="max-w-48 truncate text-foreground">{run.title}</span>
-					<span className="tabular-nums">{Math.max(0, Math.round((Date.now() - run.startedAt) / 1000))} 秒</span>
-				</div>
-			))}
-			</div>
-
-			{selected && !isEmpty && (
-				<div
-					ref={cardRef}
-					// Positioned imperatively in the layout effect above; hidden
-					// until placed so the flip never flashes in the wrong spot.
-					style={{ visibility: "hidden", left: 0, top: 0 }}
-					// lh-no-drag: the card is placed anywhere on the canvas —
-					// when it lands in the top strip it must stay interactive
-					// over home.tsx's drag surface (2026-09-17).
-					className="lh-no-drag absolute z-10 w-80 max-w-[calc(100%-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
-				>
-					<NodeCardText name={selected.node.name} statement={selected.node.statement} />
-					{selected.sourceIds.length > 0 ? (
-						<div className="mt-3 flex flex-col gap-1">
-							<div className="text-xs text-muted-foreground">会话</div>
-							{selected.sourceIds.map((sourceId) => {
-								// An imported-notes file: a STATIC entry — the path,
-								// plain text, never a link (no session to open).
-								if (snapshot?.fileSources?.[sourceId] !== undefined) {
-									return (
-										<div key={sourceId} className="flex items-center gap-1.5">
-											<FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-											<span className="min-w-0 flex-1 truncate px-2 py-1.5 text-sm text-muted-foreground">
-												{snapshot.fileSources[sourceId]}
-											</span>
-										</div>
-									);
-								}
-								// A real session: deep-linkable provenance.
-								return (
-									<div key={sourceId} className="flex items-center gap-1.5">
-										<Link
-											href={propositionSessionHref(selected.node, sourceId)}
-											scroll={false}
-											className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-accent"
-										>
-											{snapshot?.sessions[sourceId] ?? sourceId}
-										</Link>
-									</div>
-								);
-							})}
+					<div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
+						<div>
+							<h2 className="text-[12px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+								图谱侧栏
+							</h2>
+							<p className="lh-tabular mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+								{snapshot?.nodes.length ?? 0} 节点 · {importedSources.length} 资料
+							</p>
 						</div>
-					) : (
-						<div className="mt-3 text-xs text-muted-foreground">尚无会话记录。</div>
-					)}
-				</div>
+						<button
+							type="button"
+							aria-label="收起侧栏"
+							onClick={() => setDrawerOpen(false)}
+							className="rounded-[6px] p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+						>
+							<PanelRightCloseIcon className="size-3.5" />
+						</button>
+					</div>
+
+					<div className="flex-1 space-y-6 overflow-y-auto p-4">
+						{/* Section 1: Imported Sources */}
+						<section>
+							<div className="mb-2.5 flex items-center justify-between gap-2">
+								<h3 className="text-[11px] font-semibold tracking-[0.08em] text-[var(--text-muted)]">
+									已导入资料
+								</h3>
+								<span className="lh-tabular font-mono text-[10.5px] text-[var(--text-muted)]">
+									{importedSources.length}
+								</span>
+							</div>
+							{importedSources.length === 0 ? (
+								<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-4">
+									<p className="text-[12px] leading-5 text-[var(--text-secondary)]">
+										尚未导入课件、笔记或 PDF 资料。
+									</p>
+									<button
+										type="button"
+										onClick={() => quickImportRef.current?.click()}
+										className="mt-2.5 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+									>
+										<WaypointsIcon className="size-3" /> 快速导入
+									</button>
+								</div>
+							) : (
+								<ul className="space-y-1.5">
+									{importedSources.map((src) => (
+										<li
+											key={src.id}
+											className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2"
+										>
+											<div className="flex items-start gap-2">
+												<FileTextIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--accent-primary)]" />
+												<div className="min-w-0 flex-1">
+													<p className="truncate text-[12px] font-medium text-[var(--text-primary)]" title={src.filePath}>
+														{src.label}
+													</p>
+													{src.folderName && (
+														<p className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+															<FolderIcon className="size-2.5" /> {src.folderName}
+														</p>
+													)}
+												</div>
+											</div>
+										</li>
+									))}
+								</ul>
+							)}
+						</section>
+
+						{/* Section 2: Real learner stuck points from GET /api/huoran/memory */}
+						<section className="border-t border-[var(--border-hairline)] pt-5">
+							<div className="mb-2.5 flex items-center justify-between gap-2">
+								<h3 className="text-[11px] font-semibold tracking-[0.08em] text-[var(--text-muted)]">
+									关联学习卡点
+								</h3>
+								<Link
+									href="/memory"
+									className="text-[11px] text-[var(--accent-primary)] hover:underline"
+								>
+									全部
+								</Link>
+							</div>
+							{stuckEntries.length === 0 ? (
+								<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-4">
+									<p className="text-[12px] leading-5 text-[var(--text-secondary)]">
+										目前没有待攻克的薄弱点或误解记录。
+									</p>
+									<Link
+										href="/memory"
+										className="mt-2 inline-flex items-center gap-1 text-[11.5px] text-[var(--accent-primary)] hover:underline"
+									>
+										打开学习记忆 <ArrowRightIcon className="size-3" />
+									</Link>
+								</div>
+							) : (
+								<div className="space-y-2">
+									{stuckEntries.map((entry) => {
+										const pct = Math.max(0, Math.min(100, Math.round(entry.confidence * 100)));
+										return (
+											<article
+												key={entry.id}
+												className="overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+												style={{ borderLeftWidth: "3px", borderLeftColor: "var(--semantic-stuck)" }}
+											>
+												<div className="p-3">
+													<div className="flex items-center justify-between gap-2">
+														<span className="rounded-[6px] bg-[var(--semantic-stuck-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--semantic-stuck)]">
+															{MEMORY_KIND_LABEL[entry.kind]}
+														</span>
+														<span className="lh-tabular shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+															记录置信度 <span className="font-mono">{pct}%</span>
+														</span>
+													</div>
+													<h4 className="mt-1.5 text-[12px] font-medium leading-[1.45] text-[var(--text-primary)]">
+														{entry.title}
+													</h4>
+													<p className="mt-1 line-clamp-2 text-[11px] leading-[1.5] text-[var(--text-secondary)]">
+														{entry.detail}
+													</p>
+													<div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 text-[11px]">
+														<Link
+															href="/memory"
+															className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+														>
+															详情
+														</Link>
+														<Link
+															href="/chat/new?mode=practice"
+															className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] hover:underline"
+														>
+															<TargetIcon className="size-3" /> 去巩固
+														</Link>
+													</div>
+												</div>
+											</article>
+										);
+									})}
+								</div>
+							)}
+						</section>
+					</div>
+				</aside>
 			)}
-			{/* The chain table overlay (chains-overlay plan, 2026-09-29):
-			    ABSOLUTE INSIDE the graph area (the session-overlay idiom —
-			    never a body portal) so the app chrome stays sharp and
-			    reachable; the overlay itself is read-only toward the graph
-			    and owns its selection.
-			    LAST CHILD OF THE ROOT, DELIBERATELY (owner, 2026-09-29
-			    night): app-region subtraction resolves by DOM order, not
-			    z-index — mounted earlier, the chrome's lh-no-drag column
-			    punched dead zones through the overlay's TopBar drag band
-			    (over the counts, around the search field). A full-bleed
-			    surface covering a drag band must paint AFTER everything it
-			    covers. (DeleteNodeDialog is body-portaled — DOM-irrelevant
-			    here.) */}
-			<ChainTableOverlay
-				open={chainsOpen}
-				nodes={snapshot?.propositions ?? []}
-				chains={snapshot?.chains ?? []}
-				sessions={snapshot?.sessions ?? {}}
-				fileSources={snapshot?.fileSources ?? {}}
-				onClose={() => {
-					setChainsOpen(false);
-					onChainSelectClose?.();
-				}}
-				selectMode={chainSelectOpen}
-				controlledSelection={practiceSelection}
-				onSelectionChange={(ids) => {
-					// Resolve ids → nodes against the live snapshot; the
-					// caller holds the pick set (count + seed).
-					const props = snapshot?.propositions ?? [];
-					const picked: { id: string; name: string; statement: string }[] = [];
-					for (const id of ids) {
-						const n = props.find((node) => node.id === id);
-						if (n) picked.push({ id: n.id, name: n.name, statement: n.statement });
-					}
-					onPracticeSelectionChange?.(picked);
-				}}
-			/>		</div>
+		</div>
 	);
 }

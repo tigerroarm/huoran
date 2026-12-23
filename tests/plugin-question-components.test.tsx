@@ -41,7 +41,7 @@ async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmi
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} },
 		navigator: { userAgent: "", platform: "", mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
-		fetch: async (url: string) => { if (url === "/api/stt/token") return Response.json({ token: "fake" }); assert.equal(url, "/api/settings"); return Response.json({ settings: { version: 1, dictation: { language: "en" } } }); },
+		fetch: async (url: string) => { if (url === "/api/stt/token?probe=1") return Response.json({ available: true }); if (url === "/api/stt/token") return Response.json({ token: "fake" }); assert.equal(url, "/api/settings"); return Response.json({ settings: { version: 1, dictation: { language: "en" } } }); },
 	})) { previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { configurable: true, writable: true, value }); }
 	restore = () => { for (const [key, descriptor] of previous) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete (globalThis as Record<string, unknown>)[key]; };
 	Socket.all = [];
@@ -509,7 +509,7 @@ for (const check of [false, true]) test(`healthy ${check ? "teach" : "probe"} th
 	if (check) { f.state.reveal = false; f.state.expanded = true; await f.render(); }
 	const frame = document.querySelector<HTMLElement>('[data-testid="thinking-field"]')!;
 	assert.ok(frame);
-	for (const token of ["rounded-[10px]", "border", "border-border/70", "bg-background/60", "focus-within:border-primary/50"]) assert.ok(frame.classList.contains(token), token);
+	for (const token of ["rounded-[10px]", "border", "border-[var(--border-hairline)]", "bg-[var(--bg-elevated)]", "focus-within:border-[var(--accent-primary)]"]) assert.ok(frame.classList.contains(token), token);
 	assert.equal(frame.parentElement?.tagName, "FORM");
 	for (const token of ["border-t", "border-border/60", "p-1.5"]) assert.ok(frame.parentElement?.classList.contains(token), token);
 	const label = frame.firstElementChild!;

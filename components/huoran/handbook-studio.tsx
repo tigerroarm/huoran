@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ArrowRightIcon, BookOpenIcon, Loader2Icon, SparklesIcon, Trash2Icon } from "lucide-react";
+import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import type { HandbookSummary } from "@/src/core";
 
 const IDEAS = [
@@ -20,6 +22,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 	const [audience, setAudience] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
 	const create = async () => {
 		const value = topic.trim();
@@ -46,19 +49,18 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 	};
 
 	const remove = async (id: string) => {
-		if (!window.confirm("删掉这本讲义？已经导出的 Markdown 不受影响。")) return;
 		setHandbooks((current) => current.filter((item) => item.id !== id));
 		await fetch(`/api/huoran/handbooks/${id}`, { method: "DELETE" });
 	};
 
 	return (
 		<>
-			<section className="grid gap-10 pt-12 lg:grid-cols-[minmax(0,1fr)_300px]">
+			<section className="grid gap-8 pt-10 lg:grid-cols-[minmax(0,1fr)_300px]">
 				<div>
-					<div className="lh-ask p-2">
+					<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2">
 						<div className="flex items-center gap-2 px-3 pt-2">
-							<SparklesIcon className="size-3.5 text-[var(--lh-clay)]" />
-							<span className="lh-kicker">新讲义</span>
+							<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" />
+							<span className="text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">新讲义</span>
 						</div>
 						<textarea
 							value={topic}
@@ -71,20 +73,20 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 							}}
 							rows={3}
 							placeholder="想弄懂哪一章？写具体一点，比如：导数为什么能表示瞬时速度。"
-							className="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[16px] leading-7 text-foreground outline-none placeholder:text-muted-foreground/60"
+							className="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[15px] leading-7 text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
 						/>
-						<div className="flex flex-wrap items-center gap-2 px-2 pb-2">
+						<div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] px-2 pb-1.5 pt-2.5">
 							<input
 								value={audience}
 								onChange={(event) => setAudience(event.target.value)}
 								placeholder="给谁看？（可留空）高二 / 大一 / 考研"
-								className="min-w-[180px] flex-1 rounded-xl border border-border/70 bg-background/50 px-3 py-2 text-[12.5px] outline-none placeholder:text-muted-foreground/60 focus:border-[var(--lh-clay)]"
+								className="min-w-[180px] flex-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
 							/>
 							<button
 								type="button"
 								onClick={() => void create()}
 								disabled={busy || topic.trim().length < 2}
-								className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2 text-[13px] text-background transition-opacity hover:opacity-90 disabled:opacity-35"
+								className="inline-flex items-center gap-2 rounded-[8px] bg-[var(--accent-ink)] px-4 py-2 text-[13px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-35"
 							>
 								{busy ? <Loader2Icon className="size-3.5 animate-spin" /> : null}
 								{busy ? "先排目录…" : "生成讲义"}
@@ -92,14 +94,18 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 							</button>
 						</div>
 					</div>
-					{error && <p role="alert" className="mt-2 px-2 text-[12.5px] text-[var(--lh-error)]">{error}</p>}
+					{error && (
+						<p role="alert" className="mt-2 px-1 text-[12.5px] text-[var(--semantic-stuck)]">
+							{error}
+						</p>
+					)}
 					<div className="mt-4 flex flex-wrap gap-2">
 						{IDEAS.map((idea) => (
 							<button
 								key={idea}
 								type="button"
 								onClick={() => setTopic(idea)}
-								className="rounded-full border border-border/70 bg-card/40 px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-clay)] hover:text-foreground"
+								className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 							>
 								{idea}
 							</button>
@@ -107,65 +113,110 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 					</div>
 				</div>
 
-				<aside className="rounded-2xl border border-border/70 bg-card/40 p-5">
-					<h2 className="lh-display-soft text-[17px] text-foreground">讲义怎么长出来</h2>
-					<ol className="mt-4 space-y-3 text-[12.5px] leading-6 text-muted-foreground">
-						<li className="flex gap-2.5"><span className="lh-clay">01</span><span>先排目录：五到七章，只解决具体困惑。</span></li>
-						<li className="flex gap-2.5"><span className="lh-clay">02</span><span>一章一章写，每章落盘，中途退出也能接着来。</span></li>
-						<li className="flex gap-2.5"><span className="lh-clay">03</span><span>每章带检查题和记忆卡，最后可以导出 Markdown。</span></li>
+				<aside className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5">
+					<h2 className="font-title text-[17px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+						讲义怎么长出来
+					</h2>
+					<ol className="mt-4 space-y-3 text-[12.5px] leading-6 text-[var(--text-secondary)]">
+						<li className="flex gap-2.5">
+							<span className="lh-tabular font-mono text-[11px] font-medium text-[var(--accent-primary)]">01</span>
+							<span>先排目录：五到七章，只解决具体困惑。</span>
+						</li>
+						<li className="flex gap-2.5">
+							<span className="lh-tabular font-mono text-[11px] font-medium text-[var(--accent-primary)]">02</span>
+							<span>一章一章写，每章落盘，中途退出也能接着来。</span>
+						</li>
+						<li className="flex gap-2.5">
+							<span className="lh-tabular font-mono text-[11px] font-medium text-[var(--accent-primary)]">03</span>
+							<span>每章带检查题和记忆卡，支持打印与导出 Markdown。</span>
+						</li>
 					</ol>
-					<p className="mt-5 border-t border-border/70 pt-4 text-[11.5px] leading-5 text-muted-foreground">
-						{handbooks.length > 0 ? `已经有 ${handbooks.length} 本讲义。` : "还没有讲义，从上面写一个主题开始。"}
+					<p className="lh-tabular mt-5 border-t border-[var(--border-hairline)] pt-4 font-mono text-[11px] text-[var(--text-muted)]">
+						{handbooks.length > 0 ? `当前共有 ${handbooks.length} 本讲义` : "还没有讲义，从上方输入主题开始"}
 					</p>
 				</aside>
 			</section>
 
-			<section className="pt-16">
-				<div className="flex items-end justify-between">
+			<section className="pt-14">
+				<div className="flex items-end justify-between border-b border-[var(--border-hairline)] pb-4">
 					<div>
-						<h2 className="lh-display-soft text-[22px] text-foreground">我的讲义</h2>
-						<p className="mt-1 text-[12.5px] text-muted-foreground">按最近修改排序。</p>
+						<h2 className="font-title text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+							我的讲义
+						</h2>
+						<p className="mt-1 text-[12.5px] text-[var(--text-secondary)]">按最近修改排序。</p>
 					</div>
+					<span className="lh-tabular font-mono text-[11.5px] text-[var(--text-muted)]">
+						{handbooks.length} 册
+					</span>
 				</div>
+
 				{handbooks.length === 0 ? (
-					<div className="mt-7 rounded-2xl border border-dashed border-border/80 px-6 py-16 text-center">
-						<BookOpenIcon className="mx-auto size-5 text-muted-foreground/60" />
-						<p className="mt-3 text-[13px] text-muted-foreground">第一本讲义，会从你刚写的那句话开始。</p>
+					<div className="mt-6 rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-6 py-16 text-center">
+						<BookOpenIcon className="mx-auto size-5 text-[var(--text-muted)]" />
+						<p className="mt-3 text-[13px] text-[var(--text-secondary)]">第一本讲义，会从你刚写的那句话开始。</p>
 					</div>
 				) : (
-					<div className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+					<div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
 						{handbooks.map((handbook, index) => {
 							const ratio = handbook.totalChapters > 0 ? handbook.chapterCount / handbook.totalChapters : 0;
+							const pct = Math.round(ratio * 100);
+							const complete = handbook.status === "ready" || (handbook.totalChapters > 0 && handbook.chapterCount >= handbook.totalChapters);
+							const accentColor = complete ? "var(--semantic-mastered)" : "var(--accent-primary)";
 							return (
-								<article key={handbook.id} className="lh-card lh-card-lift group relative overflow-hidden p-5">
-									<div
-										className="absolute left-0 top-0 h-1 w-full"
-										style={{ background: `linear-gradient(90deg, var(--lh-clay), color-mix(in srgb, var(--lh-gold) 60%, transparent))`, opacity: 0.25 + ratio * 0.6 }}
-									/>
+								<article
+									key={handbook.id}
+									className="group relative flex flex-col overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 transition-colors hover:border-[var(--border-strong)]"
+								>
+									{/* Flat 2px hairline progress stripe */}
+									<div className="absolute inset-x-0 top-0 h-[2px] bg-[var(--border-hairline)]">
+										<div
+											className="h-full transition-[width] duration-300"
+											style={{ width: `${pct}%`, backgroundColor: accentColor }}
+										/>
+									</div>
+
 									<div className="flex items-start justify-between gap-3">
-										<span className="lh-kicker">{String(index + 1).padStart(2, "0")} / 讲义</span>
-										<button
-											type="button"
-											aria-label={`删除 ${handbook.title}`}
-											onClick={() => void remove(handbook.id)}
-											className="rounded-md p-1 text-muted-foreground/40 opacity-0 transition-opacity hover:text-[var(--lh-error)] group-hover:opacity-100"
-										>
-											<Trash2Icon className="size-3.5" />
-										</button>
-									</div>
-									<h3 className="lh-display-soft mt-3 line-clamp-2 text-[18px] text-foreground">{handbook.title}</h3>
-									<p className="mt-2 line-clamp-2 text-[12px] leading-5 text-muted-foreground">{handbook.topic}</p>
-									<div className="mt-5 flex items-center gap-3">
-										<div className="h-1 flex-1 overflow-hidden rounded-full bg-border/60">
-											<div className="h-full rounded-full bg-[var(--lh-clay)] transition-all" style={{ width: `${Math.round(ratio * 100)}%` }} />
-										</div>
-										<span className="text-[10.5px] tabular-nums text-muted-foreground">
-											{handbook.chapterCount}/{handbook.totalChapters} 章
+										<span className="lh-tabular font-mono text-[11px] font-medium text-[var(--text-muted)]">
+											{String(index + 1).padStart(2, "0")} / {complete ? "已完成" : "撰写中"}
 										</span>
+										<ConfirmInline
+											trigger={<Trash2Icon className="size-3.5" />}
+											ariaLabel={`删除 ${handbook.title}`}
+											confirmLabel="确认删除"
+											onOpenChange={(open) => setConfirmingId(open ? handbook.id : null)}
+											triggerClassName={`rounded-[6px] p-1 text-[var(--text-muted)] transition-opacity hover:text-[var(--semantic-stuck)] ${
+												confirmingId === handbook.id ? "opacity-100" : "opacity-60 group-hover:opacity-100"
+											}`}
+											onConfirm={() => remove(handbook.id)}
+										/>
 									</div>
-									<a href={`/handbooks/${handbook.id}`} className="mt-4 inline-flex items-center gap-1.5 text-[12.5px] text-foreground/85 transition-colors hover:text-[var(--lh-clay)]">
-										{handbook.status === "ready" ? "打开讲义" : "接着写"} <ArrowRightIcon className="size-3.5" />
-									</a>
+
+									<h3 className="font-title mt-3 line-clamp-2 text-[19px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]">
+										{handbook.title}
+									</h3>
+									<p className="mt-2 line-clamp-2 text-[12px] leading-5 text-[var(--text-secondary)]">
+										{handbook.topic}
+									</p>
+
+									<div className="mt-auto pt-5">
+										<div className="flex items-center gap-3">
+											<div className="h-[2px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
+												<div
+													className="h-full"
+													style={{ width: `${pct}%`, backgroundColor: accentColor }}
+												/>
+											</div>
+											<span className="lh-tabular font-mono text-[11px] text-[var(--text-secondary)]">
+												{handbook.chapterCount} / {handbook.totalChapters} 章
+											</span>
+										</div>
+										<Link
+											href={`/handbooks/${handbook.id}`}
+											className="mt-4 inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--accent-primary)]"
+										>
+											{handbook.status === "ready" ? "打开讲义" : "接着写"} <ArrowRightIcon className="size-3.5" />
+										</Link>
+									</div>
 								</article>
 							);
 						})}

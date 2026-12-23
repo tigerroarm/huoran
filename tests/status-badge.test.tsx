@@ -127,9 +127,9 @@ function conclude(outcome?: string) {
 }
 
 for (const [outcome, label, color] of [
-	["solved", "已解出", "var(--lh-success)"],
-	["solvedWithHints", "借助提示解出", "var(--lh-warning)"],
-	["surrendered", "已放弃", "var(--lh-error)"],
+	["solved", "已解出", "var(--semantic-mastered)"],
+	["solvedWithHints", "借助提示解出", "var(--semantic-stuck)"],
+	["surrendered", "已放弃", "var(--semantic-stuck)"],
 	["movedOn", "已进入下一题", undefined],
 ] as const) {
 	it(`ConcludeCard preserves the ${outcome} badge and surrounding content`, () => {
