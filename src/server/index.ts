@@ -35,6 +35,7 @@ export * from "./huoran-memory.ts";
 export * from "./huoran-handbooks.ts";
 export * from "./huoran-knowledge.ts";
 export * from "./huoran-note-text.ts";
+export * from "./home-dashboard.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
 // The canonical segment discovery/resolution lives in the agent layer
 // (composition is an agent concern); the barrel re-exports it for the

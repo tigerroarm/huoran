@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
+import { JetBrains_Mono, Noto_Sans_SC, Noto_Serif_SC, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -11,10 +11,26 @@ import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { readThemeBoot } from "@/src/server";
 
-// Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
-// Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
+// Chrome/mono = JetBrains Mono, teaching prose = Source Sans 3 + Noto Sans SC,
+// editorial titles = CMU Serif (bundled lh-cmu) + Noto Serif SC.
+// CJK faces use preload: false so Next emits unicode-range slices without
+// stalling initial load or rejecting missing CJK-named preload subsets.
 const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
 const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
+const notoSerifSC = Noto_Serif_SC({
+	subsets: ["latin"],
+	weight: ["600", "700"],
+	display: "swap",
+	preload: false,
+	variable: "--font-noto-serif-sc",
+});
+const notoSansSC = Noto_Sans_SC({
+	subsets: ["latin"],
+	weight: ["400", "500", "600", "700"],
+	display: "swap",
+	preload: false,
+	variable: "--font-noto-sans-sc",
+});
 
 export const metadata: Metadata = {
 	metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
@@ -46,7 +62,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	return (
 		<html
 			lang="zh-CN"
-			className={`${theme.mode} ${ui.variable} ${prose.variable}`}
+			className={`${theme.mode} ${ui.variable} ${prose.variable} ${notoSerifSC.variable} ${notoSansSC.variable}`}
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>

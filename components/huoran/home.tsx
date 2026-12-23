@@ -2,69 +2,131 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ClipboardEvent, type ChangeEvent } from "react";
 import {
 	ArrowRightIcon,
-	BookOpenIcon,
-	BrainIcon,
-	CompassIcon,
+	CpuIcon,
+	ImagePlusIcon,
 	Loader2Icon,
-	MessageSquareTextIcon,
-	PenLineIcon,
+	MicIcon,
 	SettingsIcon,
-	SparklesIcon,
+	XIcon,
 } from "lucide-react";
-import { HuoranBrand } from "./brand";
-import { HuoranSettingsButton } from "./settings-button";
+import { SidebarToggle, useSidebar } from "@/components/sidebar";
+import { openCommandPalette } from "@/components/command-palette";
 import { HuoranThemeToggle } from "./theme-toggle";
-import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
 import { SessionStarter } from "@/components/start-session";
-import type { ChatSummary } from "@/src/core";
-import { MEMORY_KIND_LABEL, type LearnerMemory } from "@/src/core";
+import {
+	HOME_IMAGE_MAX_COUNT,
+	readHomeImageFile,
+	stashOpeningImages,
+	type HomeOpeningImage,
+} from "./opening-prompt";
+import { cn } from "@/lib/utils";
+import { MEMORY_KIND_LABEL, type HomeDashboardData, type RecentCanvasItem } from "@/src/core";
 
 const SUGGESTIONS: Record<"teach" | "practice", string[]> = {
 	teach: [
-		"导数为什么能表示瞬时速度？我只会算，不会想。",
-		"楞次定律每次都判断反，有没有不靠背的办法？",
-		"这个化学平衡移动，浓度和压强到底谁说了算？",
+		"为什么导数表示瞬时速度？",
+		"注意力机制 QKV 在算什么",
+		"讲透拉格朗日中值定理",
 	],
 	practice: [
-		"给我三道电磁感应的判断题，先别给答案。",
-		"出两道函数单调性的题，难度从易到难。",
-		"用三道题检查我会不会定语从句。",
+		"三道电磁感应判断题",
+		"两道函数单调性练习题",
+		"三道链式法则自测题",
 	],
 };
 
 export function HuoranHome({
 	initialConfigured,
-	recent,
-	memory,
-	handbookCount,
+	dashboard,
+	profileName,
 }: {
 	initialConfigured: boolean;
-	recent: ChatSummary[];
-	memory: LearnerMemory;
-	handbookCount: number;
+	dashboard: HomeDashboardData;
+	profileName?: string;
 }) {
 	const router = useRouter();
+	const { open: sidebarOpen, overlay: sidebarOverlay } = useSidebar();
+	const showCompactThemeToggle = !sidebarOpen || sidebarOverlay;
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [topic, setTopic] = useState("");
+	const [images, setImages] = useState<HomeOpeningImage[]>([]);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [micNotice, setMicNotice] = useState<string | null>(null);
+	const [micChecking, setMicChecking] = useState(false);
 	const [setupOpen, setSetupOpen] = useState(false);
 	const starter = useRef(new SessionStarter());
+	const fileInputRef = useRef<HTMLInputElement>(null);
 
-	const topMemory = useMemo(() => {
-		const rank = { misconception: 0, weakness: 1, goal: 2, preference: 3, strength: 4, episode: 5 };
-		return [...memory.entries].sort((a, b) => rank[a.kind] - rank[b.kind]).slice(0, 3);
-	}, [memory.entries]);
+	const strongModelId = catalog?.slots.strong?.model.id;
+	const modelBadgeLabel = useMemo(() => {
+		if (zeroKeys) return "未配置密钥";
+		if (!configured) return "选择模型";
+		return strongModelId ? strongModelId : "主力模型已就绪";
+	}, [configured, strongModelId, zeroKeys]);
 
-	const start = async () => {
-		const text = topic.trim();
-		if (!text || busy) return;
+	const subtitleText = useMemo(() => {
+		const { totalSessions, stuckCount, handbookCount } = dashboard.counts;
+		if (totalSessions === 0 && stuckCount === 0 && handbookCount === 0) {
+			return "从下方输入一道题或概念开始你的第一个学习画布";
+		}
+		return `共 ${totalSessions} 个学习画布 · ${stuckCount} 个待攻克卡点 · ${handbookCount} 份智能讲义`;
+	}, [dashboard.counts]);
+
+	const addImageFiles = async (files: readonly File[]) => {
+		const accepted = await Promise.all(files.slice(0, HOME_IMAGE_MAX_COUNT).map(readHomeImageFile));
+		const valid = accepted.filter((item): item is HomeOpeningImage => item !== null);
+		if (valid.length === 0) return;
+		setImages((prev) => [...prev, ...valid].slice(0, HOME_IMAGE_MAX_COUNT));
+		setError(null);
+	};
+
+	const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+		const files = event.target.files ? Array.from(event.target.files) : [];
+		event.target.value = "";
+		if (files.length > 0) void addImageFiles(files);
+	};
+
+	const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+		const files = Array.from(event.clipboardData.files ?? []).filter((f) => f.type.startsWith("image/"));
+		if (files.length === 0) return;
+		event.preventDefault();
+		void addImageFiles(files);
+	};
+
+	const onMicClick = async () => {
+		if (micChecking) return;
+		setMicChecking(true);
+		setMicNotice(null);
+		try {
+			const res = await fetch("/api/stt/token?probe=1");
+			if (!res.ok) {
+				setMicNotice("语音输入需先在设置中配置 Deepgram 密钥。");
+			} else {
+				const data = (await res.json()) as { available?: boolean };
+				if (data.available) {
+					// Live dictation lives inside the session composer.
+					setMicNotice("语音服务已就绪，进入画布后可随时开始语音输入。");
+				} else {
+					setMicNotice("语音输入需先在设置中配置 Deepgram 密钥。");
+				}
+			}
+		} catch {
+			setMicNotice("无法检测语音服务，进入画布后重试。");
+		} finally {
+			setMicChecking(false);
+		}
+	};
+
+	const start = async (presetTopic?: string) => {
+		const text = (presetTopic ?? topic).trim();
+		if ((!text && images.length === 0) || busy) return;
 		if (!configured || zeroKeys) {
 			setSetupOpen(true);
 			return;
@@ -75,295 +137,566 @@ export function HuoranHome({
 			return;
 		}
 		setBusy(true);
-		setError(false);
+		setError(null);
 		try {
+			const title = text || "图片题目讲解";
 			const target = await starter.current.start(
-				{ title: text, ...(mode === "practice" ? { kind: "practice" as const } : {}) },
+				{ title, ...(mode === "practice" ? { kind: "practice" as const } : {}) },
 				fetch,
 				JSON.stringify(catalog?.slots.strong),
 			);
+			const match = /^\/chat\/([^/?#]+)/.exec(target);
+			if (match?.[1] && images.length > 0 && !stashOpeningImages(match[1], images)) {
+				setBusy(false);
+				setError("图片没能保存到本次会话中（可能图片过大或存储空间不足）。请移除部分图片后重试，或进入画布后再上传。");
+				return;
+			}
 			router.push(target);
 		} catch {
 			setBusy(false);
-			setError(true);
+			setError("没有打开成功。再点一次，或检查一下模型连接。");
 		}
 	};
 
 	return (
-		<div className="lh-paper lh-grain relative min-h-dvh overflow-x-hidden">
-			<div className="relative z-10">
-				<header className="mx-auto flex w-full max-w-[1180px] items-center gap-3 px-6 py-6 md:px-10">
-					<SidebarToggle />
-					<HuoranBrand />
-					<nav className="ml-6 hidden items-center gap-1 md:flex">
-						<Link href="/handbooks" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
-							智能讲义
-						</Link>
-						<Link href="/memory" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
-							学习记忆
-						</Link>
-						<Link href="/atlas" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
-							知识地图
-						</Link>
-					</nav>
-					<div className="ml-auto flex items-center gap-1">
-						{(zeroKeys || !configured) && (
+		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-canvas)]">
+			{/* Minimal architectural top bar — no duplicate full sidebar nav */}
+			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+				<div className="mx-auto flex h-12 w-full max-w-[1160px] items-center justify-between gap-3 px-5 md:px-10">
+					<div className="flex min-w-0 items-center gap-3">
+						<SidebarToggle />
+						<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+							工作台
+						</span>
+						{profileName && (
+							<span className="hidden text-[12px] text-[var(--text-muted)] sm:inline">
+								· {profileName}
+							</span>
+						)}
+					</div>
+					<div className="flex items-center gap-2">
+						<button
+							type="button"
+							data-testid="home-model-status"
+							onClick={() => setSetupOpen(true)}
+							className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+						>
+							<span
+								aria-hidden="true"
+								className={cn(
+									"size-1.5 rounded-full",
+									configured && !zeroKeys
+										? "bg-[var(--semantic-mastered)]"
+										: "bg-[var(--semantic-stuck)]",
+								)}
+							/>
+							<span className="lh-tabular max-w-[180px] truncate font-mono">
+								{modelBadgeLabel}
+							</span>
+						</button>
+						{showCompactThemeToggle && (
+							<div className="hidden sm:block">
+								<HuoranThemeToggle compact />
+							</div>
+						)}
+					</div>
+				</div>
+			</header>
+
+			<main className="mx-auto w-full max-w-[1040px] px-5 pb-16 pt-12 md:px-10 md:pt-16">
+				{/* Editorial Hero */}
+				<section className="mx-auto max-w-[720px] text-center">
+					<h1
+						className="text-[32px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[38px] md:text-[42px]"
+						style={{ fontFamily: "var(--font-title)" }}
+					>
+						把不会的地方，讲到豁然开朗
+					</h1>
+					<p className="lh-tabular mt-3 text-[13.5px] text-[var(--text-secondary)]">
+						{subtitleText}
+					</p>
+				</section>
+
+				{/* Solid Bordered AI Composer */}
+				<section className="mx-auto mt-8 max-w-[720px]">
+					<div className="rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+						{/* Centered segmented toggle */}
+						<div className="flex justify-center border-b border-[var(--border-hairline)] px-4 py-2.5">
+							<div
+								role="radiogroup"
+								aria-label="学习方式"
+								className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-shell)] p-0.5"
+							>
+								{(["teach", "practice"] as const).map((item) => {
+									const active = mode === item;
+									return (
+										<button
+											key={item}
+											type="button"
+											role="radio"
+											aria-checked={active}
+											onClick={() => setMode(item)}
+											className={cn(
+												"rounded-full px-3.5 py-1 text-[12px] font-medium transition-colors",
+												active
+													? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+													: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+											)}
+										>
+											{item === "teach" ? "学新知识" : "刷题巩固"}
+										</button>
+									);
+								})}
+							</div>
+						</div>
+
+						{/* Attached image previews */}
+						{images.length > 0 && (
+							<div className="flex flex-wrap gap-2 px-4 pt-3" data-testid="home-composer-images">
+								{images.map((image, index) => (
+									<div
+										key={`${image.mimeType}-${index}`}
+										className="group relative size-14 overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+									>
+										<img
+											src={`data:${image.mimeType};base64,${image.data}`}
+											alt={`已添加图片 ${index + 1}`}
+											className="size-full object-cover"
+										/>
+										<button
+											type="button"
+											aria-label={`移除第 ${index + 1} 张图片`}
+											onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
+											className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+										>
+											<XIcon className="size-2.5" />
+										</button>
+									</div>
+								))}
+							</div>
+						)}
+
+						{/* Borderless prompt textarea */}
+						<textarea
+							value={topic}
+							onChange={(event) => {
+								setTopic(event.target.value);
+								if (error) setError(null);
+							}}
+							onPaste={onPaste}
+							onKeyDown={(event) => {
+								if (event.key === "Enter" && !event.shiftKey) {
+									event.preventDefault();
+									void start();
+								}
+							}}
+							rows={3}
+							aria-label="输入问题或课件片段"
+							data-testid="home-composer-input"
+							placeholder={
+								mode === "practice"
+									? "输入想练的章节或题型，或粘贴一道题目照片…"
+									: "输入一道题、粘贴课件片段，或说说哪里卡住了…"
+							}
+							className="w-full resize-none bg-transparent px-4 py-3.5 text-[15px] leading-[1.65] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+						/>
+
+						{/* Composer bottom toolbar */}
+						<div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2">
+							<div className="flex items-center gap-1">
+								<input
+									ref={fileInputRef}
+									type="file"
+									accept="image/png,image/jpeg,image/webp,image/gif"
+									multiple
+									className="hidden"
+									onChange={onFileChange}
+								/>
+								<button
+									type="button"
+									onClick={() => fileInputRef.current?.click()}
+									aria-label="上传题目图片"
+									className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								>
+									<ImagePlusIcon className="size-3.5" />
+									<span>上传图片</span>
+								</button>
+								<button
+									type="button"
+									onClick={() => void onMicClick()}
+									disabled={micChecking}
+									aria-label="语音输入"
+									className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+								>
+									<MicIcon className="size-3.5" />
+									<span>{micChecking ? "检测中…" : "语音输入"}</span>
+								</button>
+							</div>
+
+							<div className="flex items-center gap-2">
+								{zeroKeys ? (
+									<ZeroKeysPill inline onOpen={() => setSetupOpen(true)} />
+								) : !configured ? (
+									<button
+										type="button"
+										data-testid="setup-cta"
+										onClick={() => setSetupOpen(true)}
+										className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+									>
+										<SettingsIcon className="size-3" />
+										连接模型
+									</button>
+								) : (
+									<button
+										type="button"
+										onClick={() => setSetupOpen(true)}
+										aria-label="查看或切换当前模型"
+										className="hidden h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+									>
+										<CpuIcon className="size-3 shrink-0" />
+										<span className="lh-tabular max-w-[160px] truncate font-mono">
+											{strongModelId ?? "主力模型"}
+										</span>
+									</button>
+								)}
+
+								<button
+									type="button"
+									data-testid="home-composer-submit"
+									onClick={() => void start()}
+									disabled={busy || (!topic.trim() && images.length === 0)}
+									className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 text-[12.5px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-35"
+								>
+									{busy ? (
+										<Loader2Icon className="size-3.5 animate-spin" />
+									) : (
+										<>
+											<span>开始学习</span>
+											<ArrowRightIcon className="size-3.5" />
+										</>
+									)}
+								</button>
+							</div>
+						</div>
+					</div>
+
+					{micNotice && (
+						<p role="status" className="mt-2 px-1 text-[12px] text-[var(--text-secondary)]">
+							{micNotice}
+						</p>
+					)}
+					{error && (
+						<p role="alert" className="mt-2 px-1 text-[12px] text-[var(--semantic-stuck)]">
+							{error}
+						</p>
+					)}
+
+					{/* Single row of 3 concise suggestion chips */}
+					<div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+						{SUGGESTIONS[mode].map((suggestion) => (
+							<button
+								key={suggestion}
+								type="button"
+								onClick={() => setTopic(suggestion)}
+								className="truncate rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-left text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								title={suggestion}
+							>
+								{suggestion}
+							</button>
+						))}
+					</div>
+				</section>
+
+				{/* 3-Column 1px Architectural Hairline Dashboard */}
+				<section
+					aria-label="学习概览"
+					className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-3"
+				>
+					{/* Col 1: 最近学习画布 */}
+					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+						<div className="flex items-center justify-between gap-2 pb-3">
+							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">最近学习画布</h2>
 							<button
 								type="button"
-								onClick={() => setSetupOpen(true)}
-								className="hidden items-center gap-1.5 rounded-full border border-border bg-card/60 px-3 py-1.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
+								onClick={openCommandPalette}
+								className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
 							>
-								<SettingsIcon className="size-3.5" /> 连接模型
+								查看全部 <ArrowRightIcon className="size-3" />
 							</button>
-						)}
-						<HuoranThemeToggle />
-						<HuoranSettingsButton />
-					</div>
-				</header>
-
-				<main className="mx-auto w-full max-w-[1180px] px-6 pb-16 md:px-10">
-					<section className="grid gap-10 pt-10 lg:grid-cols-[minmax(0,1fr)_318px] lg:gap-16 lg:pt-16">
-						<div className="lh-rise">
-							<p className="lh-kicker">豁然 · 中国学生的学习工作台</p>
-							<h1 className="lh-display mt-5 text-[42px] text-foreground sm:text-[54px] md:text-[60px]">
-								今天想弄懂什么？
-							</h1>
-							<p className="mt-5 max-w-[520px] text-[14px] leading-7 text-muted-foreground md:text-[15px]">
-								可以问一道题，也可以直接说“这一步我没懂”。它会边讲边画，把前后关系接起来；
-								讲过的卡点，下次会先补上。
-							</p>
-
-							<div className="lh-ask mt-8 max-w-[640px] p-2">
-								<div className="flex items-center justify-between px-2 pt-1.5">
-									<div className="lh-seg" role="tablist" aria-label="学习方式">
-										<button type="button" role="tab" aria-selected={mode === "teach"} data-active={mode === "teach"} onClick={() => setMode("teach")}>
-											学新知识
-										</button>
-										<button type="button" role="tab" aria-selected={mode === "practice"} data-active={mode === "practice"} onClick={() => setMode("practice")}>
-											刷题巩固
-										</button>
-									</div>
-									<Link href="/atlas" className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground">
-										<CompassIcon className="size-3.5" /> 从知识地图选
-									</Link>
-								</div>
-								<textarea
-									value={topic}
-									onChange={(event) => setTopic(event.target.value)}
-									onKeyDown={(event) => {
-										if (event.key === "Enter" && !event.shiftKey) {
-											event.preventDefault();
-											void start();
-										}
-									}}
-									rows={3}
-									placeholder={mode === "practice" ? "比如：给我三道电磁感应的判断题，先别给答案。" : "比如：导数为什么能表示瞬时速度？我只会算，不会想。"}
-									className="mt-2 w-full resize-none bg-transparent px-3 py-2.5 text-[16px] leading-7 text-foreground outline-none placeholder:text-muted-foreground/55"
-								/>
-								<div className="flex items-center justify-between gap-3 px-1.5 pb-1.5">
-									<div className="flex items-center gap-2">
-										{zeroKeys ? (
-											<ZeroKeysPill inline onOpen={() => setSetupOpen(true)} />
-										) : !configured ? (
-											<button
-												type="button"
-												data-testid="setup-cta"
-												onClick={() => setSetupOpen(true)}
-												className="text-[12px] text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
-											>
-												先连接一个模型
-											</button>
-										) : (
-											<span className="hidden text-[11.5px] text-muted-foreground/70 sm:inline">
-												Enter 发送 · Shift + Enter 换行
-											</span>
-										)}
-									</div>
-									<button
-										type="button"
-										onClick={() => void start()}
-										disabled={busy || !topic.trim()}
-										className="inline-flex items-center gap-2 rounded-xl bg-foreground px-4 py-2.5 text-[13px] text-background transition-transform hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-35"
-									>
-										{busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PenLineIcon className="size-3.5" />}
-										{busy ? "正在开一个学习记录…" : "开始"}
-									</button>
-								</div>
-							</div>
-							{error && <p role="alert" className="mt-2 px-2 text-[12.5px] text-[var(--lh-error)]">没有打开成功。再点一次，或检查一下模型连接。</p>}
-
-							<div className="mt-4 flex max-w-[640px] flex-wrap gap-2">
-								{SUGGESTIONS[mode].map((suggestion) => (
-									<button
-										key={suggestion}
-										type="button"
-										onClick={() => setTopic(suggestion)}
-										className="rounded-lg border border-border bg-card px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-accent)] hover:text-foreground"
-									>
-										{suggestion}
-									</button>
-								))}
-							</div>
 						</div>
 
-						<aside className="lh-rise space-y-3 [animation-delay:120ms]">
-							<div className="lh-card p-5">
-								<div className="flex items-center justify-between">
-									<div className="flex items-center gap-2">
-										<BrainIcon className="size-4 text-[var(--lh-clay)]" />
-										<h2 className="text-[13px] font-medium text-foreground">学习档案</h2>
-									</div>
-									<Link href="/memory" className="text-[11.5px] text-muted-foreground hover:text-foreground">查看</Link>
-								</div>
-								<p className="mt-1.5 text-[11.5px] leading-5 text-muted-foreground">只记和“怎么教你”有关的事。</p>
-
-								<div className="mt-4 space-y-2.5">
-									{topMemory.length > 0 ? topMemory.map((entry) => (
-										<div key={entry.id} className="rounded-lg border border-border/60 bg-background/40 px-3 py-2.5">
-											<p className="text-[10px] tracking-[0.1em] text-muted-foreground">{MEMORY_KIND_LABEL[entry.kind]}</p>
-											<p className="mt-1 text-[12.5px] leading-5 text-foreground/85">{entry.title}</p>
-										</div>
-									)) : (
-										<div className="rounded-lg border border-dashed border-border/70 px-3 py-5 text-center">
-											<p className="text-[12px] leading-5 text-muted-foreground">还没有记住什么。<br />聊过一次后再回来。</p>
-										</div>
-									)}
-								</div>
-
-								<div className="mt-4 grid grid-cols-3 gap-2 border-t border-border/60 pt-4 text-center">
-									<Stat value={recent.length} label="学习记录" />
-									<Stat value={memory.entries.length} label="记忆" />
-									<Stat value={handbookCount} label="讲义" />
-								</div>
-							</div>
-
-							<Link href="/handbooks" className="lh-card lh-card-lift flex items-center gap-3 p-4">
-								<span className="grid size-9 shrink-0 place-items-center rounded-full bg-[var(--lh-clay-soft)] text-[var(--lh-clay-deep)]">
-									<BookOpenIcon className="size-4" />
-								</span>
-								<span className="min-w-0 flex-1">
-									<span className="block text-[12.5px] text-foreground">把一章内容整理成讲义</span>
-									<span className="mt-0.5 block text-[11px] text-muted-foreground">带步骤、检查题和记忆卡</span>
-								</span>
-								<ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-							</Link>
-						</aside>
-					</section>
-
-					<div className="lh-hairline mt-14" />
-
-					<section className="pt-10">
-						<div className="flex items-end justify-between gap-4">
-							<div>
-								<p className="lh-kicker">接着学</p>
-								<h2 className="lh-display-soft mt-2 text-[24px] text-foreground">上回讲到哪儿了</h2>
-							</div>
-							<Link href="/chat/new" className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground">
-								新开一页 <ArrowRightIcon className="size-3.5" />
-							</Link>
-						</div>
-						{recent.length === 0 ? (
-							<div className="mt-6 rounded-2xl border border-dashed border-border/80 px-6 py-12 text-center">
-								<MessageSquareTextIcon className="mx-auto size-5 text-muted-foreground/50" />
-								<p className="mt-3 text-[13px] text-muted-foreground">从上面那道问题开始，这里会出现你的学习记录。</p>
+						{dashboard.recentCanvases.length === 0 ? (
+							<div className="flex flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
+								<p className="text-[12.5px] text-[var(--text-secondary)]">还没有学习画布</p>
+								<p className="mt-1 text-[11.5px] text-[var(--text-muted)]">在上方输入问题后会自动记录</p>
 							</div>
 						) : (
-							<div className="mt-6 grid gap-3 md:grid-cols-3">
-								{recent.slice(0, 3).map((chat, index) => (
-									<Link key={chat.id} href={`/chat/${chat.id}`} className="lh-card lh-card-lift group flex flex-col justify-between p-5">
-										<div>
-											<div className="flex items-center justify-between">
-												<span className="lh-kicker">{chat.kind === "practice" ? "练习" : "讲解"}</span>
-												<span className="text-[10.5px] tabular-nums text-muted-foreground/60">{String(index + 1).padStart(2, "0")}</span>
-											</div>
-											<h3 className="lh-display-soft mt-3 line-clamp-2 text-[17px] leading-snug text-foreground">{chat.title}</h3>
+							<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+								{dashboard.recentCanvases.map((canvas) => (
+									<Link
+										key={canvas.id}
+										href={`/chat/${canvas.id}`}
+										className="group flex items-center justify-between gap-3 py-3 transition-colors hover:bg-[var(--bg-hover)] -mx-2 px-2 rounded-[6px]"
+									>
+										<div className="min-w-0 flex-1">
+											<h3
+												className="truncate text-[14px] font-semibold leading-snug text-[var(--text-primary)]"
+												style={{ fontFamily: "var(--font-title)" }}
+											>
+												{canvas.title}
+											</h3>
+											<p suppressHydrationWarning className="lh-tabular mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
+												{canvas.kind === "practice" ? "刷题" : "讲解"} · {formatRelative(canvas.updatedAt)} · {canvas.messageCount} 条记录
+											</p>
 										</div>
-										<div className="mt-5 flex items-center justify-between text-[11px] text-muted-foreground">
-											<span>{formatWhen(chat.updatedAt)}</span>
-											<ArrowRightIcon className="size-3.5 transition-transform group-hover:translate-x-0.5" />
-										</div>
+										<CanvasMotif canvas={canvas} />
 									</Link>
 								))}
 							</div>
 						)}
-					</section>
+					</div>
 
-					<section className="pt-14">
-						<p className="lh-kicker">四种用法</p>
-						<div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-							<Feature
-								icon={<SparklesIcon className="size-4" />}
-								title="边讲边画"
-								body="概念图、对比表、推导演示。一种讲法不通，就换一种。"
-								href="/chat/new"
-							/>
-							<Feature
-								icon={<BrainIcon className="size-4" />}
-								title="记得你的卡点"
-								body="上次没弄懂的地方，下次先补这里，不从第一页再讲一遍。"
+					{/* Col 2: 待攻克卡点 */}
+					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+						<div className="flex items-center justify-between gap-2 pb-3">
+							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">待攻克卡点</h2>
+							<Link
 								href="/memory"
-							/>
-							<Feature
-								icon={<CompassIcon className="size-4" />}
-								title="用你的资料回答"
-								body="到知识地图点「导入资料…」。导入后的原文可以被问到。"
-								href="/atlas"
-							/>
-							<Feature
-								icon={<BookOpenIcon className="size-4" />}
-								title="生成整章讲义"
-								body="写一个主题，排目录、逐章写，最后导出 Markdown。"
-								href="/handbooks"
-							/>
+								className="lh-tabular inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+							>
+								去记忆库 ({dashboard.counts.stuckCount}) <ArrowRightIcon className="size-3" />
+							</Link>
 						</div>
-					</section>
 
-					<footer className="mt-20 flex flex-col gap-3 border-t border-border/60 pt-6 text-[11.5px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-						<span className="lh-display-soft text-[13px] text-foreground/70">把不会的地方，讲到豁然开朗。</span>
-						<span className="flex items-center gap-4">
-							<Link href="/handbooks" className="hover:text-foreground">智能讲义</Link>
-							<Link href="/memory" className="hover:text-foreground">学习记忆</Link>
-							<HuoranSettingsButton variant="text" />
-							<span>豁然 · 开源</span>
-						</span>
-					</footer>
-				</main>
-			</div>
+						{dashboard.stuckPoints.length === 0 ? (
+							<div className="flex flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
+								<p className="text-[12.5px] text-[var(--text-secondary)]">暂无已记录的卡点</p>
+								<p className="mt-1 text-[11.5px] text-[var(--text-muted)]">对话中的易错点与薄弱点会沉淀到这里</p>
+							</div>
+						) : (
+							<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+								{dashboard.stuckPoints.map((item) => {
+									const pct = Math.round(item.confidence * 100);
+									return (
+										<Link
+											key={item.id}
+											href="/memory"
+											className="block py-3 transition-colors hover:bg-[var(--bg-hover)] -mx-2 px-2 rounded-[6px]"
+										>
+											<div className="flex items-baseline justify-between gap-2">
+												<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+													{item.title}
+												</span>
+												<span className="lh-tabular shrink-0 whitespace-nowrap text-[10.5px] text-[var(--semantic-stuck)]">
+													记录置信度 <span className="font-mono">{pct}%</span>
+												</span>
+											</div>
+											<div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-shell)]">
+												<div
+													className="h-full rounded-full bg-[var(--semantic-stuck)]"
+													style={{ width: `${Math.max(4, pct)}%` }}
+												/>
+											</div>
+											<p suppressHydrationWarning className="lh-tabular mt-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+												{MEMORY_KIND_LABEL[item.kind]} · {formatRelative(item.updatedAt)}
+											</p>
+										</Link>
+									);
+								})}
+							</div>
+						)}
+					</div>
+
+					{/* Col 3: 本周学习节奏 (Strictly derived from real timestamps) */}
+					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+						<div className="flex items-center justify-between gap-2 pb-3">
+							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">本周学习节奏</h2>
+							<span className="text-[11px] text-[var(--text-muted)]">
+								{dashboard.rhythm.windowLabel}
+							</span>
+						</div>
+
+						<div className="flex flex-1 flex-col justify-between border-t border-[var(--border-hairline)] pt-3">
+							<RhythmChart days={dashboard.rhythm.days} />
+
+							<div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--border-hairline)] pt-3">
+								<div>
+									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+										{dashboard.counts.totalSessions}
+									</p>
+									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">总画布数</p>
+								</div>
+								<div>
+									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+										{dashboard.counts.strengthCount}
+									</p>
+									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">已记录强项</p>
+								</div>
+								<div>
+									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+										{dashboard.counts.activeDaysCount}
+									</p>
+									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">活跃天数</p>
+								</div>
+							</div>
+
+							<p className="lh-tabular mt-3 font-mono text-[10.5px] text-[var(--text-muted)]">
+								{dashboard.rhythm.totalEvents > 0
+									? `窗口内 ${dashboard.rhythm.totalEvents} 次真实记录 · ${dashboard.counts.handbookCount} 份讲义`
+									: "窗口内暂无新增记录"}
+							</p>
+						</div>
+					</div>
+				</section>
+			</main>
 
 			<SetupDialog open={setupOpen} onClose={() => setSetupOpen(false)} onDone={() => setSetupOpen(false)} />
 		</div>
 	);
 }
 
-function Stat({ value, label }: { value: number; label: string }) {
+/** Tasteful inline SVG preview motif driven strictly by real chat metadata. */
+function CanvasMotif({ canvas }: { canvas: RecentCanvasItem }) {
+	const boxClass =
+		"flex h-12 w-[72px] shrink-0 items-center justify-center rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]";
+	if (canvas.hasStudyUi) {
+		return (
+			<div className={boxClass} aria-hidden="true">
+				<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+					<line x1="6" y1="34" x2="58" y2="34" stroke="var(--border-strong)" strokeWidth="1" />
+					<line x1="10" y1="6" x2="10" y2="36" stroke="var(--border-strong)" strokeWidth="1" />
+					<path
+						d="M12 31 C 22 29, 34 20, 52 8"
+						stroke="var(--text-secondary)"
+						strokeWidth="1.4"
+						strokeLinecap="round"
+					/>
+					<line
+						x1="22"
+						y1="30"
+						x2="48"
+						y2="11"
+						stroke="var(--accent-primary)"
+						strokeWidth="1.2"
+						strokeDasharray="2 2"
+					/>
+					<circle cx="35" cy="20.5" r="2.2" fill="var(--accent-primary)" />
+				</svg>
+			</div>
+		);
+	}
+	if (canvas.kind === "practice") {
+		return (
+			<div className={boxClass} aria-hidden="true">
+				<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+					<rect x="8" y="9" width="22" height="4" rx="2" fill="var(--border-strong)" />
+					<rect x="8" y="18" width="44" height="4" rx="2" fill="var(--semantic-stuck)" opacity="0.7" />
+					<rect x="8" y="27" width="34" height="4" rx="2" fill="var(--semantic-mastered)" opacity="0.75" />
+				</svg>
+			</div>
+		);
+	}
 	return (
-		<div>
-			<p className="text-[18px] tabular-nums text-foreground">{value}</p>
-			<p className="mt-0.5 text-[10px] tracking-[0.08em] text-muted-foreground">{label}</p>
+		<div className={boxClass} aria-hidden="true">
+			<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+				<line x1="10" y1="11" x2="40" y2="11" stroke="var(--text-secondary)" strokeWidth="1.6" strokeLinecap="round" />
+				<line x1="10" y1="19" x2="54" y2="19" stroke="var(--border-strong)" strokeWidth="1.4" strokeLinecap="round" />
+				<line x1="10" y1="27" x2="46" y2="27" stroke="var(--border-strong)" strokeWidth="1.4" strokeLinecap="round" />
+			</svg>
 		</div>
 	);
 }
 
-function Feature({ icon, title, body, href }: { icon: ReactNode; title: string; body: string; href: string }) {
+/** Custom inline SVG rhythm sparkline + restrained bars (no chart library bloat). */
+function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
+	const max = Math.max(1, ...days.map((d) => d.count));
+	const width = 280;
+	const height = 74;
+	const padX = 12;
+	const padTop = 10;
+	const padBottom = 18;
+	const plotW = width - padX * 2;
+	const plotH = height - padTop - padBottom;
+	const step = days.length > 1 ? plotW / (days.length - 1) : plotW;
+
+	const points = days.map((day, idx) => {
+		const x = padX + idx * step;
+		const y = padTop + plotH - (day.count / max) * plotH;
+		return { x, y, day };
+	});
+
+	const linePath = points
+		.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+		.join(" ");
+	const areaPath = `${linePath} L ${(padX + plotW).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${padX.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+
 	return (
-		<Link href={href} className="lh-card lh-card-lift group p-5">
-			<span className="inline-flex size-8 items-center justify-center rounded-full border border-border/70 text-[var(--lh-clay)]">{icon}</span>
-			<h3 className="mt-4 text-[13.5px] font-medium text-foreground">{title}</h3>
-			<p className="mt-1.5 text-[11.5px] leading-5 text-muted-foreground">{body}</p>
-			<span className="mt-3 inline-flex items-center gap-1 text-[11px] text-muted-foreground/70 transition-colors group-hover:text-foreground">
-				去看看 <ArrowRightIcon className="size-3" />
-			</span>
-		</Link>
+		<svg
+			viewBox={`0 0 ${width} ${height}`}
+			className="h-[88px] w-full overflow-visible"
+			role="img"
+			aria-label="学习活动分布图"
+		>
+			<line
+				x1={padX}
+				y1={padTop + plotH}
+				x2={padX + plotW}
+				y2={padTop + plotH}
+				stroke="var(--border-hairline)"
+				strokeWidth="1"
+			/>
+			<path d={areaPath} fill="var(--accent-primary)" opacity="0.08" />
+			{points.map((pt) =>
+				pt.day.count > 0 ? (
+					<rect
+						key={pt.day.dateKey}
+						x={pt.x - 4}
+						y={pt.y}
+						width="8"
+						height={Math.max(2, padTop + plotH - pt.y)}
+						rx="2"
+						fill="var(--accent-primary)"
+						opacity="0.22"
+					/>
+				) : null,
+			)}
+			<path
+				d={linePath}
+				fill="none"
+				stroke="var(--accent-primary)"
+				strokeWidth="1.75"
+				strokeLinecap="round"
+				strokeLinejoin="round"
+			/>
+			{points.map((pt) => (
+				<g key={`pt-${pt.day.dateKey}`}>
+					{pt.day.count > 0 && (
+						<circle cx={pt.x} cy={pt.y} r="2.75" fill="var(--bg-canvas)" stroke="var(--accent-primary)" strokeWidth="1.6" />
+					)}
+					<text
+						x={pt.x}
+						y={height - 3}
+						textAnchor="middle"
+						className="fill-[var(--text-muted)] font-mono text-[8.5px]"
+					>
+						{pt.day.label}
+					</text>
+				</g>
+			))}
+		</svg>
 	);
 }
 
-function formatWhen(value: string): string {
-	const date = new Date(value);
+function formatRelative(iso: string): string {
+	const date = new Date(iso);
 	if (Number.isNaN(date.getTime())) return "";
 	const diff = Date.now() - date.getTime();
-	const day = 24 * 60 * 60 * 1000;
-	if (diff < day) return "今天";
-	if (diff < 2 * day) return "昨天";
-	if (diff < 7 * day) return `${Math.floor(diff / day)} 天前`;
-	return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(date);
+	if (diff < 60_000) return "刚刚";
+	const min = Math.floor(diff / 60_000);
+	if (min < 60) return `${min} 分钟前`;
+	const hour = Math.floor(min / 60);
+	if (hour < 24) return `${hour} 小时前`;
+	const day = Math.floor(hour / 24);
+	if (day < 7) return `${day} 天前`;
+	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }

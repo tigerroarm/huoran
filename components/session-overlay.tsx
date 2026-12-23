@@ -242,22 +242,22 @@ export function MermaidOverlay({
 			// page's session-area div — below the drag bar, right of the
 			// sidebar. 80% + blur: the transcript ghosts through (owner
 			// decision, 2026-09-19).
-			className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-background/80 p-4 backdrop-blur-sm"
+			className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-black/40 p-4"
 			// Ranked inside the session's bounded view stack, below app modals.
 			style={{ zIndex: 100 + layer.order }}
 			role="region"
 			aria-label={`${mediaName}查看`}
 		>
-			<div className="mb-2 flex items-center gap-2">
-				<span className="text-sm font-medium">{mediaName}</span>
-				<span className="text-xs text-muted-foreground">来自本节</span>
+			<div className="mb-2 flex items-center gap-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
+				<span className="text-sm font-medium text-[var(--text-primary)]">{mediaName}</span>
+				<span className="text-xs text-[var(--text-muted)]">来自本节</span>
 				<Hint label="关闭" binding="escape" side="left">
 <button
 					type="button"
 					onClick={onClose}
 					aria-label="关闭"
 					data-testid="mermaid-overlay-close"
-					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="ml-auto rounded-[8px] p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 				>
 					<XIcon className="size-4" />
 				</button>
@@ -266,7 +266,7 @@ export function MermaidOverlay({
 			<div
 				ref={viewportRef}
 				className={cn(
-					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
+					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] select-none",
 					atFloor ? "cursor-default" : "cursor-grab",
 				)}
 				onPointerDown={startDrag}
@@ -328,7 +328,7 @@ export function MermaidOverlay({
 									type="button"
 									aria-label="缩小"
 									onClick={() => stepZoom(1 / 1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<MinusIcon className="size-3.5" />
 								</button>
@@ -338,7 +338,7 @@ export function MermaidOverlay({
 									type="button"
 									aria-label={fitLabel}
 									onClick={fitView}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<MaximizeIcon className="size-3.5" />
 								</button>
@@ -348,7 +348,7 @@ export function MermaidOverlay({
 									type="button"
 									aria-label="放大"
 									onClick={() => stepZoom(1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<PlusIcon className="size-3.5" />
 								</button>

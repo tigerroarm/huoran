@@ -61,9 +61,22 @@ function outputText(output: unknown): string | null {
 	}
 }
 
+const TOOL_DISPLAY_LABELS: Record<string, string> = {
+	list_sessions: "查阅历史画布",
+	search_knowledge: "检索知识库",
+	remember_learner: "记入学习记忆",
+	list_propositions: "查看知识命题",
+	read: "读取资料",
+	grep: "搜索内容",
+	find: "查找文件",
+	ls: "浏览目录",
+	show_image: "查看图片",
+};
+
 export function ToolCallCard({ part }: ArtifactPartProps) {
 	const p = part as ToolCallPart;
 	const tool = p.type.replace(/^tool-/, "");
+	const displayLabel = TOOL_DISPLAY_LABELS[tool];
 	const arg = headlineArg(tool, p.input);
 	const out = outputText(p.output);
 	const failed = p.state === "output-error" || typeof p.errorText === "string";
@@ -71,16 +84,16 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 		<details
 			data-testid="tool-call-card"
 			data-tool={tool}
-			className="group my-1 w-full max-w-2xl select-none"
+			className="group mx-auto my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
-					{tool}
+				<span className={`font-medium ${displayLabel ? "" : "uppercase tracking-wide"} ${failed ? "text-error" : ""}`}>
+					{displayLabel ?? tool}
 				</span>
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
-			<div className="mt-2 space-y-2 rounded-xl border bg-card p-3 text-xs">
+			<div className="mt-2 space-y-2 rounded-[10px] border bg-card p-3 text-xs">
 				{p.input != null && (
 					<div>
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">

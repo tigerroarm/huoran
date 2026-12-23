@@ -40,6 +40,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
 import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { clearOpeningImages, readOpeningImages, toOpeningImageAttachments, type HomeOpeningImage } from "@/components/huoran/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { useAppearance } from "@/components/settings/appearance";
@@ -72,7 +73,7 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookmarkCheckIcon, BookmarkPlusIcon, DumbbellIcon, MessageCircleQuestionIcon, SparklesIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -155,8 +156,8 @@ const DOCK = "mx-auto w-full max-w-[46rem] px-4";
 // mounted while the question owns the band so widening fades it back.
 const MARGIN_GAP = 16;
 const MARGIN_MIN_W = 220;
-// The dock overlay's gradient band (h-24) — part of the reserved tail.
-const GRADIENT_H = 96;
+// The dock overlay's gradient band (h-12) — part of the reserved tail.
+const GRADIENT_H = 48;
 // Fold thresholds (owner, scroll round 1, tuned round 3): pixel distance
 // from the bottom — position, not velocity. Leave the bottom → the box
 // folds (visual only); reach it again → it re-opens. 96 (was 64, owner
@@ -698,10 +699,10 @@ export function Chat({
 	const textRef = useRef("");
 	const imagesRef = useRef<{ type: "image"; data: string; mimeType: string }[]>([]);
 	const [composerImages, setComposerImages] = useState<{ type: "image"; data: string; mimeType: string }[]>([]);
-	const setImages = (next: { type: "image"; data: string; mimeType: string }[]) => {
+	const setImages = useCallback((next: { type: "image"; data: string; mimeType: string }[]) => {
 		imagesRef.current = next;
 		setComposerImages(next);
-	};
+	}, []);
 	const composerEditRevision = useRef(0);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
@@ -724,7 +725,9 @@ export function Chat({
 	 *  Auto-continuations (probe answers) never set it — their refusal
 	 *  opens recovery with no replay. */
 	const draftRef = useRef<string | null>(null);
+	const draftImagesRef = useRef<{ type: "image"; data: string; mimeType: string }[]>([]);
 	const openingDraftRef = useRef<string | null>(null);
+	const openingImagesRef = useRef<HomeOpeningImage[]>([]);
 	const [openingError, setOpeningError] = useState(false);
 	const openingMountedRef = useRef(false);
 	useEffect(() => {
@@ -825,17 +828,27 @@ export function Chat({
 			}, attempt.accepted, undefined, attempt.refused);
 		});
 	};
-	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string) => boolean) => {
+	const prepareText = (
+		supplied?: string,
+		openingAccepted?: () => void,
+		beforePost?: (captured: string) => boolean,
+		suppliedImages?: readonly { type: "image"; data: string; mimeType: string }[],
+	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		let captured = "", capturedRevision = 0;
-		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: imagesRef.current.map((image) => ({ ...image })) } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		return runSubmission(target, () => {
+			capturedRevision = composerEditRevision.current;
+			const nextImages = suppliedImages ? suppliedImages.map((image) => ({ ...image })) : imagesRef.current.map((image) => ({ ...image }));
+			return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: nextImages } };
+		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("请输入内容或添加图片。你写的内容已保留。");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
+			draftImagesRef.current = prepared.content.images.map((image) => ({ ...image }));
 			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) { applyText(""); setImages([]); } openingAccepted?.(); attempt.accepted(); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
@@ -843,30 +856,44 @@ export function Chat({
 		});
 	};
 
-	const deliverOpeningPrompt = (prompt: string, captureNative = false) => {
+	const deliverOpeningPrompt = (prompt: string, captureNative = false, initialImages?: readonly HomeOpeningImage[]) => {
 		let submitted = prompt;
+		const openingImages = initialImages ? toOpeningImageAttachments(initialImages) : (captureNative ? [] : openingImagesRef.current);
 		openingDraftRef.current = prompt;
+		if (openingImages.length > 0) openingImagesRef.current = openingImages;
 		// Persist uncertainty BEFORE the POST: another mount must restore,
 		// not race the still-arriving request. No storage means no auto-send.
-		if (!stashOpeningPrompt(chatId, prompt, true)) {
+		if (prompt && !stashOpeningPrompt(chatId, prompt, true)) {
 			applyText(prompt);
+			if (openingImages.length > 0 && imagesRef.current.length === 0) setImages(openingImages);
 			setOpeningError(true);
 			return;
 		}
 		setOpeningError(false);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
-		void prepareText(captureNative ? undefined : prompt, () => {
-			clearOpeningPrompt(chatId);
-			openingDraftRef.current = null;
-			if (draftRef.current === submitted) draftRef.current = null;
-		}, captured => {
-			submitted = captured; openingDraftRef.current = captured;
-			const saved = stashOpeningPrompt(chatId, captured, true);
-			if (!saved) setOpeningError(true);
-			return saved;
-		}).then(accepted => {
-			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
-				applyText(prompt);
+		if (openingImages.length > 0) draftImagesRef.current = openingImages;
+		void prepareText(
+			captureNative ? undefined : prompt,
+			() => {
+				clearOpeningPrompt(chatId);
+				clearOpeningImages(chatId);
+				openingDraftRef.current = null;
+				openingImagesRef.current = [];
+				if (draftRef.current === submitted) draftRef.current = null;
+				draftImagesRef.current = [];
+			},
+			captured => {
+				submitted = captured; openingDraftRef.current = captured;
+				if (!captured && (captureNative ? imagesRef.current.length : openingImages.length) > 0) return true;
+				const saved = stashOpeningPrompt(chatId, captured, true);
+				if (!saved) setOpeningError(true);
+				return saved;
+			},
+			captureNative ? undefined : (openingImages.length > 0 ? openingImages : undefined),
+		).then(accepted => {
+			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt) {
+				if (!textRef.current && prompt) applyText(prompt);
+				if (openingImages.length > 0 && imagesRef.current.length === 0) setImages(openingImages);
 			}
 		});
 	};
@@ -879,32 +906,49 @@ export function Chat({
 			() => {
 				sentInitial.current = true;
 				const entry = readOpeningPromptEntry(chatId);
+				const stashedImages = toOpeningImageAttachments(readOpeningImages(chatId));
 				const prompt = initialPrompt || entry?.text; // Legacy links still work.
-				if (!initialPromptOwed(initialMessages, prompt)) {
-					if (initialMessages.some(m => m.role === "user" || m.role === "assistant")) clearOpeningPrompt(chatId);
+				const hasConversation = initialMessages.some(m => m.role === "user" || m.role === "assistant");
+				if (!initialPromptOwed(initialMessages, prompt) && !(stashedImages.length > 0 && !hasConversation)) {
+					if (hasConversation) {
+						clearOpeningPrompt(chatId);
+						clearOpeningImages(chatId);
+					}
 					return;
 				}
-				openingDraftRef.current = prompt!;
+				const openingText = prompt ?? "";
+				openingDraftRef.current = openingText;
+				openingImagesRef.current = stashedImages;
 				if (entry?.attempted || initiallyInFlight) {
-					applyText(prompt!); // Interrupted start: the learner explicitly resends.
+					if (openingText) applyText(openingText); // Interrupted start: the learner explicitly resends.
+					if (stashedImages.length > 0 && imagesRef.current.length === 0) setImages(stashedImages);
 					return;
 				}
-				deliverOpeningPrompt(prompt!);
+				deliverOpeningPrompt(openingText, false, stashedImages);
 			},
 		);
-	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText]);
+	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText, setImages]);
 
 	useEffect(() => {
 		if (!hasConfirmedConversation) return;
 		clearOpeningPrompt(chatId);
+		clearOpeningImages(chatId);
 		// A later canonical read may confirm a lost acknowledgment. Clear
 		// only the unchanged recovered draft, never the learner's newer work.
 		const opening = openingDraftRef.current;
 		if (opening !== null && textRef.current === opening) applyText("");
 		if (draftRef.current === opening) draftRef.current = null;
+		const openingImages = openingImagesRef.current;
+		if (openingImages.length > 0 && imagesRef.current.length === openingImages.length && imagesRef.current.every((img, i) => img.data === openingImages[i]?.data && img.mimeType === openingImages[i]?.mimeType)) {
+			setImages([]);
+		}
+		if (draftImagesRef.current.length > 0 && openingImages.length > 0 && draftImagesRef.current.length === openingImages.length && draftImagesRef.current.every((img, i) => img.data === openingImages[i]?.data && img.mimeType === openingImages[i]?.mimeType)) {
+			draftImagesRef.current = [];
+		}
 		openingDraftRef.current = null;
+		openingImagesRef.current = [];
 		setOpeningError(false);
-	}, [chatId, hasConfirmedConversation, applyText]);
+	}, [chatId, hasConfirmedConversation, applyText, setImages]);
 
 	// THE BYOK REFUSAL (owner, 2026-09-22): a send that lands the server's
 	// 503 models_not_configured envelope renders as the SETUP FLOW, never
@@ -934,8 +978,12 @@ export function Chat({
 			catch { /* refusal handling still restores the draft on a failed read */ }
 			if (cancelled) return;
 			if (draftRef.current !== null) {
-				if (!textRef.current) applyText(draftRef.current);
+				if (!textRef.current && draftRef.current) applyText(draftRef.current);
 				draftRef.current = null;
+			}
+			if (draftImagesRef.current.length > 0) {
+				if (imagesRef.current.length === 0) setImages(draftImagesRef.current);
+				draftImagesRef.current = [];
 			}
 			clearError();
 			if (keyRefused && catalogRef.current?.providers.some((p) => p.keyPresent)) openModelPicker();
@@ -1074,6 +1122,45 @@ export function Chat({
 		window.addEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 	}, [toggleQuestionThread]);
+	const [bookmarkState, setBookmarkState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+	const bookmarkTimerRef = useRef<number | null>(null);
+	useEffect(() => () => {
+		if (bookmarkTimerRef.current !== null) window.clearTimeout(bookmarkTimerRef.current);
+	}, []);
+	const latestTeachingMessageId = useMemo(() => {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const msg = messages[i];
+			if (msg && msg.role === "assistant" && msg.id) return msg.id;
+		}
+		return undefined;
+	}, [messages]);
+	const handleBookmarkStuck = useCallback(async () => {
+		if (bookmarkState === "saving") return;
+		setBookmarkState("saving");
+		if (bookmarkTimerRef.current !== null) window.clearTimeout(bookmarkTimerRef.current);
+		try {
+			const res = await fetch("/api/huoran/memory", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					kind: "weakness",
+					title: titleText.trim() || "待巩固概念",
+					detail: `在「${titleText.trim() || "当前讲解"}」讲解画布中主动标记为卡点，需要稍后重点复习与检验。`,
+					confidence: 0.78,
+					sourceChatId: chatId,
+					tags: [kind === "practice" ? "刷题卡点" : "讲解卡点"],
+				}),
+			});
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			setBookmarkState("saved");
+		} catch {
+			setBookmarkState("error");
+		}
+		bookmarkTimerRef.current = window.setTimeout(() => {
+			setBookmarkState("idle");
+			bookmarkTimerRef.current = null;
+		}, 2500);
+	}, [bookmarkState, chatId, kind, titleText]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }), [openSideThread]);
 	const selectionActions = useMemo(() => [citeAction, ...sideActions], [citeAction, sideActions]);
@@ -1647,8 +1734,8 @@ export function Chat({
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. data-session-surface scopes the
 		    session's reading rules (no-wrap inline code/math, globals.css). */}
-		<div data-session-surface="" className="flex h-dvh">
-			<div className="flex min-w-0 flex-1 flex-col">
+		<div data-session-surface="" className="flex h-dvh bg-[var(--bg-shell)]">
+			<div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
 				    above the scroller on the plain page background — no gradient. Its
 				    bottom outline (border-b border-border) matches the one that
@@ -1695,7 +1782,7 @@ export function Chat({
 								data-plugin-chrome-title
 								aria-label="学习记录标题"
 								title="重命名这次学习记录"
-								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent font-title text-3xl tracking-tight caret-current outline-none [field-sizing:content]"
+								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent py-0.5 font-title text-[20px] leading-[1.35] tracking-tight caret-current outline-none [field-sizing:content] sm:text-[22px]"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
 							    the right edge; clicks here commit via the header
@@ -1717,7 +1804,7 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 py-0.5 text-left font-title text-[20px] leading-[1.35] tracking-tight transition-colors hover:bg-accent sm:text-[22px]"
 						>
 							{titleText}
 							</button>
@@ -2127,6 +2214,68 @@ export function Chat({
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
 					dictationCancel={dictation.cancel}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+					actionCapsule={
+						messages.length > 0 ? (
+							<div
+								data-testid="floating-action-capsule"
+								data-print-hidden="true"
+								className="pointer-events-auto mb-2.5 flex justify-center"
+							>
+								<div className="lh-capsule inline-flex items-center gap-0.5 p-1">
+									<button
+										type="button"
+										onClick={() => openSideThread({
+											anchor: { kind: "composer" },
+											sourceMessageId: latestTeachingMessageId,
+										})}
+										className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+									>
+										<MessageCircleQuestionIcon className="size-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+										追问
+									</button>
+									<span className="h-3.5 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
+									<button
+										type="button"
+										onClick={() => { void handleBookmarkStuck(); }}
+										disabled={bookmarkState === "saving"}
+										aria-live="polite"
+										className={cn(
+											"inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium transition-colors disabled:opacity-60",
+											bookmarkState === "saved"
+												? "bg-[var(--semantic-mastered-bg)] text-[var(--semantic-mastered)]"
+												: bookmarkState === "error"
+													? "bg-[var(--semantic-stuck-bg)] text-[var(--semantic-stuck)]"
+													: "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+										)}
+									>
+										{bookmarkState === "saved"
+											? <BookmarkCheckIcon className="size-3.5" aria-hidden="true" />
+											: <BookmarkPlusIcon className="size-3.5 text-[var(--semantic-stuck)]" aria-hidden="true" />}
+										{bookmarkState === "saved"
+											? "已记入卡点"
+											: bookmarkState === "error"
+												? "保存失败"
+												: bookmarkState === "saving"
+													? "正在记入…"
+													: "记入卡点"}
+									</button>
+									<span className="h-3.5 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
+									<button
+										type="button"
+										onClick={() => {
+											void prepareText(
+												`围绕「${titleText.trim() || "刚才讲的内容"}」，给我出一道能检验是否真正理解的题，先别给答案。`,
+											);
+										}}
+										className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+									>
+										<SparklesIcon className="size-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+										出题检验
+									</button>
+								</div>
+							</div>
+						) : undefined
+					}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -2447,6 +2596,7 @@ export function DockOverlay({
 	onOpenPlan,
 	dictationSlot,
 	dictationCancel,
+	actionCapsule,
 	setupCta,
 	queuedSteers,
 }: {
@@ -2521,6 +2671,8 @@ export function DockOverlay({
 	/** The queued-steer indicator's lines (composer steering, 2026-10-03):
 	 *  already filtered by visibleQueuedSteers — only undrained steers. */
 	queuedSteers: QueuedSteerLine[];
+	/** Compact floating matte bottom action capsule shown above the composer when no dock owns the band. */
+	actionCapsule?: React.ReactNode;
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
@@ -2936,13 +3088,14 @@ export function DockOverlay({
 
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
-			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
-			<div ref={blockRef} className="relative bg-background pb-5">
+			<div className="h-12 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/85 to-transparent" />
+			<div ref={blockRef} className="relative bg-[var(--bg-canvas)] pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}
-					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">已保存的学习记录没能同步。 <Button type="button" variant="ghost" onClick={onRetrySync}>重新同步</Button></div>}
+					{!ownsDock && actionCapsule}
+					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-sm">已保存的学习记录没能同步。 <Button type="button" variant="ghost" onClick={onRetrySync}>重新同步</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner
 					    rounding starts, truncated, no background, no container. A
@@ -2971,7 +3124,7 @@ export function DockOverlay({
 							claim={revealPending}
 						/>
 					)}
-					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
+					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--shadow-capsule)]">
 						{preparationStatus}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
@@ -3078,10 +3231,10 @@ export function DockOverlay({
 						data-testid="plan-marginalia"
 						onClick={onOpenPlan}
 						style={{ left: `calc(50% + ${dockW / 2 + MARGIN_GAP}px)` }}
-						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-[filter,opacity] duration-300 ease-out ${
+						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-opacity duration-300 ease-out ${
 							expanded && flankW >= MARGIN_MIN_W
-								? "pointer-events-auto opacity-100 blur-0"
-								: "pointer-events-none opacity-0 blur-md"
+								? "pointer-events-auto opacity-100"
+								: "pointer-events-none opacity-0"
 						}`}
 					>
 						{plan}

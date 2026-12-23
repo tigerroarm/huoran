@@ -38,7 +38,7 @@ export function PdfBriefCard({ output }: { output: unknown }) {
 	const result = output as PdfResult | undefined;
 	if (!result || typeof result.brief !== "string") {
 		return (
-			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+			<div className="rounded-[10px] border bg-card p-4 text-sm text-muted-foreground">
 				PDF 阅读已完成，但无法显示结果。
 			</div>
 		);
@@ -50,7 +50,7 @@ export function PdfBriefCard({ output }: { output: unknown }) {
 	const readList = result.pagesRead ?? result.pagesConsulted ?? [];
 	const consultedList = result.pagesConsulted ?? [];
 	return (
-		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="pdf-brief-card">
+		<div className="rounded-[10px] border bg-card p-4 text-card-foreground" data-testid="pdf-brief-card">
 			<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				PDF 摘要
 				{failed && <span className="rounded bg-error/15 px-1.5 py-0.5 text-error">失败</span>}
@@ -80,14 +80,14 @@ export function ResearchBriefCard({ output }: { output: unknown }) {
 	const result = output as ResearchResult | undefined;
 	if (!result || typeof result.brief !== "string") {
 		return (
-			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+			<div className="rounded-[10px] border bg-card p-4 text-sm text-muted-foreground">
 				调研已完成，但无法显示结果。
 			</div>
 		);
 	}
 	const failed = result.brief.startsWith("Research failed");
 	return (
-		<div className="rounded-xl border bg-card p-4 text-card-foreground" data-testid="research-brief-card">
+		<div className="rounded-[10px] border bg-card p-4 text-card-foreground" data-testid="research-brief-card">
 			<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 				调研摘要
 				{failed && <span className="rounded bg-error/15 px-1.5 py-0.5 text-error">失败</span>}

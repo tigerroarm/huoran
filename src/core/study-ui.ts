@@ -19,9 +19,12 @@ export const STUDY_UI_BLOCK_TYPES = [
 	"table",
 	"keypoints",
 	"note",
+	"explorer",
 ] as const;
 
 export type StudyUiBlockType = (typeof STUDY_UI_BLOCK_TYPES)[number];
+
+export type StudyUiExplorerPreset = "secant-tangent";
 
 export interface StudyUiFlashcard {
 	front: string;
@@ -46,6 +49,14 @@ export interface StudyUiBlock {
 	options?: string[];
 	answer?: string;
 	explanation?: string;
+	/** 交互式图解参数（type === "explorer"）。 */
+	preset?: StudyUiExplorerPreset;
+	caption?: string;
+	paramLabel?: string;
+	min?: number;
+	max?: number;
+	step?: number;
+	initial?: number;
 }
 
 export interface StudyUiAction {
@@ -124,9 +135,21 @@ function flashcards(value: unknown): StudyUiFlashcard[] | undefined {
 	return out.length > 0 ? out : undefined;
 }
 
+function finiteNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function normalizeExplorerPreset(value: unknown): StudyUiExplorerPreset {
+	if (typeof value === "string" && value.trim().toLowerCase() === "secant-tangent") {
+		return "secant-tangent";
+	}
+	return "secant-tangent";
+}
+
 function normalizeType(value: unknown): StudyUiBlockType {
 	const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
 	if ((STUDY_UI_BLOCK_TYPES as readonly string[]).includes(raw)) return raw as StudyUiBlockType;
+	if (/explorer|interactive|slider|交互|滑块|图解/.test(raw)) return "explorer";
 	if (/step|流程|步骤/.test(raw)) return "steps";
 	if (/compare|对比|对照|区别/.test(raw)) return "compare";
 	if (/formula|公式/.test(raw)) return "formula";
@@ -142,6 +165,29 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 	const item = record(value);
 	if (!item) return undefined;
 	const type = normalizeType(item.type ?? item.kind);
+	if (type === "explorer") {
+		const rawMin = finiteNumber(item.min);
+		const min = rawMin !== undefined && rawMin > 0 ? Math.min(10, rawMin) : 0.05;
+		const rawMax = finiteNumber(item.max);
+		const max = rawMax !== undefined && rawMax > min ? Math.min(20, rawMax) : Math.max(1.5, Number((min + 0.5).toFixed(2)));
+		const rawStep = finiteNumber(item.step);
+		const span = max - min;
+		const step = rawStep !== undefined && rawStep > 0 && rawStep <= span ? rawStep : Math.min(0.05, span);
+		const rawInitial = finiteNumber(item.initial);
+		const initialBase = rawInitial !== undefined ? rawInitial : 0.6;
+		const initial = Math.min(max, Math.max(min, initialBase));
+		return {
+			type: "explorer",
+			title: text(item.title, MAX_TITLE),
+			preset: normalizeExplorerPreset(item.preset),
+			caption: text(item.caption ?? item.body ?? item.note, 600),
+			paramLabel: text(item.paramLabel, 60),
+			min,
+			max,
+			step,
+			initial,
+		};
+	}
 	const block: StudyUiBlock = {
 		type,
 		title: text(item.title, MAX_TITLE),

@@ -10,7 +10,7 @@ import { serverExecute } from "../tool-execute.ts";
  */
 const blockSchema = Type.Object({
 	type: Type.Optional(Type.String({
-		description: "卡片类型：explain、steps、compare、formula、timeline、flashcards、quiz、table、keypoints、note。",
+		description: "卡片类型：explain、steps、compare、formula、timeline、flashcards、quiz、table、keypoints、note、explorer。",
 	})),
 	title: Type.Optional(Type.String()),
 	body: Type.Optional(Type.String()),
@@ -31,6 +31,13 @@ const blockSchema = Type.Object({
 	options: Type.Optional(Type.Union([Type.Array(Type.String()), Type.String()])),
 	answer: Type.Optional(Type.String()),
 	explanation: Type.Optional(Type.String()),
+	preset: Type.Optional(Type.String({ description: "explorer 预设：secant-tangent。" })),
+	caption: Type.Optional(Type.String()),
+	paramLabel: Type.Optional(Type.String()),
+	min: Type.Optional(Type.Number()),
+	max: Type.Optional(Type.Number()),
+	step: Type.Optional(Type.Number()),
+	initial: Type.Optional(Type.Number()),
 });
 
 export const studyUiInputSchema = Type.Object({

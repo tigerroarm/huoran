@@ -160,6 +160,18 @@ async function mintFreshToken(): Promise<string> {
 	return data.token;
 }
 
+/** Lightweight capability check on mount so keyless browsers never spam HTTP 503. */
+async function probeDictationAvailable(): Promise<boolean> {
+	try {
+		const res = await fetch("/api/stt/token?probe=1");
+		if (!res.ok) return false;
+		const data = (await res.json()) as { available?: boolean; token?: string };
+		return data.available === true || typeof data.token === "string";
+	} catch {
+		return false;
+	}
+}
+
 /** Warm-token cache (mitigation D, owner 2026-09-27): the click path takes
  *  the cached promise instead of a remote mint. TTL keeps a cached token
  *  from going stale (self-heal anyway: a rejected handshake rides the
@@ -718,8 +730,12 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// focused plugin control first, otherwise core fallback; Esc always
 	// cancels the actual recording owner rather than the focused widget.
 	useEffect(() => {
-		warmTokens.refresh(); // pre-mint at mount (mitigation D) — silent if keyless
+		let cancelled = false;
+		void probeDictationAvailable().then((available) => {
+			if (!cancelled && available) warmTokens.refresh();
+		});
 		return () => {
+			cancelled = true;
 			// Navigation cancels capture: invalidate every pending await before
 			// releasing resources, and never append into a different page's input.
 			bufferRef.current = [];
@@ -826,7 +842,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					disabled={disabled || blocked}
 					aria-label={error ? `语音输入失败：${error}` : "开始语音输入"}
 					data-testid="dictation-toggle"
-					className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border/50 bg-card/50 text-xs text-muted-foreground/70 shadow-lg backdrop-blur transition-colors hover:border-border hover:text-muted-foreground"
+					className="flex h-7 w-auto shrink-0 items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 				>
 					<MicIcon className="size-3.5" />
 					<span className="max-w-full truncate">{error ?? "语音输入"}</span>

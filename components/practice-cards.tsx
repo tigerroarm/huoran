@@ -66,9 +66,12 @@ export function ProblemCard({ part }: ArtifactPartProps) {
 	const input = (part.input ?? {}) as { statement?: string };
 	const statement = typeof input.statement === "string" ? input.statement : "";
 	return (
-		<div data-testid="problem-card" className="lh-card-enter my-1 rounded-xl border bg-card p-4">
-			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">题目</div>
-			<div className="lh-prose text-[15px]">
+		<div data-testid="problem-card" className="lh-card-enter my-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5">
+			<div className="mb-2 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
+				<span className="size-1.5 rounded-full bg-[var(--accent-primary)]" aria-hidden="true" />
+				题目
+			</div>
+			<div className="lh-prose font-title text-[17px] font-semibold leading-relaxed tracking-[-0.015em] text-[var(--text-primary)]">
 				<ToolContentResponse>{statement}</ToolContentResponse>
 			</div>
 		</div>
@@ -83,15 +86,10 @@ const OUTCOME_LABEL: Record<string, string> = {
 	dismissed: "已关闭",
 };
 
-/* The outcome chips (owner round 3, 2026-10-05): the EXACT register of the
- * quiz cards' correct/incorrect bubbles. Colors per outcome — solved reads
- * green (the "correct" twin), solved-with-hints amber (succeeded with
- * cost), surrendered red (the problem beat the learner), moved on muted
- * (the agent's call, not a verdict against him). */
 const OUTCOME_COLOR: Record<string, string | undefined> = {
-	solved: "var(--lh-success)",
-	solvedWithHints: "var(--lh-warning)",
-	surrendered: "var(--lh-error)",
+	solved: "var(--semantic-mastered)",
+	solvedWithHints: "var(--semantic-stuck)",
+	surrendered: "var(--semantic-stuck)",
 };
 
 export function ConcludeCard({ part }: ArtifactPartProps) {
@@ -111,38 +109,43 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 	// learner clicked; the record needs only the fact).
 	if (outcome === "dismissed") {
 		return (
-			<div data-testid="conclude-card" className="my-1 px-1 text-sm text-muted-foreground/70">
+			<div data-testid="conclude-card" className="my-1 px-1 text-sm text-[var(--text-muted)]">
 				题目已关闭。
 			</div>
 		);
 	}
 
+	const isMastered = outcome === "solved";
+	const isStuck = outcome === "surrendered" || outcome === "solvedWithHints";
+
 	return (
-		<div data-testid="conclude-card" className="lh-card-enter relative my-1 rounded-xl border bg-card p-4">
-			{/* The heading row (owner round 3, 2026-10-05): plain 'Concluded'
-			    eyebrow + the outcome in the quiz cards' EXACT chip register —
-			    no more two same-weight headings stacked. */}
-			<div className="mb-1 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+		<div
+			data-testid="conclude-card"
+			className="lh-card-enter relative my-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5"
+		>
+			<div className="mb-2 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
 				本题结束
 				{(OUTCOME_LABEL[outcome] ?? "") !== "" && outcome !== "dismissed" && (
 					<StatusBadge text={OUTCOME_LABEL[outcome] ?? ""} color={OUTCOME_COLOR[outcome]} />
 				)}
 			</div>
-			{/* The verdict — plain prose under the heading, no 'Verdict:' label
-			    (owner round 3): the same quiet 50% register as quiz explanations. */}
 			{verdict.length > 0 && (
-				<div className="text-sm text-foreground/50">
+				<div className={
+					isMastered
+						? "rounded-[8px] border-l-2 border-l-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)] px-3.5 py-2.5 text-sm text-[var(--text-primary)]"
+						: isStuck
+							? "rounded-[8px] border-l-2 border-l-[var(--semantic-stuck)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2.5 text-sm text-[var(--text-primary)]"
+							: "text-sm text-[var(--text-secondary)]"
+				}>
 					<ToolContentResponse>{verdict}</ToolContentResponse>
 				</div>
 			)}
-			{/* Then the divider, then the labeled model solution (Slice G: the
-			    hero is the pose's commitment, verbatim). */}
 			{reveal.length > 0 && (
 				<>
-					<div className="my-3 border-t" />
+					<div className="my-4 border-t border-[var(--border-hairline)]" />
 					<div>
-						<div className="mb-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">参考解法</div>
-						<div className="lh-prose text-[15px]">
+						<div className="mb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">参考解法</div>
+						<div className="lh-prose text-[15px] leading-relaxed text-[var(--text-primary)]">
 							<ToolContentResponse>{reveal}</ToolContentResponse>
 						</div>
 					</div>
@@ -255,7 +258,7 @@ function MetadataPopover({
 						// EVERYTHING, the dialogs' law. Node-card info-box register;
 						// opening BELOW the trigger — always.
 						style={{ position: "fixed", top: anchor.top, left: anchor.left, zIndex: INTERACTION_LAYER_Z_BASE + popupLayer.order }}
-						className="w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-4 text-left shadow-lg"
+						className="w-80 max-w-[calc(100vw-1rem)] rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 text-left shadow-[var(--shadow-capsule)]"
 					>
 				<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
 						<dt className="text-muted-foreground">模式</dt>

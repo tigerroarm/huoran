@@ -42,7 +42,7 @@ import {
 	type Phase3,
 } from "@/src/core";
 import type { PrepareBuiltinSubmission } from "./plugin-submission-adapters";
-import { CONFIDENCE_COLORS, confidenceRailStyle } from "@/components/confidence-rail";
+import { CONFIDENCE_SEGMENTS, confidenceSegmentForValue } from "@/components/confidence-rail";
 import {
 	ANSWER_COLUMN_FRAME,
 	ANSWER_OPTIONS_PAD,
@@ -76,7 +76,7 @@ const OTHER_PLACEHOLDER = "输入你的答案…";
 // list ends in 8px) and whatever follows — 8+6 above, 14 below (owner).
 const QC_CONFIDENCE_ROW = "flex items-center gap-3";
 const QC_CONFIDENCE_LABEL = "shrink-0 text-xs font-medium uppercase tracking-wide";
-const QC_CONFIDENCE_TRACK = "relative h-4 min-w-0 flex-1";
+const QC_CONFIDENCE_TRACK = "relative min-w-0 flex-1";
 // Balanced gaps (owner): the rail is inset 8px in its track on both ends,
 // so label→rail is the 12px flex gap + 8px. The slot fits "100%" exactly,
 // so rail→"100%" is that same 12px + 8px; shorter values sit CENTERED in
@@ -695,18 +695,17 @@ function QuestionDockForm({
 				setKbdIdx(next);
 				if (t?.closest?.("[data-kbdrow]")) focusRow(next);
 			} else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-				// Global confidence cycling (owner, UI round 2026-10-01): the
-				// SAME pattern as ↑/↓ over the rows — works wherever focus
-				// sits, no click-in, no focus ring. Dead on "I don't know"
-				// (the slider grays out and nothing is sent).
+				// Global confidence cycling across the 3 matte segments (需要重讲 / 有点模糊 / 完全掌握).
 				if (kind !== "quiz" || sel.dontKnow) return;
 				e.preventDefault();
-				setConfIdx((i) =>
-					Math.min(
-						CONFIDENCE_STOPS.length - 1,
-						Math.max(0, i + (e.key === "ArrowRight" ? 1 : -1)),
-					),
-				);
+				const stops = CONFIDENCE_SEGMENTS.map((s) => s.stopIndex);
+				setConfIdx((i) => {
+					const currentVal = CONFIDENCE_STOPS[i] ?? 50;
+					const currentSeg = confidenceSegmentForValue(currentVal);
+					const segIdx = CONFIDENCE_SEGMENTS.findIndex((s) => s.key === currentSeg.key);
+					const nextSegIdx = Math.min(stops.length - 1, Math.max(0, segIdx + (e.key === "ArrowRight" ? 1 : -1)));
+					return stops[nextSegIdx]!;
+				});
 				// Confidence scrolls with the options: keep it in view.
 				confidenceRef.current?.scrollIntoView({ block: "nearest" });
 			} else if (e.key === " ") {
@@ -806,6 +805,7 @@ function QuestionDockForm({
 		layout): right under the options, scrolling with them and sharing
 		their padding — in the stacked question area, or in the answer
 		column's scroller (owner: the same in both arrangements). */
+	const activeConfSeg = confidenceSegmentForValue(CONFIDENCE_STOPS[confIdx] ?? 50);
 	const confidenceRow = kind === "quiz" ? (
 			<div ref={confidenceRef} data-question-confidence="" className={CONFIDENCE_ROW_PAD}>
 				<div className={QC_CONFIDENCE_ROW}>
@@ -821,64 +821,42 @@ function QuestionDockForm({
 						className={cn(QC_CONFIDENCE_TRACK, sel.dontKnow && "opacity-40")}
 						data-testid="confidence-track"
 					>
-						{/* The RAIL is painted here, not on the input: this overlay spans
-							exactly the thumb-CENTER range (inset 8px = half the 16px disc,
-							left and right), so at 0 and 100 the disc sits flush against the
-							rail's very ends — no bare stub poking past it (owner round 4).
-							STACKING LAW (owner round 5): the input is absolute too — a
-							positioned overlay paints above an in-flow input no matter the
-							DOM order, which put the rail OVER the disc. Both positioned,
-							input later in DOM → the disc rides on top. The wrapper's height
-							is pinned (h-4) so the rail's top-1/2 and the disc's track share
-							one box — centered by construction, not by hope. */}
 						<div
-							aria-hidden
-							data-testid="confidence-rail"
-							className="pointer-events-none absolute top-1/2 left-2 right-2 h-1.5 -translate-y-1/2 rounded-full border border-border"
-							style={confidenceRailStyle(CONFIDENCE_STOPS[confIdx]!)}
-						/>
-						<input
-							type="range"
-							min={0}
-							max={100}
-							step={1}
-							value={CONFIDENCE_STOPS[confIdx]}
-							disabled={sel.dontKnow}
-							aria-label="把握：你认为所选答案正确的概率"
-							aria-valuetext={`${CONFIDENCE_STOPS[confIdx]}%`}
-							title="你认为所选答案正确的概率——50% 相当于抛硬币。按 ←/→ 调整。"
+							role="radiogroup"
+							aria-label="把握：你认为所选答案正确的程度"
+							title="选择把握程度，或按 ←/→ 切换。"
 							data-testid="confidence-slider"
-							onChange={(e) => {
-								// Snap to the nearest stop; the rendered VALUE is the stop's own
-								// percent, so the thumb always rests at its true fraction (50 =
-								// halfway). Keyboard needs no handler here: the dock machine treats
-								// a focused range as non-typing (see the guard above) and its ←/→
-								// branch preventDefaults, which also cancels the native 1% step.
-								const v = Number(e.target.value);
-								let best = 0;
-								for (let i = 1; i < CONFIDENCE_STOPS.length; i++) {
-									if (Math.abs(CONFIDENCE_STOPS[i]! - v) < Math.abs(CONFIDENCE_STOPS[best]! - v)) best = i;
-								}
-								setConfIdx(best);
-							}}
-							style={{ color: CONFIDENCE_COLORS[confIdx] }}
-							className={cn(
-								"absolute inset-0 h-4 w-full cursor-pointer appearance-none bg-transparent outline-none",
-								"[&::-webkit-slider-runnable-track]:h-4 [&::-webkit-slider-runnable-track]:bg-transparent",
-								"[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-current",
-								"[&::-moz-range-track]:h-4 [&::-moz-range-track]:bg-transparent",
-								"[&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-current",
-							)}
-						/>
+							data-confidence-segment={activeConfSeg.key}
+							className="inline-flex w-full max-w-[21rem] items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5"
+						>
+							{CONFIDENCE_SEGMENTS.map((segment) => {
+								const selected = activeConfSeg.key === segment.key;
+								return (
+									<button
+										key={segment.key}
+										type="button"
+										role="radio"
+										aria-checked={selected}
+										disabled={sel.dontKnow}
+										title={segment.description}
+										onClick={() => setConfIdx(segment.stopIndex)}
+										className={cn(
+											"flex-1 cursor-pointer rounded-full px-2.5 py-1 text-center font-ui text-xs whitespace-nowrap transition-colors disabled:cursor-not-allowed",
+											!selected && "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+											selected && segment.key === "stuck" && "border border-[var(--semantic-stuck)]/35 bg-[var(--semantic-stuck-bg)] font-medium text-[var(--semantic-stuck)]",
+											selected && segment.key === "fuzzy" && "border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]",
+											selected && segment.key === "mastered" && "border border-[var(--semantic-mastered)]/35 bg-[var(--semantic-mastered-bg)] font-medium text-[var(--semantic-mastered)]",
+										)}
+									>
+										{segment.label}
+									</button>
+								);
+							})}
+						</div>
 					</div>
 					<span
 						data-testid="confidence-value"
 						className={cn(
-							// Balanced gaps (owner): the rail is inset 8px in its
-							// track on both ends, so label→rail is the 12px flex gap
-							// + 8px. The slot fits "100%" exactly, so rail→"100%" is
-							// that same 12px + 8px; shorter values sit CENTERED in
-							// it, splitting their spare width across both sides.
 							QC_CONFIDENCE_VALUE,
 							sel.dontKnow && "text-muted-foreground/50",
 						)}
@@ -1122,7 +1100,7 @@ function QuestionDockForm({
 			>
 				<div
 					data-testid={qd.mode === "text" ? "answer-field" : "thinking-field"}
-					className="rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"
+					className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent-primary)]/60"
 				>
 					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 						{qd.mode === "text" ? "你的答案" : "你的思考"}

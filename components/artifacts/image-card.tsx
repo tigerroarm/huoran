@@ -51,7 +51,7 @@ export function ImageCard({ part }: ArtifactPartProps) {
 	const image = part.output;
 	if (!isShowImageDetails(image)) {
 		return (
-			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+			<div className="rounded-[10px] border bg-card p-4 text-sm text-muted-foreground">
 				已收到图片，但无法显示。
 			</div>
 		);

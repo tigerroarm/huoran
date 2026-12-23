@@ -42,7 +42,7 @@ const path = require("node:path");
 
 // Mirrors SIDEBAR_AUTOCLOSE in components/sidebar.tsx — keep in sync (the
 // renderer owns the number; this is the IPC widen target).
-const SIDEBAR_AUTOCLOSE = 928;
+const SIDEBAR_AUTOCLOSE = 864;
 
 const PRODUCT_NAME = "LearnHarness";
 
@@ -823,7 +823,7 @@ async function main() {
 	});
 
 	// Sidebar-at-narrow-window (owner, 2026-09-17): the renderer auto-closes
-	// the sidebar below SIDEBAR_AUTOCLOSE (928px); opening it again at that
+	// the sidebar below SIDEBAR_AUTOCLOSE (864px); opening it again at that
 	// width asks the window to widen instead — the layout never has to
 	// accommodate a narrow window + open sidebar. Top-left stays fixed, the
 	// window grows right. No-op when already wide.

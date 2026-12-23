@@ -1,74 +1,67 @@
+"use client";
+
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { ArrowLeftIcon, BookOpenIcon, BrainIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import { HuoranBrand } from "./brand";
 import { HuoranSettingsButton } from "./settings-button";
 import { HuoranThemeToggle } from "./theme-toggle";
-import { SidebarToggle } from "@/components/sidebar";
+import { SidebarToggle, useSidebar } from "@/components/sidebar";
 
-const TABS = [
-	{ href: "/", label: "工作台" },
-	{ href: "/handbooks", label: "智能讲义" },
-	{ href: "/memory", label: "学习记忆" },
-	{ href: "/atlas", label: "知识地图" },
-] as const;
+const SECTION_LABEL: Record<"/handbooks" | "/memory", string> = {
+	"/handbooks": "智能讲义",
+	"/memory": "学习记忆",
+};
 
-/** 子页面共用的纸面外壳：左侧是全局侧栏开关，右侧是三个主入口。 */
+/** 子页面共用的实底哑光外壳：侧栏展开时保持极简面包屑顶栏，折叠或窄屏时自动露出紧凑品牌与主题切换。 */
 export function HuoranPageShell({
 	active,
+	rightSlot,
 	children,
 }: {
 	active: "/handbooks" | "/memory";
+	rightSlot?: ReactNode;
 	children: ReactNode;
 }) {
+	const { open, overlay } = useSidebar();
+	const showCompactChrome = !open || overlay;
+
 	return (
-		<div className="lh-paper lh-grain relative min-h-dvh overflow-x-hidden">
-			<div className="relative z-10">
-				<header className="mx-auto flex w-full max-w-[1180px] items-center gap-4 px-6 py-6 md:px-10">
-					<SidebarToggle />
-					<HuoranBrand />
-					<nav aria-label="主导航" className="ml-6 hidden items-center gap-1 md:flex">
-						{TABS.map((tab) => (
-							<Link
-								key={tab.href}
-								href={tab.href}
-								className={`rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
-									tab.href === active
-										? "border border-border bg-card text-foreground"
-										: "text-muted-foreground hover:bg-card/60 hover:text-foreground"
-								}`}
-							>
-								{tab.label}
-							</Link>
-						))}
-					</nav>
-					<div className="ml-auto flex items-center gap-1">
-						<Link
-							href="/handbooks"
-							className="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-						>
-							<BookOpenIcon className="size-3.5" /> 讲义
-						</Link>
-						<Link
-							href="/memory"
-							className="hidden items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground sm:inline-flex"
-						>
-							<BrainIcon className="size-3.5" /> 记忆
-						</Link>
-						<HuoranThemeToggle />
-						<HuoranSettingsButton />
+		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
+			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
+				<div className="mx-auto flex h-12 w-full max-w-[1360px] items-center justify-between gap-3 px-5 md:px-8">
+					<div className="flex min-w-0 items-center gap-3">
+						<SidebarToggle />
+						{showCompactChrome && (
+							<>
+								<HuoranBrand compact />
+								<span aria-hidden="true" className="h-4 w-px bg-[var(--border-hairline)]" />
+							</>
+						)}
+						<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+							{SECTION_LABEL[active]}
+						</span>
 					</div>
-				</header>
+					<div className="flex shrink-0 items-center gap-1.5">
+						{rightSlot}
+						{showCompactChrome && (
+							<>
+								<HuoranThemeToggle compact />
+								<HuoranSettingsButton />
+							</>
+						)}
+					</div>
+				</div>
+			</header>
 
-				<main className="mx-auto w-full max-w-[1180px] px-6 pb-24 pt-10 md:px-10 md:pt-16">{children}</main>
+			<main className="mx-auto w-full max-w-[1360px] px-5 pb-20 pt-8 md:px-8 md:pt-12">{children}</main>
 
-				<footer className="mx-auto flex w-full max-w-[1180px] items-center justify-between px-6 pb-10 text-[11.5px] text-muted-foreground md:px-10">
-					<span>豁然 · 把不会的地方，讲到豁然开朗。</span>
-					<Link href="/" className="inline-flex items-center gap-1.5 hover:text-foreground">
-						<ArrowLeftIcon className="size-3" /> 返回工作台
-					</Link>
-				</footer>
-			</div>
+			<footer className="mx-auto flex w-full max-w-[1360px] items-center justify-between border-t border-[var(--border-hairline)] px-5 py-6 text-[11.5px] text-[var(--text-muted)] md:px-8">
+				<span>豁然 · 把不会的地方，讲到豁然开朗。</span>
+				<Link href="/" className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--text-primary)]">
+					<ArrowLeftIcon className="size-3" /> 返回工作台
+				</Link>
+			</footer>
 		</div>
 	);
 }

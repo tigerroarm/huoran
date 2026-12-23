@@ -1,21 +1,145 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeftIcon, CheckIcon, DownloadIcon, Loader2Icon, RefreshCwIcon, SparklesIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	ArrowLeftIcon,
+	ArrowRightIcon,
+	BookMarkedIcon,
+	CheckCircle2Icon,
+	CheckIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
+	DownloadIcon,
+	Loader2Icon,
+	PrinterIcon,
+	RefreshCwIcon,
+	SparklesIcon,
+	TargetIcon,
+	XCircleIcon,
+} from "lucide-react";
 import { HostMarkdown } from "@/components/host-markdown";
-import type { HandbookBlock, HandbookRecord } from "@/src/core";
+import { ConfirmInline } from "@/components/huoran/confirm-inline";
+import {
+	MEMORY_KIND_LABEL,
+	type HandbookBlock,
+	type HandbookRecord,
+	type LearnerMemory,
+	type LearnerMemoryEntry,
+	type LearnerMemoryKind,
+} from "@/src/core";
 
-export function HandbookReader({ initial }: { initial: HandbookRecord }) {
+const KIND_ACCENT: Record<LearnerMemoryKind, { bar: string; badgeBg: string; badgeText: string }> = {
+	misconception: {
+		bar: "var(--semantic-stuck)",
+		badgeBg: "var(--semantic-stuck-bg)",
+		badgeText: "var(--semantic-stuck)",
+	},
+	weakness: {
+		bar: "var(--semantic-stuck)",
+		badgeBg: "var(--semantic-stuck-bg)",
+		badgeText: "var(--semantic-stuck)",
+	},
+	strength: {
+		bar: "var(--semantic-mastered)",
+		badgeBg: "var(--semantic-mastered-bg)",
+		badgeText: "var(--semantic-mastered)",
+	},
+	goal: {
+		bar: "var(--accent-primary)",
+		badgeBg: "var(--bg-elevated)",
+		badgeText: "var(--accent-primary)",
+	},
+	preference: {
+		bar: "var(--accent-primary)",
+		badgeBg: "var(--bg-elevated)",
+		badgeText: "var(--accent-primary)",
+	},
+	episode: {
+		bar: "var(--border-strong)",
+		badgeBg: "var(--bg-elevated)",
+		badgeText: "var(--text-secondary)",
+	},
+};
+
+function tokenizeText(input: string): string[] {
+	const cleaned = input.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+	if (!cleaned) return [];
+	const tokens = new Set<string>();
+	for (const part of cleaned.split(/\s+/)) {
+		if (!part) continue;
+		if (part.length >= 2) tokens.add(part);
+		// Add 2-char bigrams for CJK phrases without whitespace.
+		if (/[\u4e00-\u9fff]{3,}/.test(part)) {
+			for (let i = 0; i < part.length - 1; i++) {
+				tokens.add(part.slice(i, i + 2));
+			}
+		}
+	}
+	return [...tokens];
+}
+
+function rankMemoryEntries(entries: LearnerMemoryEntry[], topicText: string): {
+	items: Array<{ entry: LearnerMemoryEntry; related: boolean }>;
+	stuckCount: number;
+} {
+	const topicTokens = tokenizeText(topicText);
+	const scored = entries.map((entry) => {
+		const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
+		const haystack = `${entry.title} ${entry.detail} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
+		let overlap = 0;
+		for (const token of topicTokens) {
+			if (haystack.includes(token)) overlap++;
+		}
+		const updatedMs = Date.parse(entry.updatedAt) || 0;
+		return {
+			entry,
+			isStuck,
+			overlap,
+			related: overlap > 0,
+			updatedMs,
+		};
+	});
+	scored.sort((a, b) => {
+		if (a.isStuck !== b.isStuck) return a.isStuck ? -1 : 1;
+		if (a.overlap !== b.overlap) return b.overlap - a.overlap;
+		return b.updatedMs - a.updatedMs;
+	});
+	return {
+		items: scored.map(({ entry, related }) => ({ entry, related })),
+		stuckCount: scored.filter((item) => item.isStuck).length,
+	};
+}
+
+function normalizeAnswerKey(answer?: string): string | null {
+	if (!answer) return null;
+	const match = answer.trim().toUpperCase().match(/^([A-Z])/);
+	return match ? match[1]! : answer.trim().toUpperCase();
+}
+
+export function HandbookReader({
+	initial,
+	memory,
+}: {
+	initial: HandbookRecord;
+	memory?: LearnerMemory;
+}) {
 	const [record, setRecord] = useState(initial);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [activeChapter, setActiveChapter] = useState(0);
 	const running = useRef(false);
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
 	const ready = done >= total;
+	const progressPct = total > 0 ? Math.round((done / total) * 100) : 0;
 	const skeletonCount = record.chapters.filter((chapter) => chapter.generatedBy === "template").length;
+
+	const rankedMemory = useMemo(
+		() => rankMemoryEntries(memory?.entries ?? [], `${record.topic} ${record.title}`),
+		[memory?.entries, record.topic, record.title],
+	);
 
 	const generate = async () => {
 		if (running.current) return;
@@ -55,8 +179,28 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 		// id from state and is intentionally not a dependency.
 	}, [record.chapters.length, ready, error]);
 
+	useEffect(() => {
+		if (typeof IntersectionObserver === "undefined" || record.chapters.length === 0) return;
+		const elements = record.chapters
+			.map((ch) => document.getElementById(`chapter-${ch.index}`))
+			.filter((el): el is HTMLElement => el !== null);
+		if (elements.length === 0) return;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				const visible = entries
+					.filter((entry) => entry.isIntersecting)
+					.sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+				if (visible.length === 0) return;
+				const idx = Number(visible[0]!.target.getAttribute("data-chapter-index"));
+				if (Number.isInteger(idx)) setActiveChapter(idx);
+			},
+			{ rootMargin: "-15% 0px -65% 0px", threshold: 0 },
+		);
+		for (const el of elements) observer.observe(el);
+		return () => observer.disconnect();
+	}, [record.chapters]);
+
 	const rewrite = async (index: number) => {
-		if (!window.confirm(`从第 ${index + 1} 章开始重写？后面已经写好的章节会被清掉。`)) return;
 		const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -77,172 +221,570 @@ export function HandbookReader({ initial }: { initial: HandbookRecord }) {
 	};
 
 	return (
-		<div className="grid gap-10 pt-10 lg:grid-cols-[240px_minmax(0,1fr)] xl:gap-16">
-			<aside className="lg:sticky lg:top-8 lg:self-start">
-				<Link href="/handbooks" className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground">
+		<div className="overflow-x-clip rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] lg:grid lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_280px] print:block print:border-0 print:rounded-none">
+			{/* Left column: Sticky TOC + progress + export + print */}
+			<aside
+				data-print-hidden="true"
+				className="flex flex-col border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:self-start lg:overflow-y-auto lg:border-b-0 lg:border-r"
+			>
+				<Link
+					href="/handbooks"
+					className="inline-flex items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+				>
 					<ArrowLeftIcon className="size-3.5" /> 所有讲义
 				</Link>
-				<div className="mt-6 rounded-2xl border border-border/70 bg-card/40 p-4">
-					<div className="flex items-baseline justify-between">
-						<span className="lh-kicker">写作进度</span>
-						<span className="text-[11px] tabular-nums text-muted-foreground">{done}/{total}</span>
+
+				<div className="mt-5 border-t border-[var(--border-hairline)] pt-4">
+					<div className="flex items-baseline justify-between gap-2">
+						<span className="text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">讲义目录</span>
+						<span className="lh-tabular font-mono text-[11px] text-[var(--text-secondary)]">
+							{done} / {total}
+						</span>
 					</div>
-					<div className="mt-3 h-1 overflow-hidden rounded-full bg-border/60">
-						<div className="h-full rounded-full bg-[var(--lh-clay)] transition-all duration-500" style={{ width: `${total ? Math.round((done / total) * 100) : 0}%` }} />
+					<div
+						className="mt-2.5 h-[2px] w-full overflow-hidden rounded-full bg-[var(--border-hairline)]"
+						role="progressbar"
+						aria-valuenow={progressPct}
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-label="讲义写作进度"
+					>
+						<div
+							className="h-full transition-[width] duration-300"
+							style={{
+								width: `${progressPct}%`,
+								backgroundColor: ready ? "var(--semantic-mastered)" : "var(--accent-primary)",
+							}}
+						/>
 					</div>
-					<ol className="mt-4 space-y-1.5">
+
+					<ol className="mt-4 space-y-1">
 						{record.outline.map((item, index) => {
 							const written = index < done;
-							const active = index === done && working;
-							return (
-								<li key={`${item.title}-${index}`} className="flex items-start gap-2 text-[12px] leading-5">
-									<span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${written ? "bg-[var(--lh-green)]" : active ? "bg-[var(--lh-clay)]" : "bg-border"}`} />
-									<span className={written ? "text-foreground/75" : active ? "text-foreground" : "text-muted-foreground/60"}>
-										{item.title}
+							const generatingThis = index === done && working;
+							const isActive = activeChapter === index && written;
+							const label = (
+								<>
+									<span
+										className="lh-tabular mt-0.5 shrink-0 font-mono text-[10.5px]"
+										style={{
+											color: isActive
+												? "var(--accent-primary)"
+												: written
+													? "var(--text-muted)"
+													: "var(--text-muted)",
+										}}
+									>
+										{String(index + 1).padStart(2, "0")}
 									</span>
+									<span className="min-w-0 flex-1 leading-[1.45]">{item.title}</span>
+									<span
+										className="mt-1.5 size-1.5 shrink-0 rounded-full"
+										style={{
+											backgroundColor: isActive
+												? "var(--accent-primary)"
+												: written
+													? "var(--semantic-mastered)"
+													: generatingThis
+														? "var(--accent-primary)"
+														: "var(--border-strong)",
+										}}
+									/>
+								</>
+							);
+
+							return (
+								<li key={`${item.title}-${index}`}>
+									{written ? (
+										<a
+											href={`#chapter-${index}`}
+											onClick={() => setActiveChapter(index)}
+											className={`flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[12px] transition-colors ${
+												isActive
+													? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-hairline)]"
+													: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+											}`}
+										>
+											{label}
+										</a>
+									) : (
+										<div className="flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[12px] text-[var(--text-muted)]">
+											{label}
+										</div>
+									)}
 								</li>
 							);
 						})}
 					</ol>
 				</div>
-				<a
-					href={`/api/huoran/handbooks/${record.id}/export`}
-					className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-border bg-card/60 px-3 py-2 text-[12px] text-foreground transition-colors hover:border-[var(--lh-clay)]"
-				>
-					<DownloadIcon className="size-3.5" /> 导出 Markdown
-				</a>
-				{record.model && <p className="mt-3 px-1 text-[10.5px] leading-5 text-muted-foreground/70">模型：{record.model}</p>}
-			</aside>
 
-			<article className="min-w-0">
-				<header className="border-b border-border/70 pb-8">
-					<p className="lh-kicker">智能讲义 · {record.topic}</p>
-					<h1 className="lh-display mt-4 text-[36px] leading-tight text-foreground md:text-[46px]">{record.title}</h1>
-					{record.audience && <p className="mt-4 text-[13px] text-muted-foreground">写给：{record.audience}</p>}
-				</header>
-
-				{(error || record.error) && (
-					<div className="mt-6 rounded-xl border border-[var(--lh-error)]/30 bg-[var(--lh-error)]/5 px-4 py-3 text-[12.5px] text-[var(--lh-error)]">
-						<p>{error || record.error}</p>
-						{!ready && (
-							<button
-								type="button"
-								onClick={() => { setError(null); void generate(); }}
-								className="mt-2 text-[12px] underline underline-offset-4"
-							>
-								再试一次
-							</button>
-						)}
-					</div>
-				)}
-
-				<div className="mt-10 space-y-14">
-					{record.chapters.map((chapter) => (
-						<section key={chapter.id} id={chapter.id} className="lh-rise">
-							<div className="flex items-start justify-between gap-4">
-								<div>
-									<p className="lh-kicker">第 {chapter.index + 1} 章</p>
-									<h2 className="lh-display-soft mt-2 text-[26px] text-foreground md:text-[30px]">{chapter.title}</h2>
-									{chapter.goal && <p className="mt-2 text-[13px] leading-6 text-muted-foreground">这一章要解决：{chapter.goal}</p>}
-								</div>
-								<button
-									type="button"
-									onClick={() => void rewrite(chapter.index)}
-									title="从这一章重写"
-									className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-card/50 px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-								>
-									<RefreshCwIcon className="size-3" /> 重写
-								</button>
-							</div>
-							<div className="mt-6 space-y-6">
-								{chapter.blocks.map((block) => <Block key={block.id} block={block} />)}
-							</div>
-							{chapter.generatedBy === "template" && (
-								<p className="mt-4 text-[10.5px] text-muted-foreground/60">
-									这一章是离线骨架。配好模型后，点“重写”可以让它按你的主题写完整。
-								</p>
-							)}
-						</section>
-					))}
-
-					{!ready && (
-						<section className="rounded-2xl border border-dashed border-border/80 px-6 py-10">
-							<div className="flex items-center gap-2 text-[13px] text-foreground">
-								<Loader2Icon className="size-4 animate-spin text-[var(--lh-clay)]" />
-								{working ? `正在写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}` : "准备写下一章…"}
-							</div>
-							<p className="mt-2 text-[12px] text-muted-foreground">每写完一章就会立刻保存。你现在就可以往下读。</p>
-							<div className="mt-5 space-y-2">
-								<div className="h-2.5 w-3/4 animate-pulse rounded bg-border/50" />
-								<div className="h-2.5 w-full animate-pulse rounded bg-border/40" />
-								<div className="h-2.5 w-5/6 animate-pulse rounded bg-border/30" />
-							</div>
-						</section>
-					)}
-
-					{ready && (
-						<section className="rounded-2xl border border-border/70 bg-card/50 p-6 text-center">
-							<CheckIcon className="mx-auto size-5 text-[var(--lh-green)]" />
-							<p className="lh-display-soft mt-3 text-[19px] text-foreground">{skeletonCount > 0 ? "目录写完了，还有章节是骨架" : "整本写完了"}</p>
-							<p className="mt-1 text-[12.5px] text-muted-foreground">{skeletonCount > 0 ? `有 ${skeletonCount} 章还是离线骨架。配好模型后，点对应章节的“重写”。` : "回去做一遍检查题；卡住的地方，直接去工作台问。"}</p>
-							<div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-								<a href={`/api/huoran/handbooks/${record.id}/export`} className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3.5 py-1.5 text-[12px] text-background">
-									<DownloadIcon className="size-3.5" /> 导出 Markdown
-								</a>
-								<Link href="/" className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-[12px] text-foreground">
-									<SparklesIcon className="size-3.5" /> 去问一道题
-								</Link>
-							</div>
-						</section>
+				<div className="mt-6 space-y-2 border-t border-[var(--border-hairline)] pt-4">
+					<a
+						href={`/api/huoran/handbooks/${record.id}/export`}
+						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+					>
+						<DownloadIcon className="size-3.5 text-[var(--text-secondary)]" /> 导出 Markdown
+					</a>
+					<button
+						type="button"
+						onClick={() => window.print()}
+						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+					>
+						<PrinterIcon className="size-3.5" /> 打印讲义
+					</button>
+					{record.model && (
+						<p className="lh-tabular px-1 pt-1 font-mono text-[10.5px] leading-4 text-[var(--text-muted)]">
+							model: {record.model}
+						</p>
 					)}
 				</div>
+			</aside>
+
+			{/* Center column: Publication reading sheet */}
+			<article className="min-w-0 bg-[var(--bg-canvas)] px-6 py-8 md:px-10 md:py-10 print:px-0 print:py-0">
+				<div className="mx-auto max-w-[70ch]">
+					<header className="border-b border-[var(--border-hairline)] pb-7">
+						<div className="flex flex-wrap items-center gap-2 text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+							<BookMarkedIcon className="size-3.5 text-[var(--accent-primary)]" />
+							<span>智能讲义</span>
+							<span aria-hidden="true">/</span>
+							<span>{record.topic}</span>
+						</div>
+						<h1 className="font-title mt-3.5 text-[30px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] md:text-[38px]">
+							{record.title}
+						</h1>
+						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-[var(--text-secondary)]">
+							{record.audience && <span>适用读者：{record.audience}</span>}
+							<span className="lh-tabular font-mono text-[11.5px] text-[var(--text-muted)]">
+								{done} / {total} 章
+							</span>
+						</div>
+					</header>
+
+					{(error || record.error) && (
+						<div
+							role="alert"
+							className="mt-6 rounded-[10px] border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-[12.5px] text-[var(--text-primary)]"
+						>
+							<p className="text-[var(--semantic-stuck)]">{error || record.error}</p>
+							{!ready && (
+								<button
+									type="button"
+									onClick={() => {
+										setError(null);
+										void generate();
+									}}
+									className="mt-2 text-[12px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
+								>
+									再试一次
+								</button>
+							)}
+						</div>
+					)}
+
+					<div className="mt-10 space-y-14">
+						{record.chapters.map((chapter) => (
+							<section
+								key={chapter.id}
+								id={`chapter-${chapter.index}`}
+								data-chapter-index={chapter.index}
+								className="scroll-mt-8 border-b border-[var(--border-hairline)] pb-12 last:border-b-0 last:pb-4"
+							>
+								<span id={chapter.id} className="sr-only" aria-hidden="true" />
+								<div className="flex flex-wrap items-start justify-between gap-4">
+									<div className="min-w-0 flex-1">
+										<p className="lh-tabular font-mono text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+											第 {String(chapter.index + 1).padStart(2, "0")} 章
+										</p>
+										<h2 className="font-title mt-2 text-[24px] font-semibold leading-[1.3] tracking-[-0.02em] text-[var(--text-primary)] md:text-[28px]">
+											{chapter.title}
+										</h2>
+										{chapter.goal && (
+											<p className="mt-2.5 border-l-2 border-[var(--accent-primary)] pl-3 text-[13.5px] leading-6 text-[var(--text-secondary)]">
+												本章目标：{chapter.goal}
+											</p>
+										)}
+									</div>
+								</div>
+
+								<div className="mt-7 space-y-6">
+									{chapter.blocks.map((block) => (
+										<Block key={block.id} block={block} />
+									))}
+								</div>
+
+								{chapter.generatedBy === "template" && (
+									<p className="mt-5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+										这一章当前是离线骨架。配置模型后，点击下方“重写本章”可按你的学习主题生成完整内容。
+									</p>
+								)}
+
+								<footer
+									data-print-hidden="true"
+									className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4"
+								>
+									<div className="flex flex-wrap items-center gap-2">
+										<Link
+											href="/"
+											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+										>
+											<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" /> 去问一道题
+										</Link>
+										<Link
+											href="/chat/new?mode=practice"
+											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+										>
+											<TargetIcon className="size-3.5" /> 出题检验
+										</Link>
+									</div>
+									<ConfirmInline
+										trigger={
+											<span className="inline-flex items-center gap-1">
+												<RefreshCwIcon className="size-3" /> 重写本章
+											</span>
+										}
+										ariaLabel={`重写第 ${chapter.index + 1} 章`}
+										prompt={`从第 ${chapter.index + 1} 章起重写？`}
+										confirmLabel="确认重写"
+										tone="default"
+										triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+										onConfirm={() => rewrite(chapter.index)}
+									/>
+								</footer>
+							</section>
+						))}
+
+						{!ready && (
+							<section className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
+								<div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+									<Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" />
+									{working
+										? `正在撰写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}`
+										: "准备撰写下一章…"}
+								</div>
+								<p className="mt-2 text-[12px] text-[var(--text-secondary)]">
+									每写完一章会自动落盘保存，你现在就可以先阅读已完成部分。
+								</p>
+								<div className="mt-5 space-y-2.5">
+									<div className="h-2.5 w-3/4 rounded bg-[var(--border-hairline)]" />
+									<div className="h-2.5 w-full rounded bg-[var(--border-hairline)]" />
+									<div className="h-2.5 w-5/6 rounded bg-[var(--border-hairline)]" />
+								</div>
+							</section>
+						)}
+
+						{ready && (
+							<section
+								data-print-hidden="true"
+								className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-6 text-center"
+							>
+								<CheckIcon className="mx-auto size-5 text-[var(--semantic-mastered)]" />
+								<p className="font-title mt-3 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+									{skeletonCount > 0 ? "目录已生成，部分章节仍为骨架" : "整本讲义已完成"}
+								</p>
+								<p className="mx-auto mt-1.5 max-w-[46ch] text-[12.5px] leading-6 text-[var(--text-secondary)]">
+									{skeletonCount > 0
+										? `共有 ${skeletonCount} 章仍为离线骨架。配置模型后，点击对应章节底部的“重写本章”。`
+										: "合上讲义先做一遍自检题；仍有模糊的地方，直接回到工作台或刷题巩固。"}
+								</p>
+								<div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+									<a
+										href={`/api/huoran/handbooks/${record.id}/export`}
+										className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 py-2 text-[12px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90"
+									>
+										<DownloadIcon className="size-3.5" /> 导出 Markdown
+									</a>
+									<Link
+										href="/chat/new?mode=practice"
+										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+									>
+										<TargetIcon className="size-3.5 text-[var(--accent-primary)]" /> 出题检验
+									</Link>
+									<Link
+										href="/"
+										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+									>
+										<SparklesIcon className="size-3.5" /> 去问一道题
+									</Link>
+								</div>
+							</section>
+						)}
+					</div>
+				</div>
 			</article>
+
+			{/* Right column: Tiled learner memory & stuck-point cards */}
+			<aside
+				data-print-hidden="true"
+				className="border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 xl:sticky xl:top-6 xl:max-h-[calc(100dvh-3rem)] xl:self-start xl:overflow-y-auto xl:border-l xl:border-t-0"
+			>
+				<div className="flex items-center justify-between gap-2 pb-3">
+					<div>
+						<h2 className="text-[12px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+							学习记忆与卡点
+						</h2>
+						<p className="lh-tabular mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+							{rankedMemory.stuckCount} 个卡点 · {rankedMemory.items.length} 条记忆
+						</p>
+					</div>
+					<Link
+						href="/memory"
+						className="rounded-[8px] px-2 py-1 text-[11px] text-[var(--accent-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+					>
+						全部
+					</Link>
+				</div>
+
+				{rankedMemory.items.length === 0 ? (
+					<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-6 text-center">
+						<p className="text-[12.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
+						<p className="mt-1.5 text-[11.5px] leading-5 text-[var(--text-secondary)]">
+							阅读时遇到模糊概念，可回到工作台追问，或前往学习记忆手动记录。
+						</p>
+						<Link
+							href="/memory"
+							className="mt-3 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+						>
+							打开学习记忆 <ArrowRightIcon className="size-3" />
+						</Link>
+					</div>
+				) : (
+					<div className="space-y-2.5">
+						{rankedMemory.items.map(({ entry, related }) => {
+							const tone = KIND_ACCENT[entry.kind];
+							const pct = Math.max(0, Math.min(100, Math.round(entry.confidence * 100)));
+							const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
+							return (
+								<article
+									key={entry.id}
+									className="overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+									style={{ borderLeftWidth: "3px", borderLeftColor: tone.bar }}
+								>
+									<div className="p-3.5">
+										<div className="flex items-center justify-between gap-2">
+											<span
+												className="inline-flex items-center rounded-[6px] px-1.5 py-0.5 text-[10.5px] font-medium"
+												style={{ backgroundColor: tone.badgeBg, color: tone.badgeText }}
+											>
+												{MEMORY_KIND_LABEL[entry.kind]}
+											</span>
+											{related && (
+												<span className="font-mono text-[10px] text-[var(--accent-primary)]">相关</span>
+											)}
+										</div>
+
+										<h3 className="mt-2 text-[12.5px] font-medium leading-[1.45] text-[var(--text-primary)]">
+											{entry.title}
+										</h3>
+										<p className="mt-1 line-clamp-3 text-[11.5px] leading-[1.55] text-[var(--text-secondary)]">
+											{entry.detail}
+										</p>
+
+										<div className="mt-3">
+											<div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+												<span>{entry.kind === "strength" ? "把握程度" : "记录置信度"}</span>
+												<span className="lh-tabular font-mono">{pct}%</span>
+											</div>
+											<div className="mt-1 h-[2px] w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+												<div
+													className="h-full"
+													style={{ width: `${pct}%`, backgroundColor: tone.bar }}
+												/>
+											</div>
+										</div>
+
+										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[11px]">
+											<Link
+												href="/memory"
+												className="text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+											>
+												查看记录
+											</Link>
+											<Link
+												href={isStuck ? "/chat/new?mode=practice" : "/"}
+												className="inline-flex items-center gap-0.5 font-medium text-[var(--accent-primary)] hover:underline"
+											>
+												{isStuck ? "去巩固" : "去提问"} <ArrowRightIcon className="size-3" />
+											</Link>
+										</div>
+									</div>
+								</article>
+							);
+						})}
+					</div>
+				)}
+			</aside>
 		</div>
 	);
 }
 
 function Block({ block }: { block: HandbookBlock }) {
 	const [revealed, setRevealed] = useState(false);
-	const [flipped, setFlipped] = useState<number | null>(null);
+	const [selectedOption, setSelectedOption] = useState<string | null>(null);
+	const [cardIndex, setCardIndex] = useState(0);
+	const [cardFlipped, setCardFlipped] = useState(false);
 
 	if (block.type === "callout") {
-		const tone = block.tone === "warning"
-			? { border: "rgba(176,122,36,0.35)", bg: "rgba(246,235,206,0.55)", label: "容易错" }
-			: block.tone === "success"
-				? { border: "rgba(76,114,89,0.35)", bg: "rgba(225,235,228,0.55)", label: "记住了" }
-				: { border: "rgba(191,91,65,0.28)", bg: "rgba(244,223,214,0.45)", label: "提示" };
+		const tone =
+			block.tone === "warning"
+				? {
+						accent: "var(--semantic-stuck)",
+						bg: "var(--semantic-stuck-bg)",
+						label: "容易错",
+					}
+				: block.tone === "success"
+					? {
+							accent: "var(--semantic-mastered)",
+							bg: "var(--semantic-mastered-bg)",
+							label: "核心结论",
+						}
+					: {
+							accent: "var(--accent-primary)",
+							bg: "var(--bg-elevated)",
+							label: "提示",
+						};
 		return (
-			<aside className="rounded-xl border px-4 py-3.5" style={{ borderColor: tone.border, background: tone.bg }}>
-				<div className="flex items-center gap-2 text-[10.5px] tracking-[0.12em] text-foreground/60">
-					<span className="size-1.5 rounded-full" style={{ background: tone.border }} /> {tone.label}
+			<aside
+				className="rounded-[10px] border border-[var(--border-hairline)] px-4 py-3.5"
+				style={{
+					borderLeftWidth: "3px",
+					borderLeftColor: tone.accent,
+					backgroundColor: tone.bg,
+				}}
+			>
+				<div
+					className="flex items-center gap-2 text-[10.5px] font-semibold tracking-[0.08em]"
+					style={{ color: tone.accent }}
+				>
+					<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.accent }} />
+					{tone.label}
 				</div>
-				{block.title && <p className="mt-1.5 text-[13.5px] font-medium text-foreground">{block.title}</p>}
-				{block.body && <div className="lh-prose mt-1 text-[13.5px] leading-7 text-foreground/85"><HostMarkdown text={block.body} /></div>}
+				{block.title && (
+					<p className="mt-1.5 text-[13.5px] font-semibold text-[var(--text-primary)]">{block.title}</p>
+				)}
+				{block.body && (
+					<div className="lh-prose mt-1 text-[13.5px] leading-7 text-[var(--text-primary)]">
+						<HostMarkdown text={block.body} />
+					</div>
+				)}
 			</aside>
 		);
 	}
 
 	if (block.type === "quiz") {
+		const answerKey = normalizeAnswerKey(block.answer);
+		const options = block.options ?? [];
+		const picked = selectedOption !== null;
+		const isCorrect = picked && answerKey !== null && selectedOption.toUpperCase() === answerKey;
+		const showAnswer = revealed || picked;
+
 		return (
-			<div className="rounded-xl border border-border bg-card/50 p-5">
-				<p className="lh-kicker">检查题</p>
-				<p className="mt-2 text-[14px] font-medium leading-6 text-foreground">{block.question ?? block.title}</p>
-				<div className="mt-4 space-y-2">
-					{(block.options ?? []).map((option) => (
-						<div key={option.label} className="flex items-start gap-2.5 rounded-lg border border-border/70 px-3 py-2 text-[13px] text-foreground/85">
-							<span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-border text-[10.5px] text-muted-foreground">{option.label}</span>
-							<span className="leading-6">{option.text}</span>
-						</div>
-					))}
+			<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
+				<div className="flex items-center justify-between gap-2">
+					<p className="text-[11px] font-semibold tracking-[0.08em] text-[var(--accent-primary)]">检查题</p>
+					{picked && (
+						<span
+							className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium"
+							style={{
+								backgroundColor: isCorrect ? "var(--semantic-mastered-bg)" : "var(--semantic-stuck-bg)",
+								color: isCorrect ? "var(--semantic-mastered)" : "var(--semantic-stuck)",
+							}}
+						>
+							{isCorrect ? <CheckCircle2Icon className="size-3.5" /> : <XCircleIcon className="size-3.5" />}
+							{isCorrect ? "选对了" : "再核对一下"}
+						</span>
+					)}
 				</div>
-				{!revealed ? (
-					<button type="button" onClick={() => setRevealed(true)} className="mt-4 text-[12px] text-[var(--lh-clay)]">
-						先自己想，再点开答案
+
+				<p className="mt-2.5 text-[14px] font-medium leading-6 text-[var(--text-primary)]">
+					{block.question ?? block.title}
+				</p>
+
+				<div className="mt-4 space-y-2" role="group" aria-label="检查题选项">
+					{options.map((option) => {
+						const key = option.label.trim().toUpperCase();
+						const isSelected = selectedOption === key;
+						const optionIsRight = answerKey !== null && key === answerKey;
+						let borderColor = "var(--border-hairline)";
+						let bgColor = "var(--bg-canvas)";
+						let badgeBg = "var(--bg-elevated)";
+						let badgeColor = "var(--text-secondary)";
+
+						if (showAnswer && optionIsRight) {
+							borderColor = "var(--semantic-mastered)";
+							bgColor = "var(--semantic-mastered-bg)";
+							badgeBg = "var(--semantic-mastered)";
+							badgeColor = "var(--bg-canvas)";
+						} else if (isSelected && !optionIsRight) {
+							borderColor = "var(--semantic-stuck)";
+							bgColor = "var(--semantic-stuck-bg)";
+							badgeBg = "var(--semantic-stuck)";
+							badgeColor = "var(--bg-canvas)";
+						} else if (isSelected) {
+							borderColor = "var(--accent-primary)";
+						}
+
+						return (
+							<button
+								key={option.label}
+								type="button"
+								onClick={() => setSelectedOption(key)}
+								aria-pressed={isSelected}
+								className="flex w-full items-start gap-2.5 rounded-[8px] border px-3 py-2.5 text-left text-[13px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+								style={{ borderColor, backgroundColor: bgColor }}
+							>
+								<span
+									className="lh-tabular mt-0.5 grid size-5 shrink-0 place-items-center rounded-[6px] font-mono text-[10.5px] font-medium"
+									style={{ backgroundColor: badgeBg, color: badgeColor }}
+								>
+									{option.label}
+								</span>
+								<span className="leading-6">{option.text}</span>
+							</button>
+						);
+					})}
+				</div>
+
+				<div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+					<button
+						type="button"
+						onClick={() => setRevealed((open) => !open)}
+						className="text-[12px] font-medium text-[var(--accent-primary)] transition-opacity hover:opacity-80"
+					>
+						{showAnswer ? "收起解析" : "先自己想，再点开答案"}
 					</button>
-				) : (
-					<div className="mt-4 rounded-lg bg-[var(--lh-green-soft)]/60 px-3.5 py-3 text-[12.5px] leading-6 text-foreground/85">
-						<p><strong className="font-medium">答案：</strong>{block.answer}</p>
-						{block.explanation && <div className="lh-prose mt-1"><HostMarkdown text={block.explanation} /></div>}
+					{picked && (
+						<button
+							type="button"
+							onClick={() => {
+								setSelectedOption(null);
+								setRevealed(false);
+							}}
+							className="text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+						>
+							重置作答
+						</button>
+					)}
+				</div>
+
+				{showAnswer && (
+					<div
+						className="mt-3 rounded-[8px] border border-[var(--border-hairline)] px-3.5 py-3 text-[12.5px] leading-6 text-[var(--text-primary)]"
+						style={{
+							borderLeftWidth: "3px",
+							borderLeftColor: "var(--semantic-mastered)",
+							backgroundColor: "var(--semantic-mastered-bg)",
+						}}
+					>
+						<p>
+							<strong className="font-semibold">参考答案：</strong>
+							<span className="lh-tabular font-mono">{block.answer}</span>
+						</p>
+						{block.explanation && (
+							<div className="lh-prose mt-1 text-[var(--text-primary)]">
+								<HostMarkdown text={block.explanation} />
+							</div>
+						)}
 					</div>
 				)}
 			</div>
@@ -250,56 +792,138 @@ function Block({ block }: { block: HandbookBlock }) {
 	}
 
 	if (block.type === "flashcards") {
+		const cards = block.cards ?? [];
+		if (cards.length === 0) return null;
+		const safeIndex = Math.min(cardIndex, cards.length - 1);
+		const current = cards[safeIndex]!;
+
 		return (
-			<div>
-				{block.title && <h3 className="mb-3 text-[13px] tracking-[0.1em] text-muted-foreground">{block.title}</h3>}
-				<div className="grid gap-2.5 sm:grid-cols-2">
-					{(block.cards ?? []).map((card, index) => (
-						<button
-							key={`${card.front}-${index}`}
-							type="button"
-							onClick={() => setFlipped(flipped === index ? null : index)}
-							className="min-h-[92px] rounded-xl border border-border bg-card/45 px-4 py-3 text-left transition-colors hover:border-[var(--lh-clay)]"
-						>
-							<p className="text-[10.5px] tracking-[0.12em] text-muted-foreground">记忆卡 · {flipped === index ? "背面" : "正面"}</p>
-							<p className="mt-2 text-[13px] leading-6 text-foreground/85">{flipped === index ? card.back : card.front}</p>
-						</button>
-					))}
+			<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
+				<div className="flex items-center justify-between gap-3">
+					<h3 className="text-[12px] font-semibold tracking-[0.06em] text-[var(--text-secondary)]">
+						{block.title || "记忆卡片"}
+					</h3>
+					<span className="lh-tabular font-mono text-[11.5px] text-[var(--text-muted)]">
+						{safeIndex + 1} / {cards.length}
+					</span>
 				</div>
+
+				<button
+					type="button"
+					onClick={() => setCardFlipped((v) => !v)}
+					className="mt-3.5 flex min-h-[124px] w-full flex-col justify-between rounded-[10px] border bg-[var(--bg-canvas)] p-5 text-left transition-colors hover:border-[var(--border-strong)]"
+					style={{
+						borderColor: cardFlipped ? "var(--accent-primary)" : "var(--border-hairline)",
+						borderTopWidth: cardFlipped ? "2px" : "1px",
+					}}
+				>
+					<div className="flex w-full items-center justify-between text-[10.5px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+						<span>{cardFlipped ? "背面 · 答案" : "正面 · 提示"}</span>
+						<span>点击翻面</span>
+					</div>
+					<p className="mt-3 text-[14px] leading-7 text-[var(--text-primary)]">
+						{cardFlipped ? current.back : current.front}
+					</p>
+				</button>
+
+				{cards.length > 1 && (
+					<div className="mt-3 flex items-center justify-between gap-2">
+						<button
+							type="button"
+							onClick={() => {
+								setCardIndex((prev) => (prev - 1 + cards.length) % cards.length);
+								setCardFlipped(false);
+							}}
+							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+						>
+							<ChevronLeftIcon className="size-3.5" /> 上一张
+						</button>
+						<div className="flex items-center gap-1.5" role="tablist" aria-label="切换记忆卡片">
+							{cards.map((card, i) => (
+								<button
+									key={`${card.front}-${i}`}
+									type="button"
+									role="tab"
+									aria-selected={i === safeIndex}
+									aria-label={`第 ${i + 1} 张卡片`}
+									onClick={() => {
+										setCardIndex(i);
+										setCardFlipped(false);
+									}}
+									className="h-1.5 rounded-full transition-colors"
+									style={{
+										width: i === safeIndex ? "18px" : "6px",
+										backgroundColor: i === safeIndex ? "var(--accent-primary)" : "var(--border-strong)",
+									}}
+								/>
+							))}
+						</div>
+						<button
+							type="button"
+							onClick={() => {
+								setCardIndex((prev) => (prev + 1) % cards.length);
+								setCardFlipped(false);
+							}}
+							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+						>
+							下一张 <ChevronRightIcon className="size-3.5" />
+						</button>
+					</div>
+				)}
 			</div>
 		);
 	}
 
 	if (block.type === "figure") {
+		const items = block.items ?? [];
 		return (
-			<div className="rounded-xl border border-border/70 bg-card/35 p-5">
-				{block.title && <h3 className="text-[13px] font-medium text-foreground">{block.title}</h3>}
-				<ol className="mt-4 flex flex-wrap items-stretch gap-2">
-					{(block.items ?? []).map((item, index) => (
+			<figure className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
+				{block.title && (
+					<figcaption className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+						{block.title}
+					</figcaption>
+				)}
+				<ol className="mt-4 flex flex-wrap items-center gap-2">
+					{items.map((item, index) => (
 						<li key={`${item}-${index}`} className="flex items-center gap-2">
-							<span className="rounded-lg border border-border bg-background/60 px-3 py-2 text-[12px] text-foreground/80">{item}</span>
-							{index < (block.items?.length ?? 0) - 1 && <span className="text-muted-foreground/40">→</span>}
+							<span className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)]">
+								<span className="lh-tabular font-mono text-[10px] text-[var(--text-muted)]">
+									{String(index + 1).padStart(2, "0")}
+								</span>
+								<span>{item}</span>
+							</span>
+							{index < items.length - 1 && (
+								<ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+							)}
 						</li>
 					))}
 				</ol>
-				{block.body && <div className="lh-prose mt-3 text-[13px] leading-7 text-foreground/85"><HostMarkdown text={block.body} /></div>}
-			</div>
+				{block.body && (
+					<div className="lh-prose mt-3.5 text-[13px] leading-7 text-[var(--text-secondary)]">
+						<HostMarkdown text={block.body} />
+					</div>
+				)}
+			</figure>
 		);
 	}
 
 	return (
 		<section>
-			{block.title && <h3 className="lh-display-soft text-[19px] text-foreground">{block.title}</h3>}
+			{block.title && (
+				<h3 className="font-title text-[20px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]">
+					{block.title}
+				</h3>
+			)}
 			{block.body && (
-				<div className="lh-prose mt-2 text-[14px] leading-8 text-foreground/88">
+				<div className="lh-prose mt-2.5 text-[14.5px] leading-[1.85] text-[var(--text-primary)]">
 					<HostMarkdown text={block.body} />
 				</div>
 			)}
 			{block.items && block.items.length > 0 && (
-				<ul className="mt-3 space-y-1.5">
+				<ul className="mt-3.5 space-y-2">
 					{block.items.map((item, index) => (
-						<li key={`${item}-${index}`} className="flex gap-2.5 text-[13.5px] leading-7 text-foreground/85">
-							<span className="mt-[11px] size-1 shrink-0 rounded-full bg-[var(--lh-clay)]" />
+						<li key={`${item}-${index}`} className="flex gap-2.5 text-[13.5px] leading-7 text-[var(--text-primary)]">
+							<span className="mt-[12px] size-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" />
 							<span>{item}</span>
 						</li>
 					))}

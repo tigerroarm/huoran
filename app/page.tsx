@@ -1,8 +1,8 @@
 import { HuoranHome } from "@/components/huoran/home";
 import { slotsConfigured } from "@/src/core";
-import { listHandbooks, readLearnerMemory, readSettingsRecord, stores } from "@/src/server";
+import { loadHomeDashboard, readSettingsRecord } from "@/src/server";
 
-// Dynamic: recent sessions, memory and the setup state are per-machine
+// Dynamic: recent sessions, memory, handbooks and setup state are per-machine
 // disk state; every navigation must re-read them.
 export const dynamic = "force-dynamic";
 
@@ -13,12 +13,12 @@ export const metadata = {
 
 export default function HomePage() {
 	const record = readSettingsRecord();
+	const { dashboard, profileName } = loadHomeDashboard();
 	return (
 		<HuoranHome
 			initialConfigured={slotsConfigured(record?.models)}
-			recent={stores.chatStore.listChats().slice(0, 6)}
-			memory={readLearnerMemory()}
-			handbookCount={listHandbooks().length}
+			dashboard={dashboard}
+			profileName={profileName}
 		/>
 	);
 }

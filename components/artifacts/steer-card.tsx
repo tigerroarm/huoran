@@ -42,14 +42,14 @@ export function SubagentSteerCard({ message }: { message: LhViewMessage }) {
 		// Recovery/delivery failures share this marker family, but are not
 		// learner aborts and do not invent an outcome for an unreadable task.
 		if (typeof aborted?.data?.failure === "string") return (
-			<div data-testid="job-delivery-failure" role="alert" className="space-y-1 rounded-xl border bg-card p-4 text-sm">
+			<div data-testid="job-delivery-failure" role="alert" className="space-y-1 rounded-[10px] border bg-card p-4 text-sm">
 				<p className="font-medium">后台任务恢复或交付失败</p>
 				<p className="whitespace-pre-wrap break-words text-muted-foreground">{aborted.data.failure}</p>
 			</div>
 		);
 		if (aborted?.data) return <AbortedBadge kind={aborted.data.kind ?? "job"} />;
 		return (
-				<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+				<div className="rounded-[10px] border bg-card p-4 text-sm text-muted-foreground">
 				后台助手已完成，但无法显示结果。
 			</div>
 		);
