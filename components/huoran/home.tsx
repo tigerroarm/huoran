@@ -14,6 +14,7 @@ import {
 	SettingsIcon,
 	SparklesIcon,
 } from "lucide-react";
+import { Trial } from "./trial";
 import { HuoranBrand } from "./brand";
 import { HuoranSettingsButton } from "./settings-button";
 import { HuoranThemeToggle } from "./theme-toggle";
@@ -133,6 +134,7 @@ export function HuoranHome({
 								讲过的卡点，下次会先补上。
 							</p>
 
+							{(!configured || zeroKeys) && <Trial />}
 							<div className="lh-ask mt-8 max-w-[640px] p-2">
 								<div className="flex items-center justify-between px-2 pt-1.5">
 									<div className="lh-seg" role="tablist" aria-label="学习方式">
@@ -149,8 +151,10 @@ export function HuoranHome({
 								</div>
 								<textarea
 									value={topic}
+									aria-label={mode === "practice" ? "练习要求" : "学习问题"}
 									onChange={(event) => setTopic(event.target.value)}
 									onKeyDown={(event) => {
+										if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
 										if (event.key === "Enter" && !event.shiftKey) {
 											event.preventDefault();
 											void start();

@@ -101,6 +101,63 @@ function stringList(value: unknown, limit = MAX_ITEMS): string[] | undefined {
 	return out.length > 0 ? out : undefined;
 }
 
+/** Models sometimes serialize a choice object as a string. Only this known
+ * shape is decoded; ordinary answer text can itself be a JSON literal. */
+function quizChoice(value: unknown): { structured: boolean; label?: string; value?: string } {
+	let candidate = value;
+	if (typeof candidate === "string") {
+		const trimmed = candidate.trim();
+		if (!trimmed.startsWith("{")) return { structured: false };
+		const looksLikeChoice = /^\{\s*"(?:label|value)"\s*:/.test(trimmed);
+		if (trimmed.length > 1200) return { structured: looksLikeChoice };
+		try { candidate = JSON.parse(trimmed) as unknown; }
+		catch { return { structured: looksLikeChoice }; }
+	}
+	const fields = record(candidate);
+	if (!fields || (!Object.hasOwn(fields, "label") && !Object.hasOwn(fields, "value"))) return { structured: false };
+	if (Object.keys(fields).length !== 2 || !Object.hasOwn(fields, "label") || !Object.hasOwn(fields, "value")) return { structured: true };
+	const label = text(fields.label, 1200), alias = text(fields.value, 1600);
+	return { structured: true, label, value: alias };
+}
+
+function quizExplanation(block: StudyUiBlock): StudyUiBlock {
+	return { type: "explain", title: block.question ? block.title : undefined, body: block.question ?? block.body ?? block.title ?? "这道练习暂时无法显示。" };
+}
+
+// Keep this in agreement with the renderer: answers can be label text, A/B,
+// or a one-based position. Ambiguous shorthand must never mark two options.
+function hasUniqueQuizAnswer(block: StudyUiBlock): boolean {
+	const options = block.options ?? [];
+	const answer = block.answer?.trim().toLowerCase();
+	if (!block.question || options.length < 2 || !answer) return false;
+	if (new Set(options.map((option) => option.toLowerCase())).size !== options.length) return false;
+	return options.filter((option, index) =>
+		answer === String(index + 1) || answer === option.toLowerCase() || answer === String.fromCharCode(97 + index)
+	).length === 1;
+}
+
+function normalizeQuiz(item: Record<string, unknown>, block: StudyUiBlock): StudyUiBlock {
+	if (!Array.isArray(item.options)) return hasUniqueQuizAnswer(block) ? block : quizExplanation(block);
+	if (item.options.length > MAX_ITEMS) return quizExplanation(block);
+	const choices = item.options.map(quizChoice);
+	if (!choices.some((choice) => choice.structured)) {
+		// Filtering out a malformed option can move a positional answer.
+		return item.options.length === block.options?.length && hasUniqueQuizAnswer(block) ? block : quizExplanation(block);
+	}
+	if (block.question && choices.length >= 2 && choices.every((choice) => choice.structured && choice.label && choice.value)) {
+		const labels = choices.map((choice) => choice.label!);
+		const aliases = choices.map((choice) => choice.value!.toLowerCase());
+		const answer = block.answer?.toLowerCase();
+		const matches = choices.map((choice, index) => answer === aliases[index] || answer === choice.label!.toLowerCase() ? index : -1).filter((index) => index >= 0);
+		if (new Set(aliases).size === choices.length && matches.length === 1) {
+			const match = matches[0]!;
+			const decoded = { ...block, options: labels, answer: labels[match]! };
+			if (hasUniqueQuizAnswer(decoded)) return decoded;
+		}
+	}
+	return quizExplanation(block);
+}
+
 function rows(value: unknown): string[][] | undefined {
 	if (!Array.isArray(value)) return undefined;
 	const out = value.slice(0, MAX_ROWS).flatMap((row) => {
@@ -161,6 +218,11 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 		answer: text(item.answer, 1600),
 		explanation: text(item.explanation, 2400),
 	};
+
+	if (type === "quiz") {
+		const quiz = normalizeQuiz(item, block);
+		if (quiz !== block) return quiz;
+	}
 
 	// 弱模型常见退化：只给 title，不给内容。这里不丢弃它，而是把
 	// title 当作正文，让画布至少保留信息。
