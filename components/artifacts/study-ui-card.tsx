@@ -48,14 +48,11 @@ function blockIcon(type: StudyUiBlock["type"]) {
 function BlockFrame({ block, children }: { block: StudyUiBlock; children: React.ReactNode }) {
 	return (
 		<section className={cn(
-			"lh-canvas-block min-w-0 rounded-[18px] border border-[color:var(--lh-rule)] bg-[color:var(--lh-paper)] p-4 sm:p-5",
-			block.type === "note" && "bg-[color:var(--lh-gold-soft)]",
-			block.type === "formula" && "bg-[color:var(--lh-ink)] text-[color:var(--lh-paper)]",
+			"lh-canvas-block min-w-0 rounded-[10px] border border-[color:var(--lh-rule)] bg-[color:var(--lh-paper-2)] p-4 sm:p-5",
+			block.type === "note" && "border-l-2 border-l-[color:var(--lh-clay)] bg-[color:var(--lh-clay-soft)]",
+			block.type === "formula" && "border-l-2 border-l-[color:var(--lh-gold)] bg-[color:var(--lh-paper-3)] text-[color:var(--lh-ink)]",
 		)}>
-			<div className={cn(
-				"mb-3 flex items-center gap-2 font-ui text-[10px] uppercase tracking-[0.18em]",
-				block.type === "formula" ? "text-white/55" : "text-[color:var(--lh-muted)]",
-			)}>
+			<div className="mb-3 flex items-center gap-2 font-ui text-[10px] uppercase tracking-[0.18em] text-[color:var(--lh-muted)]">
 				<span className="flex size-6 items-center justify-center rounded-full border border-current/15">{blockIcon(block.type)}</span>
 				<span>{BLOCK_LABEL[block.type]}</span>
 				{block.title && <>
@@ -107,11 +104,11 @@ function CompareBlock({ block }: { block: StudyUiBlock }) {
 	return (
 		<BlockFrame block={block}>
 			<div className="grid gap-3 sm:grid-cols-2">
-				<div className="rounded-[14px] bg-[color:var(--lh-clay-soft)] p-4">
+				<div className="rounded-[10px] border border-[color:var(--lh-clay)]/25 bg-[color:var(--lh-clay-soft)] p-4">
 					<div className="font-ui text-xs font-semibold tracking-wide text-[color:var(--lh-clay-deep)]">{block.leftTitle ?? "一种理解"}</div>
 					<ul className="mt-3 space-y-2.5">{left.map((item, index) => <li key={`${index}-${item.slice(0, 10)}`} className="flex gap-2 text-sm leading-6"><span className="mt-2 size-1.5 shrink-0 rounded-full bg-[color:var(--lh-clay)]" /><MarkdownBody text={item} /></li>)}</ul>
 				</div>
-				<div className="rounded-[14px] bg-[color:var(--lh-green-soft)] p-4">
+				<div className="rounded-[10px] border border-[color:var(--lh-green)]/25 bg-[color:var(--lh-green-soft)] p-4">
 					<div className="font-ui text-xs font-semibold tracking-wide text-[color:var(--lh-green-deep)]">{block.rightTitle ?? "另一种理解"}</div>
 					<ul className="mt-3 space-y-2.5">{right.map((item, index) => <li key={`${index}-${item.slice(0, 10)}`} className="flex gap-2 text-sm leading-6"><span className="mt-2 size-1.5 shrink-0 rounded-full bg-[color:var(--lh-green)]" /><MarkdownBody text={item} /></li>)}</ul>
 				</div>
@@ -124,10 +121,10 @@ function CompareBlock({ block }: { block: StudyUiBlock }) {
 function FormulaBlock({ block }: { block: StudyUiBlock }) {
 	return (
 		<BlockFrame block={block}>
-			<div className="overflow-x-auto rounded-[12px] bg-white/[0.06] px-4 py-5 text-center text-lg">
+			<div className="overflow-x-auto rounded-[8px] border border-[color:var(--lh-rule)] bg-[color:var(--lh-paper)] px-4 py-5 text-center text-lg">
 				<HostMarkdown text={block.formula ? `$$${block.formula}$$` : (block.body ?? "")} />
 			</div>
-			{block.note && <p className="mt-3 text-center text-xs leading-5 text-white/60">{block.note}</p>}
+			{block.note && <p className="mt-3 text-center text-xs leading-5 text-[color:var(--lh-muted)]">{block.note}</p>}
 		</BlockFrame>
 	);
 }
@@ -271,14 +268,12 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 	return (
 		<article
 			data-testid="study-ui-card"
-			className="lh-study-ui my-4 w-full max-w-3xl overflow-hidden rounded-[24px] border border-[color:var(--lh-rule-strong)] bg-[color:var(--lh-paper-2)] text-[color:var(--lh-ink)] shadow-[0_24px_80px_-52px_rgba(29,20,12,.42)]"
+			className="lh-study-ui my-4 w-full max-w-3xl overflow-hidden rounded-[14px] border border-[color:var(--lh-rule-strong)] bg-[color:var(--lh-paper)] text-[color:var(--lh-ink)] shadow-[0_8px_28px_-16px_rgba(0,0,0,0.18)]"
 		>
 			<header className="relative border-b border-[color:var(--lh-rule)] px-5 pb-5 pt-5 sm:px-7 sm:pb-6 sm:pt-6">
-				<div className="pointer-events-none absolute right-5 top-5 hidden size-24 rounded-full border border-[color:var(--lh-rule)] sm:block" aria-hidden="true" />
-				<div className="pointer-events-none absolute right-9 top-9 hidden size-16 rounded-full border border-[color:var(--lh-clay)]/35 sm:block" aria-hidden="true" />
 				<div className="relative">
 					<div className="flex items-center gap-2 font-ui text-[10px] font-medium uppercase tracking-[0.22em] text-[color:var(--lh-muted)]">
-						<span className="size-1.5 rounded-full bg-[color:var(--lh-clay)]" />
+						<span className="size-1.5 rounded-full bg-[color:var(--lh-gold)]" />
 						边讲边画
 						<span className="h-px w-8 bg-[color:var(--lh-rule)]" />
 						讲解画布

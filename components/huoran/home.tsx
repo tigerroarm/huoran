@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { HuoranBrand } from "./brand";
 import { HuoranSettingsButton } from "./settings-button";
+import { HuoranThemeToggle } from "./theme-toggle";
 import { SidebarToggle } from "@/components/sidebar";
 import { SetupDialog } from "@/components/setup-dialog";
 import { selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
@@ -95,13 +96,13 @@ export function HuoranHome({
 					<SidebarToggle />
 					<HuoranBrand />
 					<nav className="ml-6 hidden items-center gap-1 md:flex">
-						<Link href="/handbooks" className="rounded-full px-3.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
+						<Link href="/handbooks" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
 							智能讲义
 						</Link>
-						<Link href="/memory" className="rounded-full px-3.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
+						<Link href="/memory" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
 							学习记忆
 						</Link>
-						<Link href="/atlas" className="rounded-full px-3.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
+						<Link href="/atlas" className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-card hover:text-foreground">
 							知识地图
 						</Link>
 					</nav>
@@ -115,6 +116,7 @@ export function HuoranHome({
 								<SettingsIcon className="size-3.5" /> 连接模型
 							</button>
 						)}
+						<HuoranThemeToggle />
 						<HuoranSettingsButton />
 					</div>
 				</header>
@@ -196,7 +198,7 @@ export function HuoranHome({
 										key={suggestion}
 										type="button"
 										onClick={() => setTopic(suggestion)}
-										className="rounded-full border border-border/70 bg-card/40 px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-clay)] hover:text-foreground"
+										className="rounded-lg border border-border bg-card px-3 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:border-[var(--lh-accent)] hover:text-foreground"
 									>
 										{suggestion}
 									</button>
