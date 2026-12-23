@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ArrowLeftIcon, BookOpenIcon, BrainIcon } from "lucide-react";
 import { HuoranBrand } from "./brand";
 import { HuoranSettingsButton } from "./settings-button";
+import { HuoranThemeToggle } from "./theme-toggle";
 import { SidebarToggle } from "@/components/sidebar";
 
 const TABS = [
@@ -31,10 +32,10 @@ export function HuoranPageShell({
 							<Link
 								key={tab.href}
 								href={tab.href}
-								className={`rounded-full px-3.5 py-1.5 text-[13px] transition-colors ${
+								className={`rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
 									tab.href === active
-										? "bg-card text-foreground shadow-sm"
-										: "text-muted-foreground hover:text-foreground"
+										? "border border-border bg-card text-foreground"
+										: "text-muted-foreground hover:bg-card/60 hover:text-foreground"
 								}`}
 							>
 								{tab.label}
@@ -54,6 +55,7 @@ export function HuoranPageShell({
 						>
 							<BrainIcon className="size-3.5" /> 记忆
 						</Link>
+						<HuoranThemeToggle />
 						<HuoranSettingsButton />
 					</div>
 				</header>

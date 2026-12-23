@@ -14,12 +14,12 @@ import {
 const KIND_ORDER: LearnerMemoryKind[] = ["misconception", "weakness", "goal", "preference", "strength", "episode"];
 
 const KIND_TONE: Record<LearnerMemoryKind, { dot: string; bg: string; text: string }> = {
-	misconception: { dot: "#b23a2c", bg: "rgba(178,58,44,0.09)", text: "#8f2f24" },
-	weakness: { dot: "#b07a24", bg: "rgba(176,122,36,0.10)", text: "#7d5515" },
-	goal: { dot: "#bf5b41", bg: "rgba(191,91,65,0.10)", text: "#8e3b28" },
-	preference: { dot: "#4c7259", bg: "rgba(76,114,89,0.10)", text: "#34553f" },
-	strength: { dot: "#2f6d8f", bg: "rgba(47,109,143,0.10)", text: "#21506a" },
-	episode: { dot: "#7b7264", bg: "rgba(123,114,100,0.10)", text: "#5c554a" },
+	misconception: { dot: "var(--lh-error)", bg: "color-mix(in srgb, var(--lh-error) 12%, transparent)", text: "var(--lh-error)" },
+	weakness: { dot: "var(--lh-clay)", bg: "var(--lh-clay-soft)", text: "var(--lh-clay-deep)" },
+	goal: { dot: "var(--lh-gold)", bg: "var(--lh-gold-soft)", text: "var(--lh-gold)" },
+	preference: { dot: "var(--lh-green)", bg: "var(--lh-green-soft)", text: "var(--lh-green-deep)" },
+	strength: { dot: "var(--lh-accent)", bg: "color-mix(in srgb, var(--lh-accent) 12%, transparent)", text: "var(--lh-accent)" },
+	episode: { dot: "var(--muted-foreground)", bg: "color-mix(in srgb, var(--muted-foreground) 12%, transparent)", text: "var(--muted-foreground)" },
 };
 
 const API = "/api/huoran/memory";

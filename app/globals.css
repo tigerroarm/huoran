@@ -42,38 +42,38 @@
 .dark {
 	color-scheme: dark;
 	--radius: 8px;
-	--background: #141414;
-	--foreground: #e6e6e6;
-	--card: #1c1c1c;
-	--card-foreground: #e6e6e6;
-	--popover: #1c1c1c;
-	--popover-foreground: #e6e6e6;
-	--primary: #e6e6e6;
-	--primary-foreground: #141414;
-	--secondary: #1c1c1c;
-	--secondary-foreground: #e6e6e6;
-	--muted: #1c1c1c;
-	--muted-foreground: #8d8d8d;
-	--accent: #2a2a2a;
-	--accent-foreground: #e6e6e6;
-	--destructive: #ef4444;
-	--border: #434343;
-	--input: #434343;
-	--ring: #8d8d8d;
+	--background: #0c0d10;
+	--foreground: #f3f2ee;
+	--card: #13151a;
+	--card-foreground: #f3f2ee;
+	--popover: #13151a;
+	--popover-foreground: #f3f2ee;
+	--primary: #f3f2ee;
+	--primary-foreground: #0c0d10;
+	--secondary: #13151a;
+	--secondary-foreground: #f3f2ee;
+	--muted: #13151a;
+	--muted-foreground: #9ca3af;
+	--accent: #212328;
+	--accent-foreground: #f3f2ee;
+	--destructive: #f87171;
+	--border: #262933;
+	--input: #262933;
+	--ring: #4f8bff;
 	/* The theme accent (rings, toggles, the selected theme card). The
 	   shadcn --accent above is the HOVER surface, not this. */
-	--lh-accent: #8d8d8d;
+	--lh-accent: #4f8bff;
 	/* The strong line ink: plan-map outlines, callout borders, the LH mark. */
-	--lh-line-strong: #e6e6e6;
+	--lh-line-strong: #f3f2ee;
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26); themes give them their own colors. */
-	--lh-ink-strong: #e6e6e6;
-	--lh-ink-italic: #e6e6e6;
-	--lh-ink-code: #e6e6e6;
+	--lh-ink-strong: #f3f2ee;
+	--lh-ink-italic: #e58c4e;
+	--lh-ink-code: #4f8bff;
 	/* Status inks (text-error, bg-success/15, border-warning/40, …). */
-	--lh-error: #ef4444;
-	--lh-success: #22c55e;
-	--lh-warning: #f59e0b;
+	--lh-error: #f87171;
+	--lh-success: #34d399;
+	--lh-warning: #e58c4e;
 	/* THE READING SIZE = the ladder's 16px rung (--text-lg). Can't be
 	   var()-linked: @theme inline inlines literals into utilities without
 	   emitting runtime vars — so this is the one documented duplication:
@@ -262,25 +262,42 @@ body {
 	line-height: 1.25;
 }
 
-/* ─── 豁然视觉层 ───────────────────────────────────────────────────────────
-   暖纸、墨色、陶土三色构成主界面；画布有意使用固定的纸张色，不随深色
-   主题翻转，保证讲解像一页可以带走的讲义。 */
-:root {
-	--lh-paper: #f8f4ec;
-	--lh-paper-2: #fcf9f3;
-	--lh-paper-3: #efe8dc;
-	--lh-ink: #24211d;
-	--lh-muted: #756f64;
-	--lh-rule: #ded6c8;
-	--lh-rule-strong: #c9beae;
-	--lh-clay: #c45d41;
-	--lh-clay-deep: #8e3b28;
-	--lh-clay-soft: #f4dfd6;
-	--lh-green: #4f7561;
-	--lh-green-deep: #315746;
-	--lh-green-soft: #e1ebe4;
-	--lh-gold: #b9842c;
-	--lh-gold-soft: #f6ebce;
+/* ─── 豁然视觉层（建筑级哑光双模式：徕卡黑曜石 Dark / 暖白无酸纸 Light） ─── */
+:root,
+.dark {
+	--lh-paper: #13151a;
+	--lh-paper-2: #191c23;
+	--lh-paper-3: #1f232c;
+	--lh-ink: #f3f2ee;
+	--lh-muted: #9ca3af;
+	--lh-rule: rgba(255, 255, 255, 0.08);
+	--lh-rule-strong: rgba(255, 255, 255, 0.16);
+	--lh-clay: #e58c4e;
+	--lh-clay-deep: #f4b282;
+	--lh-clay-soft: rgba(229, 140, 78, 0.12);
+	--lh-green: #34d399;
+	--lh-green-deep: #6ee7b7;
+	--lh-green-soft: rgba(52, 211, 153, 0.11);
+	--lh-gold: #4f8bff;
+	--lh-gold-soft: rgba(79, 139, 255, 0.11);
+}
+
+.light {
+	--lh-paper: #ffffff;
+	--lh-paper-2: #faf9f6;
+	--lh-paper-3: #f3f2ee;
+	--lh-ink: #141413;
+	--lh-muted: #575652;
+	--lh-rule: #e5e4df;
+	--lh-rule-strong: #d2d0c8;
+	--lh-clay: #c85a32;
+	--lh-clay-deep: #9a3e1e;
+	--lh-clay-soft: #fcf4f0;
+	--lh-green: #15803d;
+	--lh-green-deep: #14532d;
+	--lh-green-soft: #f0f9f4;
+	--lh-gold: #2554ff;
+	--lh-gold-soft: #eff4ff;
 }
 
 .lh-canvas-prose {
@@ -923,20 +940,10 @@ body {
 
 .lh-paper {
 	background-color: var(--background);
-	background-image:
-		radial-gradient(120% 70% at 12% -10%, color-mix(in srgb, var(--lh-clay) 7%, transparent) 0%, transparent 60%),
-		radial-gradient(90% 60% at 100% 0%, color-mix(in srgb, var(--lh-green) 6%, transparent) 0%, transparent 55%),
-		linear-gradient(180deg, color-mix(in srgb, var(--background) 88%, white) 0%, var(--background) 38%);
 }
 
 .lh-grain::before {
-	content: "";
-	position: absolute;
-	inset: 0;
-	pointer-events: none;
-	opacity: 0.035;
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-	mix-blend-mode: multiply;
+	content: none;
 }
 
 .lh-display {
@@ -972,19 +979,18 @@ body {
 }
 
 .lh-card {
-	background: color-mix(in srgb, var(--card) 78%, transparent);
+	background: var(--card);
 	border: 1px solid var(--border);
-	border-radius: 16px;
-	backdrop-filter: blur(10px);
+	border-radius: 12px;
 }
 
 .lh-card-lift {
-	transition: transform 180ms ease, border-color 180ms ease, background-color 180ms ease;
+	transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
 }
 
 .lh-card-lift:hover {
-	transform: translateY(-2px);
-	border-color: color-mix(in srgb, var(--lh-clay) 38%, var(--border));
+	transform: translateY(-1px);
+	border-color: color-mix(in srgb, var(--lh-accent) 42%, var(--border));
 	background: var(--card);
 }
 
@@ -1005,47 +1011,43 @@ body {
 }
 
 .lh-ask {
-	background: color-mix(in srgb, var(--card) 92%, transparent);
-	border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
-	border-radius: 20px;
-	box-shadow:
-		0 1px 0 color-mix(in srgb, white 65%, transparent) inset,
-		0 10px 30px -18px color-mix(in srgb, var(--foreground) 45%, transparent);
-	transition: border-color 200ms ease, box-shadow 200ms ease;
+	background: var(--card);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+	transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .lh-ask:focus-within {
-	border-color: color-mix(in srgb, var(--lh-clay) 55%, var(--border));
-	box-shadow:
-		0 1px 0 color-mix(in srgb, white 65%, transparent) inset,
-		0 14px 36px -20px color-mix(in srgb, var(--lh-clay) 45%, transparent);
+	border-color: color-mix(in srgb, var(--lh-accent) 60%, var(--border));
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--lh-accent) 12%, transparent);
 }
 
 .lh-seg {
 	display: inline-flex;
-	padding: 3px;
+	padding: 2px;
 	gap: 2px;
-	border-radius: 999px;
-	background: color-mix(in srgb, var(--background) 72%, var(--card));
-	border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+	border-radius: 8px;
+	background: var(--background);
+	border: 1px solid var(--border);
 }
 
 .lh-seg button {
-	border-radius: 999px;
-	padding: 6px 12px;
+	border-radius: 6px;
+	padding: 5px 12px;
 	font-size: 12.5px;
+	font-weight: 500;
 	color: var(--muted-foreground);
 	transition: color 150ms ease, background-color 150ms ease;
 }
 
 .lh-seg button[data-active="true"] {
-	background: var(--card);
-	color: var(--foreground);
-	box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
+	background: var(--foreground);
+	color: var(--background);
 }
 
 .lh-sidebar {
-	background: color-mix(in srgb, var(--background) 82%, var(--card));
+	background: var(--background);
 }
 
 .lh-scroll::-webkit-scrollbar {

@@ -33,6 +33,7 @@ import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
+import { HuoranThemeToggle } from "@/components/huoran/theme-toggle";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -1070,7 +1071,7 @@ function SessionsSidebar() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					<div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-2.5">
 						<Hint label="设置" action="open-settings" side="right">
 							<button
 								type="button"
@@ -1082,6 +1083,7 @@ function SessionsSidebar() {
 								设置
 							</button>
 						</Hint>
+						<HuoranThemeToggle compact />
 					</div>
 				</div>
 
