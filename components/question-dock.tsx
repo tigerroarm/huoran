@@ -62,20 +62,20 @@ const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayout
 // ─── The question card's static geometry ────────────────────────────────────
 // Shared by the card's JSX and by questionCardStandIn below (answered cards
 // measure a stand-in of the question card, so both solve the same layout).
-const QC_LABEL = "mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground";
+const QC_LABEL = "mb-1 text-[12.5px] font-medium text-muted-foreground";
 const QC_QUESTION = "mb-3 font-medium";
 const QC_CONTEXT = "mb-3 text-sm text-muted-foreground";
 const QC_OPTION_LIST = "flex flex-col gap-2 pb-2";
 const QC_OPTION_ROW = "flex items-center gap-3 rounded-lg border px-3 py-2 text-left text-sm outline-none transition-colors";
-const QC_OPTION_MARK = "flex size-4 shrink-0 items-center justify-center border";
-const QC_OPTION_LETTER = "text-[0.625rem] font-medium leading-none";
+const QC_OPTION_MARK = "flex size-5 shrink-0 items-center justify-center border";
+const QC_OPTION_LETTER = "text-[12px] font-medium leading-none";
 const QC_OTHER_INPUT = "lh-input w-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground";
 const OTHER_PLACEHOLDER = "输入你的答案…";
 // The confidence row has no separator: its padding (CONFIDENCE_ROW_PAD,
 // question-layout.ts) centers the slider between the last option (whose
 // list ends in 8px) and whatever follows — 8+6 above, 14 below (owner).
 const QC_CONFIDENCE_ROW = "flex items-center gap-3";
-const QC_CONFIDENCE_LABEL = "shrink-0 text-xs font-medium uppercase tracking-wide";
+const QC_CONFIDENCE_LABEL = "shrink-0 text-[12.5px] font-medium";
 const QC_CONFIDENCE_TRACK = "relative min-w-0 flex-1";
 // Balanced gaps (owner): the rail is inset 8px in its track on both ends,
 // so label→rail is the 12px flex gap + 8px. The slot fits "100%" exactly,
@@ -187,6 +187,8 @@ export interface QuestionDockProps {
 	 */
 	reveal?: boolean;
 	onExpand: () => void;
+	/** Optional manual collapse button inside the expanded dock so learners can read diagrams/explorers freely. */
+	onCollapse?: () => void;
 	onSubmit: (output: QuestionAnswerData) => void;
 	onPrepareSubmission?: PrepareBuiltinSubmission;
 	hasPendingInput?: (question: QuestionData) => boolean;
@@ -230,6 +232,7 @@ export function QuestionDock({
 	expanded,
 	reveal = false,
 	onExpand,
+	onCollapse,
 	onSubmit,
 	onPrepareSubmission,
 	hasPendingInput,
@@ -290,6 +293,7 @@ export function QuestionDock({
 					input={parsed}
 					phase={phase}
 					active={expanded}
+					onCollapse={onCollapse}
 					onSubmit={onSubmit}
 					onPrepareSubmission={onPrepareSubmission}
 					hasPendingInput={hasPendingInput}
@@ -362,7 +366,7 @@ export function QuestionDockBar({
 			onClick={onExpand}
 			className="dock-variant flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm transition-colors hover:bg-accent/40"
 		>
-			<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+			<span className="shrink-0 text-[12.5px] font-medium text-muted-foreground">
 				{label ??
 							toolLabel ??
 							(toolName === "quiz" ? "检查" : toolName === "explain" ? "讲解" : "提问")}
@@ -385,6 +389,7 @@ function QuestionDockForm({
 	input,
 	phase = "probe",
 	active,
+	onCollapse,
 	onSubmit,
 	onPrepareSubmission,
 	hasPendingInput,
@@ -871,9 +876,23 @@ function QuestionDockForm({
 	// shared by both arrangements; the refs feed the layout probe.
 	const questionPart = (
 		<div ref={questionPartRef} data-question-part="">
-			<div className={QC_LABEL}>
-				{questionCardLabel(toolName, kind, qd.questionType)}
-				{qd.mode === "multi-select" && " · 可多选"}
+			<div className={cn(QC_LABEL, "flex items-center justify-between gap-2")}>
+				<span>
+					{questionCardLabel(toolName, kind, qd.questionType)}
+					{qd.mode === "multi-select" && " · 可多选"}
+				</span>
+				{onCollapse && (
+					<button
+						type="button"
+						data-testid="question-dock-collapse"
+						onClick={onCollapse}
+						aria-label="收起题目，先看讲解画布"
+						className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-hover)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+					>
+						<ArrowDownIcon className="size-3" aria-hidden="true" />
+						<span>收起 · 先看图解</span>
+					</button>
+				)}
 			</div>
 			<div className={QC_QUESTION}>
 				<ToolContentResponse>{qd.question}</ToolContentResponse>
@@ -1102,7 +1121,7 @@ function QuestionDockForm({
 					data-testid={qd.mode === "text" ? "answer-field" : "thinking-field"}
 					className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent-primary)]/60"
 				>
-					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+					<div className="px-2.5 pt-2 text-[12.5px] font-medium text-muted-foreground">
 						{qd.mode === "text" ? "你的答案" : "你的思考"}
 					</div>
 					{qd.mode === "text" ? (

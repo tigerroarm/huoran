@@ -43,7 +43,7 @@ export function HuoranThemeToggle({
 	};
 
 	const activePillClass =
-		"bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-hairline)]";
+		"bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-hairline)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]";
 	const inactivePillClass =
 		"border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
 
@@ -53,7 +53,7 @@ export function HuoranThemeToggle({
 			aria-label="外观模式"
 			data-testid="huoran-theme-toggle"
 			className={cn(
-				"inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-shell)] p-0.5 text-[11.5px] font-medium",
+				"inline-flex items-center gap-0.5 rounded-[10px] bg-[var(--bg-hover)] p-0.5 text-[13px] font-medium",
 				fullWidth && "flex w-full",
 				className,
 			)}
@@ -67,8 +67,8 @@ export function HuoranThemeToggle({
 				disabled={pending}
 				onClick={() => void selectMode("light")}
 				className={cn(
-					"inline-flex items-center justify-center gap-1.5 rounded-[6px] border transition-colors duration-150 disabled:opacity-60",
-					fullWidth ? "flex-1 py-1.5" : compact ? "size-7 p-0" : "px-2.5 py-1",
+					"inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border transition-[color,background-color,border-color,box-shadow] duration-150 disabled:opacity-60",
+					fullWidth ? "flex-1 py-1.5" : compact ? "size-8 p-0" : "px-3 py-1",
 					resolvedMode === "light" ? activePillClass : inactivePillClass,
 				)}
 			>
@@ -84,8 +84,8 @@ export function HuoranThemeToggle({
 				disabled={pending}
 				onClick={() => void selectMode("dark")}
 				className={cn(
-					"inline-flex items-center justify-center gap-1.5 rounded-[6px] border transition-colors duration-150 disabled:opacity-60",
-					fullWidth ? "flex-1 py-1.5" : compact ? "size-7 p-0" : "px-2.5 py-1",
+					"inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border transition-[color,background-color,border-color,box-shadow] duration-150 disabled:opacity-60",
+					fullWidth ? "flex-1 py-1.5" : compact ? "size-8 p-0" : "px-3 py-1",
 					resolvedMode === "dark" ? activePillClass : inactivePillClass,
 				)}
 			>

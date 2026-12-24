@@ -175,34 +175,34 @@ export function CommandPalette() {
 			frame={
 				<div
 					data-testid="command-palette"
-					className="w-full max-w-[580px] overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--shadow-capsule)]"
+					className="w-full max-w-[600px] overflow-hidden rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shadow-[var(--shadow-capsule)]"
 					onClick={(e) => e.stopPropagation()}
 				/>
 			}
 		>
 			<Command label="全局搜索与命令面板" loop className="flex max-h-[68vh] flex-col">
-				<div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
-					<SearchIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
+				<div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-4 py-3.5">
+					<SearchIcon className="size-4.5 shrink-0 text-[var(--text-muted)]" />
 					<Command.Input
 						value={query}
 						onValueChange={setQuery}
 						placeholder="搜索画布、讲义、卡点，或输入命令…"
 						data-testid="command-palette-input"
-						className="w-full bg-transparent text-[14px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+						className="w-full bg-transparent text-[15.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
 					/>
-					<kbd className="lh-tabular shrink-0 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+					<kbd className="lh-tabular shrink-0 rounded-[6px] bg-[var(--bg-hover)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-muted)]">
 						ESC
 					</kbd>
 				</div>
 
 				<Command.List className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-					<Command.Empty className="px-3 py-8 text-center text-[13px] text-[var(--text-muted)]">
+					<Command.Empty className="px-3 py-8 text-center text-[14px] text-[var(--text-muted)]">
 						{loading ? "正在检索学习空间…" : "没有找到匹配的画布、讲义或命令。"}
 					</Command.Empty>
 
 					<Command.Group
 						heading="快捷操作"
-						className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+						className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 					>
 						<PaletteItem
 							value="新建讲解画布 学新知识 new teach"
@@ -241,7 +241,7 @@ export function CommandPalette() {
 
 					<Command.Group
 						heading="页面导航"
-						className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+						className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 					>
 						<PaletteItem
 							value="工作台 首页 home dashboard"
@@ -273,7 +273,7 @@ export function CommandPalette() {
 					{data.chats.length > 0 && (
 						<Command.Group
 							heading="学习画布"
-							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
 							{data.chats.slice(0, 12).map((chat) => (
 								<PaletteItem
@@ -291,7 +291,7 @@ export function CommandPalette() {
 					{data.handbooks.length > 0 && (
 						<Command.Group
 							heading="智能讲义"
-							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
 							{data.handbooks.slice(0, 8).map((hb) => (
 								<PaletteItem
@@ -309,7 +309,7 @@ export function CommandPalette() {
 					{(stuckEntries.length > 0 || otherMemoryEntries.length > 0) && (
 						<Command.Group
 							heading="卡点与学习记忆"
-							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
 							{[...stuckEntries, ...otherMemoryEntries].slice(0, 8).map((entry) => {
 								const isStuck = entry.kind === "misconception" || entry.kind === "weakness";
@@ -339,7 +339,7 @@ export function CommandPalette() {
 					)}
 				</Command.List>
 
-				<div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2 text-[11px] text-[var(--text-muted)]">
+				<div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
 					<span>↑↓ 移动 · Enter 打开 · Esc 关闭</span>
 					<span className="lh-tabular font-mono">{loading ? "同步中…" : `${data.chats.length} 画布 · ${stuckEntries.length} 卡点`}</span>
 				</div>
@@ -367,15 +367,15 @@ function PaletteItem({
 		<Command.Item
 			value={value}
 			onSelect={onSelect}
-			className="flex cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[13px] text-[var(--text-secondary)] transition-colors aria-selected:bg-[var(--bg-hover)] aria-selected:text-[var(--text-primary)]"
+			className="flex cursor-pointer items-center gap-3 rounded-[9px] px-3 py-2.5 text-[14px] text-[var(--text-secondary)] transition-colors duration-100 aria-selected:bg-[var(--bg-hover)] aria-selected:text-[var(--text-primary)]"
 		>
 			<span className="flex size-5 shrink-0 items-center justify-center text-[var(--text-muted)]">{icon}</span>
 			<span className="min-w-0 flex-1 truncate">{label}</span>
 			{meta && (
-				<span className="lh-tabular shrink-0 font-mono text-[11px] text-[var(--text-muted)]">{meta}</span>
+				<span className="lh-tabular shrink-0 font-mono text-[12px] text-[var(--text-muted)]">{meta}</span>
 			)}
 			{shortcut && (
-				<kbd className="lh-tabular shrink-0 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+				<kbd className="lh-tabular shrink-0 rounded-[6px] bg-[var(--bg-hover)] px-1.5 py-0.5 font-mono text-[12px] text-[var(--text-muted)]">
 					{shortcut}
 				</kbd>
 			)}

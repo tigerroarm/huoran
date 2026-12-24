@@ -74,4 +74,30 @@ describe("study_ui explorer block", () => {
 		);
 		assert.equal(spec.blocks[3]?.initial, 0.5);
 	});
+
+	it("normalizes diagram, bars, callout, and new explorer presets", () => {
+		const spec = normalizeStudyUi({
+			title: "图文并茂综合测试",
+			blocks: [
+				{ type: "diagram", title: "流程图", diagram: "```mermaid\ngraph LR\n  A[\"输入\"] --> B[\"输出\"]\n```" },
+				{ type: "bars", title: "权重分布", unit: "%", bars: [{ label: "主语", value: 46, max: 100, tone: "accent" }, { label: "动词", value: 32 }] },
+				{ type: "callout", tone: "类比", title: "图书馆", body: "Query 是你手里的主题词。" },
+				{ type: "explorer", preset: "attention-weights" },
+				{ type: "explorer", preset: "楞次定律" },
+				{ type: "explorer", preset: "二次函数" },
+			],
+		});
+		assert.deepEqual(
+			spec.blocks.map((b) => b.type),
+			["diagram", "bars", "callout", "explorer", "explorer", "explorer"],
+		);
+		assert.equal(spec.blocks[0]?.diagram, "graph LR\n  A[\"输入\"] --> B[\"输出\"]");
+		assert.equal(spec.blocks[1]?.bars?.length, 2);
+		assert.equal(spec.blocks[1]?.unit, "%");
+		assert.equal(spec.blocks[2]?.tone, "analogy");
+		assert.equal(spec.blocks[3]?.preset, "attention-weights");
+		assert.equal(spec.blocks[3]?.max, 512);
+		assert.equal(spec.blocks[4]?.preset, "flux-induction");
+		assert.equal(spec.blocks[5]?.preset, "quadratic-parabola");
+	});
 });

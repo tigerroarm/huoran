@@ -119,39 +119,39 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 				data-testid="side-thread-header" onPointerDown={onDragStart}>
 				{onDragStart && <GripVertical aria-hidden="true" className="-ml-1 size-3.5 text-muted-foreground" />}
 				<MessageCircleQuestion aria-hidden="true" className="size-3.5 text-muted-foreground" />
-				<span className="flex-1 font-ui text-xs text-muted-foreground">旁支对话</span>
+				<span className="flex-1 font-ui text-[13px] font-medium text-muted-foreground">旁支对话</span>
 				<Button type="button" size="icon-xs" variant="ghost" aria-label={state.mode === "popover" ? "将旁支对话停靠到侧栏" : "让旁支对话浮动显示"}
 					title={state.mode === "popover" ? "固定到侧栏" : "取消固定并浮动"} onClick={state.mode === "popover" ? onExpand : onFloat}>
 					{state.mode === "popover" ? <Pin aria-hidden="true" /> : <PinOff aria-hidden="true" />}
 				</Button>
 				<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭旁支对话" title="关闭" onClick={onClose}><X aria-hidden="true" /></Button>
 			</div>
-			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto font-prose">
+			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto font-prose">
 				{state.messages.map((message) => (
-					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-[10px] bg-muted px-3 py-2 text-sm [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-sm"}>
+					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[82%] flex-col gap-1.5 rounded-[14px] bg-muted px-3.5 py-2.5 text-[14.5px] leading-[1.65] [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-[14.5px] leading-[1.68]"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
-						{message.role === "user" ? <p className="whitespace-pre-wrap font-medium">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
-						{message.stopped && <span className="font-ui text-xs text-muted-foreground">已停止</span>}
-						{message.error && <span role="alert" className="text-xs text-destructive">{message.error}</span>}
+						{message.role === "user" ? <p className="whitespace-pre-wrap">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
+						{message.stopped && <span className="font-ui text-[12px] text-muted-foreground">已停止</span>}
+						{message.error && <span role="alert" className="text-[12.5px] text-destructive">{message.error}</span>}
 					</div>
 				))}
-				{state.answering && <div data-testid="side-streaming-answer" className="text-sm">
+				{state.answering && <div data-testid="side-streaming-answer" className="text-[14.5px] leading-[1.68]">
 					{state.streamText ? <MessageResponse streaming>{state.streamText}</MessageResponse> : <BrailleSpinner label="正在回答" />}
 				</div>}
-				{state.error && <p role="alert" className="text-xs text-destructive">{state.error}</p>}
+				{state.error && <p role="alert" className="text-[12.5px] text-destructive">{state.error}</p>}
 				{!state.answering && (last?.role === "user" || (last?.role === "assistant" && last.error !== undefined)) && (
-					<button type="button" className="self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={() => void onAsk("", true)}>重新回答</button>
+					<button type="button" className="self-start font-ui text-[12.5px] text-muted-foreground hover:text-foreground" onClick={() => void onAsk("", true)}>重新回答</button>
 				)}
 			</div>
-			<div className="flex flex-col gap-1.5 font-prose">
-				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-xs text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
+			<div className="flex flex-col gap-2 font-prose">
+				{onCurrentStep && <button type="button" data-testid="side-current-step" className="flex items-center gap-1.5 self-start font-ui text-[12.5px] text-muted-foreground hover:text-foreground" onClick={onCurrentStep}>
 					回到当前步骤 <ArrowRight aria-hidden="true" className="size-3.5" />
 				</button>}
 				{state.pendingPassage && <Passage text={state.pendingPassage.text} chatId={chatId} sourceMessageId={state.pendingPassage.sourceMessageId} selector={state.pendingPassage.selector} />}
-				{dictation?.error && <p role="alert" className="font-ui text-xs text-destructive">{dictation.error}</p>}
+				{dictation?.error && <p role="alert" className="font-ui text-[12.5px] text-destructive">{dictation.error}</p>}
 				<div className="flex items-end gap-1.5">
-					<div data-testid="side-composer-surface" className="relative min-w-0 flex-1 rounded-[10px] border bg-card focus-within:border-primary/50">
-					<Textarea ref={inputRef} aria-label="旁支问题" data-testid="side-thread-input" className="min-h-9 resize-none border-0 bg-transparent pr-14 font-prose text-sm shadow-none focus-visible:ring-0 dark:bg-transparent" rows={1}
+					<div data-testid="side-composer-surface" className="relative min-w-0 flex-1 rounded-[12px] border bg-card focus-within:border-primary/50">
+					<Textarea ref={inputRef} aria-label="旁支问题" data-testid="side-thread-input" className="min-h-10 resize-none border-0 bg-transparent pr-14 font-prose text-[14.5px] leading-[1.6] shadow-none focus-visible:ring-0 dark:bg-transparent" rows={1}
 						value={question} maxLength={SIDE_QUESTION_MAX_CHARS} placeholder={sideThreadPlaceholder(state)} onChange={(event) => changeDraft(event.target.value)}
 						onKeyDown={(event) => {
 							if (event.nativeEvent.isComposing || !isInteractionScopeEligible(inputRef.current, controller)) return;

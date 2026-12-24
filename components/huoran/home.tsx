@@ -159,17 +159,17 @@ export function HuoranHome({
 	};
 
 	return (
-		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-canvas)]">
-			{/* Minimal architectural top bar — no duplicate full sidebar nav */}
-			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-				<div className="mx-auto flex h-12 w-full max-w-[1160px] items-center justify-between gap-3 px-5 md:px-10">
+		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
+			{/* Minimal top bar — calm hairline separation, zero boxy pills */}
+			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
+				<div className="mx-auto flex h-13 w-full max-w-[1160px] items-center justify-between gap-3 px-5 md:px-10">
 					<div className="flex min-w-0 items-center gap-3">
 						<SidebarToggle />
-						<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+						<span className="truncate text-[14.5px] font-medium text-[var(--text-primary)]">
 							工作台
 						</span>
 						{profileName && (
-							<span className="hidden text-[12px] text-[var(--text-muted)] sm:inline">
+							<span className="hidden text-[13px] text-[var(--text-muted)] sm:inline">
 								· {profileName}
 							</span>
 						)}
@@ -179,18 +179,18 @@ export function HuoranHome({
 							type="button"
 							data-testid="home-model-status"
 							onClick={() => setSetupOpen(true)}
-							className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+							className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-hover)] px-3 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)]"
 						>
 							<span
 								aria-hidden="true"
 								className={cn(
-									"size-1.5 rounded-full",
+									"size-2 rounded-full",
 									configured && !zeroKeys
 										? "bg-[var(--semantic-mastered)]"
 										: "bg-[var(--semantic-stuck)]",
 								)}
 							/>
-							<span className="lh-tabular max-w-[180px] truncate font-mono">
+							<span className="lh-tabular max-w-[200px] truncate font-mono text-[12.5px]">
 								{modelBadgeLabel}
 							</span>
 						</button>
@@ -203,29 +203,29 @@ export function HuoranHome({
 				</div>
 			</header>
 
-			<main className="mx-auto w-full max-w-[1040px] px-5 pb-16 pt-12 md:px-10 md:pt-16">
+			<main className="mx-auto w-full max-w-[1060px] px-5 pb-12 pt-7 md:px-10 md:pt-10">
 				{/* Editorial Hero */}
-				<section className="mx-auto max-w-[720px] text-center">
+				<section className="mx-auto max-w-[740px] text-center">
 					<h1
-						className="text-[32px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[38px] md:text-[42px]"
-						style={{ fontFamily: "var(--font-title)" }}
+						className="text-[30px] font-semibold leading-[1.24] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[34px] md:text-[38px]"
+						style={{ fontFamily: "var(--font-title)", textWrap: "balance" }}
 					>
 						把不会的地方，讲到豁然开朗
 					</h1>
-					<p className="lh-tabular mt-3 text-[13.5px] text-[var(--text-secondary)]">
+					<p className="lh-tabular mt-2.5 text-[14.5px] text-[var(--text-secondary)]">
 						{subtitleText}
 					</p>
 				</section>
 
-				{/* Solid Bordered AI Composer */}
-				<section className="mx-auto mt-8 max-w-[720px]">
-					<div className="rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
+				{/* Elevated Claude/Codex AI Composer — no harsh internal wireframe dividers */}
+				<section className="mx-auto mt-6 max-w-[740px]">
+					<div className="rounded-[18px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-200 focus-within:border-[color-mix(in_srgb,var(--accent-primary)_40%,var(--border-strong))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent-primary)_14%,transparent),var(--shadow-composer)]">
 						{/* Centered segmented toggle */}
-						<div className="flex justify-center border-b border-[var(--border-hairline)] px-4 py-2.5">
+						<div className="flex justify-center px-4 pt-3.5 pb-1">
 							<div
 								role="radiogroup"
 								aria-label="学习方式"
-								className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-shell)] p-0.5"
+								className="inline-flex items-center gap-0.5 rounded-full bg-[var(--bg-hover)] p-1"
 							>
 								{(["teach", "practice"] as const).map((item) => {
 									const active = mode === item;
@@ -237,9 +237,9 @@ export function HuoranHome({
 											aria-checked={active}
 											onClick={() => setMode(item)}
 											className={cn(
-												"rounded-full px-3.5 py-1 text-[12px] font-medium transition-colors",
+												"cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-[color,background-color,box-shadow] duration-150",
 												active
-													? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+													? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[0_1px_3px_rgba(0,0,0,0.08)]"
 													: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
 											)}
 										>
@@ -252,11 +252,11 @@ export function HuoranHome({
 
 						{/* Attached image previews */}
 						{images.length > 0 && (
-							<div className="flex flex-wrap gap-2 px-4 pt-3" data-testid="home-composer-images">
+							<div className="flex flex-wrap gap-2 px-5 pt-2.5" data-testid="home-composer-images">
 								{images.map((image, index) => (
 									<div
 										key={`${image.mimeType}-${index}`}
-										className="group relative size-14 overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+										className="group relative size-14 overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
 									>
 										<img
 											src={`data:${image.mimeType};base64,${image.data}`}
@@ -267,9 +267,9 @@ export function HuoranHome({
 											type="button"
 											aria-label={`移除第 ${index + 1} 张图片`}
 											onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
-											className="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+											className="absolute right-1 top-1 grid size-5 cursor-pointer place-items-center rounded-full bg-[var(--accent-ink)] text-[var(--bg-canvas)] transition-transform hover:scale-105"
 										>
-											<XIcon className="size-2.5" />
+											<XIcon className="size-3" />
 										</button>
 									</div>
 								))}
@@ -298,11 +298,11 @@ export function HuoranHome({
 									? "输入想练的章节或题型，或粘贴一道题目照片…"
 									: "输入一道题、粘贴课件片段，或说说哪里卡住了…"
 							}
-							className="w-full resize-none bg-transparent px-4 py-3.5 text-[15px] leading-[1.65] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+							className="w-full resize-none bg-transparent px-5 py-3 text-[15.5px] leading-[1.68] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
 						/>
 
 						{/* Composer bottom toolbar */}
-						<div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-3 py-2">
+						<div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3 pt-1">
 							<div className="flex items-center gap-1">
 								<input
 									ref={fileInputRef}
@@ -316,9 +316,9 @@ export function HuoranHome({
 									type="button"
 									onClick={() => fileInputRef.current?.click()}
 									aria-label="上传题目图片"
-									className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+									className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
-									<ImagePlusIcon className="size-3.5" />
+									<ImagePlusIcon className="size-4" />
 									<span>上传图片</span>
 								</button>
 								<button
@@ -326,9 +326,9 @@ export function HuoranHome({
 									onClick={() => void onMicClick()}
 									disabled={micChecking}
 									aria-label="语音输入"
-									className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+									className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
 								>
-									<MicIcon className="size-3.5" />
+									<MicIcon className="size-4" />
 									<span>{micChecking ? "检测中…" : "语音输入"}</span>
 								</button>
 							</div>
@@ -341,9 +341,9 @@ export function HuoranHome({
 										type="button"
 										data-testid="setup-cta"
 										onClick={() => setSetupOpen(true)}
-										className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+										className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-hover)] px-3 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)]"
 									>
-										<SettingsIcon className="size-3" />
+										<SettingsIcon className="size-3.5" />
 										连接模型
 									</button>
 								) : (
@@ -351,10 +351,10 @@ export function HuoranHome({
 										type="button"
 										onClick={() => setSetupOpen(true)}
 										aria-label="查看或切换当前模型"
-										className="hidden h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+										className="hidden h-8.5 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-hover)] px-3 text-[12.5px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)] sm:inline-flex"
 									>
-										<CpuIcon className="size-3 shrink-0" />
-										<span className="lh-tabular max-w-[160px] truncate font-mono">
+										<CpuIcon className="size-3.5 shrink-0" />
+										<span className="lh-tabular max-w-[170px] truncate font-mono">
 											{strongModelId ?? "主力模型"}
 										</span>
 									</button>
@@ -365,14 +365,14 @@ export function HuoranHome({
 									data-testid="home-composer-submit"
 									onClick={() => void start()}
 									disabled={busy || (!topic.trim() && images.length === 0)}
-									className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 text-[12.5px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-35"
+									className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] bg-[var(--accent-ink)] px-4 text-[13.5px] font-medium text-[var(--bg-canvas)] transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97] disabled:cursor-default disabled:opacity-35"
 								>
 									{busy ? (
-										<Loader2Icon className="size-3.5 animate-spin" />
+										<Loader2Icon className="size-4 animate-spin" />
 									) : (
 										<>
 											<span>开始学习</span>
-											<ArrowRightIcon className="size-3.5" />
+											<ArrowRightIcon className="size-4" />
 										</>
 									)}
 								</button>
@@ -381,24 +381,24 @@ export function HuoranHome({
 					</div>
 
 					{micNotice && (
-						<p role="status" className="mt-2 px-1 text-[12px] text-[var(--text-secondary)]">
+						<p role="status" className="mt-2.5 px-1 text-[13px] text-[var(--text-secondary)]">
 							{micNotice}
 						</p>
 					)}
 					{error && (
-						<p role="alert" className="mt-2 px-1 text-[12px] text-[var(--semantic-stuck)]">
+						<p role="alert" className="mt-2.5 px-1 text-[13px] text-[var(--semantic-stuck)]">
 							{error}
 						</p>
 					)}
 
-					{/* Single row of 3 concise suggestion chips */}
-					<div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+					{/* Single row of 3 inviting prompt suggestions — soft surface, zero wireframe look */}
+					<div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
 						{SUGGESTIONS[mode].map((suggestion) => (
 							<button
 								key={suggestion}
 								type="button"
 								onClick={() => setTopic(suggestion)}
-								className="truncate rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-left text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								className="cursor-pointer truncate rounded-[12px] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-left text-[13.5px] text-[var(--text-secondary)] shadow-[var(--shadow-card)] transition-[transform,color,background-color,box-shadow] duration-150 hover:-translate-y-[1px] hover:text-[var(--text-primary)]"
 								title={suggestion}
 							>
 								{suggestion}
@@ -407,28 +407,28 @@ export function HuoranHome({
 					</div>
 				</section>
 
-				{/* 3-Column 1px Architectural Hairline Dashboard */}
+				{/* 3-Column Elevated Quiet Dashboard — fits comfortably above 1280×800 fold */}
 				<section
 					aria-label="学习概览"
-					className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-3"
+					className="mt-7 grid grid-cols-1 gap-4 lg:grid-cols-3"
 				>
 					{/* Col 1: 最近学习画布 */}
-					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">最近学习画布</h2>
+							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">最近学习画布</h2>
 							<button
 								type="button"
 								onClick={openCommandPalette}
-								className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+								className="inline-flex cursor-pointer items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
 							>
-								查看全部 <ArrowRightIcon className="size-3" />
+								查看全部 <ArrowRightIcon className="size-3.5" />
 							</button>
 						</div>
 
 						{dashboard.recentCanvases.length === 0 ? (
-							<div className="flex flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
-								<p className="text-[12.5px] text-[var(--text-secondary)]">还没有学习画布</p>
-								<p className="mt-1 text-[11.5px] text-[var(--text-muted)]">在上方输入问题后会自动记录</p>
+							<div className="flex flex-1 flex-col items-center justify-center rounded-[12px] bg-[var(--bg-elevated)] px-4 py-8 text-center">
+								<p className="text-[14px] text-[var(--text-secondary)]">还没有学习画布</p>
+								<p className="mt-1 text-[12.5px] text-[var(--text-muted)]">在上方输入问题后会自动记录</p>
 							</div>
 						) : (
 							<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
@@ -436,16 +436,13 @@ export function HuoranHome({
 									<Link
 										key={canvas.id}
 										href={`/chat/${canvas.id}`}
-										className="group flex items-center justify-between gap-3 py-3 transition-colors hover:bg-[var(--bg-hover)] -mx-2 px-2 rounded-[6px]"
+										className="group -mx-2 flex items-center justify-between gap-3 rounded-[10px] px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 									>
 										<div className="min-w-0 flex-1">
-											<h3
-												className="truncate text-[14px] font-semibold leading-snug text-[var(--text-primary)]"
-												style={{ fontFamily: "var(--font-title)" }}
-											>
+											<h3 className="truncate text-[14.5px] font-medium leading-[1.4] text-[var(--text-primary)]">
 												{canvas.title}
 											</h3>
-											<p suppressHydrationWarning className="lh-tabular mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
+											<p suppressHydrationWarning className="lh-tabular mt-1 truncate font-mono text-[12px] text-[var(--text-muted)]">
 												{canvas.kind === "practice" ? "刷题" : "讲解"} · {formatRelative(canvas.updatedAt)} · {canvas.messageCount} 条记录
 											</p>
 										</div>
@@ -457,21 +454,21 @@ export function HuoranHome({
 					</div>
 
 					{/* Col 2: 待攻克卡点 */}
-					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">待攻克卡点</h2>
+							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">待攻克卡点</h2>
 							<Link
 								href="/memory"
-								className="lh-tabular inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+								className="lh-tabular inline-flex items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
 							>
-								去记忆库 ({dashboard.counts.stuckCount}) <ArrowRightIcon className="size-3" />
+								去记忆库 ({dashboard.counts.stuckCount}) <ArrowRightIcon className="size-3.5" />
 							</Link>
 						</div>
 
 						{dashboard.stuckPoints.length === 0 ? (
-							<div className="flex flex-1 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
-								<p className="text-[12.5px] text-[var(--text-secondary)]">暂无已记录的卡点</p>
-								<p className="mt-1 text-[11.5px] text-[var(--text-muted)]">对话中的易错点与薄弱点会沉淀到这里</p>
+							<div className="flex flex-1 flex-col items-center justify-center rounded-[12px] bg-[var(--bg-elevated)] px-4 py-8 text-center">
+								<p className="text-[14px] text-[var(--text-secondary)]">暂无已记录的卡点</p>
+								<p className="mt-1 text-[12.5px] text-[var(--text-muted)]">对话中的易错点与薄弱点会沉淀到这里</p>
 							</div>
 						) : (
 							<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
@@ -481,23 +478,23 @@ export function HuoranHome({
 										<Link
 											key={item.id}
 											href="/memory"
-											className="block py-3 transition-colors hover:bg-[var(--bg-hover)] -mx-2 px-2 rounded-[6px]"
+											className="-mx-2 block rounded-[10px] px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 										>
 											<div className="flex items-baseline justify-between gap-2">
-												<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+												<span className="truncate text-[14px] font-medium text-[var(--text-primary)]">
 													{item.title}
 												</span>
-												<span className="lh-tabular shrink-0 whitespace-nowrap text-[10.5px] text-[var(--semantic-stuck)]">
-													记录置信度 <span className="font-mono">{pct}%</span>
+												<span className="lh-tabular shrink-0 whitespace-nowrap font-mono text-[12px] text-[var(--semantic-stuck)]">
+													{pct}%
 												</span>
 											</div>
-											<div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[var(--bg-shell)]">
+											<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
 												<div
-													className="h-full rounded-full bg-[var(--semantic-stuck)]"
+													className="h-full rounded-full bg-[var(--semantic-stuck)] transition-[width] duration-300"
 													style={{ width: `${Math.max(4, pct)}%` }}
 												/>
 											</div>
-											<p suppressHydrationWarning className="lh-tabular mt-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+											<p suppressHydrationWarning className="lh-tabular mt-1.5 font-mono text-[12px] text-[var(--text-muted)]">
 												{MEMORY_KIND_LABEL[item.kind]} · {formatRelative(item.updatedAt)}
 											</p>
 										</Link>
@@ -508,10 +505,10 @@ export function HuoranHome({
 					</div>
 
 					{/* Col 3: 本周学习节奏 (Strictly derived from real timestamps) */}
-					<div className="flex flex-col rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[13px] font-medium text-[var(--text-primary)]">本周学习节奏</h2>
-							<span className="text-[11px] text-[var(--text-muted)]">
+							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">本周学习节奏</h2>
+							<span className="text-[12.5px] text-[var(--text-muted)]">
 								{dashboard.rhythm.windowLabel}
 							</span>
 						</div>
@@ -519,28 +516,28 @@ export function HuoranHome({
 						<div className="flex flex-1 flex-col justify-between border-t border-[var(--border-hairline)] pt-3">
 							<RhythmChart days={dashboard.rhythm.days} />
 
-							<div className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--border-hairline)] pt-3">
+							<div className="mt-3 grid grid-cols-3 gap-2 border-t border-[var(--border-hairline)] pt-3">
 								<div>
-									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+									<p className="lh-tabular font-mono text-[22px] font-semibold leading-none text-[var(--text-primary)]">
 										{dashboard.counts.totalSessions}
 									</p>
-									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">总画布数</p>
+									<p className="mt-1.5 text-[12.5px] text-[var(--text-muted)]">总画布数</p>
 								</div>
 								<div>
-									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+									<p className="lh-tabular font-mono text-[22px] font-semibold leading-none text-[var(--text-primary)]">
 										{dashboard.counts.strengthCount}
 									</p>
-									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">已记录强项</p>
+									<p className="mt-1.5 text-[12.5px] text-[var(--text-muted)]">已记录强项</p>
 								</div>
 								<div>
-									<p className="lh-tabular font-mono text-[20px] font-semibold leading-none text-[var(--text-primary)]">
+									<p className="lh-tabular font-mono text-[22px] font-semibold leading-none text-[var(--text-primary)]">
 										{dashboard.counts.activeDaysCount}
 									</p>
-									<p className="mt-1.5 text-[11px] text-[var(--text-muted)]">活跃天数</p>
+									<p className="mt-1.5 text-[12.5px] text-[var(--text-muted)]">活跃天数</p>
 								</div>
 							</div>
 
-							<p className="lh-tabular mt-3 font-mono text-[10.5px] text-[var(--text-muted)]">
+							<p className="lh-tabular mt-2.5 font-mono text-[12px] text-[var(--text-muted)]">
 								{dashboard.rhythm.totalEvents > 0
 									? `窗口内 ${dashboard.rhythm.totalEvents} 次真实记录 · ${dashboard.counts.handbookCount} 份讲义`
 									: "窗口内暂无新增记录"}
@@ -558,11 +555,11 @@ export function HuoranHome({
 /** Tasteful inline SVG preview motif driven strictly by real chat metadata. */
 function CanvasMotif({ canvas }: { canvas: RecentCanvasItem }) {
 	const boxClass =
-		"flex h-12 w-[72px] shrink-0 items-center justify-center rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]";
+		"flex h-11 w-[68px] shrink-0 items-center justify-center rounded-[10px] bg-[var(--bg-elevated)]";
 	if (canvas.hasStudyUi) {
 		return (
 			<div className={boxClass} aria-hidden="true">
-				<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+				<svg viewBox="0 0 64 40" className="h-8.5 w-13" fill="none">
 					<line x1="6" y1="34" x2="58" y2="34" stroke="var(--border-strong)" strokeWidth="1" />
 					<line x1="10" y1="6" x2="10" y2="36" stroke="var(--border-strong)" strokeWidth="1" />
 					<path
@@ -588,7 +585,7 @@ function CanvasMotif({ canvas }: { canvas: RecentCanvasItem }) {
 	if (canvas.kind === "practice") {
 		return (
 			<div className={boxClass} aria-hidden="true">
-				<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+				<svg viewBox="0 0 64 40" className="h-8.5 w-13" fill="none">
 					<rect x="8" y="9" width="22" height="4" rx="2" fill="var(--border-strong)" />
 					<rect x="8" y="18" width="44" height="4" rx="2" fill="var(--semantic-stuck)" opacity="0.7" />
 					<rect x="8" y="27" width="34" height="4" rx="2" fill="var(--semantic-mastered)" opacity="0.75" />
@@ -598,7 +595,7 @@ function CanvasMotif({ canvas }: { canvas: RecentCanvasItem }) {
 	}
 	return (
 		<div className={boxClass} aria-hidden="true">
-			<svg viewBox="0 0 64 40" className="h-9 w-14" fill="none">
+			<svg viewBox="0 0 64 40" className="h-8.5 w-13" fill="none">
 				<line x1="10" y1="11" x2="40" y2="11" stroke="var(--text-secondary)" strokeWidth="1.6" strokeLinecap="round" />
 				<line x1="10" y1="19" x2="54" y2="19" stroke="var(--border-strong)" strokeWidth="1.4" strokeLinecap="round" />
 				<line x1="10" y1="27" x2="46" y2="27" stroke="var(--border-strong)" strokeWidth="1.4" strokeLinecap="round" />
@@ -611,10 +608,10 @@ function CanvasMotif({ canvas }: { canvas: RecentCanvasItem }) {
 function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 	const max = Math.max(1, ...days.map((d) => d.count));
 	const width = 280;
-	const height = 74;
-	const padX = 12;
+	const height = 78;
+	const padX = 16;
 	const padTop = 10;
-	const padBottom = 18;
+	const padBottom = 22;
 	const plotW = width - padX * 2;
 	const plotH = height - padTop - padBottom;
 	const step = days.length > 1 ? plotW / (days.length - 1) : plotW;
@@ -650,11 +647,11 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 				pt.day.count > 0 ? (
 					<rect
 						key={pt.day.dateKey}
-						x={pt.x - 4}
+						x={pt.x - 4.5}
 						y={pt.y}
-						width="8"
+						width="9"
 						height={Math.max(2, padTop + plotH - pt.y)}
-						rx="2"
+						rx="2.5"
 						fill="var(--accent-primary)"
 						opacity="0.22"
 					/>
@@ -664,20 +661,20 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 				d={linePath}
 				fill="none"
 				stroke="var(--accent-primary)"
-				strokeWidth="1.75"
+				strokeWidth="1.85"
 				strokeLinecap="round"
 				strokeLinejoin="round"
 			/>
 			{points.map((pt) => (
 				<g key={`pt-${pt.day.dateKey}`}>
 					{pt.day.count > 0 && (
-						<circle cx={pt.x} cy={pt.y} r="2.75" fill="var(--bg-canvas)" stroke="var(--accent-primary)" strokeWidth="1.6" />
+						<circle cx={pt.x} cy={pt.y} r="3" fill="var(--bg-canvas)" stroke="var(--accent-primary)" strokeWidth="1.75" />
 					)}
 					<text
 						x={pt.x}
-						y={height - 3}
+						y={height - 4}
 						textAnchor="middle"
-						className="fill-[var(--text-muted)] font-mono text-[8.5px]"
+						className="fill-[var(--text-muted)] font-mono text-[11.5px]"
 					>
 						{pt.day.label}
 					</text>

@@ -67,7 +67,7 @@ export function ProblemCard({ part }: ArtifactPartProps) {
 	const statement = typeof input.statement === "string" ? input.statement : "";
 	return (
 		<div data-testid="problem-card" className="lh-card-enter my-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5">
-			<div className="mb-2 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
+			<div className="mb-2 flex items-center gap-2 font-ui text-[12.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 				<span className="size-1.5 rounded-full bg-[var(--accent-primary)]" aria-hidden="true" />
 				题目
 			</div>
@@ -123,7 +123,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 			data-testid="conclude-card"
 			className="lh-card-enter relative my-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5"
 		>
-			<div className="mb-2 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
+			<div className="mb-2 flex items-center gap-2 font-ui text-[12.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 				本题结束
 				{(OUTCOME_LABEL[outcome] ?? "") !== "" && outcome !== "dismissed" && (
 					<StatusBadge text={OUTCOME_LABEL[outcome] ?? ""} color={OUTCOME_COLOR[outcome]} />
@@ -144,7 +144,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 				<>
 					<div className="my-4 border-t border-[var(--border-hairline)]" />
 					<div>
-						<div className="mb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">参考解法</div>
+						<div className="mb-1.5 font-ui text-[12.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">参考解法</div>
 						<div className="lh-prose text-[15px] leading-relaxed text-[var(--text-primary)]">
 							<ToolContentResponse>{reveal}</ToolContentResponse>
 						</div>
@@ -241,7 +241,7 @@ function MetadataPopover({
 					});
 				}}
 				aria-expanded={open}
-				className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground"
+				className="flex items-center gap-1 text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
 			>
 				练习信息
 			</button>

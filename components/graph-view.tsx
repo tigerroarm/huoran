@@ -466,7 +466,7 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 	return (
 		<div className="w-80 max-w-[calc(100vw-1.5rem)] rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-xs shadow-[var(--shadow-capsule)]">
 			<div className="mb-2 flex items-baseline justify-between">
-				<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+				<span className="text-[12px] font-medium uppercase tracking-wide text-muted-foreground">
 					知识地图生成费用
 				</span>
 				<span className="text-foreground tabular-nums">
@@ -478,7 +478,7 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 			</div>
 			<div className="flex flex-col gap-1">
 				{stageRows.map(([label, stage]) => (
-					<div key={label} className="flex items-baseline justify-between gap-2 text-[11px]">
+					<div key={label} className="flex items-baseline justify-between gap-2 text-[12px]">
 						<span className="shrink-0 text-muted-foreground">{label}</span>
 						<span className="min-w-0 text-right tabular-nums">
 							{fmtRunCost(stage.runs - stage.unpricedRuns - (stage.subscriptionRuns ?? 0) <= 0 ? null : stage.dollars, graphProviders(stage))}
@@ -495,7 +495,7 @@ function GraphCostPanel({ costs }: { costs: GraphCostSummary }) {
 			</div>
 			<div className="mt-2 flex flex-col gap-0.5 border-t pt-2">
 				{costs.runs.map((run) => (
-						<div key={run.startedAt} className="flex items-baseline justify-between gap-2 text-[11px]">
+						<div key={run.startedAt} className="flex items-baseline justify-between gap-2 text-[12px]">
 							<span className="min-w-0 flex-1 truncate text-muted-foreground">
 								<span className="text-foreground/70">{timeAgo(run.startedAt)}</span>{" "}
 								{run.title}
@@ -630,10 +630,10 @@ function GraphSettingsControl({
 						    the whole build (splat/blur/readback/blit), not just
 						    the paint. */}
 						<div className="mt-1.5 flex flex-col gap-1.5 border-t pt-1.5">
-							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+							<span className="text-[12px] font-medium uppercase tracking-wide text-muted-foreground">
 								区域
 							</span>
-							<label className="flex cursor-pointer items-center justify-between text-[11px] text-muted-foreground">
+							<label className="flex cursor-pointer items-center justify-between text-[12px] text-muted-foreground">
 								<span>背景色</span>
 								<input
 									type="checkbox"
@@ -690,7 +690,7 @@ function GraphSettingsControl({
 									}))}
 							/>
 							<label
-								className={`flex items-center justify-between gap-2 text-[11px] text-muted-foreground${!regionTuning.enabled ? " opacity-40" : ""}`}
+								className={`flex items-center justify-between gap-2 text-[12px] text-muted-foreground${!regionTuning.enabled ? " opacity-40" : ""}`}
 							>
 								<span>位图分辨率</span>
 								<select
@@ -716,7 +716,7 @@ function GraphSettingsControl({
 							    the Background colors switch above — labels follow
 							    their own clusterLabels toggle. Size is screen px
 							    (constant at any zoom, unlike node labels). */}
-							<label className="flex cursor-pointer items-center justify-between text-[11px] text-muted-foreground">
+							<label className="flex cursor-pointer items-center justify-between text-[12px] text-muted-foreground">
 								<span>聚类标签</span>
 								<input
 									type="checkbox"
@@ -751,7 +751,7 @@ function GraphSettingsControl({
 						    Order (user 2026-09-17): general forces first; depth
 						    anchor + its gray-out-able controls last. */}
 						<div className="mt-1.5 flex flex-col gap-1.5 border-t pt-1.5">
-							<span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+							<span className="text-[12px] font-medium uppercase tracking-wide text-muted-foreground">
 								布局参数
 							</span>
 							<SettingSlider
@@ -962,7 +962,7 @@ export function GraphChromeRow({
 					</div>
 					</Hint>
 					{noMatch && (
-						<div className="px-1.5 pt-1 text-[11px] text-muted-foreground">没有匹配的节点。</div>
+						<div className="px-1.5 pt-1 text-[12px] text-muted-foreground">没有匹配的节点。</div>
 					)}
 				</div>
 			)}
@@ -1728,7 +1728,7 @@ export function GraphView({
 								/>
 								<circle cx="190" cy="46" r="2.5" fill="var(--text-muted)" />
 							</svg>
-							<p className="lh-tabular font-mono text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+							<p className="lh-tabular font-mono text-[12px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 								知识地图
 							</p>
 							<h2 className="font-title mt-2.5 text-[22px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]">
@@ -1862,7 +1862,7 @@ export function GraphView({
 						<NodeCardText name={selected.node.name} statement={selected.node.statement} />
 						{selected.sourceIds.length > 0 ? (
 							<div className="mt-3 flex flex-col gap-1 border-t border-[var(--border-hairline)] pt-2.5">
-								<div className="text-[11px] font-medium tracking-[0.06em] text-[var(--text-muted)]">来源</div>
+								<div className="text-[12px] font-medium tracking-[0.02em] text-[var(--text-muted)]">来源</div>
 								{selected.sourceIds.map((sourceId) => {
 									if (snapshot?.fileSources?.[sourceId] !== undefined) {
 										return (
@@ -1927,10 +1927,10 @@ export function GraphView({
 				>
 					<div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
 						<div>
-							<h2 className="text-[12px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+							<h2 className="text-[12px] font-semibold tracking-[0.01em] text-[var(--text-primary)]">
 								图谱侧栏
 							</h2>
-							<p className="lh-tabular mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+							<p className="lh-tabular mt-0.5 font-mono text-[12px] text-[var(--text-muted)]">
 								{snapshot?.nodes.length ?? 0} 节点 · {importedSources.length} 资料
 							</p>
 						</div>
@@ -1948,22 +1948,22 @@ export function GraphView({
 						{/* Section 1: Imported Sources */}
 						<section>
 							<div className="mb-2.5 flex items-center justify-between gap-2">
-								<h3 className="text-[11px] font-semibold tracking-[0.08em] text-[var(--text-muted)]">
+								<h3 className="text-[12px] font-semibold tracking-[0.02em] text-[var(--text-muted)]">
 									已导入资料
 								</h3>
-								<span className="lh-tabular font-mono text-[10.5px] text-[var(--text-muted)]">
+								<span className="lh-tabular font-mono text-[12px] text-[var(--text-muted)]">
 									{importedSources.length}
 								</span>
 							</div>
 							{importedSources.length === 0 ? (
 								<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-4">
-									<p className="text-[12px] leading-5 text-[var(--text-secondary)]">
+									<p className="text-[13.5px] leading-6 text-[var(--text-secondary)]">
 										尚未导入课件、笔记或 PDF 资料。
 									</p>
 									<button
 										type="button"
 										onClick={() => quickImportRef.current?.click()}
-										className="mt-2.5 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+										className="mt-2.5 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
 									>
 										<WaypointsIcon className="size-3" /> 快速导入
 									</button>
@@ -1982,7 +1982,7 @@ export function GraphView({
 														{src.label}
 													</p>
 													{src.folderName && (
-														<p className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+														<p className="mt-0.5 inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)]">
 															<FolderIcon className="size-2.5" /> {src.folderName}
 														</p>
 													)}
@@ -1997,24 +1997,24 @@ export function GraphView({
 						{/* Section 2: Real learner stuck points from GET /api/huoran/memory */}
 						<section className="border-t border-[var(--border-hairline)] pt-5">
 							<div className="mb-2.5 flex items-center justify-between gap-2">
-								<h3 className="text-[11px] font-semibold tracking-[0.08em] text-[var(--text-muted)]">
+								<h3 className="text-[12px] font-semibold tracking-[0.02em] text-[var(--text-muted)]">
 									关联学习卡点
 								</h3>
 								<Link
 									href="/memory"
-									className="text-[11px] text-[var(--accent-primary)] hover:underline"
+									className="text-[12px] text-[var(--accent-primary)] hover:underline"
 								>
 									全部
 								</Link>
 							</div>
 							{stuckEntries.length === 0 ? (
 								<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-4">
-									<p className="text-[12px] leading-5 text-[var(--text-secondary)]">
+									<p className="text-[13.5px] leading-6 text-[var(--text-secondary)]">
 										目前没有待攻克的薄弱点或误解记录。
 									</p>
 									<Link
 										href="/memory"
-										className="mt-2 inline-flex items-center gap-1 text-[11.5px] text-[var(--accent-primary)] hover:underline"
+										className="mt-2 inline-flex items-center gap-1 text-[12.5px] text-[var(--accent-primary)] hover:underline"
 									>
 										打开学习记忆 <ArrowRightIcon className="size-3" />
 									</Link>
@@ -2026,25 +2026,25 @@ export function GraphView({
 										return (
 											<article
 												key={entry.id}
-												className="overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
-												style={{ borderLeftWidth: "3px", borderLeftColor: "var(--semantic-stuck)" }}
+												className="overflow-hidden rounded-[12px] bg-[var(--bg-elevated)] transition-colors hover:bg-[var(--bg-hover)]"
 											>
-												<div className="p-3">
+												<div className="p-3.5">
 													<div className="flex items-center justify-between gap-2">
-														<span className="rounded-[6px] bg-[var(--semantic-stuck-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--semantic-stuck)]">
+														<span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--semantic-stuck-bg)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--semantic-stuck)]">
+															<span className="size-1.5 rounded-full bg-[var(--semantic-stuck)]" />
 															{MEMORY_KIND_LABEL[entry.kind]}
 														</span>
-														<span className="lh-tabular shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+														<span className="lh-tabular shrink-0 whitespace-nowrap text-[12px] text-[var(--text-muted)]">
 															记录置信度 <span className="font-mono">{pct}%</span>
 														</span>
 													</div>
-													<h4 className="mt-1.5 text-[12px] font-medium leading-[1.45] text-[var(--text-primary)]">
+													<h4 className="mt-1.5 text-[14px] font-medium leading-[1.5] text-[var(--text-primary)]">
 														{entry.title}
 													</h4>
-													<p className="mt-1 line-clamp-2 text-[11px] leading-[1.5] text-[var(--text-secondary)]">
+													<p className="mt-1 line-clamp-2 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
 														{entry.detail}
 													</p>
-													<div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 text-[11px]">
+													<div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2 text-[12px]">
 														<Link
 															href="/memory"
 															className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

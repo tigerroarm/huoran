@@ -221,7 +221,7 @@ export function HandbookReader({
 	};
 
 	return (
-		<div className="overflow-x-clip rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] lg:grid lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_280px] print:block print:border-0 print:rounded-none">
+		<div className="overflow-x-clip rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] lg:grid lg:grid-cols-[224px_minmax(0,1fr)] 2xl:grid-cols-[232px_minmax(0,1fr)_292px] print:block print:border-0 print:rounded-none">
 			{/* Left column: Sticky TOC + progress + export + print */}
 			<aside
 				data-print-hidden="true"
@@ -229,15 +229,15 @@ export function HandbookReader({
 			>
 				<Link
 					href="/handbooks"
-					className="inline-flex items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+					className="inline-flex items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 				>
 					<ArrowLeftIcon className="size-3.5" /> 所有讲义
 				</Link>
 
 				<div className="mt-5 border-t border-[var(--border-hairline)] pt-4">
 					<div className="flex items-baseline justify-between gap-2">
-						<span className="text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">讲义目录</span>
-						<span className="lh-tabular font-mono text-[11px] text-[var(--text-secondary)]">
+						<span className="text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">讲义目录</span>
+						<span className="lh-tabular font-mono text-[13px] text-[var(--text-secondary)]">
 							{done} / {total}
 						</span>
 					</div>
@@ -266,7 +266,7 @@ export function HandbookReader({
 							const label = (
 								<>
 									<span
-										className="lh-tabular mt-0.5 shrink-0 font-mono text-[10.5px]"
+										className="lh-tabular mt-0.5 shrink-0 font-mono text-[13px]"
 										style={{
 											color: isActive
 												? "var(--accent-primary)"
@@ -299,7 +299,7 @@ export function HandbookReader({
 										<a
 											href={`#chapter-${index}`}
 											onClick={() => setActiveChapter(index)}
-											className={`flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[12px] transition-colors ${
+											className={`flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[13px] transition-colors ${
 												isActive
 													? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-hairline)]"
 													: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -308,7 +308,7 @@ export function HandbookReader({
 											{label}
 										</a>
 									) : (
-										<div className="flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[12px] text-[var(--text-muted)]">
+										<div className="flex items-start gap-2 rounded-[8px] px-2 py-1.5 text-[13px] text-[var(--text-muted)]">
 											{label}
 										</div>
 									)}
@@ -321,19 +321,19 @@ export function HandbookReader({
 				<div className="mt-6 space-y-2 border-t border-[var(--border-hairline)] pt-4">
 					<a
 						href={`/api/huoran/handbooks/${record.id}/export`}
-						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
 					>
 						<DownloadIcon className="size-3.5 text-[var(--text-secondary)]" /> 导出 Markdown
 					</a>
 					<button
 						type="button"
 						onClick={() => window.print()}
-						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+						className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 					>
 						<PrinterIcon className="size-3.5" /> 打印讲义
 					</button>
 					{record.model && (
-						<p className="lh-tabular px-1 pt-1 font-mono text-[10.5px] leading-4 text-[var(--text-muted)]">
+						<p className="lh-tabular px-1 pt-1 font-mono text-[13px] leading-4 text-[var(--text-muted)]">
 							model: {record.model}
 						</p>
 					)}
@@ -344,7 +344,7 @@ export function HandbookReader({
 			<article className="min-w-0 bg-[var(--bg-canvas)] px-6 py-8 md:px-10 md:py-10 print:px-0 print:py-0">
 				<div className="mx-auto max-w-[70ch]">
 					<header className="border-b border-[var(--border-hairline)] pb-7">
-						<div className="flex flex-wrap items-center gap-2 text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+						<div className="flex flex-wrap items-center gap-2 text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 							<BookMarkedIcon className="size-3.5 text-[var(--accent-primary)]" />
 							<span>智能讲义</span>
 							<span aria-hidden="true">/</span>
@@ -353,9 +353,9 @@ export function HandbookReader({
 						<h1 className="font-title mt-3.5 text-[30px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] md:text-[38px]">
 							{record.title}
 						</h1>
-						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-[var(--text-secondary)]">
+						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13.5px] text-[var(--text-secondary)]">
 							{record.audience && <span>适用读者：{record.audience}</span>}
-							<span className="lh-tabular font-mono text-[11.5px] text-[var(--text-muted)]">
+							<span className="lh-tabular font-mono text-[13.5px] text-[var(--text-muted)]">
 								{done} / {total} 章
 							</span>
 						</div>
@@ -364,7 +364,7 @@ export function HandbookReader({
 					{(error || record.error) && (
 						<div
 							role="alert"
-							className="mt-6 rounded-[10px] border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-[12.5px] text-[var(--text-primary)]"
+							className="mt-6 rounded-[10px] border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-[13.5px] text-[var(--text-primary)]"
 						>
 							<p className="text-[var(--semantic-stuck)]">{error || record.error}</p>
 							{!ready && (
@@ -374,7 +374,7 @@ export function HandbookReader({
 										setError(null);
 										void generate();
 									}}
-									className="mt-2 text-[12px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
+									className="mt-2 text-[13px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
 								>
 									再试一次
 								</button>
@@ -393,14 +393,14 @@ export function HandbookReader({
 								<span id={chapter.id} className="sr-only" aria-hidden="true" />
 								<div className="flex flex-wrap items-start justify-between gap-4">
 									<div className="min-w-0 flex-1">
-										<p className="lh-tabular font-mono text-[11px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+										<p className="lh-tabular font-mono text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 											第 {String(chapter.index + 1).padStart(2, "0")} 章
 										</p>
 										<h2 className="font-title mt-2 text-[24px] font-semibold leading-[1.3] tracking-[-0.02em] text-[var(--text-primary)] md:text-[28px]">
 											{chapter.title}
 										</h2>
 										{chapter.goal && (
-											<p className="mt-2.5 border-l-2 border-[var(--accent-primary)] pl-3 text-[13.5px] leading-6 text-[var(--text-secondary)]">
+											<p className="mt-2.5 border-l-2 border-[var(--accent-primary)] pl-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
 												本章目标：{chapter.goal}
 											</p>
 										)}
@@ -414,7 +414,7 @@ export function HandbookReader({
 								</div>
 
 								{chapter.generatedBy === "template" && (
-									<p className="mt-5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+									<p className="mt-5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-[13.5px] text-[var(--text-muted)]">
 										这一章当前是离线骨架。配置模型后，点击下方“重写本章”可按你的学习主题生成完整内容。
 									</p>
 								)}
@@ -426,13 +426,13 @@ export function HandbookReader({
 									<div className="flex flex-wrap items-center gap-2">
 										<Link
 											href="/"
-											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[14.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
 										>
 											<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" /> 去问一道题
 										</Link>
 										<Link
 											href="/chat/new?mode=practice"
-											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+											className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 										>
 											<TargetIcon className="size-3.5" /> 出题检验
 										</Link>
@@ -447,7 +447,7 @@ export function HandbookReader({
 										prompt={`从第 ${chapter.index + 1} 章起重写？`}
 										confirmLabel="确认重写"
 										tone="default"
-										triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+										triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 										onConfirm={() => rewrite(chapter.index)}
 									/>
 								</footer>
@@ -462,7 +462,7 @@ export function HandbookReader({
 										? `正在撰写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}`
 										: "准备撰写下一章…"}
 								</div>
-								<p className="mt-2 text-[12px] text-[var(--text-secondary)]">
+								<p className="mt-2 text-[13px] text-[var(--text-secondary)]">
 									每写完一章会自动落盘保存，你现在就可以先阅读已完成部分。
 								</p>
 								<div className="mt-5 space-y-2.5">
@@ -482,7 +482,7 @@ export function HandbookReader({
 								<p className="font-title mt-3 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
 									{skeletonCount > 0 ? "目录已生成，部分章节仍为骨架" : "整本讲义已完成"}
 								</p>
-								<p className="mx-auto mt-1.5 max-w-[46ch] text-[12.5px] leading-6 text-[var(--text-secondary)]">
+								<p className="mx-auto mt-1.5 max-w-[46ch] text-[15px] leading-[1.7] text-[var(--text-secondary)]">
 									{skeletonCount > 0
 										? `共有 ${skeletonCount} 章仍为离线骨架。配置模型后，点击对应章节底部的“重写本章”。`
 										: "合上讲义先做一遍自检题；仍有模糊的地方，直接回到工作台或刷题巩固。"}
@@ -490,19 +490,19 @@ export function HandbookReader({
 								<div className="mt-5 flex flex-wrap items-center justify-center gap-2">
 									<a
 										href={`/api/huoran/handbooks/${record.id}/export`}
-										className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 py-2 text-[12px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90"
+										className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-ink)] px-3.5 py-2 text-[13px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90"
 									>
 										<DownloadIcon className="size-3.5" /> 导出 Markdown
 									</a>
 									<Link
 										href="/chat/new?mode=practice"
-										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[12px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[14.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
 									>
 										<TargetIcon className="size-3.5 text-[var(--accent-primary)]" /> 出题检验
 									</Link>
 									<Link
 										href="/"
-										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+										className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 									>
 										<SparklesIcon className="size-3.5" /> 去问一道题
 									</Link>
@@ -513,43 +513,43 @@ export function HandbookReader({
 				</div>
 			</article>
 
-			{/* Right column: Tiled learner memory & stuck-point cards */}
+			{/* Right column: Tiled learner memory & stuck-point cards (2xl+ so 1280/1440 reading width stays spacious) */}
 			<aside
 				data-print-hidden="true"
-				className="border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 xl:sticky xl:top-6 xl:max-h-[calc(100dvh-3rem)] xl:self-start xl:overflow-y-auto xl:border-l xl:border-t-0"
+				className="hidden border-l border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5 2xl:sticky 2xl:top-6 2xl:block 2xl:max-h-[calc(100dvh-3rem)] 2xl:self-start 2xl:overflow-y-auto"
 			>
-				<div className="flex items-center justify-between gap-2 pb-3">
+				<div className="flex items-center justify-between gap-2 pb-3.5">
 					<div>
-						<h2 className="text-[12px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+						<h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
 							学习记忆与卡点
 						</h2>
-						<p className="lh-tabular mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+						<p className="lh-tabular mt-0.5 font-mono text-[12px] text-[var(--text-muted)]">
 							{rankedMemory.stuckCount} 个卡点 · {rankedMemory.items.length} 条记忆
 						</p>
 					</div>
 					<Link
 						href="/memory"
-						className="rounded-[8px] px-2 py-1 text-[11px] text-[var(--accent-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+						className="rounded-full px-2.5 py-1 text-[12.5px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[var(--bg-hover)]"
 					>
 						全部
 					</Link>
 				</div>
 
 				{rankedMemory.items.length === 0 ? (
-					<div className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 py-6 text-center">
-						<p className="text-[12.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
-						<p className="mt-1.5 text-[11.5px] leading-5 text-[var(--text-secondary)]">
+					<div className="rounded-[12px] bg-[var(--bg-canvas)] px-4 py-6 text-center">
+						<p className="text-[13.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
+						<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">
 							阅读时遇到模糊概念，可回到工作台追问，或前往学习记忆手动记录。
 						</p>
 						<Link
 							href="/memory"
-							className="mt-3 inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+							className="mt-3 inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
 						>
-							打开学习记忆 <ArrowRightIcon className="size-3" />
+							打开学习记忆 <ArrowRightIcon className="size-3.5" />
 						</Link>
 					</div>
 				) : (
-					<div className="space-y-2.5">
+					<div className="space-y-3">
 						{rankedMemory.items.map(({ entry, related }) => {
 							const tone = KIND_ACCENT[entry.kind];
 							const pct = Math.max(0, Math.min(100, Math.round(entry.confidence * 100)));
@@ -557,31 +557,31 @@ export function HandbookReader({
 							return (
 								<article
 									key={entry.id}
-									className="overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
-									style={{ borderLeftWidth: "3px", borderLeftColor: tone.bar }}
+									className="overflow-hidden rounded-[12px] bg-[var(--bg-canvas)] transition-colors hover:bg-[var(--bg-hover)]"
 								>
-									<div className="p-3.5">
+									<div className="p-4">
 										<div className="flex items-center justify-between gap-2">
 											<span
-												className="inline-flex items-center rounded-[6px] px-1.5 py-0.5 text-[10.5px] font-medium"
+												className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
 												style={{ backgroundColor: tone.badgeBg, color: tone.badgeText }}
 											>
+												<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.bar }} />
 												{MEMORY_KIND_LABEL[entry.kind]}
 											</span>
 											{related && (
-												<span className="font-mono text-[10px] text-[var(--accent-primary)]">相关</span>
+												<span className="font-mono text-[12px] text-[var(--accent-primary)]">相关</span>
 											)}
 										</div>
 
-										<h3 className="mt-2 text-[12.5px] font-medium leading-[1.45] text-[var(--text-primary)]">
+										<h3 className="mt-2.5 text-[14px] font-medium leading-[1.5] text-[var(--text-primary)]">
 											{entry.title}
 										</h3>
-										<p className="mt-1 line-clamp-3 text-[11.5px] leading-[1.55] text-[var(--text-secondary)]">
+										<p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.55] text-[var(--text-secondary)]">
 											{entry.detail}
 										</p>
 
 										<div className="mt-3">
-											<div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+											<div className="flex items-center justify-between text-[13px] text-[var(--text-muted)]">
 												<span>{entry.kind === "strength" ? "把握程度" : "记录置信度"}</span>
 												<span className="lh-tabular font-mono">{pct}%</span>
 											</div>
@@ -593,7 +593,7 @@ export function HandbookReader({
 											</div>
 										</div>
 
-										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[11px]">
+										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[13px]">
 											<Link
 												href="/memory"
 												className="text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
@@ -653,17 +653,17 @@ function Block({ block }: { block: HandbookBlock }) {
 				}}
 			>
 				<div
-					className="flex items-center gap-2 text-[10.5px] font-semibold tracking-[0.08em]"
+					className="flex items-center gap-2 text-[13px] font-semibold tracking-[0.02em]"
 					style={{ color: tone.accent }}
 				>
 					<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.accent }} />
 					{tone.label}
 				</div>
 				{block.title && (
-					<p className="mt-1.5 text-[13.5px] font-semibold text-[var(--text-primary)]">{block.title}</p>
+					<p className="mt-1.5 text-[15px] font-semibold text-[var(--text-primary)]">{block.title}</p>
 				)}
 				{block.body && (
-					<div className="lh-prose mt-1 text-[13.5px] leading-7 text-[var(--text-primary)]">
+					<div className="lh-prose mt-1 text-[15.5px] leading-[1.78] text-[var(--text-primary)]">
 						<HostMarkdown text={block.body} />
 					</div>
 				)}
@@ -681,10 +681,10 @@ function Block({ block }: { block: HandbookBlock }) {
 		return (
 			<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
 				<div className="flex items-center justify-between gap-2">
-					<p className="text-[11px] font-semibold tracking-[0.08em] text-[var(--accent-primary)]">检查题</p>
+					<p className="text-[13px] font-semibold tracking-[0.02em] text-[var(--accent-primary)]">检查题</p>
 					{picked && (
 						<span
-							className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium"
+							className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[13px] font-medium"
 							style={{
 								backgroundColor: isCorrect ? "var(--semantic-mastered-bg)" : "var(--semantic-stuck-bg)",
 								color: isCorrect ? "var(--semantic-mastered)" : "var(--semantic-stuck)",
@@ -696,7 +696,7 @@ function Block({ block }: { block: HandbookBlock }) {
 					)}
 				</div>
 
-				<p className="mt-2.5 text-[14px] font-medium leading-6 text-[var(--text-primary)]">
+				<p className="mt-2.5 text-[16px] font-medium leading-[1.68] text-[var(--text-primary)]">
 					{block.question ?? block.title}
 				</p>
 
@@ -730,11 +730,11 @@ function Block({ block }: { block: HandbookBlock }) {
 								type="button"
 								onClick={() => setSelectedOption(key)}
 								aria-pressed={isSelected}
-								className="flex w-full items-start gap-2.5 rounded-[8px] border px-3 py-2.5 text-left text-[13px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+								className="flex w-full items-start gap-2.5 rounded-[8px] border px-3 py-2.5 text-left text-[14.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
 								style={{ borderColor, backgroundColor: bgColor }}
 							>
 								<span
-									className="lh-tabular mt-0.5 grid size-5 shrink-0 place-items-center rounded-[6px] font-mono text-[10.5px] font-medium"
+									className="lh-tabular mt-0.5 grid size-5 shrink-0 place-items-center rounded-[6px] font-mono text-[13px] font-medium"
 									style={{ backgroundColor: badgeBg, color: badgeColor }}
 								>
 									{option.label}
@@ -749,7 +749,7 @@ function Block({ block }: { block: HandbookBlock }) {
 					<button
 						type="button"
 						onClick={() => setRevealed((open) => !open)}
-						className="text-[12px] font-medium text-[var(--accent-primary)] transition-opacity hover:opacity-80"
+						className="text-[13px] font-medium text-[var(--accent-primary)] transition-opacity hover:opacity-80"
 					>
 						{showAnswer ? "收起解析" : "先自己想，再点开答案"}
 					</button>
@@ -760,7 +760,7 @@ function Block({ block }: { block: HandbookBlock }) {
 								setSelectedOption(null);
 								setRevealed(false);
 							}}
-							className="text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+							className="text-[13.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
 						>
 							重置作答
 						</button>
@@ -769,7 +769,7 @@ function Block({ block }: { block: HandbookBlock }) {
 
 				{showAnswer && (
 					<div
-						className="mt-3 rounded-[8px] border border-[var(--border-hairline)] px-3.5 py-3 text-[12.5px] leading-6 text-[var(--text-primary)]"
+						className="mt-3 rounded-[8px] border border-[var(--border-hairline)] px-3.5 py-3 text-[15px] leading-[1.7] text-[var(--text-primary)]"
 						style={{
 							borderLeftWidth: "3px",
 							borderLeftColor: "var(--semantic-mastered)",
@@ -800,10 +800,10 @@ function Block({ block }: { block: HandbookBlock }) {
 		return (
 			<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
 				<div className="flex items-center justify-between gap-3">
-					<h3 className="text-[12px] font-semibold tracking-[0.06em] text-[var(--text-secondary)]">
+					<h3 className="text-[13px] font-semibold tracking-[0.02em] text-[var(--text-secondary)]">
 						{block.title || "记忆卡片"}
 					</h3>
-					<span className="lh-tabular font-mono text-[11.5px] text-[var(--text-muted)]">
+					<span className="lh-tabular font-mono text-[13.5px] text-[var(--text-muted)]">
 						{safeIndex + 1} / {cards.length}
 					</span>
 				</div>
@@ -817,11 +817,11 @@ function Block({ block }: { block: HandbookBlock }) {
 						borderTopWidth: cardFlipped ? "2px" : "1px",
 					}}
 				>
-					<div className="flex w-full items-center justify-between text-[10.5px] font-medium tracking-[0.08em] text-[var(--text-muted)]">
+					<div className="flex w-full items-center justify-between text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 						<span>{cardFlipped ? "背面 · 答案" : "正面 · 提示"}</span>
 						<span>点击翻面</span>
 					</div>
-					<p className="mt-3 text-[14px] leading-7 text-[var(--text-primary)]">
+					<p className="mt-3 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
 						{cardFlipped ? current.back : current.front}
 					</p>
 				</button>
@@ -834,7 +834,7 @@ function Block({ block }: { block: HandbookBlock }) {
 								setCardIndex((prev) => (prev - 1 + cards.length) % cards.length);
 								setCardFlipped(false);
 							}}
-							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 						>
 							<ChevronLeftIcon className="size-3.5" /> 上一张
 						</button>
@@ -864,7 +864,7 @@ function Block({ block }: { block: HandbookBlock }) {
 								setCardIndex((prev) => (prev + 1) % cards.length);
 								setCardFlipped(false);
 							}}
-							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+							className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 						>
 							下一张 <ChevronRightIcon className="size-3.5" />
 						</button>
@@ -879,15 +879,15 @@ function Block({ block }: { block: HandbookBlock }) {
 		return (
 			<figure className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
 				{block.title && (
-					<figcaption className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+					<figcaption className="text-[15px] font-semibold text-[var(--text-primary)]">
 						{block.title}
 					</figcaption>
 				)}
 				<ol className="mt-4 flex flex-wrap items-center gap-2">
 					{items.map((item, index) => (
 						<li key={`${item}-${index}`} className="flex items-center gap-2">
-							<span className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)]">
-								<span className="lh-tabular font-mono text-[10px] text-[var(--text-muted)]">
+							<span className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)]">
+								<span className="lh-tabular font-mono text-[13px] text-[var(--text-muted)]">
 									{String(index + 1).padStart(2, "0")}
 								</span>
 								<span>{item}</span>
@@ -899,7 +899,7 @@ function Block({ block }: { block: HandbookBlock }) {
 					))}
 				</ol>
 				{block.body && (
-					<div className="lh-prose mt-3.5 text-[13px] leading-7 text-[var(--text-secondary)]">
+					<div className="lh-prose mt-3.5 text-[15px] leading-[1.75] text-[var(--text-secondary)]">
 						<HostMarkdown text={block.body} />
 					</div>
 				)}
@@ -915,14 +915,14 @@ function Block({ block }: { block: HandbookBlock }) {
 				</h3>
 			)}
 			{block.body && (
-				<div className="lh-prose mt-2.5 text-[14.5px] leading-[1.85] text-[var(--text-primary)]">
+				<div className="lh-prose mt-2.5 text-[16.5px] leading-[1.82] text-[var(--text-primary)]">
 					<HostMarkdown text={block.body} />
 				</div>
 			)}
 			{block.items && block.items.length > 0 && (
 				<ul className="mt-3.5 space-y-2">
 					{block.items.map((item, index) => (
-						<li key={`${item}-${index}`} className="flex gap-2.5 text-[13.5px] leading-7 text-[var(--text-primary)]">
+						<li key={`${item}-${index}`} className="flex gap-2.5 text-[15.5px] leading-[1.78] text-[var(--text-primary)]">
 							<span className="mt-[12px] size-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" />
 							<span>{item}</span>
 						</li>
