@@ -1063,10 +1063,10 @@ function CustomEndpointEditor({
 					</div>
 				</div>
 			)}
-			<div className="flex flex-col gap-1 text-[11px] text-muted-foreground" data-testid="custom-help">
-				{!setup && models.length > 0 && <p data-testid="custom-budget-help">这里的上限不会改变后端的上下文大小。留空时会先采用上报的限制，再回退到默认值（上下文 8192 / 输出 4096）。自定义接口的价格未知。</p>}
+			{!setup && <div className="flex flex-col gap-1 text-[11px] text-muted-foreground" data-testid="custom-help">
+				{models.length > 0 && <p data-testid="custom-budget-help">这里的上限不会改变后端的上下文大小。留空时会先采用上报的限制，再回退到默认值（上下文 8192 / 输出 4096）。自定义接口的价格未知。</p>}
 				<p data-testid="custom-reasoning-help">这里的推理支持只是一项能力声明。即使选择“关闭”，也未必能停用自定义后端的默认思考。</p>
-			</div>
+			</div>}
 			{(error || pinsError) && <button type="button" data-testid="custom-reload" onClick={() => void onReload()} className="text-left text-xs underline">重新加载配置</button>}
 			{error && (
 				<p role="alert" data-testid="custom-error" className="text-xs text-error">

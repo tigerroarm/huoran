@@ -92,8 +92,10 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		assert.doesNotMatch(html, /chatgpt-privacy-notice|OpenAI privacy|Manage usage/);
 		assert.ok(html.includes("第一步 · 连接服务"));
 		assert.ok(html.includes("选择你的模型服务"));
-		assert.ok(html.indexOf('data-testid="setup-featured-custom"') < html.indexOf('data-testid="setup-featured-deepseek"'));
-		assert.ok(html.indexOf('data-testid="setup-featured-deepseek"') < html.indexOf('data-testid="setup-key-provider"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-custom"') < html.indexOf('data-testid="setup-provider-deepseek"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-deepseek"') < html.indexOf('data-testid="setup-provider-anthropic"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-anthropic"') < html.indexOf('data-testid="setup-key-provider"'));
+		assert.doesNotMatch(html, /setup-featured|使用 DeepSeek API 密钥|OpenAI 兼容接口 · 本地或自建服务/);
 		assert.match(html, /<details[^>]*data-testid="setup-subscription-options"/);
 		assert.doesNotMatch(html, /First, add|keys unlock|—/);
 		assert.ok(html.includes('data-testid="setup-key-provider"'));

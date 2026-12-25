@@ -50,7 +50,7 @@ import { savedSlotsConfigured } from "@/components/setup-cta";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from "@/components/settings/keys-section";
-import { ProviderMenuList } from "@/components/settings/model-menu";
+import { ProviderMenuList, providerMenuResults } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
@@ -177,7 +177,7 @@ export function SetupKeysBody({
 	onCustomSaved?: () => void;
 	onBack?: () => void;
 }) {
-	const featured = [CUSTOM_PROVIDER_INFO, providers?.find((p) => p.id === "deepseek")].filter((p): p is ProviderKeyInfo => Boolean(p));
+	const roster = providerMenuResults("", [CUSTOM_PROVIDER_INFO, ...(providers ?? []).filter((p) => p.id !== CUSTOM_PROVIDER.id)]);
 	return (
 		<div className="flex flex-col gap-5 px-7 py-6" data-testid="setup-stage-keys">
 			<div>
@@ -185,12 +185,11 @@ export function SetupKeysBody({
 				<h3 className="font-title text-xl text-foreground">{provider ? `连接 ${isCustom ? "自定义接口" : provider.label}` : "选择你的模型服务"}</h3>
 				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">{provider ? "连接后，选择用于学习的模型。" : "已有 API 密钥或本地模型？选择一种方式连接，即可继续配置学习模型。"}</p>
 			</div>
-			{!provider && <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-				{featured.map((p) => <button key={p.id} type="button" data-testid={`setup-featured-${p.id}`} onClick={() => onPick(p)}
-					className="group flex min-h-[86px] w-full items-start gap-3 rounded-xl border border-border bg-background px-4 py-3.5 text-left transition-colors hover:border-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-					<span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border font-mono text-sm text-muted-foreground">{p.id === CUSTOM_PROVIDER.id ? "⌘" : "D"}</span>
-					<span className="min-w-0 flex-1"><span className="block font-ui text-sm font-semibold text-foreground">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span><span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{p.id === CUSTOM_PROVIDER.id ? "OpenAI 兼容接口 · 本地或自建服务" : "使用 DeepSeek API 密钥"}</span></span>
-					<span aria-hidden className="mt-1 text-muted-foreground group-hover:text-foreground">→</span>
+			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+				{roster.slice(0, 8).map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
+					className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 py-2.5 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
+					<span aria-hidden className="text-muted-foreground">›</span>
 				</button>)}
 			</div>}
 			<div className="flex flex-col gap-3">
@@ -217,7 +216,7 @@ export function SetupKeysBody({
 							align="left"
 							menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 						>
-							<ProviderMenuList providers={providers ?? [CUSTOM_PROVIDER_INFO]} onPick={onPick} />
+							<ProviderMenuList providers={roster} onPick={onPick} />
 						</MenuShell>
 					)}
 				</div>}
