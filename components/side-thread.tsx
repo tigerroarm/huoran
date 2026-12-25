@@ -128,7 +128,7 @@ export function SideThreadBody({ state, chatId, draft, readDraft, dictation, onD
 			</div>
 			<div ref={scrollRef} data-side-scroll="" className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto font-prose">
 				{state.messages.map((message) => (
-					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[82%] flex-col gap-1.5 rounded-[14px] bg-muted px-3.5 py-2.5 text-[14.5px] leading-[1.65] [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-[14.5px] leading-[1.68]"}>
+					<div key={message.id} data-testid={message.role === "user" ? "side-learner-message" : "side-helper-message"} className={message.role === "user" ? "ml-auto flex w-fit max-w-[70%] flex-col gap-1.5 rounded-[14px] bg-muted px-3.5 py-2.5 text-[14.5px] leading-[1.65] [overflow-wrap:anywhere]" : "flex flex-col gap-1.5 text-[14.5px] leading-[1.68]"}>
 						{message.quotes?.map((quote, index) => <Passage key={index} text={quote} citation={collectCitations(message.quoteCitations?.[index] ?? "")[0]?.citation} />)}
 						{message.role === "user" ? <p className="whitespace-pre-wrap">{message.text}</p> : <MessageResponse>{message.text}</MessageResponse>}
 						{message.stopped && <span className="font-ui text-[12px] text-muted-foreground">已停止</span>}

@@ -6,27 +6,27 @@ import { cn } from "@/lib/utils"
 import type { PluginButtonColors as ButtonColors } from "@/src/core"
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[9px] text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 active:scale-[0.985] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[9px] text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:scale-[0.985]",
         destructive:
-          "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive dark:text-[#111215] dark:hover:bg-destructive/90 dark:focus-visible:ring-destructive/40",
+          "bg-destructive text-white hover:bg-destructive/90 active:scale-[0.985] focus-visible:ring-destructive/20 dark:bg-destructive dark:text-[#111215] dark:hover:bg-destructive/90 dark:focus-visible:ring-destructive/40",
         outline:
-          "border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
+          "border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] active:scale-[0.985]",
         secondary:
-          "border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]",
+          "border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] active:scale-[0.985]",
         ghost:
-          "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+          "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:scale-[0.985]",
         link: "text-primary underline-offset-4 hover:underline",
         custom: "border border-transparent bg-primary text-primary-foreground",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3 has-[>[data-slot=button-icon]]:px-3",
-        xs: "h-7 gap-1 rounded-[7px] px-2.5 text-[12.5px] has-[>svg]:px-2 has-[>[data-slot=button-icon]]:px-2 [&_svg:not([class*='size-'])]:size-3.5",
-        sm: "h-8.5 gap-1.5 rounded-[8px] px-3 has-[>svg]:px-2.5 has-[>[data-slot=button-icon]]:px-2.5",
-        lg: "h-10.5 rounded-[10px] px-6 has-[>svg]:px-4 has-[>[data-slot=button-icon]]:px-4",
+        xs: "h-6 gap-1 rounded-[7px] px-2 text-xs has-[>svg]:px-1.5 has-[>[data-slot=button-icon]]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-8 gap-1.5 rounded-[8px] px-3 has-[>svg]:px-2.5 has-[>[data-slot=button-icon]]:px-2.5",
+        lg: "h-10 rounded-[10px] px-6 has-[>svg]:px-4 has-[>[data-slot=button-icon]]:px-4",
         icon: "size-9",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",

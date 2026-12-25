@@ -484,8 +484,8 @@ export function HuoranHome({
 												<span className="truncate text-[14px] font-medium text-[var(--text-primary)]">
 													{item.title}
 												</span>
-												<span className="lh-tabular shrink-0 whitespace-nowrap font-mono text-[12px] text-[var(--semantic-stuck)]">
-													{pct}%
+												<span className="lh-tabular shrink-0 whitespace-nowrap text-[12px] text-[var(--semantic-stuck)]">
+													记录置信度 <span className="font-mono">{pct}%</span>
 												</span>
 											</div>
 											<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">

@@ -380,9 +380,9 @@ export function SessionRow({
 			<span className="min-w-0 flex-1">
 				<span
 					className={cn(
-						"block truncate",
+						"block truncate font-normal",
 						compact ? "font-ui text-[13.5px] leading-5" : "font-prose text-[14px] leading-[1.45]",
-						active ? "font-medium text-[var(--text-primary)]" : "font-normal text-[var(--text-secondary)]",
+						active ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]",
 					)}
 				>
 					{chat.title}
