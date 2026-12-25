@@ -3,6 +3,7 @@ import { test } from "node:test";
 import React, { act } from "react";
 import { parseHTML } from "linkedom";
 import { usePlanLayout } from "../components/plan-block.tsx";
+import { PAD_X } from "../components/plan-layout.ts";
 
 const plan = {
 	nodes: [{ id: "a", title: "Alpha", status: "current" }, { id: "b", title: "Beta", status: "upcoming" }],
@@ -36,6 +37,8 @@ test("real-font plan measurement follows geometry, font and visibility changes, 
 	const root = createRoot(rootEl as unknown as Element);
 	let measures = 0;
 	let paintWidth = 6;
+	// Regular can be wider than medium with variable/fallback fonts.
+	const regularWidth = 7;
 	let visible = false;
 	function Harness({ data }: { data: typeof plan }) {
 		const { layout, probe } = usePlanLayout(data);
@@ -55,6 +58,10 @@ test("real-font plan measurement follows geometry, font and visibility changes, 
 				<text ref={element => {
 					probe.measurer.current = element;
 					if (element) element.getComputedTextLength = () => (element.textContent?.length ?? 0) * paintWidth;
+				}} />
+				<text ref={element => {
+					probe.regularMeasurer.current = element;
+					if (element) element.getComputedTextLength = () => (element.textContent?.length ?? 0) * regularWidth;
 				}} />
 			</svg>
 			<div ref={probe.breaker} />
@@ -87,11 +94,15 @@ test("real-font plan measurement follows geometry, font and visibility changes, 
 		await flushFrames();
 		assert.ok(measures > initial);
 		const width = Number(rootEl.firstElementChild!.getAttribute("data-width"));
+		// Reserve the wider regular advance regardless of the node status.
+		assert.equal(width, restamped.nodes[0]!.title.length * regularWidth + 2 * PAD_X);
 		const beforeFont = measures;
 		paintWidth = 8;
 		await act(async () => { fonts.dispatchEvent(new Event("loadingdone")); });
 		assert.equal(measures, beforeFont + 1);
 		assert.ok(Number(rootEl.firstElementChild!.getAttribute("data-width")) > width);
+		// The loaded medium face is now wider; geometry must follow that max.
+		assert.equal(Number(rootEl.firstElementChild!.getAttribute("data-width")), restamped.nodes[0]!.title.length * paintWidth + 2 * PAD_X);
 		const beforeEdge = measures;
 		await render({ ...restamped, edges: [{ from: "b", to: "a" }] });
 		assert.ok(measures > beforeEdge, "a changed edge invalidates geometry even when titles are unchanged");
