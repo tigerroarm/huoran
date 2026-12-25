@@ -46,7 +46,7 @@ it("reading utilities never bake the loading face; chrome keeps its own CJK stac
 
 it("mono chrome/code and the independent serif title remain separate font contracts", () => {
 	assert.match(rules(".font-ui")[0]!, /font-family:\s*"Geist", var\(--font-noto-sans-sc\), "PingFang SC"/);
-	assert.match(rules(".font-mono")[0]!, /font-family:\s*var\(--font-jetbrains\), ui-monospace, SFMono-Regular, monospace;/);
+	assert.match(rules(".font-mono")[0]!, /font-family:\s*var\(--font-jetbrains\), var\(--font-noto-sans-sc\), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", ui-monospace, SFMono-Regular, monospace;/);
 	assert.match(rules("body")[0]!, /font-family:\s*var\(--font-ui\);/);
 	assert.match(rules(".font-title").join("\n"), /font-family:\s*var\(--font-title\);/);
 	assert.match(css, /--font-title:\s*var\(--font-prose\);/);

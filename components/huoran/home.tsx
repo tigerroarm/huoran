@@ -190,7 +190,7 @@ export function HuoranHome({
 										: "bg-[var(--semantic-stuck)]",
 								)}
 							/>
-							<span className="lh-tabular max-w-[200px] truncate font-mono text-[12.5px]">
+							<span className="lh-tabular max-w-[200px] truncate font-ui text-sm">
 								{modelBadgeLabel}
 							</span>
 						</button>
@@ -353,7 +353,7 @@ export function HuoranHome({
 										className="hidden h-8.5 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-hover)] px-3 text-[12.5px] text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)] sm:inline-flex"
 									>
 										<CpuIcon className="size-3.5 shrink-0" />
-										<span className="lh-tabular max-w-[170px] truncate font-mono">
+										<span className="lh-tabular max-w-[170px] truncate font-ui">
 											{strongModelId ?? "主力模型"}
 										</span>
 									</button>
@@ -536,7 +536,7 @@ export function HuoranHome({
 								</div>
 							</div>
 
-							<p className="lh-tabular mt-2.5 font-mono text-[12px] text-[var(--text-muted)]">
+							<p data-testid="home-rhythm-summary" className="lh-tabular mt-2.5 font-ui text-xs text-[var(--text-muted)]">
 								{dashboard.rhythm.totalEvents > 0
 									? `窗口内 ${dashboard.rhythm.totalEvents} 次真实记录 · ${dashboard.counts.handbookCount} 份讲义`
 									: "窗口内暂无新增记录"}

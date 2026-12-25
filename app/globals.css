@@ -130,7 +130,7 @@
 	/* UI Latin uses Geist; the bundled Chinese sans supplies Han glyphs.
 	   Reading utilities still consume the runtime appearance variable. */
 	--font-ui: "Geist", var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
-	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	--font-mono: var(--font-jetbrains), var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* The modular type ladder — each size carries its own line-height.
 	   Component sizes must pull from this ladder. (owner, typography

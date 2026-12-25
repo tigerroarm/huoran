@@ -71,7 +71,31 @@ async function selectTheme(mode) {
 	await page.waitForFunction((s, m) => document.querySelector(s)?.getAttribute("aria-checked") === "true" && document.documentElement.classList.contains(m), {}, selector, mode);
 	await settle();
 }
+async function verifyGlyphFonts(cases) {
+	const cdp = await page.createCDPSession();
+	await cdp.send("DOM.enable");
+	await cdp.send("CSS.enable");
+	try {
+		const { root: document } = await cdp.send("DOM.getDocument");
+		for (const [selector, expected, requireCustom] of cases) {
+			const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: document.nodeId, selector });
+			const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+			assert.ok(fonts.some(font => expected.test(font.familyName) && font.glyphCount > 0 && (!requireCustom || font.isCustomFont)), `${selector}: ${JSON.stringify(fonts)}`);
+		}
+	} finally { await cdp.detach(); }
+}
 async function verifyGrid(mode, width, height) {
+	await page.waitForSelector(cta, { visible: true });
+	await page.waitForSelector('[data-testid="home-rhythm-summary"]', { visible: true });
+	await settle();
+	if (width === 1440) {
+		// Chinese status labels must load a bundled Han face even on a runner
+		// without installed CJK fonts. A screenshot once showed tofu here.
+		await verifyGlyphFonts([
+			['[data-testid="home-model-status"] span:last-child', /Noto Sans (?:SC|CJK SC)/, false],
+			['[data-testid="home-rhythm-summary"]', /Noto Sans (?:SC|CJK SC)/, false],
+		]);
+	}
 	await page.screenshot({ path: path.join(out, `${mode}-${width}-home.png`) });
 	const homeFits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
 	assert.equal(homeFits, true, "home must not horizontally overflow viewport");
@@ -107,17 +131,10 @@ async function verifyGrid(mode, width, height) {
 	if (width === 1440) {
 		// A computed font family can lie about fallback. Inspect actual glyph
 		// faces selected by Chromium for Latin and Chinese provider labels.
-		const cdp = await page.createCDPSession();
-		await cdp.send("DOM.enable");
-		await cdp.send("CSS.enable");
-		try {
-			const { root: document } = await cdp.send("DOM.getDocument");
-			for (const [id, expected] of [["deepseek", /Geist/], ["custom", /Noto Sans (?:SC|CJK SC)/]]) {
-				const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: document.nodeId, selector: `[data-testid="setup-provider-${id}"] span.min-w-0` });
-				const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-				assert.ok(fonts.some(font => expected.test(font.familyName) && font.glyphCount > 0 && (id !== "deepseek" || font.isCustomFont)), `${id}: ${JSON.stringify(fonts)}`);
-			}
-		} finally { await cdp.detach(); }
+		await verifyGlyphFonts([
+			['[data-testid="setup-provider-deepseek"] span.min-w-0', /Geist/, true],
+			['[data-testid="setup-provider-custom"] span.min-w-0', /Noto Sans (?:SC|CJK SC)/, false],
+		]);
 		await page.click('[data-testid="setup-key-provider"]');
 		await page.waitForSelector('[data-testid="provider-search"]', { visible: true });
 		await page.type('[data-testid="provider-search"]', "deepseek");

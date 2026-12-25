@@ -68,8 +68,8 @@
 ### 实际字体配方（真实页面对比后选定）
 
 - 默认 **Geist Sans（Latin） + Noto Sans SC（中文）**。Geist 是 Vercel 官方 OFL 可变字体（仓库本地 WOFF2，100–900），详见 [Geist](https://vercel.com/font) 与 `public/fonts/Geist-SOURCE.md`；Noto Sans SC 已随应用加载，不依赖用户安装字体。先用 Geist 排拉丁文字，再由 Noto Sans SC 明确承担汉字。正常正文 400、控制项 500、标题和 Markdown 默认 600，不用 900 黑体堆出层级。
-- 首页标题 32px（较窄时 24px），模态标题 24px、阶段小标题 20px，实际界面用无衬线，不默认强制中宋/西文 CMU 混排。保留学习标题的衬线开关、Source Sans 3 作为已捆绑阅读字体、所有用户明确配置的字体/字重/阅读字号。代码仍是 JetBrains Mono；字体调整不改阅读行高、图表语义或用户输入。
-- 用真实渲染的中文与 Latin 混排检查，不仅看 CSS。生产 smoke 通过 Chromium 实际使用字体的 glyph 信息断言 DeepSeek 使用 Geist，中文入口使用 Noto Sans SC；记录实际像素与字重。默认选现代无衬线，纸墨感由留白、色彩、内容层次传达，而不是 everywhere 宋体。
+- 首页标题 32px（较窄时 24px），模态标题 24px、阶段小标题 20px，实际界面用无衬线，不默认强制中宋/西文 CMU 混排。保留学习标题的衬线开关、Source Sans 3 作为已捆绑阅读字体、所有用户明确配置的字体/字重/阅读字号。代码仍是 JetBrains Mono，等宽技术文字遇到汉字明确回退至捆绑 Noto Sans SC，避免无系统中文字体时出现方框。中文状态文案用正常界面字体，数字对齐用 tabular-nums，不把整段文案误设为等宽。字体调整不改阅读行高、图表语义或用户输入。
+- 用真实渲染的中文与 Latin 混排检查，不仅看 CSS。生产 smoke 通过 Chromium 实际使用字体的 glyph 信息断言 DeepSeek 使用 Geist，中文入口与首页状态/概览说明使用 Noto Sans SC；记录实际像素与字重。默认选现代无衬线，纸墨感由留白、色彩、内容层次传达，而不是 everywhere 宋体。
 
 ### 中文阅读排版补充
 
