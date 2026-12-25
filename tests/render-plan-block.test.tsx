@@ -294,6 +294,15 @@ describe("plan block render", () => {
 		assert.ok(sentinel && sentinel.matches("text.text-xs.font-medium"));
 		assert.match(sentinel.textContent ?? "", /^Hamburgefonstiv/);
 		assert.equal(sentinel.getAttribute("text-rendering"), "geometricPrecision");
+		// Both actual weights get an independent SVG probe. A fallback or
+		// variable font can have a wider regular than medium advance.
+		const probes = [...probe.querySelectorAll("text")].slice(1);
+		assert.equal(probes.length, 2);
+		assert.ok(probes[0]?.matches("text.text-xs.font-medium"));
+		assert.ok(probes[1]?.matches("text.text-xs.font-normal"));
+		assert.ok(probes.every((t) => t.getAttribute("text-rendering") === "geometricPrecision"));
+		assert.ok(diagram?.querySelector('[data-testid="plan-node-a"] text')?.classList.contains("font-normal"));
+
 		assert.equal(diagram?.querySelector('[data-testid="plan-node-a"] text')?.getAttribute("text-rendering"), "geometricPrecision");
 		// …plus the HTML block where the browser breaks lines: never inside a
 		// word, never hyphenated.
