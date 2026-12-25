@@ -160,6 +160,10 @@ export function CommandPalette() {
 		(e) => e.kind !== "misconception" && e.kind !== "weakness",
 	);
 
+	// Limit only the default suggestions. During search, cmdk must see the full collection.
+	const searching = query.trim().length > 0;
+	const memoryEntries = [...stuckEntries, ...otherMemoryEntries];
+
 	return (
 		<HostDialog
 			open={open}
@@ -275,7 +279,7 @@ export function CommandPalette() {
 							heading="学习画布"
 							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
-							{data.chats.slice(0, 12).map((chat) => (
+							{(searching ? data.chats : data.chats.slice(0, 12)).map((chat) => (
 								<PaletteItem
 									key={chat.id}
 									value={`画布 ${chat.title} ${chat.kind ?? "teach"}`}
@@ -293,7 +297,7 @@ export function CommandPalette() {
 							heading="智能讲义"
 							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
-							{data.handbooks.slice(0, 8).map((hb) => (
+							{(searching ? data.handbooks : data.handbooks.slice(0, 8)).map((hb) => (
 								<PaletteItem
 									key={hb.id}
 									value={`讲义 ${hb.title} ${hb.topic}`}
@@ -311,7 +315,7 @@ export function CommandPalette() {
 							heading="卡点与学习记忆"
 							className="mt-1 border-t border-[var(--border-hairline)] pt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
-							{[...stuckEntries, ...otherMemoryEntries].slice(0, 8).map((entry) => {
+							{(searching ? memoryEntries : memoryEntries.slice(0, 8)).map((entry) => {
 								const isStuck = entry.kind === "misconception" || entry.kind === "weakness";
 								return (
 									<PaletteItem
