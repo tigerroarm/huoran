@@ -60,7 +60,7 @@ const HARD_TITLES = [
 // (components/settings/appearance.tsx appearanceVars): one setProperty of
 // --font-prose on <html>. JetBrains Mono rides its bundled face.
 const FONTS = [
-	["default (Source Sans 3)", null],
+	["default (Geist)", null],
 	["JetBrains Mono", '"JetBrains Mono", var(--font-jetbrains)'],
 	["Georgia", '"Georgia"'],
 	["Verdana", '"Verdana"'],

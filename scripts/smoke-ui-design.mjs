@@ -45,6 +45,14 @@ async function openSetup() {
 		const rows = document.querySelectorAll(sel + " button");
 		return rows.length === 8 && [...document.querySelectorAll(sel + " use")].every(use => use.getBBox().width > 0);
 	}, {}, grid);
+	// Measure only after the modal's opening transition settles. CSS lengths
+	// are otherwise sampled mid-scale, with browser-dependent fractional widths.
+	await page.evaluate(async sel => {
+		const node = document.querySelector(sel);
+		await Promise.allSettled(node.getAnimations({ subtree: true })
+			.filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+			.map(animation => animation.finished));
+	}, dialog);
 	await settle();
 }
 async function closeSetup() {
@@ -74,7 +82,9 @@ async function verifyGrid(mode, width, height) {
 			const r = el.getBoundingClientRect();
 			const label = el.querySelector("span.min-w-0");
 			return { id: el.dataset.testid, className: el.className, x: r.x, y: r.y, w: r.width, h: r.height,
-				icon: el.querySelector("svg")?.getBoundingClientRect().width, labelClipped: label.scrollWidth > label.clientWidth + 1,
+				icon: el.querySelector("svg")?.getBoundingClientRect().width,
+				iconCss: parseFloat(getComputedStyle(el.querySelector("svg")).width),
+				labelClipped: label.scrollWidth > label.clientWidth + 1,
 				mark: el.querySelector("use")?.getAttribute("href") ?? null };
 		});
 		return { box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }, rows };
@@ -82,12 +92,32 @@ async function verifyGrid(mode, width, height) {
 	const { box, rows } = observed;
 	assert.ok(box.left >= 0 && box.top >= 0 && box.right <= width + 1 && box.bottom <= height + 1, "modal fits window");
 	assert.deepEqual(rows.slice(0, 2).map(row => row.id), ["setup-provider-custom", "setup-provider-deepseek"]);
-	assert.equal(rows[0].y, rows[1].y);
+	assert.ok(Math.abs(rows[0].y - rows[1].y) < 0.5, "first row shares a horizontal keyline");
 	assert.equal(new Set(rows.map(row => row.className)).size, 1, "all providers have equal visual weight");
-	assert.ok(rows.every(row => Math.abs(row.h - rows[0].h) < 1 && Math.abs(row.w - rows[0].w) < 1 && row.icon === rows[0].icon && !row.labelClipped));
+	// Require the actual design dimensions; compare subpixel geometry at rest
+	// instead of strict float equality (Chrome scales SVGs at fractional offsets).
+	assert.ok(rows.every(row =>
+		Math.abs(row.h - 52) < 0.5 &&
+		Math.abs(row.w - rows[0].w) < 1 &&
+		row.iconCss === 20 &&
+		Math.abs(row.icon - 20) < 0.5 &&
+		!row.labelClipped), JSON.stringify(rows));
 	assert.equal(rows[1].mark, "/provider-icons/brands.svg#deepseek-color");
 	await page.screenshot({ path: path.join(out, `${mode}-${width}-setup.png`) });
 	if (width === 1440) {
+		// A computed font family can lie about fallback. Inspect actual glyph
+		// faces selected by Chromium for Latin and Chinese provider labels.
+		const cdp = await page.createCDPSession();
+		await cdp.send("DOM.enable");
+		await cdp.send("CSS.enable");
+		try {
+			const { root: document } = await cdp.send("DOM.getDocument");
+			for (const [id, expected] of [["deepseek", /Geist/], ["custom", /Noto Sans (?:SC|CJK SC)/]]) {
+				const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: document.nodeId, selector: `[data-testid="setup-provider-${id}"] span.min-w-0` });
+				const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+				assert.ok(fonts.some(font => expected.test(font.familyName) && font.glyphCount > 0 && (id !== "deepseek" || font.isCustomFont)), `${id}: ${JSON.stringify(fonts)}`);
+			}
+		} finally { await cdp.detach(); }
 		await page.click('[data-testid="setup-key-provider"]');
 		await page.waitForSelector('[data-testid="provider-search"]', { visible: true });
 		await page.type('[data-testid="provider-search"]', "deepseek");

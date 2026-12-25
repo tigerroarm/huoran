@@ -207,8 +207,7 @@ export function HuoranHome({
 				{/* Editorial Hero */}
 				<section className="mx-auto max-w-[740px] text-center">
 					<h1
-						className="text-[30px] font-semibold leading-[1.24] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[34px] md:text-[38px]"
-						style={{ fontFamily: "var(--font-title)", textWrap: "balance" }}
+						className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl"
 					>
 						把不会的地方，讲到豁然开朗
 					</h1>

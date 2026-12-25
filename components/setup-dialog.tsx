@@ -184,7 +184,7 @@ export function SetupKeysBody({
 		<div className="flex flex-col gap-5 px-7 py-6" data-testid="setup-stage-keys">
 			<div>
 				<p className="mb-1 font-ui text-xs font-medium tracking-wide text-muted-foreground">第一步 · 连接服务</p>
-				<h3 className="font-title text-xl text-foreground">{provider ? `连接 ${isCustom ? "自定义接口" : provider.label}` : "选择你的模型服务"}</h3>
+				<h3 className="font-ui text-xl font-semibold text-foreground">{provider ? `连接 ${isCustom ? "自定义接口" : provider.label}` : "选择你的模型服务"}</h3>
 				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">{provider ? "连接后，选择用于学习的模型。" : "已有 API 密钥或本地模型？选择一种方式连接，即可继续配置学习模型。"}</p>
 			</div>
 			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -472,7 +472,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			className="settings-dialog-pop flex max-h-[85vh] w-[680px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()} />}>
 				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-7">
-					<h2 className="font-title text-2xl tracking-tight">{stage === "keys" ? "连接模型服务" : "设置模型"}</h2>
+					<h2 className="font-ui text-2xl font-semibold tracking-normal">{stage === "keys" ? "连接模型服务" : "设置模型"}</h2>
 					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "2 / 2" : "1 / 2"}</span>
 					<Hint label="关闭" binding="escape" side="left">
 <button

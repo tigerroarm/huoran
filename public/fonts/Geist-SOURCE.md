@@ -1,0 +1,1 @@
+Geist Sans Variable (weight axis 100–900), unmodified file from the official `geist@1.10.0` npm package, `dist/fonts/geist-sans/Geist-Variable.woff2`. Source: https://github.com/vercel/geist-font and https://vercel.com/font. SIL Open Font License 1.1; accompanying OFL-Geist.txt is the original package notice.
