@@ -109,7 +109,7 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 	);
 	try {
 		await act(async () => render({}));
-		await act(async () => live.onAppearanceChange({ theme: dawn.id, colors: { text: "#123456" }, fontFamily: "Georgia", sessionNameSerif: false }));
+		await act(async () => live.onAppearanceChange({ theme: dawn.id, colors: { text: "#123456" }, fontFamily: "Georgia", sessionNameSerif: true }));
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
 		// Simulate <html> rewritten by a refreshed layout before provider effects.
 		document.documentElement.className = "dark";
@@ -118,6 +118,7 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 		assert.equal(document.documentElement.classList.contains("light"), true);
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
 		assert.match(document.documentElement.style.getPropertyValue("--font-prose"), /Georgia/);
+		assert.equal(document.documentElement.style.getPropertyValue("--font-title"), "var(--font-editorial)");
 		await act(async () => live.onAppearanceChange({ theme: dawn.id }));
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), dawn.colors.text);
 		assert.equal(document.documentElement.style.getPropertyValue("--font-prose"), "");

@@ -28,38 +28,39 @@ function rules(selector: string): string[] {
 	return [...css.matchAll(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]+)\\}`, "g"))].map(match => match[1]!);
 }
 
-it("reading utilities consume the live appearance variable, not a baked Source Sans 3 stack", () => {
+it("reading utilities consume the live appearance variable, not a baked Geist stack", () => {
 	for (const selector of [".font-prose", ".font-sans"]) {
 		assert.equal(rules(selector).length, 1, selector);
 		assert.match(rules(selector)[0]!, /font-family:\s*var\(--font-prose\);/);
 	}
-	assert.match(css, /--font-prose:\s*var\(--font-sans3\), var\(--font-noto-sans-sc\), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;/,
+	assert.match(css, /--font-prose:\s*"Geist", var\(--font-noto-sans-sc\), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;/,
 		"reset/unset retains the bundled default and its Chinese fallback stack");
 });
 
 it("reading utilities never bake the loading face; chrome keeps its own CJK stack", () => {
 	for (const selector of [".font-prose", ".font-sans"]) {
-		assert.doesNotMatch(rules(selector).join("\n"), /var\(--font-sans3\)/);
+		assert.doesNotMatch(rules(selector).join("\n"), /(?:"Geist"|var\(--font-sans3\))/);
 	}
-	assert.match(rules(".font-ui")[0]!, /var\(--font-sans3\).*"PingFang SC"/);
+	assert.match(rules(".font-ui")[0]!, /"Geist".*"PingFang SC"/);
 });
 
 it("mono chrome/code and the independent serif title remain separate font contracts", () => {
-	assert.match(rules(".font-ui")[0]!, /font-family:\s*var\(--font-sans3\), var\(--font-noto-sans-sc\), "PingFang SC"/);
-	assert.match(rules(".font-mono")[0]!, /font-family:\s*var\(--font-jetbrains\), ui-monospace, SFMono-Regular, monospace;/);
+	assert.match(rules(".font-ui")[0]!, /font-family:\s*"Geist", var\(--font-noto-sans-sc\), "PingFang SC"/);
+	assert.match(rules(".font-mono")[0]!, /font-family:\s*var\(--font-jetbrains\), var\(--font-noto-sans-sc\), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", ui-monospace, SFMono-Regular, monospace;/);
 	assert.match(rules("body")[0]!, /font-family:\s*var\(--font-ui\);/);
 	assert.match(rules(".font-title").join("\n"), /font-family:\s*var\(--font-title\);/);
-	assert.match(css, /--font-title:\s*"lh-cmu", var\(--font-noto-serif-sc\), "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;/);
+	assert.match(css, /--font-title:\s*var\(--font-prose\);/);
+	assert.match(css, /--font-editorial:\s*"lh-cmu", var\(--font-noto-serif-sc\), "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;/);
 });
 
-it("reading-family repair does not change reading/input size, leading, or title weight", () => {
+it("reading-family repair keeps reading/input size and leading; titles use a calm 600 weight", () => {
 	assert.match(rules(".lh-prose")[0]!, /font-family:\s*var\(--font-prose\);/);
 	assert.match(rules(".lh-prose")[0]!, /font-size:\s*var\(--lh-prose-size\);/);
 	assert.match(rules(".lh-prose")[0]!, /line-height:\s*var\(--lh-prose-leading\);/);
 	assert.match(rules(".lh-input")[0]!, /font-family:\s*var\(--font-prose\);/);
 	assert.match(rules(".lh-input")[0]!, /font-size:\s*var\(--lh-prose-size\);/);
 	assert.match(rules(".lh-input")[0]!, /line-height:\s*1\.25;/);
-	assert.match(rules(".font-title").join("\n"), /font-weight:\s*900;/);
+	assert.match(rules(".font-title").join("\n"), /font-weight:\s*600;/);
 	for (const selector of [".font-prose", ".font-sans"]) {
 		assert.doesNotMatch(rules(selector).join("\n"), /font-size:|line-height:/);
 	}

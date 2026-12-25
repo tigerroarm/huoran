@@ -30,6 +30,7 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 
 const originalFetch = globalThis.fetch;
 const provider = { id: "openrouter", envVar: "OPENROUTER_API_KEY", label: "OpenRouter" };
+const deepseek = { id: "deepseek", envVar: "DEEPSEEK_API_KEY", label: "DeepSeek" };
 const model: ModelCatalogEntry = {
 	id: "fixture-text",
 	name: "Fixture text",
@@ -52,7 +53,8 @@ async function mount({ keyed = false, catalogFails = false } = {}) {
 	globalThis.fetch = async (input, init) => {
 		assert.equal(init?.method ?? "GET", "GET", "interaction tests must not write data");
 		const path = new URL(String(input), "http://localhost").pathname;
-		if (path === "/api/keys") return Response.json({ providers: [provider], keys: [] });
+		if (path === "/api/keys") return Response.json({ providers: [provider, deepseek], keys: [] });
+		if (path === "/api/custom-provider") return Response.json({ baseUrl: "", authMode: "keyless", keySource: "none", keyPresent: false, models: [], overrides: {}, manualModels: [] }, { headers: { etag: '"fixture"' } });
 		assert.equal(path, "/api/models");
 		if (catalogFails) throw new Error("fixture catalog failure");
 		return Response.json({
@@ -107,6 +109,27 @@ afterEach(async () => {
 });
 
 describe("setup polish interactions", () => {
+	it("first-run custom and DeepSeek are directly accessible; return only changes the local draft", async () => {
+		await mount();
+		const options = [...element('[data-testid="setup-provider-grid"]').querySelectorAll('button')];
+		assert.deepEqual(options.map((e) => e.getAttribute("data-testid")), ["setup-provider-custom", "setup-provider-deepseek", "setup-provider-openrouter"]);
+		assert.equal(new Set(options.map((e) => e.className)).size, 1, "all providers use the same visual style");
+		assert.ok(element('[data-testid="setup-provider-custom"]').querySelector("svg"));
+		assert.match(element('[data-testid="setup-provider-deepseek"]').innerHTML, /brands\.svg#deepseek-color/);
+		assert.match(element('[data-testid="setup-provider-openrouter"]').innerHTML, /brands\.svg#openrouter-color/);
+		await click(element('[data-testid="setup-provider-custom"]'));
+		assert.ok(element('[data-testid="custom-baseurl-input"]'));
+		assert.equal(document.querySelector('[data-testid="custom-reasoning-help"]'), null);
+		await click(element('[data-testid="custom-cancel"]'));
+		await click(element('[data-testid="setup-provider-deepseek"]'));
+		const keyInput = element('[data-testid="setup-key-input"]') as HTMLInputElement;
+		assert.equal(keyInput.getAttribute("type"), "password");
+		assert.equal(keyInput.getAttribute("aria-label"), "DeepSeek API 密钥");
+		assert.equal(element('[data-testid="setup-key-save"]').hasAttribute("disabled"), true);
+		await click(element('[data-testid="setup-stage-keys"] button[type="button"]'));
+		assert.ok(element('[data-testid="setup-provider-custom"]'));
+		assert.equal(closed, 0);
+	});
 	it("provider dropdown closes on a click elsewhere inside the dialog without closing setup", async () => {
 		await mount();
 		await click(element('[data-testid="setup-key-provider"]'));

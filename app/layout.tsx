@@ -11,8 +11,9 @@ import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { readThemeBoot } from "@/src/server";
 
-// Chrome/mono = JetBrains Mono, teaching prose = Source Sans 3 + Noto Sans SC,
-// editorial titles = CMU Serif (bundled lh-cmu) + Noto Serif SC.
+// Geist is served locally in globals.css; Source Sans 3 remains selectable.
+// Noto Sans SC provides CJK glyphs, JetBrains Mono provides code, and the
+// optional editorial title stack uses CMU Serif + Noto Serif SC.
 // CJK faces use preload: false so Next emits unicode-range slices without
 // stalling initial load or rejecting missing CJK-named preload subsets.
 const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });

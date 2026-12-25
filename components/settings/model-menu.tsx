@@ -21,8 +21,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
-import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
+import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, DEFAULT_READING_FONT, fuzzyScore, subscriptionLabel } from "@/src/core";
 import { formatTokens } from "@/components/usage-format";
+import { ProviderIcon } from "./provider-icon";
 import { SearchMenuList } from "./search-menu-list";
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
@@ -164,6 +165,15 @@ export function ThinkingMenuList({
  *  language) — the same fuzzy-search + arrow-walk + Enter machine over
  *  the pi-ai provider table. Rows read: provider label, its env var in
  *  quiet mono on the right. */
+/** In the default list, surface custom and DeepSeek first. Searches still rank real matches. */
+export function providerMenuResults<T extends { id: string; envVar: string; label: string }>(query: string, providers: readonly T[]): T[] {
+	const priority = (id: string) => id === CUSTOM_PROVIDER.id ? 0 : id === "deepseek" ? 1 : 2;
+	return providers.map((p) => ({ p, s: fuzzyScore(query, p.id, p.envVar, p.label, p.id === CUSTOM_PROVIDER.id ? "自定义接口" : "") }))
+		.filter((r) => r.s !== null)
+		.sort((a, b) => (query.trim() ? 0 : priority(a.p.id) - priority(b.p.id)) || b.s! - a.s! || a.p.id.localeCompare(b.p.id))
+		.map((r) => r.p);
+}
+
 export function ProviderMenuList({
 	providers,
 	onPick,
@@ -185,11 +195,7 @@ export function ProviderMenuList({
 		listRef.current?.querySelector(`[data-idx="${menuIdx}"]`)?.scrollIntoView({ block: "nearest" });
 	}, [menuIdx]);
 
-	const results = providers
-		.map((p) => ({ p, s: fuzzyScore(query, p.id, p.envVar, p.label) }))
-		.filter((r) => r.s !== null)
-		.sort((a, b) => b.s! - a.s! || a.p.id.localeCompare(b.p.id))
-		.map((r) => r.p);
+	const results = providerMenuResults(query, providers);
 
 	return (
 		<>
@@ -238,8 +244,11 @@ export function ProviderMenuList({
 								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 							}`}
 						>
-							<span className="truncate text-card-foreground">{p.label}</span>
-							<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{p.envVar}</span>
+							<ProviderIcon provider={p.id} className="size-4 shrink-0 text-card-foreground" />
+							<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+								<span className="truncate text-card-foreground" title={p.label}>{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
+								<span className="truncate font-mono text-xs text-muted-foreground" title={p.envVar}>{p.envVar}</span>
+							</span>
 						</button>
 					</li>
 				))}
@@ -263,7 +272,7 @@ export function fontMenuResults(query: string, families: string[]): Array<string
 		.map((r) => r.f);
 	// The default row's searchable identity: the factory family + the
 	// word "default" (the suffix it renders with).
-	const defaultScore = fuzzyScore(query, "Source Sans 3", "default");
+	const defaultScore = fuzzyScore(query, DEFAULT_READING_FONT, "default");
 	if (query.trim() === "" || defaultScore !== null) return [null, ...scored];
 	return scored;
 }
@@ -294,7 +303,7 @@ export function FontMenuList({
 	/** Enumerated font families (already deduped/sorted by the caller);
 	 *  undefined while the enumeration runs. */
 	families: string[] | undefined;
-	/** The stored override (null = the factory Source Sans 3). */
+	/** The stored override (null = the factory Geist). */
 	effectiveFamily: string | null;
 	/** Receives the pick: a family string, or null for the default. */
 	onPick: (family: string | null) => void;
@@ -370,7 +379,7 @@ export function FontMenuList({
 										i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 									}${effective && i !== menuIdx ? " bg-muted/60" : ""}`}
 								>
-									<span className="truncate text-card-foreground">{family ?? "Source Sans 3"}</span>
+									<span className="truncate text-card-foreground">{family ?? DEFAULT_READING_FONT}</span>
 									<span className="shrink-0 text-muted-foreground">{isDefault ? "默认" : effective && <span aria-hidden>✓</span>}</span>
 								</button>
 							</li>
