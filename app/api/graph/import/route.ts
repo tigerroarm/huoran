@@ -20,7 +20,7 @@
  * healthy. The dock's chips + graph refetch track progress live through
  * /api/graph/status, as with session runs.
  */
-import { convertPdf, extraction, joinPages, NotesImportError, saveNoteText, sourceDirectory, stores } from "@/src/server";
+import { convertPdf, extraction, invalidateKnowledgeIndex, joinPages, NotesImportError, rebuildWiki, saveNoteText, sourceDirectory, stores } from "@/src/server";
 import { IMPORT_EXTENSIONS, MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES, UNSUPPORTED_TYPE_MESSAGE, validNotesPath } from "@/lib/notes-import-limits.ts";
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
 import {
@@ -124,7 +124,15 @@ export async function POST(request: Request) {
 				}
 				const stats = await extraction.importNotes({ filePath, text: notes.text }, () => sourceDirectory.registerImport(filePath));
 				const saved = stores.graphStore.readSources().find((source) => source.filePath === filePath);
-				if (saved) saveNoteText(saved.id, notes.text);
+				if (saved) {
+					saveNoteText(saved.id, notes.text);
+					try {
+						invalidateKnowledgeIndex();
+						rebuildWiki("ingest", filePath);
+					} catch {
+						/* wiki compilation is best-effort and must not fail note import */
+					}
+				}
 				results.push({ filePath, requestIndex, outcome: "completed", ok: true, stats, ...(notes.notice ? { notice: notes.notice } : {}) });
 			} catch (err) {
 				if (err instanceof ModelsNotConfiguredError) {

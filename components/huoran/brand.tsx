@@ -11,22 +11,22 @@ export function HuoranBrand({ compact = false, className }: { compact?: boolean;
 		>
 			<span
 				aria-hidden="true"
-				className="relative grid size-8 shrink-0 place-items-center rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[15px] font-bold leading-none text-[var(--text-primary)] transition-colors duration-150 group-hover:border-[var(--accent-primary)] group-hover:text-[var(--accent-primary)]"
+				className="relative grid size-8 shrink-0 place-items-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[15.5px] font-bold leading-none text-[var(--text-primary)] shadow-[var(--shadow-card)] transition-[border-color,color,transform] duration-150 group-hover:border-[var(--accent-primary)] group-hover:text-[var(--accent-primary)]"
 				style={{ fontFamily: "var(--font-title)" }}
 			>
-				<span className="pointer-events-none absolute top-[3px] right-[3px] size-1 rounded-full bg-[var(--accent-primary)] opacity-80" />
+				<span className="pointer-events-none absolute top-[3.5px] right-[3.5px] size-1.5 rounded-full bg-[var(--accent-primary)] opacity-85" />
 				<span className="-translate-x-[0.5px] translate-y-[0.5px]">豁</span>
 			</span>
 			{!compact && (
 				<span className="flex flex-col leading-none">
 					<span
-						className="text-[14.5px] font-semibold tracking-[0.02em] text-[var(--text-primary)]"
+						className="text-[15.5px] font-semibold tracking-[0.02em] text-[var(--text-primary)]"
 						style={{ fontFamily: "var(--font-title)" }}
 					>
 						豁然
 					</span>
-					<span className="mt-1 font-mono text-[9.5px] font-medium tracking-[0.18em] text-[var(--text-muted)]">
-						HUORAN
+					<span className="mt-1 font-mono text-[12px] font-medium tracking-[0.06em] text-[var(--text-muted)]">
+						Huoran
 					</span>
 				</span>
 			)}

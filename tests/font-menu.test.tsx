@@ -144,7 +144,7 @@ describe("the emphasis-ink factory ruling (globals.css)", () => {
 		const text = css.match(/--foreground: (#[0-9a-f]{6});/)?.[1];
 		assert.ok(text, "the factory text color");
 		assert.ok(css.includes(`--lh-ink-strong: ${text};`), "bold ink = text");
-		assert.ok(css.includes("--lh-ink-italic: #e58c4e;"), "italic ink = DEFAULT_THEME amber");
+		assert.ok(css.includes("--lh-ink-italic: #e8985e;"), "italic ink = DEFAULT_THEME amber");
 	});
 
 	it("the bold and italic override rows' empty-state hints name the Default theme defaults", () => {
@@ -156,7 +156,7 @@ describe("the emphasis-ink factory ruling (globals.css)", () => {
 		const boldHint = html.match(/data-testid="row-color-bold"[\s\S]*?留空则使用 (#[0-9a-f]{6})/)?.[1];
 		assert.equal(boldHint, text, "bold row");
 		const italicHint = html.match(/data-testid="row-color-italic"[\s\S]*?留空则使用 (#[0-9a-f]{6})/)?.[1];
-		assert.equal(italicHint, "#e58c4e", "italic row");
+		assert.equal(italicHint, "#e8985e", "italic row");
 		assert.ok(!html.includes("#ee928c"));
 		assert.ok(!html.includes("#6fa9d6"));
 	});

@@ -111,7 +111,7 @@ export function ConfidenceRail({ value, className }: { value: number; className?
 						key={segment.key}
 						data-active={isActive ? "true" : "false"}
 						className={cn(
-							"flex-1 rounded-full px-2 py-0.5 text-center font-ui text-[11px] leading-5 whitespace-nowrap transition-colors",
+							"flex-1 rounded-full px-2.5 py-1 text-center font-ui text-[12.5px] leading-5 whitespace-nowrap transition-colors",
 							!isActive && "text-[var(--text-muted)]",
 							isActive && segment.key === "stuck" && "border border-[var(--semantic-stuck)]/30 bg-[var(--semantic-stuck-bg)] font-medium text-[var(--semantic-stuck)]",
 							isActive && segment.key === "fuzzy" && "border border-[var(--border-strong)] bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]",

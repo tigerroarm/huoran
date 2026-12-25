@@ -29,7 +29,7 @@ export function HuoranPageShell({
 	return (
 		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex h-12 w-full max-w-[1360px] items-center justify-between gap-3 px-5 md:px-8">
+				<div className="mx-auto flex h-13 w-full max-w-[1360px] items-center justify-between gap-3 px-5 md:px-8">
 					<div className="flex min-w-0 items-center gap-3">
 						<SidebarToggle />
 						{showCompactChrome && (
@@ -38,11 +38,11 @@ export function HuoranPageShell({
 								<span aria-hidden="true" className="h-4 w-px bg-[var(--border-hairline)]" />
 							</>
 						)}
-						<span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+						<span className="truncate text-[14.5px] font-medium text-[var(--text-primary)]">
 							{SECTION_LABEL[active]}
 						</span>
 					</div>
-					<div className="flex shrink-0 items-center gap-1.5">
+					<div className="flex shrink-0 items-center gap-2">
 						{rightSlot}
 						{showCompactChrome && (
 							<>
@@ -56,10 +56,10 @@ export function HuoranPageShell({
 
 			<main className="mx-auto w-full max-w-[1360px] px-5 pb-20 pt-8 md:px-8 md:pt-12">{children}</main>
 
-			<footer className="mx-auto flex w-full max-w-[1360px] items-center justify-between border-t border-[var(--border-hairline)] px-5 py-6 text-[11.5px] text-[var(--text-muted)] md:px-8">
+			<footer className="mx-auto flex w-full max-w-[1360px] items-center justify-between border-t border-[var(--border-hairline)] px-5 py-6 text-[13px] text-[var(--text-muted)] md:px-8">
 				<span>豁然 · 把不会的地方，讲到豁然开朗。</span>
 				<Link href="/" className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--text-primary)]">
-					<ArrowLeftIcon className="size-3" /> 返回工作台
+					<ArrowLeftIcon className="size-3.5" /> 返回工作台
 				</Link>
 			</footer>
 		</div>
@@ -79,11 +79,11 @@ export function HuoranPageHeader({
 	actions?: ReactNode;
 }) {
 	return (
-		<div className="flex flex-col gap-6 border-b border-border/70 pb-8 md:flex-row md:items-end md:justify-between">
-			<div className="max-w-[640px]">
+		<div className="flex flex-col gap-6 border-b border-[var(--border-hairline)] pb-8 md:flex-row md:items-end md:justify-between">
+			<div className="max-w-[680px]">
 				<p className="lh-kicker">{kicker}</p>
-				<h1 className="lh-display mt-3 text-[34px] text-foreground md:text-[42px]">{title}</h1>
-				<p className="mt-3 text-[14px] leading-7 text-muted-foreground">{description}</p>
+				<h1 className="lh-display mt-2.5 text-[32px] text-foreground md:text-[38px]">{title}</h1>
+				<p className="mt-3 text-[15px] leading-[1.72] text-muted-foreground">{description}</p>
 			</div>
 			{actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
 		</div>

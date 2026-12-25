@@ -250,7 +250,7 @@ export function Composer({
 						type="submit"
 						data-testid="next-problem-button"
 						aria-label="下一题"
-						className="flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] bg-success px-4 font-ui text-xs font-medium uppercase tracking-wide text-background transition-colors hover:bg-success/85"
+						className="flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] bg-success px-4 font-ui text-[13.5px] font-medium text-background transition-[background-color,transform] duration-150 hover:bg-success/85 active:scale-[0.98]"
 					>
 						下一题
 						<ArrowRightIcon className="size-4" />
@@ -261,10 +261,10 @@ export function Composer({
 						aria-label={busy && !canSend ? "停止" : "发送"}
 						disabled={!busy && !canSend}
 						className={cn(
-							"flex size-10 shrink-0 items-center justify-center rounded-[10px] transition-colors",
+							"flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-[11px] transition-[color,background-color,opacity,transform] duration-150 active:scale-[0.96] disabled:cursor-default",
 							busy && !canSend
 								? "bg-secondary text-foreground hover:bg-accent"
-								: "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40",
+								: "bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-35",
 						)}
 					>
 						{busy && !canSend ? <SquareIcon className="size-4" /> : <CornerDownLeftIcon className="size-5" />}

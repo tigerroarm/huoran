@@ -147,7 +147,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 			    markdown + LaTeX rendered, capped by the measured column
 			    (--dock-max-h; the old fixed 40vh cut long problems short). */}
 			<div data-dock-scroll-area="" className="max-h-[var(--dock-max-h,40vh)] overflow-y-auto px-4 pt-3.5 pb-2.5">
-				<div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[var(--text-muted)]">
+				<div className="mb-1.5 flex items-center gap-2 font-ui text-[12.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 					<span className="size-1.5 rounded-full bg-[var(--accent-primary)]" aria-hidden="true" />
 					题目
 				</div>
@@ -164,7 +164,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 				data-testid="practice-thinking-field"
 				className="m-1.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent-primary)]/60"
 			>
-				<div className="px-2.5 pt-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
+				<div className="px-2.5 pt-2 font-ui text-[12.5px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 					你的思考
 				</div>
 				<PathInput
@@ -200,7 +200,7 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
 				    one p-1 row. */}
 				<div className="flex items-center justify-between gap-2 p-1">
-					<span aria-hidden className="pl-1.5 font-mono text-[11px] text-[var(--text-muted)] lh-tabular">
+					<span aria-hidden className="pl-1.5 font-mono text-[12px] text-[var(--text-muted)] lh-tabular">
 						{compactionRunning ? "正在压缩会话…" : "↵ 提交 · ⇧↵ 换行"}
 					</span>
 					<Button

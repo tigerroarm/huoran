@@ -369,17 +369,25 @@ export function SessionRow({
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			data-session-id={chat.id}
 			className={cn(
-				"relative flex w-full items-center gap-2 pr-3 text-left hover:bg-accent",
+				"relative flex w-full cursor-pointer items-center gap-2 pr-3 text-left transition-colors duration-150 hover:bg-[var(--bg-hover)]",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2",
-				active && "bg-accent",
-				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-border",
+				active && "bg-[var(--bg-hover)] text-[var(--text-primary)]",
+				kbdSelected && !active && "bg-[var(--bg-hover)]/70 ring-1 ring-inset ring-border",
 			)}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact))}>{chat.title}</span>
-				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				<span
+					className={cn(
+						"block truncate font-normal",
+						compact ? "font-ui text-[13.5px] leading-5" : "font-prose text-[14px] leading-[1.45]",
+						active ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]",
+					)}
+				>
+					{chat.title}
+				</span>
+				{!compact && <span className="mt-0.5 block truncate text-[12px] leading-[1.35] text-[var(--text-muted)]">{sessionMeta(chat)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
@@ -409,16 +417,9 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 	return (
 		<div
 			data-testid="session-rename-row"
-			className={cn("relative flex w-full items-center bg-accent pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
+			className={cn("relative flex w-full items-center bg-[var(--bg-hover)] pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
-			{/* NOTHING MOVES (owner, polish round): an idle row renders no
-			    status spacer (SessionStatus is null when not busy), so the
-			    title starts at the row's own px-3 — 12px in. The old rename
-			    row always carried a 14px spacer + gap + the input's border
-			    and padding, landing the text ~41px in (and the meta with
-			    it). The input here is borderless and padding-free at the
-			    exact title x; the underline is the only editing cue. */}
 			<span className="flex min-w-0 w-full flex-col">
 				<input
 					ref={inputRef}
@@ -437,9 +438,12 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 					}}
 					aria-label="重命名学习记录"
 					data-testid="session-rename-input"
-					className={cn("w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none", compact ? sidebarNameFont(true) : "lh-input")}
+					className={cn(
+						"w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none",
+						compact ? sidebarNameFont(true) : "font-prose text-[14px] leading-[1.35]",
+					)}
 				/>
-				{!compact && <span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				{!compact && <span className="mt-0.5 block truncate text-[12px] leading-[1.35] text-[var(--text-muted)]">{sessionMeta(chat)}</span>}
 			</span>
 		</div>
 	);
@@ -874,10 +878,10 @@ function SessionsSidebar() {
 
 	const navItemClass = (active: boolean) =>
 		cn(
-			"flex w-full min-w-0 items-center gap-2.5 rounded-[8px] border px-2.5 py-[7px] text-[13px] transition-colors",
+			"flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[14px] transition-colors duration-150",
 			active
-				? "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
-				: "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+				? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+				: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
 		);
 
 	const onHome = pathname === "/";
@@ -894,18 +898,18 @@ function SessionsSidebar() {
 		)}
 		<aside
 			className={cn(
-				"sidebar-motion shrink-0 overflow-hidden duration-200",
+				"sidebar-motion shrink-0 overflow-hidden duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
 				overlay ? "fixed inset-y-0 left-0 z-40 shadow-[var(--shadow-capsule)]" : "",
-				open ? "w-56" : "w-0",
+				open ? "w-64" : "w-0",
 			)}
 			aria-hidden={!open}
 		>
-			<div className="lh-sidebar flex h-full w-56 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-shell)]">
+			<div className="lh-sidebar flex h-full w-64 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-shell)]">
 				{/* Brand + collapse toggle — Electron drag region preserved */}
-				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-3 py-3">
+				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-3.5 py-3">
 					<Hint label="回到工作台" side="right">
 						<span className="lh-no-drag min-w-0">
-							<HuoranBrand className="gap-2" />
+							<HuoranBrand className="gap-2.5" />
 						</span>
 					</Hint>
 					<Hint label="收起侧栏" action="toggle-sidebar">
@@ -914,33 +918,33 @@ function SessionsSidebar() {
 							size="icon"
 							aria-label="收起侧栏"
 							onClick={toggle}
-							className="lh-no-drag size-7 rounded-[7px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+							className="lh-no-drag size-8 rounded-[8px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 						>
 							<PanelLeftCloseIcon className="size-4" />
 						</Button>
 					</Hint>
 				</div>
 
-				{/* Global ⌘K Command Palette trigger */}
-				<div className="px-2.5 pb-2.5">
+				{/* Global ⌘K Command Palette trigger — borderless soft well */}
+				<div className="px-3 pb-2.5">
 					<button
 						type="button"
 						data-testid="command-palette-trigger"
 						aria-label="打开全局搜索与命令面板"
 						onClick={openCommandPalette}
-						className="flex h-8 w-full items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
+						className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[10px] bg-[var(--bg-hover)] px-3 text-[13.5px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-secondary)]"
 					>
-						<SearchIcon className="size-3.5 shrink-0" />
+						<SearchIcon className="size-4 shrink-0" />
 						<span className="min-w-0 flex-1 truncate text-left">搜索…</span>
-						<kbd className="lh-tabular shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+						<kbd className="lh-tabular shrink-0 font-mono text-[12px] text-[var(--text-muted)]">
 							{formatBinding("mod+k")}
 						</kbd>
 					</button>
 				</div>
 
 				{/* 6 Primary Modules */}
-				<nav aria-label="主导航" className="shrink-0 space-y-0.5 pb-2">
-					<div className="px-2.5">
+				<nav aria-label="主导航" className="shrink-0 space-y-0.5 pb-2.5">
+					<div className="px-3">
 						<Link href="/" className={navItemClass(onHome)}>
 							<LayoutGridIcon className="size-4 shrink-0" strokeWidth={1.75} />
 							<span className="truncate">工作台</span>
@@ -973,7 +977,7 @@ function SessionsSidebar() {
 						</button>
 					</PluginSidebarActions>
 
-					<div className="space-y-0.5 px-2.5">
+					<div className="space-y-0.5 px-3">
 						<Link href="/atlas" className={navItemClass(onAtlas)}>
 							<NetworkIcon className="size-4 shrink-0" strokeWidth={1.75} />
 							<span className="truncate">知识地图</span>
@@ -989,11 +993,11 @@ function SessionsSidebar() {
 					</div>
 				</nav>
 
-				<div className="mx-3 border-t border-[var(--border-hairline)]" />
+				<div className="mx-3.5 border-t border-[var(--border-hairline)]" />
 
 				{/* 教学空间 / recent sessions tree */}
-				<div className="mx-3 mt-3 mb-1.5 flex items-center justify-between gap-2">
-					<span className="text-[11px] font-medium tracking-[0.06em] text-[var(--text-muted)]">教学空间</span>
+				<div className="mx-3.5 mt-3 mb-2 flex items-center justify-between gap-2">
+					<span className="text-[12.5px] font-medium text-[var(--text-muted)]">教学空间</span>
 					<div className="flex items-center gap-1">
 						{organization && (
 							<Hint label="新建文件夹" side="bottom">
@@ -1002,17 +1006,17 @@ function SessionsSidebar() {
 									aria-label="新建文件夹"
 									data-testid="sidebar-add-folder"
 									onClick={() => setCreatingFolder({ parentId: null })}
-									className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+									className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
-									<FolderPlusIcon className="size-3.5" />
+									<FolderPlusIcon className="size-4" />
 								</button>
 							</Hint>
 						)}
 					</div>
 				</div>
 
-				{/* Quick session filter input (mod+shift+f) */}
-				<div className="mx-2.5 mb-1.5">
+				{/* Quick session filter input (mod+shift+f) — quiet soft tint */}
+				<div className="mx-3 mb-2">
 					<Hint label="筛选学习记录" action="sessions-search" side="bottom">
 						<span className="relative block">
 							<Input
@@ -1053,16 +1057,16 @@ function SessionsSidebar() {
 								}}
 								placeholder="筛选记录…"
 								aria-label="搜索学习记录"
-								className="h-7 rounded-[7px] border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[12px] placeholder:text-[var(--text-muted)]"
+								className="h-8.5 rounded-[9px] border-transparent bg-[var(--bg-hover)] pl-8 pr-2.5 text-[13.5px] placeholder:text-[var(--text-muted)] focus-visible:border-[var(--border-strong)] focus-visible:bg-[var(--bg-canvas)]"
 							/>
-							<SearchIcon className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-[var(--text-muted)]" />
+							<SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
 						</span>
 					</Hint>
 				</div>
 
-				{/* Three-way kind filter */}
-				<div data-testid="session-kind-filter-band" className="pb-1.5">
-					<div className="mx-2.5 flex items-center gap-0.5 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5" data-testid="session-kind-filter">
+				{/* Three-way kind filter — borderless soft pill well */}
+				<div data-testid="session-kind-filter-band" className="pb-2">
+					<div className="mx-3 flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-hover)] p-0.5" data-testid="session-kind-filter">
 						{(["teach", "practice", "all"] as const).map((f) => (
 							<button
 								key={f}
@@ -1070,9 +1074,9 @@ function SessionsSidebar() {
 								data-testid={`kind-filter-${f}`}
 								onClick={() => setFilter(f)}
 								className={cn(
-									"flex-1 rounded-[5px] px-1.5 py-0.5 text-[11px] transition-colors",
+									"flex-1 cursor-pointer rounded-[7px] px-2 py-1 text-[12.5px] font-medium transition-[color,background-color,box-shadow] duration-150",
 									kindFilter === f
-										? "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+										? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
 										: "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
 								)}
 							>
@@ -1083,7 +1087,7 @@ function SessionsSidebar() {
 				</div>
 
 				{folderFailure && (
-					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex items-start gap-2 text-xs text-error">
+					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex items-start gap-2 text-[12.5px] text-error">
 						<span className="min-w-0 flex-1">{folderFailure}</span>
 						<button type="button" onClick={clearFolderFailure} className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]">知道了</button>
 					</div>
@@ -1101,9 +1105,9 @@ function SessionsSidebar() {
 						</div>
 					)}
 					{rows === null ? (
-						<div className="px-4 py-4 text-xs text-[var(--text-muted)]">正在加载…</div>
+						<div className="px-4 py-4 text-[13px] text-[var(--text-muted)]">正在加载…</div>
 					) : rows.length === 0 && (
-						<div className="px-4 py-4 text-xs text-[var(--text-muted)]">
+						<div className="px-4 py-4 text-[13px] text-[var(--text-muted)]">
 							{query.trim() ? "没有匹配的学习记录。" : "还没有学习记录。"}
 						</div>
 					)}
@@ -1117,17 +1121,17 @@ function SessionsSidebar() {
 				<ActivitySection />
 
 				{/* Bottom pinned footer: theme slot + learner profile & settings */}
-				<div className="space-y-2 border-t border-[var(--border-hairline)] px-2.5 py-2.5">
+				<div className="space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5">
 					<HuoranThemeToggle fullWidth />
 					<div className="flex items-center justify-between gap-2 px-0.5">
 						<div className="flex min-w-0 items-center gap-2">
 							<span
 								aria-hidden="true"
-								className="grid size-6 shrink-0 place-items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[11px] font-medium text-[var(--text-primary)]"
+								className="grid size-7 shrink-0 place-items-center rounded-full bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)]"
 							>
 								{profileInitial}
 							</span>
-							<span className="truncate text-[12px] text-[var(--text-secondary)]">{profileName}</span>
+							<span className="truncate text-[13.5px] text-[var(--text-secondary)]">{profileName}</span>
 						</div>
 						<Hint label="设置" action="open-settings" side="right">
 							<button
@@ -1135,7 +1139,7 @@ function SessionsSidebar() {
 								onClick={() => openSettings()}
 								data-testid="settings-entry"
 								aria-label="设置"
-								className="flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 							>
 								<SettingsIcon className="size-3.5" />
 								<span>设置</span>
@@ -1151,14 +1155,8 @@ function SessionsSidebar() {
 						anchorRef={ctxAnchorRef}
 						testid="session-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 text-xs shadow-[var(--shadow-capsule)]"
+						menuClass="flex w-56 flex-col gap-0.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-1.5 text-[13.5px] shadow-[var(--shadow-capsule)]"
 					>
-						{/* The two management actions first, then the extraction block
-						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
-						    top, the coverage numbers + Extract affordance sit below the
-						    hairline — the block is info + a stateful affordance, the
-						    actions above it. Fetched on menu open (the block mounts WITH
-						    the menu); 409 = benign. Renders nothing on a failed read. */}
 						<button
 							type="button"
 							data-testid="ctx-rename"
@@ -1166,15 +1164,10 @@ function SessionsSidebar() {
 								setRenamingId(ctxChatId);
 								setCtxChatId(null);
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							重命名
 						</button>
-						{/* Export as Markdown (owner, release polish 2026-10-06): the
-					    session-markdown engine's user-facing debut — same-origin
-						    anchor download; the route's Content-Disposition names the
-						    file. Sits with the management actions, above Delete (the
-						    destructive action stays last — the danger-fence law). */}
 						<button
 							type="button"
 							data-testid="ctx-export-md"
@@ -1188,7 +1181,7 @@ function SessionsSidebar() {
 								a.click();
 								a.remove();
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							导出为 Markdown…
 						</button>
@@ -1200,7 +1193,7 @@ function SessionsSidebar() {
 								if (target) setDeleting(target);
 								setCtxChatId(null);
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-[var(--bg-hover)] hover:text-foreground"
 						>
 							删除…
 						</button>
@@ -1213,21 +1206,19 @@ function SessionsSidebar() {
 					</MenuShell>
 				)}
 
-				{/* The folder menu (approved plan): Rename, New subfolder, Delete.
-				    Delete only removes folders that are empty everywhere and
-				    otherwise explains why, keeping the menu open. */}
+				{/* The folder menu (approved plan): Rename, New subfolder, Delete. */}
 				{ctxFolderId !== null && (
 					<MenuShell onClose={() => { setCtxFolderId(null); return "closed"; }}
 						anchorRef={folderAnchorRef}
 						testid="folder-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1.5 text-xs shadow-[var(--shadow-capsule)]"
+						menuClass="flex w-56 flex-col gap-0.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-1.5 text-[13.5px] shadow-[var(--shadow-capsule)]"
 					>
 						<button
 							type="button"
 							data-testid="folder-ctx-rename"
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							重命名
 						</button>
@@ -1241,7 +1232,7 @@ function SessionsSidebar() {
 								else setFolderOpen(id, true);
 								setCreatingFolder({ parentId: id });
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							新建子文件夹
 						</button>
@@ -1249,7 +1240,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-delete"
 							onClick={() => deleteFolder(ctxFolderId)}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-[var(--bg-hover)] hover:text-foreground"
 						>
 							删除
 						</button>
