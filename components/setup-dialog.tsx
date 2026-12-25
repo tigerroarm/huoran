@@ -189,7 +189,7 @@ export function SetupKeysBody({
 			</div>
 			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 				{roster.slice(0, 8).map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
-					className="group flex min-h-[52px] w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 					<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
 					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
 					<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />

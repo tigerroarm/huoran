@@ -1,0 +1,160 @@
+/** Huoran's desktop design contract on the real app.
+ * Production: npm run build && npm run ui:smoke -- --out /tmp/huoran-ui
+ * Diagnostic dev mode: --dev (not production acceptance).
+ * Uses an isolated home/data/auth, denies nonlocal requests and all API
+ * writes except the theme toggle on that disposable data. No model calls.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import puppeteer from "puppeteer-core";
+
+const root = path.resolve(import.meta.dirname, "..");
+const dev = process.argv.includes("--dev");
+const outArg = process.argv.indexOf("--out");
+const out = outArg > 0 ? path.resolve(process.argv[outArg + 1]) : fs.mkdtempSync(path.join(os.tmpdir(), "huoran-ui-evidence-"));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "huoran-ui-home-"));
+const data = path.join(home, "data");
+fs.mkdirSync(data, { recursive: true });
+fs.mkdirSync(out, { recursive: true });
+const listen = net.createServer();
+listen.listen(0, "127.0.0.1");
+await once(listen, "listening");
+const port = listen.address().port;
+await new Promise(resolve => listen.close(resolve));
+const origin = `http://127.0.0.1:${port}`;
+const env = { ...process.env, HOME: home, NODE_ENV: dev ? "development" : "production", LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, "auth.json"), LH_IGNORE_ENV_KEYS: "1", NEXT_TELEMETRY_DISABLED: "1" };
+let server, browser, page, logs = "";
+const results = [], pageErrors = [], blocked = [], external = [];
+const grid = '[data-testid="setup-provider-grid"]';
+const dialog = '[data-testid="setup-dialog"]';
+const cta = '[data-testid="setup-cta-keys"]';
+
+async function settle() {
+	await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+}
+async function openSetup() {
+	await page.waitForSelector(cta, { visible: true });
+	await page.click(cta);
+	await page.waitForSelector('[data-testid="setup-provider-deepseek"]', { visible: true });
+	await page.waitForFunction(sel => {
+		const rows = document.querySelectorAll(sel + " button");
+		return rows.length === 8 && [...document.querySelectorAll(sel + " use")].every(use => use.getBBox().width > 0);
+	}, {}, grid);
+	await settle();
+}
+async function closeSetup() {
+	await page.keyboard.press("Escape");
+	await page.waitForSelector(dialog, { hidden: true });
+}
+async function selectTheme(mode) {
+	const label = mode === "light" ? "切换至浅色模式" : "切换至深色模式";
+	const selector = `[aria-label="${label}"]`;
+	await page.waitForSelector(selector, { visible: true });
+	if (await page.$eval(selector, el => el.getAttribute("aria-checked")) !== "true") {
+		const saved = page.waitForResponse(r => r.url().endsWith("/api/settings/appearance") && r.request().method() === "PUT" && r.ok());
+		await page.click(selector);
+		await saved;
+	}
+	await page.waitForFunction((s, m) => document.querySelector(s)?.getAttribute("aria-checked") === "true" && document.documentElement.classList.contains(m), {}, selector, mode);
+	await settle();
+}
+async function verifyGrid(mode, width, height) {
+	await page.screenshot({ path: path.join(out, `${mode}-${width}-home.png`) });
+	const homeFits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
+	assert.equal(homeFits, true, "home must not horizontally overflow viewport");
+	await openSetup();
+	const observed = await page.evaluate(({ grid, dialog }) => {
+		const box = document.querySelector(dialog).getBoundingClientRect();
+		const rows = [...document.querySelectorAll(grid + " button")].map(el => {
+			const r = el.getBoundingClientRect();
+			const label = el.querySelector("span.min-w-0");
+			return { id: el.dataset.testid, className: el.className, x: r.x, y: r.y, w: r.width, h: r.height,
+				icon: el.querySelector("svg")?.getBoundingClientRect().width, labelClipped: label.scrollWidth > label.clientWidth + 1,
+				mark: el.querySelector("use")?.getAttribute("href") ?? null };
+		});
+		return { box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }, rows };
+	}, { grid, dialog });
+	const { box, rows } = observed;
+	assert.ok(box.left >= 0 && box.top >= 0 && box.right <= width + 1 && box.bottom <= height + 1, "modal fits window");
+	assert.deepEqual(rows.slice(0, 2).map(row => row.id), ["setup-provider-custom", "setup-provider-deepseek"]);
+	assert.equal(rows[0].y, rows[1].y);
+	assert.equal(new Set(rows.map(row => row.className)).size, 1, "all providers have equal visual weight");
+	assert.ok(rows.every(row => Math.abs(row.h - rows[0].h) < 1 && Math.abs(row.w - rows[0].w) < 1 && row.icon === rows[0].icon && !row.labelClipped));
+	assert.equal(rows[1].mark, "/provider-icons/brands.svg#deepseek-color");
+	await page.screenshot({ path: path.join(out, `${mode}-${width}-setup.png`) });
+	if (width === 1440) {
+		await page.click('[data-testid="setup-key-provider"]');
+		await page.waitForSelector('[data-testid="provider-search"]', { visible: true });
+		await page.type('[data-testid="provider-search"]', "deepseek");
+		await page.waitForSelector('[data-testid="provider-option-deepseek"]', { visible: true });
+		await page.keyboard.press("Escape");
+		await page.waitForSelector('[data-testid="setup-key-provider-menu"]', { hidden: true });
+	}
+	await closeSetup();
+	results.push({ mode, width, height, providerRows: rows.length, rowHeight: rows[0].h, rowWidth: rows[0].w });
+}
+
+try {
+	if (!dev && !fs.existsSync(path.join(root, ".next", "BUILD_ID"))) throw new Error("Run npm run build first.");
+	server = spawn(process.execPath, ["node_modules/next/dist/bin/next", dev ? "dev" : "start", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+	server.stdout.on("data", d => logs += d);
+	server.stderr.on("data", d => logs += d);
+	const deadline = Date.now() + 120_000;
+	for (;;) {
+		if (server.exitCode !== null) throw new Error("Server exited: " + logs.slice(-3000));
+		try { if ((await fetch(origin + "/api/models")).ok) break; } catch {}
+		if (Date.now() > deadline) throw new Error("Server unavailable: " + logs.slice(-3000));
+		await new Promise(r => setTimeout(r, 500));
+	}
+	browser = await puppeteer.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+	page = await browser.newPage();
+	page.setDefaultTimeout(45_000);
+	page.on("pageerror", error => pageErrors.push(error.message));
+	await page.setRequestInterception(true);
+	page.on("request", request => {
+		const url = request.url();
+		if (!url.startsWith(origin + "/") && !url.startsWith("data:") && !url.startsWith("blob:")) { external.push(new URL(url).origin); return request.abort(); }
+		if (!["GET", "HEAD"].includes(request.method()) && url.includes("/api/") && !url.endsWith("/api/settings/appearance")) { blocked.push(url.split("/api/")[1]); return request.abort(); }
+		return request.continue();
+	});
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+	for (const mode of ["light", "dark"]) {
+		await selectTheme(mode);
+		for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080]]) {
+			await page.setViewport({ width, height, deviceScaleFactor: 1 });
+			await settle();
+			await verifyGrid(mode, width, height);
+		}
+	}
+	// Desktop resize safety, not a second mobile-first layout project.
+	await page.setViewport({ width: 860, height: 800, deviceScaleFactor: 1 });
+	await settle();
+	await openSetup();
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+	await page.screenshot({ path: path.join(out, "dark-860-setup.png") });
+	await closeSetup();
+	assert.deepEqual(pageErrors, []);
+	assert.deepEqual(blocked, [], "no model or credential writes");
+	assert.deepEqual(external, [], "no external resource calls");
+	console.log(JSON.stringify({ mode: dev ? "development" : "production", results, narrowDesktop: "pass", out }, null, 2));
+} catch (error) {
+	if (page) await page.screenshot({ path: path.join(out, "failure.png") }).catch(() => {});
+	throw error;
+} finally {
+	fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ mode: dev ? "development" : "production", results, pageErrors, blocked, external }, null, 2));
+	await browser?.close();
+	if (server?.exitCode === null) {
+		const exited = once(server, "exit");
+		server.kill("SIGTERM");
+		const timeout = setTimeout(() => server.kill("SIGKILL"), 5000);
+		await exited;
+		clearTimeout(timeout);
+	}
+	fs.rmSync(home, { recursive: true, force: true });
+}

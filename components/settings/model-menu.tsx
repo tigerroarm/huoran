@@ -247,7 +247,7 @@ export function ProviderMenuList({
 							<ProviderIcon provider={p.id} className="size-4 shrink-0 text-card-foreground" />
 							<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 								<span className="truncate text-card-foreground" title={p.label}>{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
-								<span className="truncate font-mono text-[10px] text-muted-foreground" title={p.envVar}>{p.envVar}</span>
+								<span className="truncate font-mono text-xs text-muted-foreground" title={p.envVar}>{p.envVar}</span>
 							</span>
 						</button>
 					</li>
