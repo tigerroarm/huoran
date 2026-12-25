@@ -114,6 +114,9 @@ describe("setup polish interactions", () => {
 		const options = [...element('[data-testid="setup-provider-grid"]').querySelectorAll('button')];
 		assert.deepEqual(options.map((e) => e.getAttribute("data-testid")), ["setup-provider-custom", "setup-provider-deepseek", "setup-provider-openrouter"]);
 		assert.equal(new Set(options.map((e) => e.className)).size, 1, "all providers use the same visual style");
+		assert.ok(options[0].querySelector("svg"));
+		assert.match(options[1].innerHTML, /brands\.svg#deepseek-color/);
+		assert.match(options[2].innerHTML, /brands\.svg#openrouter-color/);
 		await click(element('[data-testid="setup-provider-custom"]'));
 		assert.ok(element('[data-testid="custom-baseurl-input"]'));
 		assert.equal(document.querySelector('[data-testid="custom-reasoning-help"]'), null);

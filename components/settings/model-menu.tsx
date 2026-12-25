@@ -23,6 +23,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
 import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, fuzzyScore, subscriptionLabel } from "@/src/core";
 import { formatTokens } from "@/components/usage-format";
+import { ProviderIcon } from "./provider-icon";
 import { SearchMenuList } from "./search-menu-list";
 
 const THINKING_LEVEL_LABELS: Record<string, string> = {
@@ -243,8 +244,11 @@ export function ProviderMenuList({
 								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 							}`}
 						>
-							<span className="truncate text-card-foreground">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
-							<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{p.envVar}</span>
+							<ProviderIcon provider={p.id} className="size-4 shrink-0 text-card-foreground" />
+							<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+								<span className="truncate text-card-foreground" title={p.label}>{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
+								<span className="truncate font-mono text-[10px] text-muted-foreground" title={p.envVar}>{p.envVar}</span>
+							</span>
 						</button>
 					</li>
 				))}
