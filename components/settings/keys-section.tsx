@@ -702,7 +702,7 @@ function AddProviderEditor({
 
 /** One donor editor for first setup and Settings; setup omits offline pin and
  * disconnect controls, while authentication/revisions/manual IDs stay identical. */
-export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise<void> }) {
+export function CustomEndpointSetup({ onSaved, onCancel }: { onSaved: () => void | Promise<void>; onCancel?: () => void }) {
 	const [status, setStatus] = useState<CustomStatus | null>(null);
 	const [error, setError] = useState(false);
 	async function reload() {
@@ -710,8 +710,8 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 		catch { setError(true); }
 	}
 	useEffect(() => { void reload(); }, []);
-	if (!status || error) return <div className="text-xs">{error ? "无法加载自定义接口配置。" : "正在加载自定义接口配置…"}{error && <button onClick={() => void reload()}>重试</button>}</div>;
-	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={reload} />;
+	if (!status || error) return <div className="flex items-center gap-3 text-sm" role="status">{error ? "无法加载自定义接口配置。" : "正在加载自定义接口配置…"}{error && <button onClick={() => void reload()}>重试</button>}{onCancel && <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={onCancel}>返回选择</button>}</div>;
+	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={onCancel ?? reload} />;
 }
 
 /** The custom endpoint's status row (shown once configured); clicking re-opens the editor. */
@@ -913,9 +913,9 @@ function CustomEndpointEditor({
 	}
 
 	return (
-		<div data-testid="custom-endpoint-editor" className="flex flex-col gap-2 rounded-sm px-1 py-1.5">
-			<div className="flex items-center gap-2">
-				<span className="shrink-0 font-ui text-xs text-foreground">自定义接口</span>
+		<div data-testid="custom-endpoint-editor" className={setup ? "flex flex-col gap-3" : "flex flex-col gap-2 rounded-sm px-1 py-1.5"}>
+			<div className={setup ? "flex flex-col gap-2" : "flex items-center gap-2"}>
+				<span className={setup ? "font-ui text-sm font-medium text-foreground" : "shrink-0 font-ui text-xs text-foreground"}>{setup ? "接口地址（Base URL）" : "自定义接口"}</span>
 				<input
 					ref={baseUrlRef}
 					type="text"
@@ -926,10 +926,12 @@ function CustomEndpointEditor({
 					data-testid="custom-baseurl-input"
 					disabled={busy}
 					autoFocus={active}
-					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"}
 				/>
 			</div>
+			{setup && <label htmlFor="setup-custom-models" className="font-ui text-sm font-medium text-foreground">模型 ID（可选）</label>}
 			<input
+				id={setup ? "setup-custom-models" : undefined}
 				type="text"
 				value={manualModels}
 				onChange={(e) => setManualModels(e.target.value)}
@@ -937,16 +939,16 @@ function CustomEndpointEditor({
 				aria-label="自定义接口模型 ID"
 				data-testid="custom-models-input"
 				disabled={busy}
-				className="h-7 min-w-0 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-w-0 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"}
 			/>
-			<label className="flex items-center gap-2 text-xs">认证方式
-				<select aria-label="自定义接口认证方式" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
+			<label className={setup ? "flex items-center justify-between gap-2 text-sm" : "flex items-center gap-2 text-xs"}>认证方式
+				<select className={setup ? "h-10 rounded-lg border border-border bg-card px-3 text-sm" : undefined} aria-label="自定义接口认证方式" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
 					<option value="keyless">无需密钥</option><option value="apiKey">API 密钥</option>
 				</select>
 			</label>
 			{authMode === "apiKey" && keySource === "env" && <p className="text-[11px] text-muted-foreground" data-testid="custom-env-owned">当前密钥由环境变量提供。要更换，请修改环境变量。</p>}
 			{authMode === "apiKey" && keyPresent && (changedTarget || keyReuseRequired) && <label className="text-[11px]"><input type="checkbox" data-testid="custom-reuse-key" checked={reuseKey} onChange={(e) => setReuseKey(e.target.checked)} /> 允许为此 URL 复用现有有效密钥</label>}
-			<div className="flex items-center gap-2">
+			<div className={setup ? "flex flex-wrap items-center gap-3" : "flex items-center gap-2"}>
 				{authMode === "apiKey" && <input
 					type="password"
 					value={key}
@@ -958,18 +960,19 @@ function CustomEndpointEditor({
 					aria-label="自定义接口 API 密钥"
 					data-testid="custom-key-input"
 					disabled={busy || pinsBusy || keySource === "env"}
-					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"}
 				/>}
+				{setup && <button type="button" onClick={onCancel} disabled={busy} data-testid="custom-cancel" className="min-h-10 rounded-lg px-3 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">返回选择</button>}
 				<button
 					type="button"
 					onClick={() => void save()}
 					disabled={busy || pinsBusy || !canConnect}
 					data-testid="custom-save"
-					className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+					className={setup ? "ml-auto min-h-10 rounded-lg bg-primary px-4 font-ui text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"}
 				>
-					{busy ? "正在连接…" : "连接"}
+					{busy ? "正在连接…" : setup ? "连接，继续" : "连接"}
 				</button>
-				<button
+				{!setup && <button
 					type="button"
 					onClick={onCancel}
 					disabled={busy}
@@ -977,7 +980,7 @@ function CustomEndpointEditor({
 					className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
 				>
 					取消
-				</button>
+				</button>}
 				{/* Disconnect rides beside Connect, exactly the stored-key rows' Delete:
 				    quiet text, one click, no confirm — and only once there IS an
 				    endpoint (a fresh add has nothing to delete). */}

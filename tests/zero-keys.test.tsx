@@ -13,6 +13,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { hasProviderKey, strongKeyless, ZeroKeysPill } from "../components/setup-cta.tsx";
 import type { ModelCatalogResponse } from "../src/core/index.ts";
 import { SetupKeysBody } from "../components/setup-dialog.tsx";
+import { providerMenuResults } from "../components/settings/model-menu.tsx";
+import { CUSTOM_PROVIDER_INFO } from "../components/settings/keys-section.tsx";
 import { DICTATION_KEYLESS, DEEPGRAM_KEY_ID } from "../components/dictation.tsx";
 import type { AuthKeyStatus } from "../src/core/auth-keys.ts";
 import type { ProviderKeyInfo } from "../components/settings/keys-section.tsx";
@@ -29,7 +31,17 @@ const status = (id: string, present: boolean, source: AuthKeyStatus["source"] = 
 const PROVIDERS: ProviderKeyInfo[] = [
 	{ id: "openrouter", envVar: "OPENROUTER_API_KEY", label: "OpenRouter" },
 	{ id: "anthropic", envVar: "ANTHROPIC_API_KEY", label: "Anthropic" },
+	{ id: "deepseek", envVar: "DEEPSEEK_API_KEY", label: "DeepSeek" },
 ];
+
+describe("provider selection order", () => {
+	it("custom, DeepSeek, then the remaining providers; search still filters", () => {
+		const providers = [...PROVIDERS, CUSTOM_PROVIDER_INFO];
+		assert.deepEqual(providerMenuResults("", providers).map(p => p.id), ["custom", "deepseek", "anthropic", "openrouter"]);
+		assert.deepEqual(providerMenuResults("自定义", providers).map(p => p.id), ["custom"]);
+		assert.deepEqual(providerMenuResults("OpenRouter", providers).map(p => p.id), ["openrouter"]);
+	});
+});
 
 describe("hasProviderKey — the zero-keys pill's truth", () => {
 	it("a present provider key (env or file) is a key", () => {
@@ -78,10 +90,14 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		);
 		assert.ok(html.indexOf('data-testid="setup-key-provider"') < html.indexOf('data-testid="chatgpt-login"'), "API keys remain primary, ChatGPT is secondary");
 		assert.doesNotMatch(html, /chatgpt-privacy-notice|OpenAI privacy|Manage usage/);
-		assert.ok(html.includes("先选择服务商并粘贴 API 密钥。保存后还要选好主力、轻量、视觉三个模型，才能开始上课。"));
+		assert.ok(html.includes("第一步 · 连接服务"));
+		assert.ok(html.includes("选择你的模型服务"));
+		assert.ok(html.indexOf('data-testid="setup-featured-custom"') < html.indexOf('data-testid="setup-featured-deepseek"'));
+		assert.ok(html.indexOf('data-testid="setup-featured-deepseek"') < html.indexOf('data-testid="setup-key-provider"'));
+		assert.match(html, /<details[^>]*data-testid="setup-subscription-options"/);
 		assert.doesNotMatch(html, /First, add|keys unlock|—/);
 		assert.ok(html.includes('data-testid="setup-key-provider"'));
-		assert.ok(html.includes("选择服务商…"));
+		assert.ok(html.includes("查看全部服务商"));
 		assert.ok(!html.includes('data-testid="setup-key-input"'), "no paste field before a provider is picked");
 	});
 
@@ -90,6 +106,7 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 			createElement(SetupKeysBody, { ...base, providers: PROVIDERS, provider: PROVIDERS[0]! }),
 		);
 		assert.ok(html.includes('data-testid="setup-key-input"'));
+		assert.match(html, /type="password"/);
 		assert.ok(html.includes('data-testid="setup-key-save"'));
 		assert.ok(html.includes("保存密钥"));
 		assert.ok(html.includes("粘贴 API 密钥…"));

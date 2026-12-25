@@ -164,6 +164,15 @@ export function ThinkingMenuList({
  *  language) — the same fuzzy-search + arrow-walk + Enter machine over
  *  the pi-ai provider table. Rows read: provider label, its env var in
  *  quiet mono on the right. */
+/** In the default list, surface custom and DeepSeek first. Searches still rank real matches. */
+export function providerMenuResults<T extends { id: string; envVar: string; label: string }>(query: string, providers: readonly T[]): T[] {
+	const priority = (id: string) => id === CUSTOM_PROVIDER.id ? 0 : id === "deepseek" ? 1 : 2;
+	return providers.map((p) => ({ p, s: fuzzyScore(query, p.id, p.envVar, p.label, p.id === CUSTOM_PROVIDER.id ? "自定义接口" : "") }))
+		.filter((r) => r.s !== null)
+		.sort((a, b) => (query.trim() ? 0 : priority(a.p.id) - priority(b.p.id)) || b.s! - a.s! || a.p.id.localeCompare(b.p.id))
+		.map((r) => r.p);
+}
+
 export function ProviderMenuList({
 	providers,
 	onPick,
@@ -185,11 +194,7 @@ export function ProviderMenuList({
 		listRef.current?.querySelector(`[data-idx="${menuIdx}"]`)?.scrollIntoView({ block: "nearest" });
 	}, [menuIdx]);
 
-	const results = providers
-		.map((p) => ({ p, s: fuzzyScore(query, p.id, p.envVar, p.label) }))
-		.filter((r) => r.s !== null)
-		.sort((a, b) => b.s! - a.s! || a.p.id.localeCompare(b.p.id))
-		.map((r) => r.p);
+	const results = providerMenuResults(query, providers);
 
 	return (
 		<>
@@ -238,7 +243,7 @@ export function ProviderMenuList({
 								i === menuIdx ? "bg-accent/40 ring-1 ring-inset ring-border" : ""
 							}`}
 						>
-							<span className="truncate text-card-foreground">{p.label}</span>
+							<span className="truncate text-card-foreground">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
 							<span className="shrink-0 font-mono text-[11px] text-muted-foreground">{p.envVar}</span>
 						</button>
 					</li>
