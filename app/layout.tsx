@@ -113,24 +113,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 		);
 	}
 
-	// 公开模式已在上方返回；私人专属 Provider 与更新横幅仅在私人分支按需加载，
-	// 避免公开示范首屏加载或初始化个人工作区组件。
+	// 公开模式已在上方返回；私人主题记录与专属服务端包装仅在私人分支按需加载，
+	// 公开示范首屏不解析或初始化任何个人工作区模块。
 	const { appearance, theme, vars } = readThemeBoot();
-	const [
-		{ AppShell, SidebarProvider },
-		{ ActivityProvider },
-		{ ServerEventsProvider },
-		{ AppearanceProvider },
-		{ PluginsProvider },
-		{ default: UpdateBanner },
-	] = await Promise.all([
-		import("@/components/sidebar"),
-		import("@/components/activity-dock"),
-		import("@/components/server-events"),
-		import("@/components/settings/appearance"),
-		import("@/components/plugins"),
-		import("@/components/update-banner"),
-	]);
+	const { PrivateWorkspaceLayout } = await import("./_private/private-workspace-layout");
 	return (
 		<html
 			lang="zh-CN"
@@ -139,22 +125,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">
-			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
-				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
-			<ServerEventsProvider>
-				<PluginsProvider>
-					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
-						<SidebarProvider>
-							<ActivityProvider>
-								<AppShell>{children}</AppShell>
-							</ActivityProvider>
-						</SidebarProvider>
-					</AppearanceProvider>
-				</PluginsProvider>
-			</ServerEventsProvider>
-			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
-			<UpdateBanner />
-		</body>
+				<PrivateWorkspaceLayout appearance={appearance} theme={theme}>
+					{children}
+				</PrivateWorkspaceLayout>
+			</body>
 		</html>
 	);
 }

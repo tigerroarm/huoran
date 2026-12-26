@@ -396,9 +396,30 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 	});
 });
 
-describe("app/layout.tsx 公开/私有隔离边界约束", () => {
-	it("公开分支先于 readThemeBoot 返回且不挂载任何个人上下文，私有分支保持原样", () => {
-		const source = fs.readFileSync(path.resolve(process.cwd(), "app/layout.tsx"), "utf8");
+describe("公开/私有打包与隔离边界约束", () => {
+	const root = process.cwd();
+	const read = (relativePath: string) => fs.readFileSync(path.resolve(root, relativePath), "utf8");
+	const privateModuleSpecs = [
+		"@/components/sidebar",
+		"@/components/activity-dock",
+		"@/components/server-events",
+		"@/components/settings/appearance",
+		"@/components/plugins",
+		"@/components/update-banner",
+		"@/components/huoran/demo-page-chrome",
+	] as const;
+	const providerSymbols = [
+		"ServerEventsProvider",
+		"PluginsProvider",
+		"AppearanceProvider",
+		"SidebarProvider",
+		"ActivityProvider",
+		"AppShell",
+		"UpdateBanner",
+	] as const;
+
+	it("根布局公开分支先于私人主题与包装加载返回，且不导入任何私人模块", () => {
+		const source = read("app/layout.tsx");
 
 		// 直接从 @/src/server 导入真实 isPublicDemo 与 readThemeBoot，无过渡包装或环境回退。
 		assert.match(source, /import\s*\{\s*isPublicDemo\s*,\s*readThemeBoot\s*\}\s*from\s*["']@\/src\/server["']/);
@@ -413,17 +434,13 @@ describe("app/layout.tsx 公开/私有隔离边界约束", () => {
 		assert.match(publicBranch, /publicDemoThemeBoot/);
 		assert.match(publicBranch, /<PublicDemoShell>\{children\}<\/PublicDemoShell>/);
 		assert.match(publicBranch, /fontClasses/);
+		assert.equal(publicBranch.includes("_private/private-workspace-layout"), false);
 
 		// 公开分支绝不可挂载任何个人上下文、侧栏、插件、更新横幅或 SSE provider。
 		for (const forbidden of [
 			"readThemeBoot",
-			"ServerEventsProvider",
-			"PluginsProvider",
-			"AppearanceProvider",
-			"SidebarProvider",
-			"ActivityProvider",
-			"AppShell",
-			"UpdateBanner",
+			"PrivateWorkspaceLayout",
+			...providerSymbols,
 		]) {
 			assert.equal(
 				publicBranch.includes(forbidden),
@@ -432,51 +449,194 @@ describe("app/layout.tsx 公开/私有隔离边界约束", () => {
 			);
 		}
 
-		// 私有专属客户端组件不得静态导入，避免公开示范首屏解析或加载个人工作台模块。
-		const privateModuleSpecs = [
-			"@/components/sidebar",
-			"@/components/activity-dock",
-			"@/components/server-events",
-			"@/components/settings/appearance",
-			"@/components/plugins",
-			"@/components/update-banner",
-		] as const;
+		// 公开入口与整个根布局都不静态导入私人模块；本地动态 import 仅允许出现在公开分支之后的私人路径。
 		const topLevelSource = source.slice(0, publicBranchStart);
+		const privateBranch = source.slice(privateThemeBoot);
 		for (const spec of privateModuleSpecs) {
-			assert.equal(
-				topLevelSource.includes(`from "${spec}"`) || topLevelSource.includes(`from '${spec}'`),
-				false,
-				`私有模块不得静态导入: ${spec}`,
-			);
+			for (const [label, scope] of [
+				["根布局顶层", topLevelSource],
+				["公开分支", publicBranch],
+				["根布局整文件", source],
+			] as const) {
+				assert.equal(
+					scope.includes(`from "${spec}"`) || scope.includes(`from '${spec}'`),
+					false,
+					`${label}不得静态导入私人模块: ${spec}`,
+				);
+			}
 			assert.equal(
 				publicBranch.includes(`import("${spec}")`) || publicBranch.includes(`import('${spec}')`),
 				false,
-				`公开分支不得触发私有模块加载: ${spec}`,
+				`公开分支不得触发私人模块加载: ${spec}`,
+			);
+			assert.equal(
+				privateBranch.includes(`import("${spec}")`) || privateBranch.includes(`import('${spec}')`),
+				false,
+				`私人模块必须聚合到 PrivateWorkspaceLayout/Provider 独立分块: ${spec}`,
 			);
 		}
 
-		// 私有分支保持原样，继续承载全部既有个人工作台 Provider（按需动态加载）。
-		const privateBranch = source.slice(privateThemeBoot);
-		for (const required of [
-			"ServerEventsProvider",
-			"PluginsProvider",
-			"AppearanceProvider",
-			"SidebarProvider",
-			"ActivityProvider",
-			"AppShell",
-			"UpdateBanner",
-		]) {
+		// 私人分支保留首帧主题与 HTTP 属性，只通过服务端包装按需加载全部私人上下文。
+		const privateDeclaration = source.slice(source.indexOf("const { appearance, theme, vars } = readThemeBoot();"));
+		assert.match(privateDeclaration, /const \{\s*appearance,\s*theme,\s*vars\s*\}\s*=\s*readThemeBoot\(\);/);
+		assert.match(
+			privateBranch,
+			/const \{\s*PrivateWorkspaceLayout\s*\}\s*=\s*await import\("\.\/_private\/private-workspace-layout"\);/,
+		);
+		assert.match(privateBranch, /<html[\s\S]*className=\{`\$\{theme\.mode\} \$\{fontClasses\}`\}/);
+		assert.match(privateBranch, /style=\{vars as React\.CSSProperties\}/);
+		assert.match(
+			privateBranch,
+			/<PrivateWorkspaceLayout appearance=\{appearance\} theme=\{theme\}>\s*\{children\}\s*<\/PrivateWorkspaceLayout>/,
+		);
+	});
+
+	it("PrivateWorkspaceLayout 服务端包装聚合全部旧 Provider，并由 Client Component 的 next/dynamic 独立分块且保留 SSR", () => {
+		const wrapper = read("app/_private/private-workspace-layout.tsx");
+		const loader = read("app/_private/private-workspace-loader.tsx");
+		const providers = read("app/_private/private-workspace-providers.tsx");
+
+		// 服务端包装本身不得进入客户端模块图，只负责把私人依赖交给 thin client 分块加载。
+		assert.doesNotMatch(wrapper, /^\s*["']use client["']/m, "PrivateWorkspaceLayout 必须是服务端专属模块");
+		assert.match(wrapper, /import\s*\{\s*PrivateWorkspaceLoader\s*\}\s*from\s*["']\.\/private-workspace-loader["']/);
+		assert.match(
+			wrapper,
+			/<PrivateWorkspaceLoader appearance=\{appearance\} theme=\{theme\}>\s*\{children\}\s*<\/PrivateWorkspaceLoader>/,
+		);
+		for (const spec of privateModuleSpecs) {
 			assert.equal(
-				privateBranch.includes(required),
-				true,
-				`私有模式分支必须保留既有组件: ${required}`,
+				wrapper.includes(`from "${spec}"`) || wrapper.includes(`from '${spec}'`) || wrapper.includes(`import("${spec}")`),
+				false,
+				`PrivateWorkspaceLayout 不得直接承载私人模块: ${spec}`,
 			);
 		}
+
+		// next/dynamic 必须在 Client Component 中；禁止 ssr:false，保证私人首屏 SSR 与更新监听完整。
+		assert.match(loader, /^\s*["']use client["']/m);
+		assert.match(loader, /import\s+dynamic\s+from\s+["']next\/dynamic["']/);
+		assert.match(
+			loader,
+			/const\s+PrivateWorkspaceProviders\s*=\s*dynamic\(\(\)\s*=>\s*import\("\.\/private-workspace-providers"\)\.then\(\(mod\)\s*=>\s*mod\.PrivateWorkspaceProviders\)\s*,?\s*\)/,
+		);
+		assert.doesNotMatch(loader, /from\s+["']\.\/private-workspace-providers["']/);
+		assert.doesNotMatch(loader, /\bssr\s*:\s*false\b/);
 		for (const spec of privateModuleSpecs) {
-			assert.ok(
-				privateBranch.includes(`import("${spec}")`),
-				`私有分支应按需加载: ${spec}`,
+			assert.equal(
+				loader.includes(`from "${spec}"`) || loader.includes(`from '${spec}'`) || loader.includes(`import("${spec}")`),
+				false,
+				`PrivateWorkspaceLoader 只能通过动态目标间接分块: ${spec}`,
 			);
+		}
+		assert.match(
+			loader,
+			/<PrivateWorkspaceProviders appearance=\{appearance\} theme=\{theme\}>\s*\{children\}\s*<\/PrivateWorkspaceProviders>/,
+		);
+
+		// 全部旧 Provider 与更新横幅保留在独立分块目标中，且保持原层叠顺序。
+		assert.match(providers, /^\s*["']use client["']/m);
+		for (const [symbol, spec] of [
+			["ServerEventsProvider", "@/components/server-events"],
+			["PluginsProvider", "@/components/plugins"],
+			["AppearanceProvider", "@/components/settings/appearance"],
+			["SidebarProvider", "@/components/sidebar"],
+			["ActivityProvider", "@/components/activity-dock"],
+			["AppShell", "@/components/sidebar"],
+			["UpdateBanner", "@/components/update-banner"],
+		] as const) {
+			assert.ok(providers.includes(symbol), `PrivateWorkspaceProviders 缺少旧组件: ${symbol}`);
+			assert.ok(
+				providers.includes(`from "${spec}"`) || providers.includes(`from '${spec}'`),
+				`PrivateWorkspaceProviders 必须从原模块导入: ${spec}`,
+			);
+		}
+		assert.ok(providers.includes("initialAppearance={appearance}"));
+		assert.ok(providers.includes("initialTheme={theme}"));
+		assert.match(providers, /<AppShell>\{children\}<\/AppShell>/);
+
+		let previousIndex = -1;
+		for (const tag of [
+			"<ServerEventsProvider>",
+			"<PluginsProvider>",
+			"<AppearanceProvider",
+			"<SidebarProvider>",
+			"<ActivityProvider>",
+			"<AppShell>",
+		]) {
+			const index = providers.indexOf(tag);
+			assert.ok(index > previousIndex, `Provider 层叠顺序不得改变: ${tag}`);
+			previousIndex = index;
+		}
+		assert.ok(providers.indexOf("<UpdateBanner />") > providers.indexOf("</ServerEventsProvider>"));
+	});
+
+	it("app/demo/page.tsx 公开分支保持干净，私人 DemoPageChrome 经服务端包装与 next/dynamic 独立分块", () => {
+		const source = read("app/demo/page.tsx");
+		const wrapper = read("app/_private/private-demo-page.tsx");
+		const loader = read("app/_private/private-demo-page-loader.tsx");
+
+		assert.match(source, /import\s*\{\s*isPublicDemo\s*\}\s*from\s*["']@\/src\/server["']/);
+		assert.doesNotMatch(source, /readIsPublicDemo|as\s*\{\s*isPublicDemo\??:|同事分支合并|兼容读取/);
+
+		const publicBranchStart = source.indexOf("if (isPublicDemo())");
+		const privateWrapperImport = source.indexOf('import("../_private/private-demo-page")');
+		assert.ok(publicBranchStart > 0, "app/demo/page.tsx 必须包含公开模式隔离分支");
+		assert.ok(privateWrapperImport > publicBranchStart, "私人演示包装必须在公开分支之后按需加载");
+
+		const publicBranch = source.slice(publicBranchStart, privateWrapperImport);
+		assert.match(publicBranch, /<DemoLesson/);
+		assert.match(publicBranch, /showHeader=\{false\}/);
+		assert.match(publicBranch, /homeHref=\{null\}/);
+		assert.match(publicBranch, /coursesHref=\{null\}/);
+		assert.equal(publicBranch.includes("_private/private-demo-page"), false);
+
+		// 页面整文件不得直接引用 DemoPageChrome / Sidebar / Appearance，也不得静态导入私人包装。
+		assert.doesNotMatch(source, /demo-page-chrome|components\/sidebar|components\/settings\/appearance/);
+		assert.doesNotMatch(source, /^\s*import\s+.*_private\/private-demo-page/m);
+		const privateBranch = source.slice(publicBranchStart);
+		assert.match(
+			privateBranch,
+			/const \{\s*PrivateDemoPage\s*\}\s*=\s*await import\("\.\.\/_private\/private-demo-page"\);/,
+		);
+		assert.match(privateBranch, /return <PrivateDemoPage initialStep=\{initialStep\}\s*\/>;/);
+
+		assert.doesNotMatch(wrapper, /^\s*["']use client["']/m, "PrivateDemoPage 必须是服务端专属模块");
+		assert.match(wrapper, /import\s*\{\s*PrivateDemoPageLoader\s*\}\s*from\s*["']\.\/private-demo-page-loader["']/);
+		assert.match(wrapper, /<PrivateDemoPageLoader initialStep=\{initialStep\}\s*\/>/);
+		assert.doesNotMatch(wrapper, /demo-page-chrome|components\/sidebar|components\/settings\/appearance/);
+
+		assert.match(loader, /^\s*["']use client["']/m);
+		assert.match(loader, /import\s+dynamic\s+from\s+["']next\/dynamic["']/);
+		assert.match(
+			loader,
+			/const\s+DemoPageChrome\s*=\s*dynamic\(\(\)\s*=>\s*import\("@\/components\/huoran\/demo-page-chrome"\)\.then\(\(mod\)\s*=>\s*mod\.DemoPageChrome\)\s*,?\s*\)/,
+		);
+		assert.doesNotMatch(loader, /from\s+["']@\/components\/huoran\/demo-page-chrome["']/);
+		assert.doesNotMatch(loader, /\bssr\s*:\s*false\b/);
+		assert.doesNotMatch(loader, /from\s+["']@\/components\/(?:sidebar|settings\/appearance)["']/);
+		assert.match(loader, /<DemoPageChrome initialStep=\{initialStep\}\s*\/>/);
+
+		// 私人 chrome 本身保持原路由与课程入口能力，不被本次拆包改写。
+		const chromeSource = read("components/huoran/demo-page-chrome.tsx");
+		assert.match(chromeSource, /useRouter/);
+		assert.match(chromeSource, /coursesHref="\/courses"/);
+		assert.match(chromeSource, /onNavigate=\{navigate\}/);
+		assert.match(chromeSource, /SidebarToggle/);
+	});
+
+	it("error / not-found 等公共加载点不引用私人工作台模块或 Provider", () => {
+		for (const relativePath of ["app/error.tsx", "app/not-found.tsx"]) {
+			const source = read(relativePath);
+			for (const spec of privateModuleSpecs) {
+				assert.equal(
+					source.includes(`from "${spec}"`) || source.includes(`from '${spec}'`),
+					false,
+					`${relativePath} 不得引用私人模块: ${spec}`,
+				);
+			}
+			assert.doesNotMatch(source, /_private\/(?:private-workspace|private-demo-page)/);
+			for (const symbol of providerSymbols) {
+				assert.equal(source.includes(symbol), false, `${relativePath} 不得引用私人上下文符号: ${symbol}`);
+			}
 		}
 	});
 });
