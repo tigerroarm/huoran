@@ -3,18 +3,21 @@
  * 提取后的可读文本和少量元数据。不调用模型、不联网、不写图谱/note-text，
  * 也不改已有笔记来源与检索。
  *
- * 每份资料一个随机 id 目录，目录内固定三份文件：
- *   - meta.json  元数据与真实章节/页码索引
- *   - text.md    提取后的正文（GET ?id= 与 readLearningMaterial 返回）
+ * 每份资料一个随机 id 目录：
+ *   - meta.json  元数据与真实章节/页码索引（media 额外记录初始 revision）
+ *   - text.md    初始提取正文（永不覆盖，保留原始 OCR/转写结果）
  *   - original   上传的原始字节（GET ?id=&original=1 原样下载）
- * 写入先落在同目录临时文件夹再原子重命名；读取和删除都拒绝符号链接。
+ *   - proofreading.json  仅图片/视频校对后存在；原子保存最新修订与校对正文
+ * 写入使用临时文件/目录再原子重命名；读取、修改和删除都拒绝符号链接。
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { PATHS } from "../../config.ts";
-import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { removeLeftoverTemps, writeFileAtomicSync } from "../store/atomic-write.ts";
+import { OCR_REVIEW_NOTICE, TRANSCRIPT_REVIEW_NOTICE } from "./material-media.ts";
+import { isPublicDemo } from "./public-demo.ts";
 import {
 	LearningMaterialError,
 	MAX_MATERIAL_BODY_BYTES,
@@ -40,25 +43,87 @@ export interface LearningMaterial {
 	sections: LearningMaterialSection[];
 	/** 原始上传文件的字节数。 */
 	size: number;
+	/** 仅图片/视频对外暴露媒体校对契约；其他格式保持原对象结构。 */
+	kind?: "image" | "video";
+	revision?: string;
+	needsReview?: boolean;
 }
 
-interface StoredLearningMaterial extends LearningMaterial {
+interface StoredLearningMaterial {
 	version: 1;
+	id: string;
+	title: string;
 	fileName: string;
 	kind: LearningMaterialKind;
+	size: number;
 	createdAt: string;
+	sections: LearningMaterialSection[];
+	revision?: string;
 }
+
+interface StoredProofreading {
+	version: 1;
+	revision: string;
+	text: string;
+}
+
+type ProofreadingRead =
+	| { state: "absent" }
+	| { state: "invalid" }
+	| { state: "present"; value: StoredProofreading };
+
+/** 校对正文上限：控制请求体与本地存储，避免超大 JSON/持久化放大。 */
+export const MAX_MATERIAL_TEXT_BYTES = 1024 * 1024;
+export const MAX_MATERIAL_PATCH_BODY_BYTES = 3 * 1024 * 1024;
 
 const DIR = path.join(PATHS.data, "huoran", "materials");
 const MATERIAL_ID = /^mat_[a-f0-9]{24}$/;
 const META_FILE = "meta.json";
 const TEXT_FILE = "text.md";
 const ORIGINAL_FILE = "original";
-const OWNED_FILES = [META_FILE, TEXT_FILE, ORIGINAL_FILE] as const;
+const PROOFREADING_FILE = "proofreading.json";
+const OWNED_FILES = [META_FILE, TEXT_FILE, ORIGINAL_FILE, PROOFREADING_FILE] as const;
 const KINDS: readonly LearningMaterialKind[] = ["pdf", "markdown", "text", "srt", "vtt", "html", "docx", "pptx", "image", "video"];
+const REVIEW_NOTICES = new Set([OCR_REVIEW_NOTICE, TRANSCRIPT_REVIEW_NOTICE]);
+const LOCK_PREFIX = ".tmp-lock-";
+const LOCK_WAIT_MS = 2000;
+const LOCK_STALE_MS = 30_000;
 
 export function isValidLearningMaterialId(id: string): boolean {
 	return MATERIAL_ID.test(id);
+}
+
+function isMediaKind(kind: LearningMaterialKind): kind is "image" | "video" {
+	return kind === "image" || kind === "video";
+}
+
+function isRevision(value: unknown): value is string {
+	return typeof value === "string"
+		&& value.length >= 1
+		&& value.length <= 128
+		&& !/[\x00-\x1f\x7f/\\]/.test(value);
+}
+
+function newRevision(): string {
+	return `rev_${randomBytes(12).toString("hex")}`;
+}
+
+function legacyRevision(record: StoredLearningMaterial): string {
+	const digest = createHash("sha256")
+		.update(JSON.stringify([record.id, record.kind, record.createdAt, record.size]))
+		.digest("hex")
+		.slice(0, 24);
+	return `rev_${digest}`;
+}
+
+function hasReviewNotice(text: string): boolean {
+	return text.split(/\r?\n/).some((line) => REVIEW_NOTICES.has(line.trim()));
+}
+
+/** 图片 OCR 一律先视为未核对；视频只有本机语音转写（带结构化提示行）才需要核对。 */
+function mediaNeedsReview(kind: "image" | "video", text: string, reviewed: boolean): boolean {
+	if (reviewed) return false;
+	return kind === "image" || hasReviewNotice(text);
 }
 
 function safeUploadName(raw: string): string {
@@ -67,12 +132,25 @@ function safeUploadName(raw: string): string {
 	return cleaned || "未命名资料";
 }
 
-function publicMaterial(record: StoredLearningMaterial | LearningMaterial): LearningMaterial {
-	return {
+interface MaterialViewState {
+	revision?: string;
+	needsReview?: boolean;
+}
+
+function publicMaterial(record: StoredLearningMaterial, state?: MaterialViewState): LearningMaterial {
+	const base: LearningMaterial = {
 		id: record.id,
 		title: record.title,
 		sections: record.sections.map((section) => ({ ...section })),
 		size: record.size,
+	};
+	if (!isMediaKind(record.kind)) return base;
+	const revision = state?.revision ?? record.revision ?? legacyRevision(record);
+	return {
+		...base,
+		kind: record.kind,
+		revision,
+		needsReview: state?.needsReview ?? false,
 	};
 }
 
@@ -89,6 +167,7 @@ function validateStoredMaterial(raw: unknown, id: string): StoredLearningMateria
 	if (!isKind(item.kind)) return null;
 	if (typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt))) return null;
 	if (!Number.isSafeInteger(item.size) || (item.size as number) < 0) return null;
+	if (item.revision !== undefined && !isRevision(item.revision)) return null;
 	if (!Array.isArray(item.sections)) return null;
 	const sections: LearningMaterialSection[] = [];
 	for (const rawSection of item.sections) {
@@ -112,6 +191,7 @@ function validateStoredMaterial(raw: unknown, id: string): StoredLearningMateria
 		size: item.size as number,
 		createdAt: item.createdAt,
 		sections,
+		...(item.revision === undefined ? {} : { revision: item.revision }),
 	};
 }
 
@@ -150,6 +230,88 @@ function readOwnedText(directory: string): string | null {
 	}
 }
 
+function hasRegularOwnedFile(directory: string, name: string): boolean {
+	try {
+		const stat = fs.lstatSync(path.join(directory, name));
+		return stat.isFile() && !stat.isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+function readProofreading(directory: string): ProofreadingRead {
+	const file = path.join(directory, PROOFREADING_FILE);
+	let stat: fs.Stats;
+	try {
+		stat = fs.lstatSync(file);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "absent" };
+		return { state: "invalid" };
+	}
+	if (!stat.isFile() || stat.isSymbolicLink()) return { state: "invalid" };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+	} catch {
+		return { state: "invalid" };
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { state: "invalid" };
+	const value = parsed as Record<string, unknown>;
+	if (value.version !== 1 || !isRevision(value.revision) || typeof value.text !== "string") {
+		return { state: "invalid" };
+	}
+	const text = value.text;
+	if (!text.trim() || text.includes("\0") || Buffer.byteLength(text, "utf8") > MAX_MATERIAL_TEXT_BYTES) {
+		return { state: "invalid" };
+	}
+	return { state: "present", value: { version: 1, revision: value.revision, text } };
+}
+
+interface MaterialContent {
+	text: string;
+	revision?: string;
+	needsReview?: boolean;
+}
+
+function readMaterialContent(record: StoredLearningMaterial): MaterialContent | null {
+	const directory = materialDirectory(record.id);
+	const proofreading = readProofreading(directory);
+	if (proofreading.state === "invalid") return null;
+	const initialText = readOwnedText(directory);
+	if (initialText === null) return null;
+	const reviewed = proofreading.state === "present";
+	const text = reviewed ? proofreading.value.text : initialText;
+	if (!isMediaKind(record.kind)) return { text };
+	const revision = reviewed
+		? proofreading.value.revision
+		: (record.revision ?? legacyRevision(record));
+	return {
+		text,
+		revision,
+		needsReview: mediaNeedsReview(record.kind, text, reviewed),
+	};
+}
+
+function readMediaViewState(record: StoredLearningMaterial): MaterialViewState | null {
+	if (!isMediaKind(record.kind)) return null;
+	const directory = materialDirectory(record.id);
+	const proofreading = readProofreading(directory);
+	if (proofreading.state === "invalid") return null;
+	if (proofreading.state === "present") {
+		if (!hasRegularOwnedFile(directory, TEXT_FILE)) return null;
+		return {
+			revision: proofreading.value.revision,
+			needsReview: mediaNeedsReview(record.kind, proofreading.value.text, true),
+		};
+	}
+	const initialText = readOwnedText(directory);
+	if (initialText === null) return null;
+	return {
+		revision: record.revision ?? legacyRevision(record),
+		needsReview: mediaNeedsReview(record.kind, initialText, false),
+	};
+}
+
 export function listLearningMaterials(): LearningMaterial[] {
 	let entries: fs.Dirent[];
 	try {
@@ -157,22 +319,35 @@ export function listLearningMaterials(): LearningMaterial[] {
 	} catch {
 		return [];
 	}
-	const found: StoredLearningMaterial[] = [];
+	const found: Array<{ record: StoredLearningMaterial; state?: MaterialViewState }> = [];
 	for (const entry of entries) {
 		if (!entry.isDirectory() || !isValidLearningMaterialId(entry.name)) continue;
 		const record = readStoredMeta(entry.name);
-		if (record) found.push(record);
+		if (!record) continue;
+		if (isMediaKind(record.kind)) {
+			const state = readMediaViewState(record);
+			if (!state) continue;
+			found.push({ record, state });
+		} else {
+			found.push({ record });
+		}
 	}
-	found.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
-	return found.map(publicMaterial);
+	found.sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt) || a.record.id.localeCompare(b.record.id));
+	return found.map(({ record, state }) => publicMaterial(record, state));
 }
 
 export function readLearningMaterial(id: string): { material: LearningMaterial; text: string } | null {
 	const record = readStoredMeta(id);
 	if (!record) return null;
-	const text = readOwnedText(materialDirectory(id));
-	if (text === null) return null;
-	return { material: publicMaterial(record), text };
+	const content = readMaterialContent(record);
+	if (!content) return null;
+	return {
+		material: publicMaterial(record, {
+			revision: content.revision,
+			needsReview: content.needsReview,
+		}),
+		text: content.text,
+	};
 }
 
 export function readLearningMaterialOriginal(id: string): { fileName: string; bytes: Uint8Array } | null {
@@ -218,6 +393,7 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		directory = materialDirectory(id);
 		if (!fs.existsSync(directory)) break;
 	}
+	const revision = isMediaKind(parsed.kind) ? newRevision() : undefined;
 	const record: StoredLearningMaterial = {
 		version: 1,
 		id,
@@ -227,6 +403,7 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		size: bytes.byteLength,
 		createdAt: new Date().toISOString(),
 		sections,
+		...(revision === undefined ? {} : { revision }),
 	};
 	const temp = path.join(DIR, `.tmp-${id}`);
 	try {
@@ -243,7 +420,162 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		}
 		throw error;
 	}
-	return publicMaterial(record);
+	return publicMaterial(record, isMediaKind(record.kind) ? {
+		revision: record.revision,
+		needsReview: mediaNeedsReview(record.kind, parsed.text, false),
+	} : undefined);
+}
+
+function sleepSync(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** 同一进程与多 worker 共用目录内独占锁文件；锁文件放在资料目录外，不污染删除白名单。 */
+function withMaterialLock<T>(id: string, work: () => T): T {
+	const lockPath = path.join(DIR, `${LOCK_PREFIX}${id}`);
+	const deadline = Date.now() + LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			const fd = fs.openSync(lockPath, "wx", 0o600);
+			try {
+				fs.writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
+			} finally {
+				fs.closeSync(fd);
+			}
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			try {
+				const stat = fs.lstatSync(lockPath);
+				if (!stat.isFile() || stat.isSymbolicLink()) {
+					throw new LearningMaterialError("资料正在被修改，请稍后重试。", 409);
+				}
+				if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+					fs.unlinkSync(lockPath);
+					continue;
+				}
+			} catch (statError) {
+				if (statError instanceof LearningMaterialError) throw statError;
+				if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw statError;
+			}
+			if (Date.now() >= deadline) {
+				throw new LearningMaterialError("资料正在被修改，请稍后重试。", 409);
+			}
+			sleepSync(10);
+		}
+	}
+	try {
+		return work();
+	} finally {
+		try {
+			fs.unlinkSync(lockPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+				console.warn("[materials] 无法清理资料修改锁:", error);
+			}
+		}
+	}
+}
+
+function normalizeProofreadText(raw: string): string {
+	if (raw.includes("\0")) throw new LearningMaterialError("校对后的正文不能包含空字符。", 400);
+	if (Buffer.byteLength(raw, "utf8") > MAX_MATERIAL_TEXT_BYTES) {
+		throw new LearningMaterialError("校对文本过大，最大 1 MiB。", 413);
+	}
+	const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+	const kept: string[] = [];
+	let removedNotice = false;
+	for (const line of lines) {
+		if (REVIEW_NOTICES.has(line.trim())) {
+			removedNotice = true;
+			continue;
+		}
+		kept.push(line);
+	}
+	// 只清理待核对提示行及其在正文开头留下的分隔空行，绝不任意裁剪正文。
+	if (removedNotice) {
+		while (kept.length > 0 && kept[0]!.trim() === "") kept.shift();
+	}
+	const text = kept.join("\n");
+	if (!text.trim()) throw new LearningMaterialError("校对后的正文不能为空。", 400);
+	return text;
+}
+
+export function proofreadLearningMaterial(input: unknown): { material: LearningMaterial; text: string } {
+	if (isPublicDemo()) throw new LearningMaterialError("公开示范课模式不支持修改资料。", 403);
+	if (!input || typeof input !== "object" || Array.isArray(input)) {
+		throw new LearningMaterialError("请求格式不正确，需要 JSON {id, revision, text}。", 400);
+	}
+	const body = input as Record<string, unknown>;
+	const keys = Object.keys(body);
+	if (keys.length !== 3 || !["id", "revision", "text"].every((key) => Object.hasOwn(body, key))) {
+		throw new LearningMaterialError("请求格式不正确，需要 JSON {id, revision, text}。", 400);
+	}
+	if (typeof body.id !== "string" || typeof body.revision !== "string" || typeof body.text !== "string") {
+		throw new LearningMaterialError("请求字段 id、revision、text 必须是字符串。", 400);
+	}
+	const id = body.id;
+	const revision = body.revision;
+	const text = normalizeProofreadText(body.text);
+	if (!id) throw new LearningMaterialError("资料 id 无效。", 400);
+	if (/[\\/\u0000-\u001f\u007f]/.test(id) || id === "." || id === ".." || id.includes("..")) {
+		throw new LearningMaterialError("资料 id 无效。", 400);
+	}
+	if (!isValidLearningMaterialId(id)) throw new LearningMaterialError("没有找到这份资料。", 404);
+	if (!isRevision(revision)) throw new LearningMaterialError("资料 revision 无效。", 400);
+
+	const directory = materialDirectory(id);
+	let dirStat: fs.Stats;
+	try {
+		dirStat = fs.lstatSync(directory);
+	} catch {
+		throw new LearningMaterialError("没有找到这份资料。", 404);
+	}
+	if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new LearningMaterialError("没有找到这份资料。", 404);
+
+	return withMaterialLock(id, () => {
+		const record = readStoredMeta(id);
+		if (!record) throw new LearningMaterialError("没有找到这份资料。", 404);
+		if (!isMediaKind(record.kind)) {
+			throw new LearningMaterialError("只有图片或视频资料支持校对提取文字。", 400);
+		}
+		const proofreading = readProofreading(directory);
+		if (proofreading.state === "invalid") {
+			throw new LearningMaterialError("资料校对文件状态异常，未保存修改。", 409);
+		}
+		const initialText = readOwnedText(directory);
+		if (initialText === null) {
+			throw new LearningMaterialError("资料正文状态异常，未保存修改。", 409);
+		}
+		try {
+			const originalStat = fs.lstatSync(path.join(directory, ORIGINAL_FILE));
+			if (!originalStat.isFile() || originalStat.isSymbolicLink()) {
+				throw new LearningMaterialError("资料原件状态异常，未保存修改。", 409);
+			}
+		} catch (error) {
+			if (error instanceof LearningMaterialError) throw error;
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		const currentRevision = proofreading.state === "present"
+			? proofreading.value.revision
+			: (record.revision ?? legacyRevision(record));
+		if (revision !== currentRevision) {
+			throw new LearningMaterialError("资料已被更新，请刷新后重试。", 409);
+		}
+		const nextRevision = newRevision();
+		const next: StoredProofreading = { version: 1, revision: nextRevision, text };
+		const proofreadingPath = path.join(directory, PROOFREADING_FILE);
+		removeLeftoverTemps(proofreadingPath);
+		writeFileAtomicSync(proofreadingPath, JSON.stringify(next, null, "\t"), { allowInPlaceFallback: true });
+		return {
+			material: publicMaterial(record, {
+				revision: nextRevision,
+				needsReview: mediaNeedsReview(record.kind, text, true),
+			}),
+			text,
+		};
+	});
 }
 
 export function deleteLearningMaterial(id: string): boolean {
@@ -256,46 +588,48 @@ export function deleteLearningMaterial(id: string): boolean {
 		return false;
 	}
 	if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
-	if (!readStoredMeta(id)) return false;
-	let names: string[];
-	try {
-		names = fs.readdirSync(directory);
-	} catch {
-		return false;
-	}
-	const allowed = new Set<string>(OWNED_FILES);
-	if (names.some((name) => !allowed.has(name))) {
-		throw new LearningMaterialError("资料目录包含未知内容，未删除任何文件。", 409);
-	}
-	// 先全部核对再删除：任何符号链接/异常文件都让本次删除整体拒绝。
-	for (const name of OWNED_FILES) {
-		const file = path.join(directory, name);
-		let stat: fs.Stats;
+	return withMaterialLock(id, () => {
+		if (!readStoredMeta(id)) return false;
+		let names: string[];
 		try {
-			stat = fs.lstatSync(file);
+			names = fs.readdirSync(directory);
+		} catch {
+			return false;
+		}
+		const allowed = new Set<string>(OWNED_FILES);
+		if (names.some((name) => !allowed.has(name))) {
+			throw new LearningMaterialError("资料目录包含未知内容，未删除任何文件。", 409);
+		}
+		// 先全部核对再删除：任何符号链接/异常文件都让本次删除整体拒绝。
+		for (const name of OWNED_FILES) {
+			const file = path.join(directory, name);
+			let stat: fs.Stats;
+			try {
+				stat = fs.lstatSync(file);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw error;
+			}
+			if (!stat.isFile() || stat.isSymbolicLink()) {
+				throw new LearningMaterialError("资料文件状态异常，未删除任何文件。", 409);
+			}
+		}
+		for (const name of OWNED_FILES) {
+			try {
+				fs.unlinkSync(path.join(directory, name));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
+		try {
+			fs.rmdirSync(directory);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+			if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY") {
+				throw new LearningMaterialError("资料目录状态已变化，未能删除目录。", 409);
+			}
 			throw error;
 		}
-		if (!stat.isFile() || stat.isSymbolicLink()) {
-			throw new LearningMaterialError("资料文件状态异常，未删除任何文件。", 409);
-		}
-	}
-	for (const name of OWNED_FILES) {
-		try {
-			fs.unlinkSync(path.join(directory, name));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-	}
-	try {
-		fs.rmdirSync(directory);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY") {
-			throw new LearningMaterialError("资料目录状态已变化，未能删除目录。", 409);
-		}
-		throw error;
-	}
-	return true;
+		return true;
+	});
 }

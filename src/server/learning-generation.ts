@@ -34,6 +34,9 @@ export function questionSource(course: LearningCourse, topic: LearningTopic) {
 	if (!course.sourceId) return;
 	const record = readLearningMaterial(course.sourceId);
 	if (!record) throw new LearningError("这门课的资料已移除，暂时无法按原文出题。", 409);
+	if (record.material.needsReview) {
+		throw new LearningError("请先核对这份资料的识别文字，再按原文出题。", 409);
+	}
 	const { material, text } = record;
 	const index = createKbIndex({ sources: [{ sourceId: material.id, filePath: material.title, text }] });
 	const hit = searchKbIndex(index, topic.title, { limit: 1 })[0];
@@ -45,6 +48,12 @@ export function questionSource(course: LearningCourse, topic: LearningTopic) {
 
 export async function generatePracticeQuestion(course: LearningCourse, topic: LearningTopic, original: string | undefined,
 	signal: AbortSignal): Promise<PackQuestion> {
+	if (course.sourceId) {
+		const material = readLearningMaterial(course.sourceId)?.material;
+		if (material?.needsReview) {
+			throw new LearningError("请先核对这份资料的识别文字，再按原文出题。", 409);
+		}
+	}
 	const strong = effectiveSettings().models.strong;
 	if (!strong) throw new LearningError("生成新题需要连接文字模型。已有题目可以直接练习。", 503);
 	const source = questionSource(course, topic);

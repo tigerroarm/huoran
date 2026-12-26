@@ -1022,6 +1022,9 @@ export async function generateMaterialOutline(
 	const record = deps.readMaterial(request.sourceId);
 	throwIfAborted(signal);
 	if (!record) throw new MaterialOutlineError("没有找到这份资料。", 404);
+	if (request.mode === "model" && record.material.needsReview) {
+		throw new MaterialOutlineError("请先核对这份资料的识别文字，再生成模型大纲。", 409);
+	}
 	const scan = scanMaterial(record.text);
 	if (!hasUsableText(scan)) throw new MaterialOutlineError("资料中没有可提取的正文。", 422);
 

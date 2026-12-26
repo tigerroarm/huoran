@@ -373,9 +373,15 @@ it("PNG/JPG/WEBP 板书照片用本机 Tesseract 识别，结果标为待核对�
 		];
 		for (const [name, bytes, format] of formats) {
 			const { material } = await upload(name, bytes);
+			assert.equal(material.kind, "image");
+			assert.equal(typeof material.revision, "string");
+			assert.equal(material.needsReview, true);
 			const stored = readLearningMaterial(material.id);
 			assert.ok(stored);
 			assert.equal(stored.material.title, "板书");
+			assert.equal(stored.material.kind, "image");
+			assert.equal(stored.material.revision, material.revision);
+			assert.equal(stored.material.needsReview, true);
 			assert.match(stored.text, /^> 待核对：/);
 			assert.match(stored.text, /待核对/);
 			assert.match(stored.text, /板书第一行：极限的定义\n第二行：导数表示瞬时变化率/);
@@ -596,8 +602,12 @@ it("MP4/MOV/WebM/MKV 首个文本字幕轨按时间定位提取，不触发 whis
 		for (const [name, bytes, demuxer] of cases) {
 			const { material } = await upload(name, bytes);
 			assert.equal(material.title, "lecture");
+			assert.equal(material.kind, "video");
+			assert.equal(typeof material.revision, "string");
+			assert.equal(material.needsReview, false);
 			const stored = readLearningMaterial(material.id);
 			assert.ok(stored);
+			assert.equal(stored.material.needsReview, false);
 			assert.equal(
 				stored.text,
 				"[00:00:01,000 --> 00:00:03,000]\n老师板书：极限\n\n[00:00:04,500 --> 00:00:06,000]\n导数",
@@ -715,8 +725,12 @@ it("管理员显式配置本机 whisper.cpp 模型时，无字幕视频转写结
 			OPENAI_API_KEY: "synthetic-secret-key",
 		}, async () => {
 			const { material } = await upload("transcribe.mp4", MP4);
+			assert.equal(material.kind, "video");
+			assert.equal(typeof material.revision, "string");
+			assert.equal(material.needsReview, true);
 			const stored = readLearningMaterial(material.id);
 			assert.ok(stored);
+			assert.equal(stored.material.needsReview, true);
 			assert.match(stored.text, /^> 待核对：/);
 			assert.match(stored.text, /待核对/);
 			assert.equal(

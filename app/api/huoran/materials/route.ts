@@ -1,18 +1,24 @@
 /**
- * /api/huoran/materials — 本地学习资料的导入、阅读、原件下载与删除。
+ * /api/huoran/materials — 本地学习资料的导入、阅读、校对、原件下载与删除。
  * multipart 只收一个 `file` 字段，请求体先按真实字节数做硬上限；
+ * 校对 PATCH 使用严格 JSON {id, revision, text}，仅图片/视频可写；
  * 导入全程零模型、零外发；原件只以安全 attachment 返回。
  */
 
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
 import {
+	CustomBodyLimitError,
 	LearningMaterialError,
 	MAX_MATERIAL_BODY_BYTES,
 	MAX_MATERIAL_FILE_BYTES,
+	MAX_MATERIAL_PATCH_BODY_BYTES,
 	deleteLearningMaterial,
 	importLearningMaterial,
+	isPublicDemo,
 	isValidLearningMaterialId,
 	listLearningMaterials,
+	proofreadLearningMaterial,
+	readBoundedJson,
 	readLearningMaterial,
 	readLearningMaterialOriginal,
 } from "@/src/server";
@@ -95,6 +101,23 @@ export async function POST(request: Request) {
 	} catch (error) {
 		if (error instanceof LearningMaterialError) return errorJson(error.message, error.status);
 		return errorJson("导入资料失败。", 500);
+	}
+}
+
+export async function PATCH(request: Request) {
+	if (isPublicDemo()) return errorJson("公开示范课模式不支持修改资料。", 403);
+	let body: unknown;
+	try {
+		body = await readBoundedJson(request, MAX_MATERIAL_PATCH_BODY_BYTES);
+	} catch (error) {
+		if (error instanceof CustomBodyLimitError) return errorJson("请求内容过大。", 413);
+		return errorJson("请求体不是有效的 JSON。", 400);
+	}
+	try {
+		return Response.json(proofreadLearningMaterial(body));
+	} catch (error) {
+		if (error instanceof LearningMaterialError) return errorJson(error.message, error.status);
+		return errorJson("保存校对结果失败。", 500);
 	}
 }
 

@@ -314,6 +314,7 @@ function classify(rel, header) {
 		if (parts[3] === "original") return { kind: "material-original", format: "binary" };
 		if (parts[3] === "text.md") return { kind: "material-text", format: "text" };
 		if (parts[3] === "meta.json") return { kind: "material-meta", format: "json" };
+		if (parts[3] === "proofreading.json") return { kind: "material-meta", format: "json" };
 	}
 	if (rel === "settings.json") return { kind: "settings", format: "json" };
 	if (rel === "huoran/memory.json") return { kind: "memory", format: "json" };

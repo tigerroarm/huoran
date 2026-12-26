@@ -44,6 +44,9 @@ function materialStamp(material: LearningMaterial): string {
 		material.id,
 		material.title,
 		material.size,
+		material.kind ?? null,
+		material.revision ?? null,
+		material.needsReview ?? null,
 		material.sections.map((section) => [section.title, section.line, section.page ?? null]),
 	]);
 }
@@ -110,6 +113,11 @@ function getIndex(): { index: KbIndex; stats: KnowledgeIndexStats } {
 		if (!activeMaterialIds.has(id)) materialTextCache.delete(id);
 	}
 	for (const material of [...materials].sort((a, b) => a.id.localeCompare(b.id))) {
+		// 未核对的 OCR/语音转写可阅读，但不得无意进入检索或随 knowledgePrompt 外发模型。
+		if (material.needsReview) {
+			materialTextCache.delete(material.id);
+			continue;
+		}
 		const stamp = materialStamp(material);
 		let cached = materialTextCache.get(material.id);
 		if (!cached || cached.stamp !== stamp) {

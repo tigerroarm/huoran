@@ -78,4 +78,5 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
+export { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";

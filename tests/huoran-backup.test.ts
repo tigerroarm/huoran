@@ -143,6 +143,11 @@ function createSyntheticData(root: string): void {
 	}, null, "\t"));
 	write(root, "huoran/materials/mat_0123456789abcdef01234567/text.md", "# 第一章\n\n方差公式。\n");
 	write(root, "huoran/materials/mat_0123456789abcdef01234567/original", Buffer.from([0, 1, 2, 0xff, 0x7f]));
+	write(root, "huoran/materials/mat_0123456789abcdef01234567/proofreading.json", JSON.stringify({
+		version: 1,
+		revision: "rev_0123456789abcdef01234567",
+		text: "# 第一章\n\n核对后的方差公式。\n",
+	}, null, "\t"));
 	write(root, "huoran/note-text/src_demo.txt", "导入笔记的原文正文。\n");
 	write(root, "huoran/wiki/index.md", "# Wiki 首页\n");
 	write(root, "huoran/wiki/manifest.json", JSON.stringify({ version: 1, sources: [], concepts: [] }, null, "\t"));
@@ -236,6 +241,7 @@ describe("huoran-backup CLI", () => {
 				"huoran/memory.json",
 				"huoran/handbooks/hb_1234abcd.json",
 				"huoran/materials/mat_0123456789abcdef01234567/original",
+				"huoran/materials/mat_0123456789abcdef01234567/proofreading.json",
 				"settings.json",
 				"huoran/learning.sqlite",
 			]) {
