@@ -6,6 +6,14 @@ import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import type { GradedAttempt, LearningCommand, LearningSnapshot, PracticeQuestion } from "../src/core/index.ts";
 import { MistakeBook } from "../components/huoran/mistake-book.tsx";
+import {
+	buildMistakeViewItems,
+	countMistakeStatuses,
+	countRepeatedErrorReason,
+	deriveMistakeStatus,
+	filterMistakeItems,
+	parseMistakeQuery,
+} from "../components/huoran/mistake-model.ts";
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
 Object.assign(dom.document, { oninput: null });
@@ -207,6 +215,137 @@ function makeMistakeSnapshot(options?: { resolvedM1?: boolean; variant?: Practic
 	};
 }
 
+
+function makeThreeStateSnapshot(): LearningSnapshot {
+	const base = makeMistakeSnapshot();
+	const [q1, q2] = base.questions;
+	const q3: PracticeQuestion = {
+		id: "mq3",
+		topicId: "t3",
+		prompt: "定积分与不定积分的关系是什么？",
+		options: ["定积分是一个数", "两者完全相同", "定积分没有几何意义", "不定积分一定存在"],
+		source: "course",
+		hasHint: false,
+	};
+	const wrongOld: GradedAttempt = {
+		id: "att-q1-old",
+		at: 1700000001000,
+		questionId: "mq1",
+		topicId: "t1",
+		choice: 1,
+		answer: 0,
+		correct: false,
+		assistance: "none",
+		kind: "practice",
+		error: "混淆了极限定义与连续定义，保号性只看去心邻域。",
+		explanation: "解析",
+	};
+	const wrongLatest: GradedAttempt = {
+		...wrongOld,
+		id: "att-q1-latest",
+		at: 1700000002000,
+		choice: 2,
+	};
+	const hintCorrect: GradedAttempt = {
+		id: "att-q1-hint",
+		at: 1700000003000,
+		questionId: "mq1",
+		topicId: "t1",
+		choice: 0,
+		answer: 0,
+		correct: true,
+		assistance: "hint",
+		kind: "practice",
+		explanation: "看提示后答对",
+	};
+	const q2Wrong: GradedAttempt = {
+		id: "att-q2-wrong",
+		at: 1700000001000,
+		questionId: "mq2",
+		topicId: "t2",
+		choice: 0,
+		answer: 1,
+		correct: false,
+		assistance: "none",
+		kind: "practice",
+		error: "把奇异矩阵和非奇异矩阵说反了。",
+		explanation: "解析",
+	};
+	const q2Independent: GradedAttempt = {
+		id: "att-q2-independent",
+		at: 1700000004000,
+		questionId: "mq2",
+		topicId: "t2",
+		choice: 1,
+		answer: 1,
+		correct: true,
+		assistance: "none",
+		kind: "practice",
+		explanation: "独立答对",
+	};
+	const q3Wrong: GradedAttempt = {
+		id: "att-q3-wrong",
+		at: 1700000001000,
+		questionId: "mq3",
+		topicId: "t3",
+		choice: 0,
+		answer: 1,
+		correct: false,
+		assistance: "none",
+		kind: "practice",
+		error: "混淆定积分与不定积分。",
+		explanation: "解析",
+	};
+	const q3Correct: GradedAttempt = {
+		id: "att-q3-correct",
+		at: 1700000005000,
+		questionId: "mq3",
+		topicId: "t3",
+		choice: 1,
+		answer: 1,
+		correct: true,
+		assistance: "none",
+		kind: "review",
+		explanation: "独立答对",
+	};
+	return {
+		...base,
+		questions: [q1!, q2!, q3],
+		topics: [
+			...base.topics,
+			{
+				id: "t3",
+				courseId: "c2",
+				title: "定积分",
+				stage: "mastered",
+				attempts: 2,
+				independentCorrect: 1,
+				activeErrors: 0,
+				reason: "稳定掌握",
+				prerequisites: [],
+			},
+		],
+		mistakes: [
+			{
+				question: q1!,
+				attempt: wrongLatest,
+				history: [wrongOld, wrongLatest, hintCorrect],
+			},
+			{
+				question: q2!,
+				attempt: q2Wrong,
+				history: [q2Wrong, q2Independent],
+			},
+			{
+				question: q3,
+				attempt: q3Wrong,
+				history: [q3Wrong, q3Correct],
+				resolvedAt: 1700000006000,
+			},
+		],
+	};
+}
+
 describe("MistakeBook 错题本防泄题与交互契约", () => {
 	it("真空态引导前往 /courses 或 /demo", async () => {
 		const fetchMock: typeof fetch = async () => Response.json(makeEmptySnapshot());
@@ -235,7 +374,7 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 			cards.map((card) => card.getAttribute("data-testid")),
 			["mistake-card-mq1", "mistake-card-mq2"],
 		);
-		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待解决/);
+		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待订正/);
 		assert.match(document.querySelector('[data-testid="mistake-status-mq2"]')?.textContent ?? "", /已解决/);
 		assert.equal(
 			document.querySelector('[data-testid="mistake-topic-link-mq1"]')?.getAttribute("href"),
@@ -308,7 +447,7 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		);
 	});
 
-	it("按待解决 / 已解决状态筛选正常工作", async () => {
+	it("按待订正 / 已解决状态筛选正常工作", async () => {
 		const fetchMock: typeof fetch = async () => Response.json(makeMistakeSnapshot());
 		await mount(<MistakeBook fetchImpl={fetchMock} />);
 
@@ -436,6 +575,168 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		const genIdx = trace.lastIndexOf("generate");
 		const startIdx = trace.lastIndexOf("start");
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际: ${trace.join(" -> ")}`);
+	});
+});
+
+describe("错题三态与重复错因契约", () => {
+	it("按 history 推导待订正 / 已订正·待复习 / 已解决，提示与看答案不算独立", () => {
+		const snapshot = makeThreeStateSnapshot();
+		const items = buildMistakeViewItems(snapshot);
+		assert.deepEqual(
+			items.map((item) => [item.mistake.question.id, item.status]),
+			[
+				["mq1", "pending"],
+				["mq2", "reviewing"],
+				["mq3", "resolved"],
+			],
+		);
+		assert.equal(items[0]?.repeatedErrorCount, 2, "同一错因出现两次应计数");
+		assert.equal(items[1]?.repeatedErrorCount, 1, "单次错因不重复计数");
+		assert.deepEqual(countMistakeStatuses(items), {
+			all: 3,
+			open: 1,
+			reviewing: 1,
+			resolved: 1,
+		});
+
+		const filterBase = { courseId: "", topicId: "", query: "" };
+		assert.deepEqual(
+			filterMistakeItems(items, { ...filterBase, status: "open" }).map((item) => item.mistake.question.id),
+			["mq1"],
+		);
+		assert.deepEqual(
+			filterMistakeItems(items, { ...filterBase, status: "reviewing" }).map((item) => item.mistake.question.id),
+			["mq2"],
+		);
+		assert.deepEqual(
+			filterMistakeItems(items, { ...filterBase, status: "resolved" }).map((item) => item.mistake.question.id),
+			["mq3"],
+		);
+		assert.equal(parseMistakeQuery({ status: "reviewing" }).status, "reviewing");
+		assert.equal(parseMistakeQuery({ status: "pending" }).status, "open");
+	});
+
+	it("只有一道题时反复看答案答对仍属待订正，不被当成独立通过", () => {
+		const base = makeMistakeSnapshot();
+		const wrong = base.mistakes[0]!.attempt;
+		const solutionCorrect: GradedAttempt = {
+			id: "att-solution-1",
+			at: wrong.at + 1000,
+			questionId: "mq1",
+			topicId: "t1",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			assistance: "solution",
+			kind: "practice",
+			explanation: "看答案后答对",
+		};
+		const repeatedSolution: GradedAttempt = {
+			...solutionCorrect,
+			id: "att-solution-2",
+			at: wrong.at + 2000,
+		};
+		const mistake = {
+			question: base.mistakes[0]!.question,
+			attempt: wrong,
+			history: [wrong, solutionCorrect, repeatedSolution],
+		};
+		assert.equal(deriveMistakeStatus(mistake), "pending");
+		assert.equal(
+			deriveMistakeStatus({
+				...mistake,
+				history: [...mistake.history, { ...solutionCorrect, id: "att-hint", assistance: "hint" }],
+			}),
+			"pending",
+		);
+		assert.equal(countRepeatedErrorReason(mistake.history, wrong.error), 1);
+	});
+
+	it("错题卡片展示三态、重复错因次数与一键变式入口，并可按待复习筛选", async () => {
+		const fetchMock: typeof fetch = async () => Response.json(makeThreeStateSnapshot());
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq1"]')?.getAttribute("data-status"), "pending");
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq2"]')?.getAttribute("data-status"), "reviewing");
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq3"]')?.getAttribute("data-status"), "resolved");
+		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待订正/);
+		assert.match(document.querySelector('[data-testid="mistake-status-mq2"]')?.textContent ?? "", /已订正·待复习/);
+		assert.match(document.querySelector('[data-testid="mistake-status-mq3"]')?.textContent ?? "", /已解决/);
+		assert.match(
+			document.querySelector('[data-testid="mistake-repeat-error-mq1"]')?.textContent ?? "",
+			/同一错因已出现 2 次/,
+		);
+		assert.equal(document.querySelector('[data-testid="mistake-repeat-error-mq2"]'), null);
+		// 重复错因仍不泄题：展开前不出现错因正文
+		assert.ok(!document.body.textContent!.includes("混淆了极限定义与连续定义"));
+		const variantButton = document.querySelector<HTMLButtonElement>('[data-testid="mistake-variant-btn-mq1"]');
+		assert.ok(variantButton, "每条错题保留一键变式入口");
+		assert.match(variantButton.textContent ?? "", /练一道变式/);
+
+		await click('[data-testid="mistakes-filter-reviewing"]');
+		assert.equal(document.querySelectorAll('[data-testid^="mistake-card-"]').length, 1);
+		assert.ok(document.querySelector('[data-testid="mistake-card-mq2"]'));
+		await click('[data-testid="mistakes-filter-open"]');
+		assert.equal(document.querySelectorAll('[data-testid^="mistake-card-"]').length, 1);
+		assert.ok(document.querySelector('[data-testid="mistake-card-mq1"]'));
+	});
+
+	it("单题重练看过解法后答对刷新快照仍保持待订正", async () => {
+		const base = makeMistakeSnapshot();
+		const wrong = base.mistakes[0]!.attempt;
+		let solutionHistory: GradedAttempt[] = [wrong];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const snapshot = makeMistakeSnapshot();
+				snapshot.mistakes = [
+					{
+						question: base.mistakes[0]!.question,
+						attempt: wrong,
+						history: solutionHistory,
+					},
+				];
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "solution") {
+				return Response.json({ solution: { answer: 0, explanation: "看答案。" } });
+			}
+			if (cmd.action === "answer") {
+				const attempt: GradedAttempt = {
+					id: "att-inline-solution",
+					at: wrong.at + 3000,
+					questionId: "mq1",
+					topicId: "t1",
+					choice: cmd.choice,
+					answer: 0,
+					correct: true,
+					assistance: "solution",
+					kind: "practice",
+					explanation: "看答案后答对",
+				};
+				solutionHistory = [wrong, attempt];
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		for (let round = 0; round < 2; round += 1) {
+			await click('[data-testid="mistake-retry-btn-mq1"]');
+			await click('[data-testid="practice-solution-btn"]');
+			await click('[data-testid="practice-option-0"]');
+			await click('[data-testid="practice-submit-btn"]');
+			assert.match(
+				document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "",
+				/待订正/,
+				"看过答案的重复作答不得变成已订正或已解决",
+			);
+			assert.equal(
+				document.querySelector('[data-testid="mistake-card-mq1"]')?.getAttribute("data-status"),
+				"pending",
+			);
+		}
 	});
 });
 

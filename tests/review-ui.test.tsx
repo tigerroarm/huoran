@@ -679,6 +679,348 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 	});
 });
 
+
+describe("ReviewWorkspace 冻结本轮与迟到请求", () => {
+	it("答对后 fresh plan 换题并丢掉原题，仍保留反馈与小结且不允许重复提交", async () => {
+		const base = makeRichSnapshot();
+		const changed: LearningSnapshot = {
+			...base,
+			questions: base.questions.filter((question) => question.id !== "q1"),
+			plan: [
+				{
+					topicId: "t2",
+					title: "链式法则",
+					kind: "review",
+					reason: "新计划替换",
+					minutes: 5,
+					questionId: "q2",
+				},
+			],
+			stats: { ...base.stats, due: 0, masteredToday: 2 },
+		};
+		let getCount = 0;
+		let answerCount = 0;
+		let releaseRefresh: ((response: Response) => void) | undefined;
+		let markRefreshStarted: (() => void) | undefined;
+		const refreshStarted = new Promise<void>((resolve) => {
+			markRefreshStarted = resolve;
+		});
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getCount += 1;
+				if (getCount === 1) return Response.json(base);
+				if (getCount === 2) {
+					markRefreshStarted?.();
+					return await new Promise<Response>((resolve) => {
+						releaseRefresh = resolve;
+					});
+				}
+				return Response.json(changed);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				answerCount += 1;
+				const qId = cmd.sessionId.replace("sess-", "");
+				const attempt: GradedAttempt = {
+					id: `att-${answerCount}`,
+					at: 1700000500000 + answerCount,
+					questionId: qId,
+					topicId: qId === "q1" ? "t1" : "t2",
+					choice: cmd.choice,
+					answer: 0,
+					correct: cmd.choice === 0,
+					assistance: "none",
+					kind: qId === "q2" ? "review" : "practice",
+					explanation: "解析内容",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(answerCount, 1);
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /回答正确/);
+		await refreshStarted;
+
+		// fresh snapshot 换题、丢掉 q1；当前反馈与队列必须保持冻结
+		await act(async () => {
+			releaseRefresh?.(Response.json(changed));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(
+			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
+			/函数 f\(x\) 在某点可导/,
+			"后台快照不能替换当前题目",
+		);
+		assert.match(
+			document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "",
+			/回答正确/,
+			"后台快照换题后反馈必须保留",
+		);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 2, "本轮队列长度不随后台快照变化");
+		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null, "已锁定题目不得再次提交");
+		assert.equal(answerCount, 1, "刷新快照不得触发重复提交");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+		);
+
+		// 继续答完本轮，小结仍包含 2 题且正确率 100%
+		await click('[data-testid="practice-continue-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(answerCount, 2);
+		await click('[data-testid="practice-continue-btn"]');
+		const summary = document.querySelector('[data-testid="review-round-summary"]');
+		assert.ok(summary, "本轮完成小结必须存在");
+		assert.match(summary.textContent ?? "", /共提交\s*2\s*题/);
+		assert.match(summary.textContent ?? "", /正确率\s*100%/);
+	});
+
+	it("答对后 fresh snapshot 变空仍保留反馈与小结，显式刷新才进入空态", async () => {
+		const base = makeRichSnapshot();
+		let getCount = 0;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getCount += 1;
+				return Response.json(getCount === 1 ? base : makeEmptySnapshot());
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				const attempt: GradedAttempt = {
+					id: "att-empty-refresh",
+					at: 1700000600000,
+					questionId: cmd.sessionId.replace("sess-", ""),
+					topicId: "t1",
+					choice: cmd.choice,
+					answer: 0,
+					correct: true,
+					assistance: "none",
+					kind: "review",
+					explanation: "可导必连续。",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t1" }} fetchImpl={fetchMock} />);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 1);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(getCount, 2, "作答后应后台刷新快照");
+		assert.equal(document.querySelector('[data-testid="review-empty-state"]'), null, "fresh 为空也不能清掉当前反馈");
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /回答正确/);
+		assert.ok(document.querySelector('[data-testid="practice-prompt"]'));
+
+		await click('[data-testid="practice-continue-btn"]');
+		const summary = document.querySelector('[data-testid="review-round-summary"]');
+		assert.ok(summary, "fresh 为空仍要保留本轮小结");
+		assert.match(summary.textContent ?? "", /共提交\s*1\s*题/);
+
+		const refreshButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+			button.textContent?.includes("刷新最新安排"),
+		);
+		assert.ok(refreshButton, "小结应保留刷新最新安排入口");
+		await act(async () => {
+			refreshButton.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(document.querySelector('[data-testid="review-empty-state"]'), "显式下一轮刷新到空快照后进入空态");
+	});
+
+	it("迟到的作答快照与生成题结果不会覆盖切换后的模式或焦点", async () => {
+		const base = makeRichSnapshot();
+		let getCount = 0;
+		let releaseAnswerRefresh: ((response: Response) => void) | undefined;
+		let releaseGenerate: ((response: Response) => void) | undefined;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getCount += 1;
+				if (getCount === 2) {
+					return await new Promise<Response>((resolve) => {
+						releaseAnswerRefresh = resolve;
+					});
+				}
+				return Response.json(base);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "generate") {
+				return await new Promise<Response>((resolve) => {
+					releaseGenerate = resolve;
+				});
+			}
+			if (cmd.action === "answer") {
+				const attempt: GradedAttempt = {
+					id: "att-late",
+					at: 1700000700000,
+					questionId: cmd.sessionId.replace("sess-", ""),
+					topicId: "t1",
+					choice: cmd.choice,
+					answer: 0,
+					correct: true,
+					assistance: "none",
+					kind: "practice",
+					explanation: "解析",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-generate-btn"]');
+		// 生成请求尚未返回就切换到模拟考试，迟到结果不得把界面拉回生成题。
+		await click('[data-testid="mode-exam-btn"]');
+		assert.ok(document.querySelector('[data-testid="review-practice-card"]'));
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		await act(async () => {
+			releaseGenerate?.(Response.json({ questionId: "q-late-generated" }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(
+			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
+			/函数 f\(x\)/,
+			"迟到的生成题结果不得改变当前考试题",
+		);
+		assert.equal(document.querySelector('[data-testid="exam-locked-notice"]'), null);
+
+		// 回到复习模式，作答后挂起后台快照，再切到考试并让旧快照迟到。
+		await click('[data-testid="mode-review-btn"]');
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /回答正确/);
+		await click('[data-testid="mode-exam-btn"]');
+		const emptyLate: LearningSnapshot = makeEmptySnapshot();
+		await act(async () => {
+			releaseAnswerRefresh?.(Response.json(emptyLate));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(
+			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
+			/函数 f\(x\)/,
+			"迟到快照不得清空新开的考试队列",
+		);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 2);
+		assert.equal(document.querySelector('[data-testid="practice-feedback"]'), null);
+	});
+
+	it("课程切换的迟到响应不覆盖最新课程队列", async () => {
+		const base = makeRichSnapshot();
+		const withC2Plan: LearningSnapshot = {
+			...base,
+			plan: [
+				...base.plan,
+				{
+					topicId: "t3",
+					title: "线性无关",
+					kind: "review",
+					reason: "c2 新任务",
+					minutes: 5,
+					questionId: "q3",
+				},
+			],
+		};
+		const lateC2: LearningSnapshot = {
+			...makeEmptySnapshot(),
+			courses: [base.courses[1]!],
+			topics: [base.topics[2]!],
+			questions: [base.questions[2]!],
+			plan: [
+				{
+					topicId: "t3",
+					title: "线性无关",
+					kind: "check",
+					reason: "迟到响应",
+					minutes: 5,
+					questionId: "q3",
+				},
+			],
+		};
+		let getCount = 0;
+		let releaseC2: ((response: Response) => void) | undefined;
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getCount += 1;
+				const url = String(input);
+				if (getCount === 1) return Response.json(withC2Plan);
+				if (url.includes("courseId=c2")) {
+					return await new Promise<Response>((resolve) => {
+						releaseC2 = resolve;
+					});
+				}
+				return Response.json(withC2Plan);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		await act(async () => {
+			releaseC2?.(Response.json(lateC2));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(
+			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
+			/函数 f\(x\)/,
+			"旧课程迟到响应不得把队列切回另一门课",
+		);
+	});
+
+	it("题目只有一道时看过答案后即使判题记录未标辅助，也不显示独立完成", async () => {
+		const base = makeRichSnapshot();
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(base);
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "solution") {
+				return Response.json({ solution: { answer: 0, explanation: "可导必连续。" } });
+			}
+			if (cmd.action === "answer") {
+				const attempt: GradedAttempt = {
+					id: "att-one-question",
+					at: 1700000800000,
+					questionId: cmd.sessionId.replace("sess-", ""),
+					topicId: "t1",
+					choice: cmd.choice,
+					answer: 0,
+					correct: true,
+					// 模拟服务端漏标辅助；前端仍须按本地已看答案反馈，不能宣称独立通过
+					assistance: "none",
+					kind: "practice",
+					explanation: "可导必连续。",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t1" }} fetchImpl={fetchMock} />);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 1);
+		await click('[data-testid="practice-solution-btn"]');
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		const feedback = document.querySelector('[data-testid="practice-feedback"]');
+		assert.ok(feedback);
+		assert.match(feedback.textContent ?? "", /看过解法后答对/);
+		assert.match(feedback.textContent ?? "", /查看过解法（不计为独立通过）/);
+		assert.ok(!feedback.textContent!.includes("独立完成"), "看过答案不得显示独立完成");
+	});
+});
+
 describe("ReviewPage server route contract", () => {
 	it("私有模式向 HuoranPageShell 传入 active=/review 并透传查询参数；公开模式重定向 /demo", async () => {
 		const saved = {

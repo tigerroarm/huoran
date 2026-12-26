@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -36,7 +36,8 @@ export interface MistakeBookProps {
 
 const STATUS_TABS: { key: MistakeStatusFilter; label: string }[] = [
 	{ key: "all", label: "全部错题" },
-	{ key: "open", label: "待解决" },
+	{ key: "open", label: "待订正" },
+	{ key: "reviewing", label: "已订正·待复习" },
 	{ key: "resolved", label: "已解决" },
 ];
 
@@ -55,6 +56,7 @@ export function MistakeBook({
 	const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initialSnapshot ?? null);
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const snapshotSeqRef = useRef(0);
 
 	const [filter, setFilter] = useState<MistakeFilterState>({
 		status: initialFilter.status ?? "all",
@@ -64,6 +66,7 @@ export function MistakeBook({
 	});
 
 	const loadSnapshot = useCallback(async () => {
+		const seq = ++snapshotSeqRef.current;
 		setLoading(true);
 		setLoadError(null);
 		try {
@@ -72,13 +75,15 @@ export function MistakeBook({
 				minutes: 10,
 				fetchImpl,
 			});
+			if (seq !== snapshotSeqRef.current) return null;
 			setSnapshot(data);
 			return data;
 		} catch (error) {
+			if (seq !== snapshotSeqRef.current) return null;
 			setLoadError(error instanceof Error ? error.message : "无法读取错题本，请稍后重试。");
 			return null;
 		} finally {
-			setLoading(false);
+			if (seq === snapshotSeqRef.current) setLoading(false);
 		}
 	}, [timeZone, fetchImpl]);
 
@@ -139,9 +144,13 @@ export function MistakeBook({
 	};
 
 	const handlePracticeAnswered = () => {
-		// 重练或变式作答后后台刷新快照，实时同步“已解决”状态与复习历史
+		// 重练或变式作答后后台刷新快照，实时同步三态与复习历史；迟到响应不覆盖更新的快照。
+		const seq = ++snapshotSeqRef.current;
 		void fetchLearningSnapshot({ timeZone, minutes: 10, fetchImpl })
-			.then((fresh) => setSnapshot(fresh))
+			.then((fresh) => {
+				if (seq !== snapshotSeqRef.current) return;
+				setSnapshot(fresh);
+			})
 			.catch(() => {
 				// 主作答已落库，静默忽略后台刷新失败
 			});
@@ -226,7 +235,7 @@ export function MistakeBook({
 
 				<div
 					role="group"
-					aria-label="按解决状态筛选错题"
+					aria-label="按订正状态筛选错题"
 					className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
 				>
 					{STATUS_TABS.map((tab) => {

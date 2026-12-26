@@ -101,7 +101,16 @@ export function ReviewPracticeCard({
 	const [actionError, setActionError] = useState<string | null>(null);
 
 	const startSeqRef = useRef(0);
+	const submittingRef = useRef(false);
+	const usedHintRef = useRef(false);
+	const viewedSolutionRef = useRef(false);
 	const locked = attempt !== null;
+
+	// 题目切换或本轮重开时清空本地辅助标记；同题换轮由父组件 key 重新挂载。
+	useEffect(() => {
+		usedHintRef.current = false;
+		viewedSolutionRef.current = false;
+	}, [question.id]);
 
 	const startSession = async (questionId: string) => {
 		const seq = ++startSeqRef.current;
@@ -150,6 +159,7 @@ export function ReviewPracticeCard({
 		setActionError(null);
 		try {
 			const result = await sendLearningCommand({ action: "hint", sessionId }, fetchImpl);
+			usedHintRef.current = true;
 			setHintText(result.hint ?? "本题暂无更多提示。");
 		} catch (error) {
 			setActionError(error instanceof Error ? error.message : "获取提示失败。");
@@ -165,6 +175,7 @@ export function ReviewPracticeCard({
 		try {
 			const result = await sendLearningCommand({ action: "solution", sessionId }, fetchImpl);
 			if (result.solution) {
+				viewedSolutionRef.current = true;
 				setSolution(result.solution);
 			} else {
 				setActionError("服务端未返回本题解析。");
@@ -177,7 +188,8 @@ export function ReviewPracticeCard({
 	};
 
 	const handleSubmit = async () => {
-		if (!sessionId || selectedChoice === null || locked || submitting) return;
+		if (!sessionId || selectedChoice === null || locked || submittingRef.current) return;
+		submittingRef.current = true;
 		setSubmitting(true);
 		setActionError(null);
 		const trimmedReasoning = reasoning.trim();
@@ -201,11 +213,19 @@ export function ReviewPracticeCard({
 			// 提交失败必须保留学习者已选选项与思路草稿，不清空输入
 			setActionError(error instanceof Error ? error.message : "提交失败，已保留你的答案和思路。");
 		} finally {
+			submittingRef.current = false;
 			setSubmitting(false);
 		}
 	};
 
 	const showImmediateFeedback = locked && !examMode && attempt !== null;
+	// 辅助标记取本地查看记录与服务端判定的更强者：看过提示/解法后即使服务端漏标，也绝不显示为独立完成。
+	const effectiveAssistance: GradedAttempt["assistance"] =
+		attempt?.assistance === "solution" || viewedSolutionRef.current
+			? "solution"
+			: attempt?.assistance === "hint" || usedHintRef.current
+				? "hint"
+				: "none";
 	const nextButtonText = continueLabel ?? (hasNext ? "继续下一题" : "查看本轮小结");
 
 	return (
@@ -484,7 +504,13 @@ export function ReviewPracticeCard({
 						{attempt.correct ? (
 							<>
 								<CheckCircle2Icon className="size-4 text-[var(--semantic-mastered)]" />
-								<span className="text-[var(--semantic-mastered)]">回答正确</span>
+								<span className="text-[var(--semantic-mastered)]">
+									{effectiveAssistance === "solution"
+										? "看过解法后答对"
+										: effectiveAssistance === "hint"
+											? "使用提示后答对"
+											: "回答正确"}
+								</span>
 							</>
 						) : (
 							<>
@@ -498,7 +524,10 @@ export function ReviewPracticeCard({
 						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.choice)}</span>
 						，正确答案是{" "}
 						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
-						<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
+						<span className="text-[var(--text-muted)]">
+							{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
+							{attempt.correct && effectiveAssistance !== "none" ? "（不计为独立通过）" : ""}
+						</span>
 					</p>
 
 					{attempt.error && (

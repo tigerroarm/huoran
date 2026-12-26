@@ -8,9 +8,11 @@ import {
 	CheckCircle2Icon,
 	ChevronDownIcon,
 	ChevronUpIcon,
+	ClockIcon,
 	HistoryIcon,
 	Loader2Icon,
 	PlayIcon,
+	Repeat2Icon,
 	SparklesIcon,
 	XCircleIcon,
 } from "lucide-react";
@@ -44,7 +46,7 @@ export function MistakeCard({
 	onPracticeAnswered,
 	fetchImpl,
 }: MistakeCardProps) {
-	const { mistake, topicTitle, courseTitle, stageLabel, resolved, orderedHistory } = item;
+	const { mistake, topicTitle, courseTitle, stageLabel, status, resolved, repeatedErrorCount, orderedHistory } = item;
 	const { question, attempt } = mistake;
 
 	// 防泄题：默认不展开正确解法、错因与复习历史
@@ -100,28 +102,50 @@ export function MistakeCard({
 	return (
 		<article
 			data-testid={`mistake-card-${question.id}`}
+			data-status={status}
 			data-resolved={resolved ? "true" : "false"}
 			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
 		>
 			{/* 顶部状态与对应知识点 */}
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3.5">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
-					{resolved ? (
+					{status === "resolved" ? (
 						<span
 							data-testid={`mistake-status-${question.id}`}
+							data-status="resolved"
 							className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-mastered-bg)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-mastered)]"
 						>
 							<CheckCircle2Icon className="size-3.5" />
 							已解决
 							{mistake.resolvedAt ? ` · ${formatTimestamp(mistake.resolvedAt)}` : ""}
 						</span>
+					) : status === "reviewing" ? (
+						<span
+							data-testid={`mistake-status-${question.id}`}
+							data-status="reviewing"
+							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--accent-primary)]"
+						>
+							<ClockIcon className="size-3.5" />
+							已订正·待复习
+						</span>
 					) : (
 						<span
 							data-testid={`mistake-status-${question.id}`}
+							data-status="pending"
 							className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-stuck-bg)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-stuck)]"
 						>
 							<AlertCircleIcon className="size-3.5" />
-							待解决
+							待订正
+						</span>
+					)}
+
+					{repeatedErrorCount > 1 && (
+						<span
+							data-testid={`mistake-repeat-error-${question.id}`}
+							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+						>
+							<Repeat2Icon className="size-3.5" />
+							同一错因已出现 {repeatedErrorCount} 次
 						</span>
 					)}
 

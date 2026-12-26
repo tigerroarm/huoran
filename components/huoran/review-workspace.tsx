@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -47,6 +47,38 @@ export interface ReviewWorkspaceProps {
 	fetchImpl?: typeof fetch;
 }
 
+interface ReviewRound {
+	id: number;
+	queue: ReviewQueueItem[];
+	isRedo: boolean;
+	examCourseId?: string;
+}
+
+interface ReviewQueueContext {
+	mode: ReviewMode;
+	courseId: string;
+	topicId?: string;
+	questionId?: string;
+}
+
+/** 模拟考试始终绑定一门具体课程；课程列表变化时回退到首门课，避免跨课混题。 */
+function resolveExamCourseId(snapshot: LearningSnapshot | null, courseId: string): string | undefined {
+	if (!snapshot) return courseId || undefined;
+	if (courseId && snapshot.courses.some((course) => course.id === courseId)) return courseId;
+	return snapshot.courses[0]?.id;
+}
+
+function buildQueueForContext(snapshot: LearningSnapshot, context: ReviewQueueContext) {
+	const examCourseId = context.mode === "exam" ? resolveExamCourseId(snapshot, context.courseId) : undefined;
+	const queue = buildReviewQueue(snapshot, {
+		mode: context.mode,
+		courseId: context.mode === "exam" ? examCourseId : context.courseId || undefined,
+		topicId: context.mode === "exam" ? undefined : context.topicId,
+		questionId: context.mode === "exam" ? undefined : context.questionId,
+	});
+	return { queue, examCourseId };
+}
+
 /**
  * 豁然 · 今日复习与模拟考试工作台。
  * - 默认加载 GET /api/huoran/learning?timeZone=...&minutes=...&courseId=...
@@ -59,19 +91,23 @@ export function ReviewWorkspace({
 	initialSnapshot,
 	fetchImpl,
 }: ReviewWorkspaceProps) {
+	const initialMinutes = initialQuery.minutes ?? 10;
+	const initialMode = initialQuery.mode ?? "review";
+	const initialCourseId = initialQuery.course ?? "";
+	const initialTopicId = initialQuery.topic;
+	const initialQuestionId = initialQuery.question;
+
 	const [timeZone] = useState<string>(() => resolveClientTimeZone());
-	const [minutes, setMinutes] = useState<number>(initialQuery.minutes ?? 10);
-	const [mode, setMode] = useState<ReviewMode>(initialQuery.mode ?? "review");
-	const [courseId, setCourseId] = useState<string>(initialQuery.course ?? "");
-	const [focusedTopicId, setFocusedTopicId] = useState<string | undefined>(initialQuery.topic);
-	const [focusedQuestionId, setFocusedQuestionId] = useState<string | undefined>(initialQuery.question);
+	const [minutes, setMinutes] = useState<number>(initialMinutes);
+	const [mode, setMode] = useState<ReviewMode>(initialMode);
+	const [courseId, setCourseId] = useState<string>(initialCourseId);
+	const [focusedTopicId, setFocusedTopicId] = useState<string | undefined>(initialTopicId);
+	const [focusedQuestionId, setFocusedQuestionId] = useState<string | undefined>(initialQuestionId);
 
 	const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initialSnapshot ?? null);
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
 
-	// 当用户进入“错题复做”子队列时，优先使用该独立队列
-	const [redoQueue, setRedoQueue] = useState<ReviewQueueItem[] | null>(null);
 	const [activeIndex, setActiveIndex] = useState<number>(0);
 
 	// 按 item.key 记录本轮或本场考试已提交的结果（锁定不再修改）
@@ -82,60 +118,136 @@ export function ReviewWorkspace({
 	const [generating, setGenerating] = useState<boolean>(false);
 	const [generateError, setGenerateError] = useState<string | null>(null);
 
-	const loadSnapshot = useCallback(
-		async (opts?: { minutes?: number; courseId?: string }) => {
-			const nextMinutes = opts?.minutes ?? minutes;
-			const nextCourseId = opts?.courseId !== undefined ? opts.courseId : courseId;
+	const nextRoundIdRef = useRef(1);
+	const roundRef = useRef<ReviewRound | null>(null);
+	const snapshotRef = useRef<LearningSnapshot | null>(initialSnapshot ?? null);
+	const recordsRef = useRef<Record<string, CompletedRecord>>({});
+	const touchedRef = useRef(false);
+	const contextVersionRef = useRef(0);
+	const generationSeqRef = useRef(0);
+	const generatingRef = useRef(false);
+	const snapshotSeqRef = useRef(0);
+	const loadingSeqRef = useRef(0);
+
+	// 当前轮队列一旦建立就冻结；后台快照只更新统计或供显式下一轮使用。
+	const [round, setRound] = useState<ReviewRound | null>(() => {
+		if (!initialSnapshot) return null;
+		const built = buildQueueForContext(initialSnapshot, {
+			mode: initialMode,
+			courseId: initialCourseId,
+			topicId: initialTopicId,
+			questionId: initialQuestionId,
+		});
+		const value: ReviewRound = {
+			id: 0,
+			queue: built.queue,
+			isRedo: false,
+			examCourseId: built.examCourseId,
+		};
+		roundRef.current = value;
+		return value;
+	});
+
+	const applyRound = (next: Omit<ReviewRound, "id">) => {
+		const value: ReviewRound = { ...next, id: nextRoundIdRef.current++ };
+		roundRef.current = value;
+		recordsRef.current = {};
+		touchedRef.current = false;
+		setRound(value);
+		setRecordsByKey({});
+		setActiveIndex(0);
+		setRoundFinished(false);
+		setExamSubmitted(false);
+		setGenerateError(null);
+		return value;
+	};
+
+	const cancelPendingGenerate = () => {
+		generationSeqRef.current += 1;
+		generatingRef.current = false;
+		setGenerating(false);
+	};
+
+	type SnapshotResult =
+		| { status: "ok"; data: LearningSnapshot }
+		| { status: "stale" }
+		| { status: "error"; message: string };
+
+	/**
+	 * 读取最新快照并按请求序号应用，迟到响应直接丢弃。
+	 * 约束：只更新 snapshot（统计与下一轮来源），不会改写已经冻结的当前轮队列。
+	 */
+	const fetchAndApplySnapshot = async (
+		params: { minutes: number; courseId?: string },
+		options?: { showLoading?: boolean; silentError?: boolean },
+	): Promise<SnapshotResult> => {
+		const seq = ++snapshotSeqRef.current;
+		if (options?.showLoading) {
+			loadingSeqRef.current = seq;
 			setLoading(true);
+		}
+		if (!options?.silentError) setLoadError(null);
+		try {
+			const data = await fetchLearningSnapshot({
+				timeZone,
+				minutes: params.minutes,
+				courseId: params.courseId || undefined,
+				fetchImpl,
+			});
+			if (seq !== snapshotSeqRef.current) return { status: "stale" };
+			snapshotRef.current = data;
+			setSnapshot(data);
 			setLoadError(null);
-			try {
-				const data = await fetchLearningSnapshot({
-					timeZone,
-					minutes: nextMinutes,
-					courseId: nextCourseId || undefined,
-					fetchImpl,
-				});
-				setSnapshot(data);
-				return data;
-			} catch (error) {
-				setLoadError(error instanceof Error ? error.message : "加载复习安排失败，请重试。");
-				return null;
-			} finally {
+			return { status: "ok", data };
+		} catch (error) {
+			if (seq !== snapshotSeqRef.current) return { status: "stale" };
+			const message = error instanceof Error ? error.message : "加载复习安排失败，请重试。";
+			if (!options?.silentError) setLoadError(message);
+			return { status: "error", message };
+		} finally {
+			if (options?.showLoading && loadingSeqRef.current === seq) {
+				loadingSeqRef.current = 0;
 				setLoading(false);
 			}
-		},
-		[timeZone, minutes, courseId, fetchImpl],
-	);
+		}
+	};
 
 	useEffect(() => {
 		if (initialSnapshot) return;
-		void loadSnapshot();
+		void (async () => {
+			const result = await fetchAndApplySnapshot(
+				{ minutes: initialMinutes, courseId: initialCourseId || undefined },
+				{ showLoading: true },
+			);
+			if (result.status !== "ok") return;
+			const built = buildQueueForContext(result.data, {
+				mode: initialMode,
+				courseId: initialCourseId,
+				topicId: initialTopicId,
+				questionId: initialQuestionId,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		})();
 		// 仅在首次挂载时按初始参数拉取，后续切换时间/课程由事件处理器显式触发，避免双请求
 	}, []);
 
-	// 模拟考试模式下确保始终绑定到具体课程，绝不跨课混题
-	const effectiveExamCourseId = useMemo(() => {
-		if (mode !== "exam" || !snapshot) return undefined;
-		if (courseId && snapshot.courses.some((course) => course.id === courseId)) return courseId;
-		return snapshot.courses[0]?.id;
-	}, [mode, snapshot, courseId]);
+	// 冻结轮优先展示自己的课程范围，避免后台快照切换课程或清空列表时影响当前考试。
+	const effectiveExamCourseId =
+		mode === "exam" ? (round?.examCourseId ?? resolveExamCourseId(snapshot, courseId)) : undefined;
 
 	const activeExamCourse = useMemo(() => {
 		if (!effectiveExamCourseId || !snapshot) return undefined;
 		return snapshot.courses.find((course) => course.id === effectiveExamCourseId);
 	}, [effectiveExamCourseId, snapshot]);
 
-	const baseQueue = useMemo(() => {
-		if (!snapshot) return [];
-		return buildReviewQueue(snapshot, {
-			mode,
-			courseId: mode === "exam" ? effectiveExamCourseId : courseId || undefined,
-			topicId: mode === "exam" ? undefined : focusedTopicId,
-			questionId: mode === "exam" ? undefined : focusedQuestionId,
-		});
-	}, [snapshot, mode, effectiveExamCourseId, courseId, focusedTopicId, focusedQuestionId]);
+	const activeExamCourseTitle =
+		activeExamCourse?.title
+		?? round?.queue.find((item) => item.courseTitle)?.courseTitle
+		?? "当前课程";
 
-	const queue = redoQueue ?? baseQueue;
+	const queue = round?.queue ?? [];
+	const isRedo = round?.isRedo ?? false;
+	const currentRoundId = round?.id ?? -1;
 	const safeIndex = queue.length > 0 ? Math.min(activeIndex, queue.length - 1) : 0;
 	const currentItem = queue[safeIndex];
 
@@ -159,55 +271,138 @@ export function ReviewWorkspace({
 				? "继续下一道未答题"
 				: "交卷并查看解析";
 
-	const resetSessionState = () => {
-		setRedoQueue(null);
-		setActiveIndex(0);
-		setRecordsByKey({});
-		setRoundFinished(false);
-		setExamSubmitted(false);
-		setGenerateError(null);
+	const handleReload = async () => {
+		cancelPendingGenerate();
+		const version = ++contextVersionRef.current;
+		const result = await fetchAndApplySnapshot(
+			{ minutes, courseId: courseId || undefined },
+			{ showLoading: true },
+		);
+		if (result.status !== "ok" || version !== contextVersionRef.current) return;
+		const built = buildQueueForContext(result.data, {
+			mode,
+			courseId,
+			topicId: focusedTopicId,
+			questionId: focusedQuestionId,
+		});
+		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
 	};
 
 	const handleSelectMinutes = async (nextMinutes: number) => {
 		if (nextMinutes === minutes) return;
+		cancelPendingGenerate();
+		const version = ++contextVersionRef.current;
 		setMinutes(nextMinutes);
-		resetSessionState();
-		await loadSnapshot({ minutes: nextMinutes });
+		const refreshCourseId =
+			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const current = snapshotRef.current;
+		if (current) {
+			const built = buildQueueForContext(current, {
+				mode,
+				courseId: refreshCourseId ?? "",
+				topicId: focusedTopicId,
+				questionId: focusedQuestionId,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		}
+		const result = await fetchAndApplySnapshot(
+			{ minutes: nextMinutes, courseId: refreshCourseId },
+			{ silentError: false },
+		);
+		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
+		const built = buildQueueForContext(result.data, {
+			mode,
+			courseId: refreshCourseId ?? "",
+			topicId: focusedTopicId,
+			questionId: focusedQuestionId,
+		});
+		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
 	};
 
 	const handleSelectCourse = async (nextCourseId: string) => {
+		cancelPendingGenerate();
+		const version = ++contextVersionRef.current;
 		setCourseId(nextCourseId);
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
-		resetSessionState();
-		await loadSnapshot({ courseId: nextCourseId });
+		const current = snapshotRef.current;
+		if (current) {
+			const built = buildQueueForContext(current, {
+				mode,
+				courseId: nextCourseId,
+				topicId: undefined,
+				questionId: undefined,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		}
+		const result = await fetchAndApplySnapshot(
+			{ minutes, courseId: nextCourseId || undefined },
+			{ silentError: false },
+		);
+		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
+		const built = buildQueueForContext(result.data, {
+			mode,
+			courseId: nextCourseId,
+			topicId: undefined,
+			questionId: undefined,
+		});
+		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
 	};
 
 	const handleSwitchMode = (nextMode: ReviewMode) => {
 		if (nextMode === mode) return;
+		cancelPendingGenerate();
+		contextVersionRef.current += 1;
+		const current = snapshotRef.current;
+		let nextCourseId = courseId;
+		if (nextMode === "exam") {
+			const targetCourseId = resolveExamCourseId(current, courseId);
+			if (targetCourseId && targetCourseId !== courseId) {
+				nextCourseId = targetCourseId;
+				setCourseId(targetCourseId);
+			}
+		}
 		setMode(nextMode);
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
-		if (nextMode === "exam" && !courseId && snapshot?.courses[0]) {
-			setCourseId(snapshot.courses[0].id);
+		if (current) {
+			const built = buildQueueForContext(current, {
+				mode: nextMode,
+				courseId: nextCourseId,
+				topicId: undefined,
+				questionId: undefined,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
 		}
-		resetSessionState();
 	};
 
-	const handleAnswered = (item: ReviewQueueItem, attempt: GradedAttempt) => {
+	const handleAnswered = (roundId: number, item: ReviewQueueItem, attempt: GradedAttempt) => {
 		if (!item.question) return;
-		setRecordsByKey((prev) => ({
-			...prev,
-			[item.key]: { itemKey: item.key, question: item.question!, attempt },
-		}));
-		// 后台刷新快照以同步统计与掌握度，不打断当前题反馈
+		const activeRound = roundRef.current;
+		if (!activeRound || activeRound.id !== roundId) return;
+		if (!activeRound.queue.some((entry) => entry.key === item.key)) return;
+		// 同一轮同一题只接受第一次提交结果，杜绝重复提交或旧轮迟到响应污染新轮。
+		if (recordsRef.current[item.key]) return;
+		recordsRef.current = {
+			...recordsRef.current,
+			[item.key]: { itemKey: item.key, question: item.question, attempt },
+		};
+		touchedRef.current = true;
+		setRecordsByKey(recordsRef.current);
+		// 后台刷新快照只用于统计或下一轮；当前轮队列与反馈保持冻结。
+		const requestSeq = ++snapshotSeqRef.current;
+		// 与初始筛选保持一致取快照；考试队列本身已冻结在本课程，不依赖这次响应过滤。
+		const refreshCourseId = courseId || undefined;
 		void fetchLearningSnapshot({
 			timeZone,
 			minutes,
-			courseId: courseId || undefined,
+			courseId: refreshCourseId,
 			fetchImpl,
 		})
 			.then((fresh) => {
+				if (requestSeq !== snapshotSeqRef.current) return;
+				if (roundRef.current?.id !== roundId) return;
+				snapshotRef.current = fresh;
 				setSnapshot(fresh);
 			})
 			.catch(() => {
@@ -216,6 +411,7 @@ export function ReviewWorkspace({
 	};
 
 	const handleContinue = () => {
+		touchedRef.current = true;
 		if (mode === "exam") {
 			// 先去还没作答的题（先往后找，再回头找），避免前面有漏答时在最后一题被静默交卷。
 			const firstUnanswered = (from: number, to: number) =>
@@ -245,8 +441,14 @@ export function ReviewWorkspace({
 	 * 严格遵循“先 POST generate -> 拿到 questionId -> 刷新快照获取题目详情 -> 切换焦点自动 start”流程。
 	 */
 	const handleGenerateQuestion = async (topicId: string, variantOf?: string) => {
+		if (generatingRef.current) return;
+		generatingRef.current = true;
 		setGenerating(true);
 		setGenerateError(null);
+		const token = ++generationSeqRef.current;
+		const version = contextVersionRef.current;
+		const refreshCourseId =
+			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
 		try {
 			const result = await sendLearningCommand(
 				{
@@ -256,43 +458,111 @@ export function ReviewWorkspace({
 				},
 				fetchImpl,
 			);
+			if (token !== generationSeqRef.current) return;
 			if (!result.questionId) {
 				setGenerateError("题目生成返回为空，请重试。");
 				return;
 			}
-			const fresh = await loadSnapshot();
-			if (!fresh) return;
+			const fetched = await fetchAndApplySnapshot(
+				{ minutes, courseId: refreshCourseId },
+				{ silentError: true },
+			);
+			if (token !== generationSeqRef.current) return;
+			if (fetched.status === "stale") return;
+			if (fetched.status === "error") {
+				setGenerateError(fetched.message || "题目已生成，但刷新题库失败，请重试。");
+				return;
+			}
+			if (version !== contextVersionRef.current) return;
 			setMode("review");
-			setRedoQueue(null);
 			setFocusedTopicId(undefined);
 			setFocusedQuestionId(result.questionId);
-			setRoundFinished(false);
-			setExamSubmitted(false);
-			setActiveIndex(0);
+			const built = buildQueueForContext(fetched.data, {
+				mode: "review",
+				courseId,
+				topicId: undefined,
+				questionId: result.questionId,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
 		} catch (error) {
+			if (token !== generationSeqRef.current) return;
 			setGenerateError(error instanceof Error ? error.message : "生成练习题失败，请稍后重试。");
 		} finally {
-			setGenerating(false);
+			if (token === generationSeqRef.current) {
+				generatingRef.current = false;
+				setGenerating(false);
+			}
 		}
 	};
 
+	const handleRefreshPlan = async () => {
+		cancelPendingGenerate();
+		const version = ++contextVersionRef.current;
+		const refreshCourseId =
+			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const current = snapshotRef.current;
+		if (current) {
+			const built = buildQueueForContext(current, {
+				mode,
+				courseId: refreshCourseId ?? "",
+				topicId: focusedTopicId,
+				questionId: focusedQuestionId,
+			});
+			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		}
+		const result = await fetchAndApplySnapshot(
+			{ minutes, courseId: refreshCourseId },
+			{ silentError: false },
+		);
+		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
+		const built = buildQueueForContext(result.data, {
+			mode,
+			courseId: refreshCourseId ?? "",
+			topicId: focusedTopicId,
+			questionId: focusedQuestionId,
+		});
+		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+	};
+
 	const handleStartRedoWrong = () => {
-		if (!snapshot) return;
-		const nextRedo = buildRedoQueue(completedRecords, snapshot);
+		const latestSnapshot = snapshotRef.current;
+		if (!latestSnapshot) return;
+		const nextRedo = buildRedoQueue(completedRecords, latestSnapshot);
 		if (nextRedo.length === 0) return;
+		cancelPendingGenerate();
+		contextVersionRef.current += 1;
 		setMode("review");
-		setRedoQueue(nextRedo);
-		setRecordsByKey({});
-		setActiveIndex(0);
-		setRoundFinished(false);
-		setExamSubmitted(false);
-		setGenerateError(null);
+		applyRound({ queue: nextRedo, isRedo: true, examCourseId: undefined });
 	};
 
 	const handleClearFocus = () => {
+		cancelPendingGenerate();
+		contextVersionRef.current += 1;
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
-		resetSessionState();
+		const current = snapshotRef.current;
+		if (!current) return;
+		const refreshCourseId =
+			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const built = buildQueueForContext(current, {
+			mode,
+			courseId: refreshCourseId ?? "",
+			topicId: undefined,
+			questionId: undefined,
+		});
+		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+	};
+
+	const handleRetakeExam = () => {
+		const activeRound = roundRef.current;
+		if (!activeRound) return;
+		cancelPendingGenerate();
+		contextVersionRef.current += 1;
+		applyRound({
+			queue: activeRound.queue,
+			isRedo: false,
+			examCourseId: activeRound.examCourseId,
+		});
 	};
 
 	// 首屏加载占位，保留页面框架不抖动
@@ -317,15 +587,18 @@ export function ReviewWorkspace({
 					无法加载今日复习
 				</h2>
 				<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
-				<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void loadSnapshot()}>
+				<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void handleReload()}>
 					<RefreshCwIcon className="size-4" /> 重新加载
 				</Button>
 			</div>
 		);
 	}
 
-	// 真空态：尚无任何课程与题目，明确引导前往 /courses 或 /demo
-	if (snapshot && isTrulyEmptySnapshot(snapshot)) {
+	// 真空态：尚无任何课程与题目，明确引导前往 /courses 或 /demo。
+	// 当前轮含真实题目或已有作答记录时保留现场：后台快照变空或换题不能清掉反馈与小结。
+	const hasFrozenWork =
+		completedRecords.length > 0 || roundFinished || queue.some((item) => Boolean(item.question));
+	if (snapshot && isTrulyEmptySnapshot(snapshot) && !hasFrozenWork) {
 		return (
 			<section
 				data-testid="review-empty-state"
@@ -353,9 +626,12 @@ export function ReviewWorkspace({
 
 	if (!snapshot) return null;
 
-	const currentCourseTopics = snapshot.topics.filter(
-		(topic) => !courseId || topic.courseId === courseId,
-	);
+	const currentCourseTopics = snapshot.topics.filter((topic) => {
+		if (mode === "exam") {
+			return !effectiveExamCourseId || topic.courseId === effectiveExamCourseId;
+		}
+		return !courseId || topic.courseId === courseId;
+	});
 
 	return (
 		<div className="mt-6 space-y-4">
@@ -388,7 +664,7 @@ export function ReviewWorkspace({
 						>
 							<FileCheck2Icon className="size-3.5" /> 本课模拟考试
 						</Button>
-						{(focusedTopicId || focusedQuestionId || redoQueue) && (
+						{(focusedTopicId || focusedQuestionId || isRedo) && (
 							<Button
 								type="button"
 								size="sm"
@@ -439,7 +715,7 @@ export function ReviewWorkspace({
 					) : (
 						<p className="lh-tabular text-xs text-[var(--text-secondary)]" data-testid="exam-scope-banner">
 							<strong className="font-semibold text-[var(--text-primary)]">
-								{activeExamCourse?.title ?? "当前课程"}
+								{activeExamCourseTitle}
 							</strong>{" "}
 							· 模拟考试 {queue.length} 道题 · 已答 {completedRecords.length}/{queue.length}
 						</p>
@@ -458,6 +734,9 @@ export function ReviewWorkspace({
 							className="min-h-11 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
 						>
 							{mode === "review" && <option value="">全部课程</option>}
+							{mode === "exam" && effectiveExamCourseId && !snapshot.courses.some((course) => course.id === effectiveExamCourseId) && (
+								<option value={effectiveExamCourseId}>{activeExamCourseTitle}</option>
+							)}
 							{snapshot.courses.map((course) => (
 								<option key={course.id} value={course.id}>
 									{course.title}
@@ -497,33 +776,26 @@ export function ReviewWorkspace({
 					{/* 场景 A：模拟考试已交卷 -> 统一公布成绩与逐题解析 */}
 					{mode === "exam" && examSubmitted ? (
 						<ExamReportPanel
-							courseTitle={activeExamCourse?.title ?? "本课模拟考试"}
+							courseTitle={activeExamCourseTitle}
 							queue={queue}
 							recordsByKey={recordsByKey}
 							summary={summary}
 							onRedoWrong={handleStartRedoWrong}
-							onRetake={() => {
-								setRecordsByKey({});
-								setExamSubmitted(false);
-								setActiveIndex(0);
-							}}
+							onRetake={handleRetakeExam}
 						/>
 					) : roundFinished ? (
 						/* 场景 B：本轮常规复习完成小结 */
 						<RoundSummaryPanel
 							summary={summary}
-							isRedo={Boolean(redoQueue)}
+							isRedo={isRedo}
 							onRedoWrong={handleStartRedoWrong}
-							onRefreshPlan={() => {
-								resetSessionState();
-								void loadSnapshot();
-							}}
+							onRefreshPlan={() => void handleRefreshPlan()}
 						/>
 					) : currentItem ? (
 						currentItem.question ? (
 							/* 场景 C：当前队列项已有题目 -> 零密钥直接 start + answer */
 							<ReviewPracticeCard
-								key={currentItem.key}
+								key={`${currentRoundId}:${currentItem.key}`}
 								question={currentItem.question}
 								topicTitle={currentItem.topicTitle}
 								courseTitle={currentItem.courseTitle}
@@ -534,7 +806,7 @@ export function ReviewWorkspace({
 								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
 								hasNext={safeIndex < queue.length - 1}
 								continueLabel={examContinueLabel}
-								onAnswered={(attempt) => handleAnswered(currentItem, attempt)}
+								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
 								onContinue={handleContinue}
 								onGenerateVariant={
 									mode === "exam"
@@ -637,7 +909,7 @@ export function ReviewWorkspace({
 					<section>
 						<div className="flex items-center justify-between gap-2">
 							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
-								{redoQueue
+								{isRedo
 									? "错题复做"
 									: mode === "exam"
 										? "考试题目"
