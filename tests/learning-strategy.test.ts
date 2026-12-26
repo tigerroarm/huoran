@@ -364,6 +364,17 @@ describe("planLearning", () => {
 });
 
 describe("learningGuidance", () => {
+	it("不会把代数符号、编号片段和通用评语当作知识点", () => {
+		const topics = [makeTopic({ id: "topic-a1", courseId: "course-a", title: "概率论的基本概念", reason: "已独立答对" })];
+		for (const query of ["求 a 的值", "1", "已独立答对"]) {
+			assert.doesNotMatch(learningGuidance(topics, query), /概率论/);
+		}
+		for (const query of ["topic-a1", "course-a", "概率论", "复习概率论的基本概念"]) {
+			assert.match(learningGuidance(topics, query), /下一步/);
+			assert.doesNotMatch(learningGuidance(topics, query), /没有找到/);
+		}
+	});
+
 	it("returns relevant evidence and next steps without allowing unverified mastery claims", () => {
 		const topics = [
 			makeTopic({

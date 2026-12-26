@@ -423,16 +423,12 @@ export function learningGuidance(topics: LearningTopic[], query: string): string
 	} else {
 		const scored = topics.map((topic, index) => {
 			const title = topic.title.toLowerCase();
-			const reason = topic.reason.toLowerCase();
-			const id = topic.id.toLowerCase();
-			const courseId = topic.courseId.toLowerCase();
-			let score = 0;
+			// 状态说明大量重复，内部 ID 也可能包含同一个字母。只允许完整 ID 定位，关键词只匹配知识点。
+			let score = normalized === topic.id.toLowerCase() || normalized === topic.courseId.toLowerCase() ? 8 : 0;
 			for (const term of terms) {
-				if (title.includes(term)) score += 4;
-				if (reason.includes(term)) score += 1;
-				if (id.includes(term) || courseId.includes(term)) score += 2;
+				if (term.length > 1 && title.includes(term)) score += 4;
 			}
-			if (title && (normalized.includes(title) || title.includes(normalized))) score += 4;
+			if (title && (normalized === title || (title.length > 1 && normalized.includes(title)))) score += 4;
 			return { topic, index, score };
 		}).filter((entry) => entry.score > 0)
 			.sort((a, b) => b.score - a.score || a.index - b.index)
