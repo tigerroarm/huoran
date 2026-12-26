@@ -147,6 +147,7 @@ export function MaterialCourseDialog({
 	const [appliedSourceRevision, setAppliedSourceRevision] = useState<string | null>(null);
 	const outlineSeqRef = useRef(0);
 	const outlineAbortRef = useRef<AbortController | null>(null);
+	const newTopicComposingRef = useRef(false);
 	const outlineHintId = useId();
 
 	// 仅在弹窗新打开或切换目标资料 ID 时初始化草稿，避免列表后台刷新冲掉用户正在编辑的内容。
@@ -760,7 +761,15 @@ export function MaterialCourseDialog({
 							data-testid="course-new-topic-input"
 							value={newTopic}
 							onChange={(event) => setNewTopic(event.target.value)}
+							onCompositionStart={() => {
+								newTopicComposingRef.current = true;
+							}}
+							onCompositionEnd={() => {
+								newTopicComposingRef.current = false;
+							}}
 							onKeyDown={(event) => {
+								// IME 组词或确认候选时 Enter 只交给输入法，不追加章节也不阻止默认选词。
+								if (newTopicComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
 								if (event.key === "Enter") {
 									event.preventDefault();
 									addTopic();

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowRightIcon, BookOpenIcon, Loader2Icon, SparklesIcon, Trash2Icon } from "lucide-react";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import type { HandbookSummary } from "@/src/core";
@@ -23,6 +23,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [confirmingId, setConfirmingId] = useState<string | null>(null);
+	const composingRef = useRef(false);
 
 	const create = async () => {
 		const value = topic.trim();
@@ -65,7 +66,15 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						<textarea
 							value={topic}
 							onChange={(event) => setTopic(event.target.value)}
+							onCompositionStart={() => {
+								composingRef.current = true;
+							}}
+							onCompositionEnd={() => {
+								composingRef.current = false;
+							}}
 							onKeyDown={(event) => {
+								// IME 组词或确认候选时 Enter 保持输入法默认行为，不建讲义。
+								if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
 								if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
 									event.preventDefault();
 									void create();

@@ -996,6 +996,8 @@ export function HuoranHome({
 				}}
 				onPaste={onPaste}
 				onKeyDown={(event) => {
+					// IME 组词或确认候选时 Enter 属于输入法，不提交，也不能 preventDefault 破坏选词。
+					if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
 					if (event.key === "Enter" && !event.shiftKey) {
 						event.preventDefault();
 						void start();
