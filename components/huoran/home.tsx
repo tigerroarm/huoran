@@ -47,14 +47,18 @@ import {
 	deriveHomeView,
 	describeModelEntry,
 	detectLocalTimeZone,
-	detectNativeSpeechRecognition,
+	detectSpeechSupport,
 	examSimulationHref,
 	isLearningSnapshot,
 	mapSpeechErrorMessage,
 	parseDashboardRefreshPayload,
+	pickStarterSuggestions,
 	reviewTopicHref,
+	SPEECH_LANG,
 	type BrowserSpeechRecognition,
+	type BrowserSpeechRecognitionCtor,
 	type LearningFetchState,
+	type SpeechMode,
 } from "./home-state";
 import { cn } from "@/lib/utils";
 import {
@@ -65,20 +69,7 @@ import {
 	type StudyTask,
 } from "@/src/core";
 
-const SUGGESTIONS: Record<"teach" | "practice", string[]> = {
-	teach: [
-		"为什么导数表示瞬时速度？",
-		"注意力机制 QKV 在算什么",
-		"讲透拉格朗日中值定理",
-	],
-	practice: [
-		"三道电磁感应判断题",
-		"两道函数单调性练习题",
-		"三道链式法则自测题",
-	],
-};
-
-type VoiceCapability = "unavailable" | "native" | "deepgram";
+type VoiceCapability = "unavailable" | SpeechMode;
 
 export function HuoranHome({
 	initialConfigured,
@@ -110,15 +101,21 @@ export function HuoranHome({
 	const [draftNotice, setDraftNotice] = useState<string | null>(null);
 	const [setupOpen, setSetupOpen] = useState(false);
 
-	// 语音能力默认不可用，只有在探测到真实本机能力或已配置服务端转写后才展示入口。
+	// 语音能力默认不可用，探测到浏览器原生识别后才展示入口：
+	// local = 可在本机识别；network = 录音会发往浏览器厂商的在线服务，须先由用户主动同意。
 	const [voiceCapability, setVoiceCapability] = useState<VoiceCapability>("unavailable");
+	const [networkVoiceAsk, setNetworkVoiceAsk] = useState(false);
+	const [networkVoiceConsented, setNetworkVoiceConsented] = useState(false);
 	const [listening, setListening] = useState(false);
 	const [micNotice, setMicNotice] = useState<string | null>(null);
+	// 示例提问的轮换序号：SSR 与首次客户端渲染固定为 0，挂载后再按日期轮换，避免水合不一致。
+	const [suggestionRotation, setSuggestionRotation] = useState(0);
 
 	const starter = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const dragDepthRef = useRef(0);
 	const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+	const speechCtorRef = useRef<BrowserSpeechRecognitionCtor | null>(null);
 	const speechBaseRef = useRef("");
 	const learningAbortRef = useRef<AbortController | null>(null);
 	const localTimeZoneRef = useRef<string | null>(null);
@@ -210,27 +207,23 @@ export function HuoranHome({
 		};
 	}, [fetchLearningSnapshot]);
 
-	// 语音能力探测：优先真实本机浏览器 Web Speech API；仅当本机不可用时探测 /api/stt/token?probe=1。
+	// 语音能力探测：首页只使用浏览器原生识别，不探测也不暗示任何服务端转写
+	// （服务端 Deepgram 听写只在会话页实现，首页没有对应流程，展示入口会是空承诺）。
 	useEffect(() => {
-		if (detectNativeSpeechRecognition()) {
-			setVoiceCapability("native");
-			return;
-		}
-		const controller = new AbortController();
-		void fetch("/api/stt/token?probe=1", { cache: "no-store", signal: controller.signal })
-			.then((res) => (res.ok ? res.json() : null))
-			.then((data: { available?: unknown } | null) => {
-				if (controller.signal.aborted) return;
-				if (data?.available === true) {
-					setVoiceCapability("deepgram");
-				}
-			})
-			.catch(() => {
-				/* 探测失败时保持隐藏，不展示不可用入口。 */
-			});
+		let cancelled = false;
+		void detectSpeechSupport().then((support) => {
+			if (cancelled || !support) return;
+			speechCtorRef.current = support.ctor;
+			setVoiceCapability(support.mode);
+		});
 		return () => {
-			controller.abort();
+			cancelled = true;
 		};
+	}, []);
+
+	// 日期轮换示例提问；仅在客户端挂载后生效（见 suggestionRotation 注释）。
+	useEffect(() => {
+		setSuggestionRotation(Math.floor(Date.now() / (24 * 60 * 60 * 1000)));
 	}, []);
 
 	// 卸载时清理仍在运行的原生语音识别实例。
@@ -336,34 +329,19 @@ export function HuoranHome({
 		void addImageFiles(imageFiles);
 	};
 
-	const onMicClick = () => {
-		setMicNotice(null);
-		if (voiceCapability === "deepgram") {
-			setMicNotice("语音服务已就绪，开始学习进入会话后可直接使用实时语音输入。");
-			return;
-		}
-		if (voiceCapability !== "native") return;
-
-		if (listening && recognitionRef.current) {
-			try {
-				recognitionRef.current.stop();
-			} catch {
-				setListening(false);
-			}
-			return;
-		}
-
-		const SpeechCtor = detectNativeSpeechRecognition();
+	const startRecognition = () => {
+		const SpeechCtor = speechCtorRef.current;
 		if (!SpeechCtor) {
 			setVoiceCapability("unavailable");
 			return;
 		}
-
 		try {
 			const recognition = new SpeechCtor();
-			recognition.lang = "zh-CN";
+			recognition.lang = SPEECH_LANG;
 			recognition.continuous = false;
 			recognition.interimResults = true;
+			// 仅在探测确认可本机识别时要求 processLocally；联网模式不设置，也不会宣称本机。
+			if (voiceCapability === "local") recognition.processLocally = true;
 			speechBaseRef.current = topic.trimEnd();
 			recognition.onresult = (event) => {
 				const parts: string[] = [];
@@ -391,8 +369,34 @@ export function HuoranHome({
 			recognition.start();
 		} catch {
 			setListening(false);
-			setMicNotice("无法启动本机语音识别，请直接输入文字。");
+			setMicNotice("无法启动语音识别，请直接输入文字。");
 		}
+	};
+
+	const onMicClick = () => {
+		setMicNotice(null);
+		if (voiceCapability === "unavailable") return;
+
+		if (listening && recognitionRef.current) {
+			try {
+				recognitionRef.current.stop();
+			} catch {
+				setListening(false);
+			}
+			return;
+		}
+		// 联网识别会把录音发到浏览器厂商的在线服务：必须由用户明确同意后才开始录音。
+		if (voiceCapability === "network" && !networkVoiceConsented) {
+			setNetworkVoiceAsk(true);
+			return;
+		}
+		startRecognition();
+	};
+
+	const confirmNetworkVoice = () => {
+		setNetworkVoiceAsk(false);
+		setNetworkVoiceConsented(true);
+		startRecognition();
 	};
 
 	const start = async (presetTopic?: string) => {
@@ -437,11 +441,75 @@ export function HuoranHome({
 		}
 	};
 
+	const hasRecentCanvases = dashboard.recentCanvases.length > 0;
+
+	const knownTitles = useMemo(
+		() => [
+			...dashboard.recentCanvases.map((canvas) => canvas.title),
+			...dashboard.stuckPoints.map((item) => item.title),
+			...(learning.status === "ready" ? learning.snapshot.topics.map((t) => t.title) : []),
+		],
+		[dashboard.recentCanvases, dashboard.stuckPoints, learning],
+	);
+	const starterSuggestions = useMemo(
+		() => pickStarterSuggestions(mode, suggestionRotation, knownTitles),
+		[mode, suggestionRotation, knownTitles],
+	);
+
 	const rhythmSummaryText = view.mode === "first"
-		? "尚无学习记录 · 开始第一次提问或体验示范课后，轨迹与资料会保存在本机"
+		? "尚无学习记录，开始后会保存在本机。"
 		: dashboard.rhythm.totalEvents > 0
 			? `窗口内 ${dashboard.rhythm.totalEvents} 次真实记录 · ${dashboard.counts.handbookCount} 份讲义`
 			: "近 7 日暂无新增记录";
+
+	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
+
+	// 三种首页状态共用的输入反馈区；联网语音同意提示紧贴输入框，未同意前不会开始录音。
+	const composerNotices = (
+		<>
+			{draftNotice && (
+				<p role="status" data-testid="home-draft-notice" className="mt-2 px-1 text-sm text-[var(--text-secondary)]">
+					{draftNotice}
+				</p>
+			)}
+			{networkVoiceAsk && (
+				<div
+					role="group"
+					aria-label="联网语音识别确认"
+					data-testid="home-voice-consent"
+					className="mt-2 flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 sm:flex-row sm:items-center sm:justify-between"
+				>
+					<p className="font-ui text-sm text-[var(--text-secondary)]">
+						此浏览器的语音识别会把录音发送到浏览器厂商的在线服务，并非离线识别。要继续吗？
+					</p>
+					<div className="flex shrink-0 items-center gap-2">
+						<Button type="button" size="sm" onClick={confirmNetworkVoice} className="min-h-11 sm:min-h-8">
+							同意并开始
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							onClick={() => setNetworkVoiceAsk(false)}
+							className="min-h-11 sm:min-h-8"
+						>
+							取消
+						</Button>
+					</div>
+				</div>
+			)}
+			{micNotice && (
+				<p role="status" className="mt-2 px-1 text-sm text-[var(--text-secondary)]">
+					{micNotice}
+				</p>
+			)}
+			{error && (
+				<p role="alert" className="mt-2 px-1 text-sm text-[var(--semantic-stuck)]">
+					{error}
+				</p>
+			)}
+		</>
+	);
 
 	const composerBlock = (
 		<div
@@ -463,8 +531,8 @@ export function HuoranHome({
 				</div>
 			)}
 
-			{/* 模式切换与快捷键提示 */}
-			<div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-1 sm:px-5">
+			{/* 学习方式切换（Enter 提交、Shift+Enter 换行为通用输入习惯，不再占首屏文字） */}
+			<div className="flex items-center gap-3 px-4 pt-3.5 pb-1 sm:px-5">
 				<div
 					role="radiogroup"
 					aria-label="学习方式"
@@ -491,12 +559,6 @@ export function HuoranHome({
 						);
 					})}
 				</div>
-				<span
-					aria-hidden="true"
-					className="hidden font-ui text-xs text-[var(--text-muted)] sm:inline"
-				>
-					Enter 开始 · Shift+Enter 换行
-				</span>
 			</div>
 
 			{/* 已附加图片预览 */}
@@ -592,9 +654,11 @@ export function HuoranHome({
 							variant="ghost"
 							size="sm"
 							onClick={onMicClick}
-							aria-label={listening ? "停止语音输入" : "语音输入"}
+							aria-label={listening ? "停止语音输入" : voiceLabel}
 							aria-pressed={listening}
+							title={voiceCapability === "local" ? "在本机识别，录音不外发" : "录音会发送到浏览器的在线语音服务"}
 							data-testid="home-voice-button"
+							data-voice-mode={voiceCapability}
 							className={cn(
 								"min-h-11 px-2.5 sm:min-h-8",
 								listening
@@ -603,7 +667,7 @@ export function HuoranHome({
 							)}
 						>
 							{listening ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-							<span>{listening ? "正在听写…" : "语音输入"}</span>
+							<span>{listening ? "正在听写…" : voiceLabel}</span>
 						</Button>
 					)}
 				</div>
@@ -679,41 +743,24 @@ export function HuoranHome({
 				{/* ════════════════════ 态一：首次访问 ════════════════════ */}
 				{view.mode === "first" && (
 					<div className="mx-auto max-w-[740px]">
-						<section className="text-center">
-							<p className="font-ui text-xs font-medium tracking-wider text-[var(--text-muted)]">
-								豁然 · 本地学习工作台
-							</p>
-							<h1 className="mt-2 font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
-								今天想学点什么？
-							</h1>
-						</section>
+						{/* 页眉与侧栏已有品牌，这里只保留一个任务标题，不再重复品牌与产品说明 */}
+						<h1 className="text-center font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
+							今天想学点什么？
+						</h1>
 
 						<section className="mt-6">
 							{composerBlock}
-							{draftNotice && (
-								<p role="status" data-testid="home-draft-notice" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-									{draftNotice}
-								</p>
-							)}
-							{micNotice && (
-								<p role="status" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-									{micNotice}
-								</p>
-							)}
-							{error && (
-								<p role="alert" className="mt-2.5 px-1 text-sm text-[var(--semantic-stuck)]">
-									{error}
-								</p>
-							)}
+							{composerNotices}
 
-							{/* 三个示例提问入口 */}
-							<div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-								{SUGGESTIONS[mode].map((suggestion) => (
+							{/* 示例提问：按题型与已有主题轮换，SSR 阶段固定为序号 0 */}
+							<div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+								{starterSuggestions.map((suggestion) => (
 									<button
 										key={suggestion}
 										type="button"
+										data-testid="home-suggestion"
 										onClick={() => setTopic(suggestion)}
-										className="min-h-11 cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-transparent px-3.5 py-2 text-left font-ui text-sm text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] sm:min-h-9"
+										className="min-h-11 cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-transparent px-3 py-2 text-left font-ui text-sm text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] sm:min-h-9"
 										title={suggestion}
 									>
 										{suggestion}
@@ -722,7 +769,7 @@ export function HuoranHome({
 							</div>
 						</section>
 
-						{/* 清晰、克制的免费体验入口：示范课 /demo 与示范试题 /demo?step=practice */}
+						{/* 免费体验入口：示范课 /demo 与示范试题 /demo?step=practice */}
 						<section
 							aria-label="免费体验示范课"
 							data-testid="home-demo-strip"
@@ -730,12 +777,10 @@ export function HuoranHome({
 						>
 							<div className="min-w-0">
 								<p className="font-ui text-sm font-medium text-[var(--text-primary)]">
-									免费体验一节示范课
+									先看一节示范课
 								</p>
 								<p className="mt-1 font-ui text-xs text-[var(--text-secondary)]">
-									{!configured || zeroKeys
-										? "无需先填密钥，直接看完整互动讲解或试做示范试题。"
-										: "随时查看一节完整示范课，或直接试做示范试题。"}
+									无需密钥，可直接看讲解或试做示范题。
 								</p>
 							</div>
 							<div className="flex flex-wrap items-center gap-2">
@@ -765,100 +810,59 @@ export function HuoranHome({
 				)}
 
 				{/* ════════════════════ 态二：回访状态 ════════════════════ */}
+				{/* 首屏顺序：继续学习 / 今日安排（含首个任务与开始按钮）→ 随时提问 → 到期与卡点 → 统计。 */}
 				{view.mode === "returning" && (
 					<div className="space-y-7">
-						<section className="mx-auto max-w-[740px]">
-							<h1 className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
-								今天想学点什么？
-							</h1>
-							<div className="mt-4">
-								{composerBlock}
-								{draftNotice && (
-									<p role="status" data-testid="home-draft-notice" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-										{draftNotice}
-									</p>
-								)}
-								{micNotice && (
-									<p role="status" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-										{micNotice}
-									</p>
-								)}
-								{error && (
-									<p role="alert" className="mt-2.5 px-1 text-sm text-[var(--semantic-stuck)]">
-										{error}
-									</p>
-								)}
-							</div>
-						</section>
+						<h1 className="sr-only">学习首页</h1>
 
-						{/* 回访首要区：继续会话 + 今日学习计划与时间选择 */}
 						<section
-							aria-label="继续学习与今日计划"
-							className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+							aria-label="继续学习与今日安排"
+							className={cn(
+								"grid grid-cols-1 gap-4",
+								hasRecentCanvases ? "lg:grid-cols-2" : "mx-auto max-w-[740px]",
+							)}
 						>
-							<RecentSessionsCard
-								recentCanvases={dashboard.recentCanvases}
-								highlightContinue
+							{/* 没有最近会话时不渲染空卡片，把首屏让给下一个可执行任务 */}
+							{hasRecentCanvases && (
+								<RecentSessionsCard recentCanvases={dashboard.recentCanvases} highlightContinue />
+							)}
+							<PlanCard
+								learning={learning}
+								tasks={view.priorityTasks}
+								activeMinutes={activeMinutes}
+								refreshing={refreshingMinutes}
+								refreshError={planRefreshError}
+								openMistakeCount={view.openMistakeCount}
+								onSelectMinutes={handleSelectMinutes}
+								onRetry={() => void fetchLearningSnapshot(selectedMinutes, false)}
 							/>
-
-							<div
-								data-testid="home-plan-section"
-								className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
-							>
-								<div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-									<div className="flex items-center gap-2">
-										<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-											今日学习计划
-										</h2>
-										{refreshingMinutes && (
-											<Loader2Icon aria-label="更新计划中" className="size-3.5 animate-spin text-[var(--text-muted)]" />
-										)}
-									</div>
-									<Link
-										href="/courses"
-										className="group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
-									>
-										完整计划
-										<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-									</Link>
-								</div>
-
-								{/* 时间选择：按实际分钟数向后端重新请求排期 */}
-								<TimeBudgetSelector
-									activeMinutes={activeMinutes}
-									disabled={refreshingMinutes}
-									onSelect={handleSelectMinutes}
-								/>
-								{planRefreshError && (
-									<p role="alert" data-testid="home-plan-refresh-error" className="mt-2 font-ui text-xs text-[var(--semantic-stuck)]">
-										{planRefreshError}
-									</p>
-								)}
-
-								<div className="mt-3 flex-1 border-t border-[var(--border-hairline)] pt-3">
-									<PlanTaskList
-										learning={learning}
-										tasks={view.priorityTasks}
-										onRetry={() => void fetchLearningSnapshot(selectedMinutes, false)}
-									/>
-								</div>
-							</div>
 						</section>
 
-						{/* 次要重点区：到期复习知识点 & 待攻克卡点（仅在有真实内容时呈现，避免空白卡片） */}
-						{(view.dueTopics.length > 0 || dashboard.stuckPoints.length > 0 || view.openMistakeCount > 0) && (
+						<section aria-label="随时提问或刷题" className="mx-auto max-w-[740px]">
+							<h2 className="pb-3 font-ui text-base font-semibold text-[var(--text-primary)]">
+								随时提问
+							</h2>
+							{composerBlock}
+							{composerNotices}
+						</section>
+
+						{/* 次要重点区：未在今日安排中出现的到期知识点 & 待攻克卡点（有真实内容才渲染） */}
+						{(view.extraDueTopics.length > 0 || dashboard.stuckPoints.length > 0) && (
 							<section
 								aria-label="到期复习与待攻克卡点"
-								className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+								className={cn(
+									"grid grid-cols-1 gap-4",
+									view.extraDueTopics.length > 0 && dashboard.stuckPoints.length > 0 && "lg:grid-cols-2",
+								)}
 							>
-								{(view.dueTopics.length > 0 || view.openMistakeCount > 0) && (
+								{view.extraDueTopics.length > 0 && (
 									<div
 										data-testid="home-due-section"
 										className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
 									>
 										<div className="flex items-center justify-between gap-2 pb-3">
 											<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-												到期复习与易错点
+												其他到期与易错点
 											</h2>
 											<Link
 												href="/mistakes"
@@ -869,34 +873,26 @@ export function HuoranHome({
 											</Link>
 										</div>
 
-										{view.dueTopics.length > 0 ? (
-											<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
-												{view.dueTopics.slice(0, 4).map((item) => (
-													<Link
-														key={item.id}
-														href={reviewTopicHref(item.id)}
-														className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
-													>
-														<div className="min-w-0 flex-1">
-															<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-																{item.title}
-															</p>
-															<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
-																{LEARNING_STAGE_LABEL[item.stage]}
-																{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : item.reason ? ` · ${item.reason}` : " · 已到期"}
-															</p>
-														</div>
-														<ArrowRightIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
-													</Link>
-												))}
-											</div>
-										) : (
-											<div className="border-t border-[var(--border-hairline)] pt-3">
-												<p className="font-ui text-sm text-[var(--text-secondary)]">
-													当前有 {view.openMistakeCount} 道未解决错题，可前往错题本集中攻克。
-												</p>
-											</div>
-										)}
+										<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+											{view.extraDueTopics.slice(0, 4).map((item) => (
+												<Link
+													key={item.id}
+													href={reviewTopicHref(item.id)}
+													className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+												>
+													<div className="min-w-0 flex-1">
+														<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
+															{item.title}
+														</p>
+														<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
+															{LEARNING_STAGE_LABEL[item.stage]}
+															{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : item.reason ? ` · ${item.reason}` : " · 已到期"}
+														</p>
+													</div>
+													<ArrowRightIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
+												</Link>
+											))}
+										</div>
 									</div>
 								)}
 
@@ -1076,21 +1072,7 @@ export function HuoranHome({
 						{/* 备考随时提问 / 拍题区 */}
 						<section aria-label="随时提问或刷题" className="mx-auto max-w-[740px]">
 							{composerBlock}
-							{draftNotice && (
-								<p role="status" data-testid="home-draft-notice" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-									{draftNotice}
-								</p>
-							)}
-							{micNotice && (
-								<p role="status" className="mt-2.5 px-1 text-sm text-[var(--text-secondary)]">
-									{micNotice}
-								</p>
-							)}
-							{error && (
-								<p role="alert" className="mt-2.5 px-1 text-sm text-[var(--semantic-stuck)]">
-									{error}
-								</p>
-							)}
+							{composerNotices}
 						</section>
 
 						{/* 有真实历史时展示最近会话与卡点 */}
@@ -1176,6 +1158,81 @@ function TimeBudgetSelector({
 	);
 }
 
+/** 回访首屏主卡：首个可执行任务 + 明确的开始按钮与估时，可用时间选择与错题本入口放在其后。 */
+function PlanCard({
+	learning,
+	tasks,
+	activeMinutes,
+	refreshing,
+	refreshError,
+	openMistakeCount,
+	onSelectMinutes,
+	onRetry,
+}: {
+	learning: LearningFetchState;
+	tasks: readonly StudyTask[];
+	activeMinutes: number | null;
+	refreshing: boolean;
+	refreshError: string | null;
+	openMistakeCount: number;
+	onSelectMinutes: (minutes: number) => void;
+	onRetry: () => void;
+}) {
+	return (
+		<div
+			data-testid="home-plan-section"
+			className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
+		>
+			<div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+				<div className="flex items-center gap-2">
+					<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">今日安排</h2>
+					{refreshing && (
+						<Loader2Icon aria-label="更新计划中" className="size-3.5 animate-spin text-[var(--text-muted)]" />
+					)}
+				</div>
+				<Link
+					href="/courses"
+					className="group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+				>
+					完整计划
+					<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+				</Link>
+			</div>
+
+			<div className="flex-1 border-t border-[var(--border-hairline)] pt-4">
+				<PlanTaskList learning={learning} tasks={tasks} onRetry={onRetry} />
+			</div>
+
+			{refreshError && (
+				<p role="alert" data-testid="home-plan-refresh-error" className="mt-3 font-ui text-xs text-[var(--semantic-stuck)]">
+					{refreshError}
+				</p>
+			)}
+
+			{/* 时间选择：按实际分钟数向后端重新请求排期；错题本入口仅在确有未解错题时出现，不额外占卡片 */}
+			<div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border-hairline)] pt-3">
+				<div className="flex flex-wrap items-center gap-2">
+					<span className="font-ui text-xs text-[var(--text-muted)]">可用时间</span>
+					<TimeBudgetSelector
+						activeMinutes={activeMinutes}
+						disabled={refreshing}
+						onSelect={onSelectMinutes}
+					/>
+				</div>
+				{openMistakeCount > 0 && (
+					<Link
+						href="/mistakes"
+						className="lh-tabular group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+					>
+						错题本 ({openMistakeCount})
+						<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+					</Link>
+				)}
+			</div>
+		</div>
+	);
+}
+
 function PlanTaskList({
 	learning,
 	tasks,
@@ -1204,7 +1261,8 @@ function PlanTaskList({
 			</div>
 		);
 	}
-	if (tasks.length === 0) {
+	const [next, ...rest] = tasks;
+	if (!next) {
 		const hasCourses = learning.snapshot.courses.length > 0;
 		return (
 			<div data-testid="home-plan-empty" className="flex flex-wrap items-center justify-between gap-2">
@@ -1218,33 +1276,58 @@ function PlanTaskList({
 		);
 	}
 	return (
-		<div className="divide-y divide-[var(--border-hairline)]" data-testid="home-plan-list">
-			{tasks.map((task, idx) => (
-				<Link
-					key={`${task.topicId}-${task.kind}-${idx}`}
-					href={reviewTopicHref(task.topicId)}
-					className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
-				>
-					<div className="min-w-0 flex-1">
-						<div className="flex flex-wrap items-center gap-2">
-							<span className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-								{task.title}
+		<div data-testid="home-plan-list">
+			{/* 首个任务：标题、原因、估时与唯一主按钮；其余任务只作为后续列表，同一知识点不重复 */}
+			<div data-testid="home-plan-next" className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+				<div className="min-w-0 flex-1">
+					<p className="font-ui text-xs text-[var(--text-muted)]">
+						下一项 · {STUDY_TASK_KIND_LABEL[next.kind]}
+					</p>
+					<p className="mt-1 font-ui text-xl font-semibold text-[var(--text-primary)] text-balance">
+						{next.title}
+					</p>
+					{next.reason && (
+						<p className="mt-1 font-ui text-sm text-[var(--text-secondary)]">{next.reason}</p>
+					)}
+				</div>
+				<Button asChild className="min-h-11 shrink-0 sm:min-h-9">
+					<Link href={reviewTopicHref(next.topicId)} data-testid="home-plan-start">
+						<span className="lh-tabular">开始 · {next.minutes} 分钟</span>
+						<ArrowRightIcon className="size-4" />
+					</Link>
+				</Button>
+			</div>
+
+			{rest.length > 0 && (
+				<div className="mt-4 divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+					{rest.map((task, idx) => (
+						<Link
+							key={`${task.topicId}-${task.kind}-${idx}`}
+							href={reviewTopicHref(task.topicId)}
+							className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+						>
+							<div className="min-w-0 flex-1">
+								<div className="flex flex-wrap items-center gap-2">
+									<span className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
+										{task.title}
+									</span>
+									<span className="rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 font-ui text-xs text-[var(--text-secondary)]">
+										{STUDY_TASK_KIND_LABEL[task.kind]}
+									</span>
+								</div>
+								{task.reason && (
+									<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
+										{task.reason}
+									</p>
+								)}
+							</div>
+							<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
+								{task.minutes} 分钟
 							</span>
-							<span className="rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 font-ui text-xs text-[var(--text-secondary)]">
-								{STUDY_TASK_KIND_LABEL[task.kind]}
-							</span>
-						</div>
-						{task.reason && (
-							<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
-								{task.reason}
-							</p>
-						)}
-					</div>
-					<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
-						{task.minutes} 分钟
-					</span>
-				</Link>
-			))}
+						</Link>
+					))}
+				</div>
+			)}
 		</div>
 	);
 }
@@ -1275,40 +1358,32 @@ function RecentSessionsCard({
 				</button>
 			</div>
 
-			{recentCanvases.length === 0 ? (
-				<div className="border-t border-[var(--border-hairline)] pt-3">
-					<p className="font-ui text-sm text-[var(--text-secondary)]">
-						暂无最近会话，可直接在上方提问，或点击右侧学习计划开始复习。
-					</p>
-				</div>
-			) : (
-				<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
-					{recentCanvases.map((canvas, idx) => (
-						<Link
-							key={canvas.id}
-							href={`/chat/${canvas.id}`}
-							className="group -mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
-						>
-							<div className="min-w-0 flex-1">
-								<div className="flex items-center gap-2">
-									<h3 className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-										{canvas.title}
-									</h3>
-									{highlightContinue && idx === 0 && (
-										<span className="shrink-0 rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 font-ui text-xs text-[var(--text-secondary)]">
-											继续
-										</span>
-									)}
-								</div>
-								<p suppressHydrationWarning className="lh-tabular mt-1 truncate font-mono text-xs text-[var(--text-muted)]">
-									{canvas.kind === "practice" ? "刷题" : "讲解"} · {formatRelative(canvas.updatedAt)} · {canvas.messageCount} 条记录
-								</p>
+			<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+				{recentCanvases.map((canvas, idx) => (
+					<Link
+						key={canvas.id}
+						href={`/chat/${canvas.id}`}
+						className="group -mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+					>
+						<div className="min-w-0 flex-1">
+							<div className="flex items-center gap-2">
+								<h3 className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
+									{canvas.title}
+								</h3>
+								{highlightContinue && idx === 0 && (
+									<span className="shrink-0 rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 font-ui text-xs text-[var(--text-secondary)]">
+										继续
+									</span>
+								)}
 							</div>
-							<CanvasMotif canvas={canvas} />
-						</Link>
-					))}
-				</div>
-			)}
+							<p suppressHydrationWarning className="lh-tabular mt-1 truncate font-mono text-xs text-[var(--text-muted)]">
+								{canvas.kind === "practice" ? "刷题" : "讲解"} · {formatRelative(canvas.updatedAt)} · {canvas.messageCount} 条记录
+							</p>
+						</div>
+						<CanvasMotif canvas={canvas} />
+					</Link>
+				))}
+			</div>
 		</div>
 	);
 }

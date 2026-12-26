@@ -34,6 +34,8 @@ export interface HomeViewModel {
 	hasLearningActivity: boolean;
 	activeExam: ActiveExamSummary | null;
 	dueTopics: LearningTopic[];
+	/** 到期/待纠错知识点中，已出现在今日安排里的会被剔除，避免同一题在计划与易错列表重复出现。 */
+	extraDueTopics: LearningTopic[];
 	priorityTasks: StudyTask[];
 	openMistakeCount: number;
 }
@@ -44,7 +46,7 @@ export interface ModelEntryDescriptor {
 	testId?: "setup-cta-keys" | "setup-cta";
 }
 
-export const TIME_BUDGET_OPTIONS = [15, 30, 45, 60] as const;
+export const TIME_BUDGET_OPTIONS = [10, 15, 30, 45, 60] as const;
 
 export const STUDY_TASK_KIND_LABEL: Record<StudyTask["kind"], string> = {
 	review: "复习",
@@ -216,7 +218,8 @@ export function selectActiveExam(
 		masteredTopics,
 		progressPct,
 		dueCount,
-		openErrors: courseOpenErrors > 0 ? courseOpenErrors : snapshot.stats.openErrors,
+		// 只统计本课程知识点下的未解错题；绝不回落到全局 stats.openErrors，否则会串用其他课的错题数。
+		openErrors: courseOpenErrors,
 	};
 }
 
@@ -259,36 +262,42 @@ export function deriveHomeView(
 			hasLearningActivity: false,
 			activeExam: null,
 			dueTopics: [],
+			extraDueTopics: [],
 			priorityTasks: [],
 			openMistakeCount: 0,
 		};
 	}
 
 	const { snapshot } = learning;
-	const unresolvedMistakes = snapshot.mistakes.filter((m) => !m.resolvedAt).length;
-	const openMistakeCount = Math.max(snapshot.stats.openErrors, unresolvedMistakes);
+	const activeExam = selectActiveExam(snapshot, nowMs);
+
+	// 考试态下任务、到期知识点和错题全部限定在该考试课程内：
+	// 其他课程的任务/错题/到期数绝不串入考试首屏。
+	const examTopicIds = activeExam
+		? new Set(snapshot.topics.filter((t) => t.courseId === activeExam.course.id).map((t) => t.id))
+		: null;
+	const unresolvedMistakes = snapshot.mistakes.filter(
+		(m) => !m.resolvedAt && (!examTopicIds || examTopicIds.has(m.question.topicId)),
+	).length;
+	const openMistakeCount = examTopicIds
+		? unresolvedMistakes
+		: Math.max(snapshot.stats.openErrors, unresolvedMistakes);
 	const hasLearningActivity = snapshot.courses.length > 0
 		|| snapshot.topics.length > 0
 		|| snapshot.plan.length > 0
 		|| snapshot.mistakes.length > 0
 		|| snapshot.stats.due > 0
-		|| openMistakeCount > 0
+		|| snapshot.stats.openErrors > 0
 		|| snapshot.stats.masteredWeek > 0;
 
-	const activeExam = selectActiveExam(snapshot, nowMs);
-	const dueTopics = selectDueTopics(snapshot, nowMs);
+	const dueTopics = selectDueTopics(snapshot, nowMs)
+		.filter((t) => !examTopicIds || examTopicIds.has(t.id));
 
-	let priorityTasks: StudyTask[];
-	if (activeExam) {
-		const examTopicIds = new Set(
-			snapshot.topics.filter((t) => t.courseId === activeExam.course.id).map((t) => t.id),
-		);
-		const courseTasks = snapshot.plan.filter((task) => examTopicIds.has(task.topicId));
-		const otherTasks = snapshot.plan.filter((task) => !examTopicIds.has(task.topicId));
-		priorityTasks = [...courseTasks, ...otherTasks].slice(0, 3);
-	} else {
-		priorityTasks = snapshot.plan.slice(0, 4);
-	}
+	const priorityTasks: StudyTask[] = examTopicIds
+		? snapshot.plan.filter((task) => examTopicIds.has(task.topicId)).slice(0, 3)
+		: snapshot.plan.slice(0, 4);
+	const plannedTopicIds = new Set(priorityTasks.map((task) => task.topicId));
+	const extraDueTopics = dueTopics.filter((t) => !plannedTopicIds.has(t.id));
 
 	const mode: HomeViewMode = activeExam
 		? "exam"
@@ -302,9 +311,50 @@ export function deriveHomeView(
 		hasLearningActivity,
 		activeExam,
 		dueTopics,
+		extraDueTopics,
 		priorityTasks,
 		openMistakeCount,
 	};
+}
+
+/** 首屏示例提问池：按「问答/刷题」题型分开，每类 6 条，渲染时轮换其中 3 条。 */
+export const STARTER_SUGGESTIONS: Record<"teach" | "practice", readonly string[]> = {
+	teach: [
+		"为什么导数表示瞬时速度？",
+		"注意力机制 QKV 在算什么",
+		"讲透拉格朗日中值定理",
+		"梯度下降为什么会收敛",
+		"楞次定律怎么判断电流方向",
+		"条件概率和贝叶斯公式怎么区分",
+	],
+	practice: [
+		"三道电磁感应判断题",
+		"两道函数单调性练习题",
+		"三道链式法则自测题",
+		"两道条件概率选择题",
+		"三道矩阵乘法计算题",
+		"两道极限求值自测题",
+	],
+};
+
+/**
+ * 纯函数轮换示例提问：同样的 (题型, rotation, 已有主题) 必得同样结果，保证 SSR 与首次客户端渲染一致。
+ * rotation 由客户端挂载后按日期注入；已有主题标题与示例互相包含时剔除，避免推荐用户刚学过的内容。
+ * 剔除后不足 3 条则退回完整池，保证始终展示 3 条。
+ */
+export function pickStarterSuggestions(
+	kind: "teach" | "practice",
+	rotation: number,
+	knownTitles: readonly string[] = [],
+	count = 3,
+): string[] {
+	const pool = STARTER_SUGGESTIONS[kind];
+	const known = knownTitles.map((title) => title.trim()).filter((title) => title.length >= 2);
+	const fresh = pool.filter((item) => !known.some((title) => item.includes(title) || title.includes(item)));
+	const base = fresh.length >= count ? fresh : pool;
+	const safeRotation = Number.isFinite(rotation) ? Math.trunc(rotation) : 0;
+	const start = ((safeRotation % base.length) + base.length) % base.length;
+	return Array.from({ length: Math.min(count, base.length) }, (_, i) => base[(start + i) % base.length]!);
 }
 
 /** 收敛后的唯一模型配置入口文案与状态；空态下纯中文便于字形核验。 */
@@ -333,6 +383,8 @@ export interface BrowserSpeechRecognitionEvent {
 
 export interface BrowserSpeechRecognition {
 	lang: string;
+	/** Chrome 139+：要求识别在设备本地完成；不支持的浏览器会忽略该属性，因此仅在 available() 确认后才设置。 */
+	processLocally?: boolean;
 	continuous: boolean;
 	interimResults: boolean;
 	onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
@@ -358,6 +410,43 @@ export function detectNativeSpeechRecognition(win: unknown = typeof window !== "
 	return typeof ctor === "function" ? (ctor as BrowserSpeechRecognitionCtor) : null;
 }
 
+export const SPEECH_LANG = "zh-CN";
+
+/** local = 浏览器确认可在本机识别（processLocally）；network = 浏览器会把录音发给在线识别服务。 */
+export type SpeechMode = "local" | "network";
+
+export interface SpeechSupport {
+	ctor: BrowserSpeechRecognitionCtor;
+	mode: SpeechMode;
+}
+
+interface SpeechRecognitionStatics {
+	available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string>;
+}
+
+/**
+ * 判定语音识别方式。Chrome 的 webkitSpeechRecognition 默认把音频发到 Google 在线服务，
+ * 只有静态 available({ processLocally: true }) 返回 "available"（语言包已就绪）才视为本机识别；
+ * 其余（无该静态方法、需下载、探测失败）一律按联网处理，由界面明确告知并由用户主动同意。
+ * 不承诺“离线识别”，也不假定任何浏览器支持 processLocally。
+ */
+export async function detectSpeechSupport(
+	win: unknown = typeof window !== "undefined" ? window : undefined,
+): Promise<SpeechSupport | null> {
+	const ctor = detectNativeSpeechRecognition(win);
+	if (!ctor) return null;
+	const statics = ctor as unknown as SpeechRecognitionStatics;
+	if (typeof statics.available === "function") {
+		try {
+			const status = await statics.available.call(ctor, { langs: [SPEECH_LANG], processLocally: true });
+			if (status === "available") return { ctor, mode: "local" };
+		} catch {
+			/* 探测失败按联网处理，不假装可本机识别。 */
+		}
+	}
+	return { ctor, mode: "network" };
+}
+
 export function mapSpeechErrorMessage(errorCode: string | undefined): string {
 	switch (errorCode) {
 		case "not-allowed":
@@ -365,11 +454,15 @@ export function mapSpeechErrorMessage(errorCode: string | undefined): string {
 			return "未获得麦克风或语音识别权限，请在浏览器设置中允许后再试。";
 		case "audio-capture":
 			return "未检测到可用的麦克风设备。";
+		case "language-not-supported":
+			return "当前语音识别没有可用的中文语言包，请直接输入文字。";
+		case "network":
+			return "联网语音识别没有连上，请检查网络，或直接输入文字。";
 		case "no-speech":
 			return "没有识别到语音内容，请再试一次。";
 		case "aborted":
 			return "";
 		default:
-			return "本机语音识别暂时不可用，可直接输入文字或开始学习后再试。";
+			return "语音识别暂时不可用，可直接输入文字或开始学习后再试。";
 	}
 }
