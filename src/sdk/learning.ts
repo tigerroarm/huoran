@@ -146,6 +146,12 @@ function isReasoningReviewResult(payload: Record<string, unknown>): boolean {
 		&& isReasoningReview(payload.review) && typeof payload.cached === "boolean";
 }
 
+function isQuestionPausedResult(payload: Record<string, unknown>, questionId: string, paused: boolean): boolean {
+	const keys = Object.keys(payload);
+	return keys.length === 2 && keys.includes("questionId") && keys.includes("paused")
+		&& payload.questionId === questionId && payload.paused === paused;
+}
+
 function extractErrorMessage(payload: unknown): string | undefined {
 	if (!isRecord(payload)) return undefined;
 	const error = payload.error;
@@ -447,6 +453,27 @@ export class LearningClient {
 	/** 记录错题本解法或历史查看；是否记 hint/solution 与时间完全由服务端判定。 */
 	viewMistake(questionId: string, section: "solution" | "history", options: LearningRequestOptions = {}): Promise<LearningResult> {
 		return this.send({ action: "view-mistake", questionId, section }, options);
+	}
+
+	/** 暂停或恢复一道题；服务端记录暂停时间，并把实际状态回传给调用方。 */
+	async setQuestionPaused(questionId: string, paused: boolean, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		if (typeof questionId !== "string") throw new LearningClientError("请指定要暂停或恢复的题目。", 400);
+		const id = questionId.trim();
+		if (!id || id.length > 256) throw new LearningClientError("请指定要暂停或恢复的题目。", 400);
+		if (typeof paused !== "boolean") throw new LearningClientError("paused 必须是布尔值。", 400);
+		const command: LearningCommand = { action: "pause-question", questionId: id, paused };
+		const payload = await this.requestJson(
+			`${this.baseUrl}${LEARNING_API_PATH}`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(command),
+			},
+			options,
+			"未能更新题目暂停状态。",
+			value => isQuestionPausedResult(value, id, paused),
+		);
+		return payload as unknown as LearningResult;
 	}
 
 	/** 主动请求批阅某次已判分作答的思路；只提交作答编号，原文与评语由服务端处理。 */
