@@ -110,8 +110,8 @@ function isFenceLine(line: string): string | null {
 }
 
 /** 扫描提取文本里的 Markdown 标题和常见教材章节标题，记录真实行号/页码。 */
-export function extractMaterialSections(text: string): LearningMaterialSection[] {
-	const lines = text.split(/\r?\n/);
+export function extractMaterialSections(text: string, splitLines?: readonly string[]): LearningMaterialSection[] {
+	const lines = splitLines ?? text.split(/\r?\n/);
 	const sections: LearningMaterialSection[] = [];
 	let page: number | undefined;
 	let fence: string | null = null;

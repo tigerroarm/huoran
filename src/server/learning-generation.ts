@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { piEngineForSpec } from "../agent/models.ts";
 import { parseQuestion, type PackQuestion } from "../core/course-pack.ts";
@@ -12,7 +12,7 @@ import {
 } from "./learning-courses.ts";
 import { extractMaterialSections } from "./learning-material-parse.ts";
 import { LearningError } from "./learning-session.ts";
-import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
+import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const instruction = [
@@ -60,13 +60,113 @@ export function orderGeneratedQuestion<T extends GeneratedPracticeQuestion>(
 	return reordered as T;
 }
 
-function headingLinesFor(text: string): Set<number> {
-	// extractMaterialSections 在无标题时会给出一条空标题的兜底记录，那不是新节边界。
-	return new Set(
-		extractMaterialSections(text)
-			.filter(section => section.title.trim().length > 0)
-			.map(section => section.line),
-	);
+interface PreparedMaterial {
+	material: LearningMaterial;
+	text: string;
+	lines: string[];
+	pages: Array<number | undefined>;
+	revision: string;
+	headingLines?: Set<number>;
+	contentStamp?: string;
+}
+
+/** 同一同步阶段只读一次正文、哈希与分行；阶段之间仍重新读取以核对变更。 */
+function prepareMaterial(material: LearningMaterial, text: string): PreparedMaterial {
+	const lines = splitMaterialLines(text);
+	return {
+		material,
+		text,
+		lines,
+		pages: materialLinePages(lines),
+		revision: materialRevision(material, text),
+	};
+}
+
+/** 非媒体 revision 由资料 id 与正文哈希派生；媒体修订号不含直接改写的磁盘正文，缓存标记须再绑定真实正文摘要。 */
+function materialContentStamp(prepared: PreparedMaterial): string {
+	if (prepared.contentStamp !== undefined) return prepared.contentStamp;
+	prepared.contentStamp = !prepared.material.kind
+		? prepared.revision
+		: `${prepared.revision}:${createHash("sha256").update(prepared.text).digest("hex").slice(0, 24)}`;
+	return prepared.contentStamp;
+}
+
+interface CachedBm25Source {
+	materialId: string;
+	revision: string;
+	contentStamp: string;
+	title: string;
+	query: string;
+	cachedAt: number;
+	source: QuestionSource;
+}
+
+// 项目知识库缓存按跨来源元数据签名失效，且 IDF 受其它资料/笔记影响，不能保证单书 BM25 结果与直接改写后的即时失效。
+// 这里只缓存很小的单题定位结果，按版本与真实正文摘要校验；完整 KB 索引内存随教材字符数增长，不长期驻留。
+const BM25_SOURCE_CACHE_LIMIT = 8;
+const BM25_SOURCE_CACHE_TTL_MS = 5 * 60_000;
+const bm25SourceCache = new Map<string, CachedBm25Source>();
+
+function bm25CacheKey(materialId: string, query: string): string {
+	return `${materialId}\u0000${query}`;
+}
+
+function cloneSource(source: QuestionSource): QuestionSource {
+	return {
+		excerpt: source.excerpt,
+		citation: source.citation,
+		...(source.materialRef ? { materialRef: { ...source.materialRef } } : {}),
+	};
+}
+
+function readCachedBm25Source(prepared: PreparedMaterial, query: string): QuestionSource | undefined {
+	const key = bm25CacheKey(prepared.material.id, query);
+	const entry = bm25SourceCache.get(key);
+	if (!entry) return;
+	if (Date.now() - entry.cachedAt > BM25_SOURCE_CACHE_TTL_MS
+		|| entry.materialId !== prepared.material.id
+		|| entry.revision !== prepared.revision
+		|| entry.contentStamp !== materialContentStamp(prepared)
+		|| entry.title !== prepared.material.title
+		|| entry.query !== query) {
+		bm25SourceCache.delete(key);
+		return;
+	}
+	// 未过期命中刷新 LRU 顺序，但不延长过期时间，避免大正文长期驻留。
+	bm25SourceCache.delete(key);
+	bm25SourceCache.set(key, entry);
+	return cloneSource(entry.source);
+}
+
+function writeCachedBm25Source(prepared: PreparedMaterial, query: string, source: QuestionSource): void {
+	const key = bm25CacheKey(prepared.material.id, query);
+	bm25SourceCache.delete(key);
+	bm25SourceCache.set(key, {
+		materialId: prepared.material.id,
+		revision: prepared.revision,
+		contentStamp: materialContentStamp(prepared),
+		title: prepared.material.title,
+		query,
+		cachedAt: Date.now(),
+		source: cloneSource(source),
+	});
+	while (bm25SourceCache.size > BM25_SOURCE_CACHE_LIMIT) {
+		const oldest = bm25SourceCache.keys().next().value;
+		if (oldest === undefined) break;
+		bm25SourceCache.delete(oldest);
+	}
+}
+
+function headingLinesFor(prepared: PreparedMaterial): Set<number> {
+	if (!prepared.headingLines) {
+		// extractMaterialSections 在无标题时会给出一条空标题的兜底记录，那不是新节边界。
+		prepared.headingLines = new Set(
+			extractMaterialSections(prepared.text, prepared.lines)
+				.filter(section => section.title.trim().length > 0)
+				.map(section => section.line),
+		);
+	}
+	return prepared.headingLines;
 }
 
 function isExcerptBodyLine(lineNo: number, raw: string, headingLines: ReadonlySet<number>): boolean {
@@ -81,16 +181,10 @@ function lacksUsableBody(lines: readonly string[], start: number, end: number, h
 	return true;
 }
 
-function anchoredSource(
-	material: NonNullable<ReturnType<typeof readLearningMaterial>>["material"],
-	text: string,
-	lines: readonly string[],
-	pages: ReadonlyArray<number | undefined>,
-	revision: string,
-	ref: MaterialReference,
-): QuestionSource {
+function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference): QuestionSource {
+	const { material, lines, pages, revision } = prepared;
 	const start = ref.line;
-	const headingLines = headingLinesFor(text);
+	const headingLines = headingLinesFor(prepared);
 	const parts: string[] = [];
 	let used = 0;
 	let lastContentLine = start;
@@ -133,14 +227,10 @@ function anchoredSource(
 	};
 }
 
-function bm25Source(
-	material: NonNullable<ReturnType<typeof readLearningMaterial>>["material"],
-	text: string,
-	lines: readonly string[],
-	pages: ReadonlyArray<number | undefined>,
-	revision: string,
-	topic: LearningTopic,
-): QuestionSource {
+function bm25Source(prepared: PreparedMaterial, topic: LearningTopic): QuestionSource {
+	const { material, text, lines, pages, revision } = prepared;
+	const cached = readCachedBm25Source(prepared, topic.title);
+	if (cached) return cached;
 	const index = createKbIndex({ sources: [{ sourceId: material.id, filePath: material.title, text }] });
 	const hit = searchKbIndex(index, topic.title, { limit: 1, sourceId: material.id })[0];
 	if (!hit?.lineStart || !hit.lineEnd) throw new LearningError(NO_MATCH, 422);
@@ -150,11 +240,11 @@ function bm25Source(
 		throw new LearningError(NO_MATCH, 422);
 	}
 	const excerpt = lines.slice(start - 1, end).join("\n").slice(0, MAX_SOURCE_EXCERPT_CHARS);
-	if (!excerpt.trim() || lacksUsableBody(lines, start, end, headingLinesFor(text))) {
+	if (!excerpt.trim() || lacksUsableBody(lines, start, end, headingLinesFor(prepared))) {
 		throw new LearningError(EMPTY_EXCERPT, 422);
 	}
 	const page = pages[start - 1];
-	return {
+	const source: QuestionSource = {
 		excerpt,
 		citation: hit.citation ?? material.title + " 第" + start + "行",
 		materialRef: {
@@ -164,6 +254,8 @@ function bm25Source(
 			revision,
 		},
 	};
+	writeCachedBm25Source(prepared, topic.title, source);
+	return source;
 }
 
 export function validMaterialReference(
@@ -183,22 +275,23 @@ export function validMaterialReference(
 	return true;
 }
 
+function locateQuestionSource(prepared: PreparedMaterial, topic: LearningTopic): QuestionSource {
+	if (prepared.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
+	const ref = topic.materialRef;
+	if (ref && validMaterialReference(ref, prepared.material.id, prepared.revision, prepared.lines, prepared.pages)) {
+		return anchoredSource(prepared, ref);
+	}
+	// 没有有效/未过期定位时只在同一本书内回退 BM25，不混用旧定位。
+	return bm25Source(prepared, topic);
+}
+
 /** 课程与教材绑定时不做跨书回退，材料已删除也不转成通用题。 */
 export function questionSource(course: LearningCourse, topic: LearningTopic): QuestionSource | undefined {
 	if (!course.sourceId) return;
 	const record = readLearningMaterial(course.sourceId);
 	if (!record) throw new LearningError(MATERIAL_GONE, 409);
-	const { material, text } = record;
-	if (material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
-	const lines = splitMaterialLines(text);
-	const pages = materialLinePages(lines);
-	const revision = materialRevision(material, text);
-	const ref = topic.materialRef;
-	if (ref && validMaterialReference(ref, material.id, revision, lines, pages)) {
-		return anchoredSource(material, text, lines, pages, revision, ref);
-	}
-	// 没有有效/未过期定位时只在同一本书内回退 BM25，不混用旧定位。
-	return bm25Source(material, text, lines, pages, revision, topic);
+	if (record.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
+	return locateQuestionSource(prepareMaterial(record.material, record.text), topic);
 }
 
 /** 生成结束后、写入题库前核对原始材料仍存在且版本未变化。 */
@@ -207,9 +300,8 @@ export function assertGeneratedMaterialCurrent(sourceId: string, ref: MaterialRe
 	if (!record) throw new LearningError(MATERIAL_GONE, 409);
 	if (record.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
 	if (!ref) return;
-	const revision = materialRevision(record.material, record.text);
-	const lines = splitMaterialLines(record.text);
-	if (!validMaterialReference(ref, record.material.id, revision, lines, materialLinePages(lines))) {
+	const prepared = prepareMaterial(record.material, record.text);
+	if (!validMaterialReference(ref, prepared.material.id, prepared.revision, prepared.lines, prepared.pages)) {
 		throw new LearningError(MATERIAL_UPDATED, 409);
 	}
 }
@@ -221,14 +313,21 @@ export async function generatePracticeQuestion(
 	signal: AbortSignal,
 ): Promise<GeneratedPracticeQuestion> {
 	let materialTextBefore: string | undefined;
+	let materialBefore: { material: LearningMaterial; text: string } | null = null;
 	if (course.sourceId) {
 		const record = readLearningMaterial(course.sourceId);
 		if (record?.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
+		materialBefore = record;
 		materialTextBefore = record?.text;
 	}
 	const strong = effectiveSettings().models.strong;
 	if (!strong) throw new LearningError("生成新题需要连接文字模型。已有题目可以直接练习。", 503);
-	const source = questionSource(course, topic);
+	let source: QuestionSource | undefined;
+	if (course.sourceId) {
+		// 异步前同一阶段复用这次读取与准备，不再让 questionSource 重读整本教材。
+		if (!materialBefore) throw new LearningError(MATERIAL_GONE, 409);
+		source = locateQuestionSource(prepareMaterial(materialBefore.material, materialBefore.text), topic);
+	}
 	const data = JSON.stringify({ course: course.title, goal: course.goal, topic: topic.title, original, excerpt: source?.excerpt });
 	const deadline = AbortSignal.any([signal, AbortSignal.timeout(80_000)]);
 	let response = "";
@@ -248,9 +347,15 @@ export async function generatePracticeQuestion(
 	}
 	// 异步等待期间材料可能被删除、重新校对或从磁盘改写，必须拒绝旧摘录入库。
 	if (course.sourceId) {
-		assertGeneratedMaterialCurrent(course.sourceId, source?.materialRef);
 		const current = readLearningMaterial(course.sourceId);
-		if (!current || current.text !== materialTextBefore) throw new LearningError(MATERIAL_UPDATED, 409);
+		if (!current) throw new LearningError(MATERIAL_GONE, 409);
+		if (current.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
+		const currentPrepared = prepareMaterial(current.material, current.text);
+		if (source?.materialRef
+			&& !validMaterialReference(source.materialRef, currentPrepared.material.id, currentPrepared.revision, currentPrepared.lines, currentPrepared.pages)) {
+			throw new LearningError(MATERIAL_UPDATED, 409);
+		}
+		if (current.text !== materialTextBefore) throw new LearningError(MATERIAL_UPDATED, 409);
 	}
 	let question: PackQuestion;
 	try {
