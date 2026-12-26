@@ -118,3 +118,7 @@ On Linux AppImage installs, the updater can replace a versioned filename with th
 Sources: [`electron/main.cjs`](../electron/main.cjs), [`desktop-entry.cjs`](../electron/desktop-entry.cjs), [`preload.cjs`](../electron/preload.cjs), [`update-settings.tsx`](../components/settings/update-settings.tsx).
 
 The web deployment is produced from the `huoran-v1` branch by the hosting provider. Desktop publication and web deployment remain separate operations.
+
+### Desktop profile continuity
+
+The visible app name is separate from the storage identity. A fresh install uses `豁然 Huoran` in the OS application-data directory. An existing `LearnHarness` profile is opened in place when the renamed profile is absent or only an empty scaffold. No files are copied or merged, and an already populated renamed profile takes precedence if both exist; the legacy directory remains intact. Development profiles apply the same rule to the separate `-dev` directories. The read-only learning skill follows the same packaged-profile precedence; use its `--data-dir` option to read a specific retained copy.

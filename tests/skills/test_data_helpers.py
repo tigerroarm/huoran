@@ -62,6 +62,27 @@ class DataHelpersTest(unittest.TestCase):
         with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
             self.assertEqual(_data.data_root(), legacy.resolve())
 
+    def test_empty_renamed_scaffold_does_not_shadow_legacy_data(self):
+        base = self.base / "Library" / "Application Support"
+        current, legacy = base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"
+        current.mkdir(parents=True)
+        legacy.mkdir(parents=True)
+        (legacy / "settings.json").write_text("{}", encoding="utf-8")
+        with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(_data.data_root(), legacy.resolve())
+        self.assertEqual(list(current.iterdir()), [])
+
+    def test_both_populated_profiles_keep_renamed_and_preserve_legacy(self):
+        base = self.base / "Library" / "Application Support"
+        current, legacy = base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"
+        current.mkdir(parents=True)
+        legacy.mkdir(parents=True)
+        (legacy / "settings.json").write_text('{"fixture":"legacy"}', encoding="utf-8")
+        (current / "settings.json").write_text('{"fixture":"current"}', encoding="utf-8")
+        with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(_data.data_root(), current.resolve())
+        self.assertEqual((legacy / "settings.json").read_text(encoding="utf-8"), '{"fixture":"legacy"}')
+
     def test_windows_standard_root(self):
         expected = self.base / "roaming" / "豁然 Huoran" / "data"
         expected.mkdir(parents=True)
