@@ -14,6 +14,11 @@ export function required<T>(item: T | undefined, message: string): T {
 	return item;
 }
 
+/** 暂停题不能再开始、作答、查看提示或引用原文；已提交的幂等读取在调用前处理。 */
+export function assertQuestionActive(question: Pick<StoredQuestion, "pausedAt">): void {
+	if (question.pausedAt !== undefined) throw new LearningError("这道题已暂停，恢复后才能继续。", 409);
+}
+
 export const delayedMs = LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
 const ASSISTANCE_PRIORITY: Record<GradedAttempt["assistance"], number> = {
@@ -74,6 +79,7 @@ export function inheritedAssistance(store: LearningLedger, question: StoredQuest
 
 /** 同一道题跨标签页复用未交卷的作答。刚看过解析再打开题目，不能清掉辅助标记。 */
 export function startPractice(store: LearningLedger, question: StoredQuestion, now: number): StoredSession {
+	assertQuestionActive(question);
 	const pending = store.openSession(question.id);
 	if (pending && pending.started <= now && now - pending.started < DAY_MS) {
 		const assistance = effectiveSessionAssistance(store, question, pending, now);
@@ -95,6 +101,7 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 }
 
 export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
+	assertQuestionActive(question);
 	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");
 	// 重新点提示不能把已展示的解答降为轻提示。按最近一次查看时间重新计时。
 	const prior = effectiveSessionAssistance(store, question, session, now);
@@ -107,6 +114,7 @@ export function getHelp(store: LearningLedger, session: StoredSession, question:
 export function recordReference(store: LearningLedger, session: StoredSession,
 	materialRef: MaterialReference, now: number): LearningResult {
 	const question = store.question(session.questionId);
+	if (question) assertQuestionActive(question);
 	const prior = question ? effectiveSessionAssistance(store, question, session, now) : sessionExplicitAssistance(session);
 	const assistance = strongestAssistance(prior, "hint");
 	store.saveSession({ ...session, started: now, assistance, viewed: true });
@@ -146,6 +154,26 @@ export function attemptFor(topic: LearningTopic, history: GradedAttempt[], sessi
 	return buildAttempt(topic, session, question, input, at, accumulator.classify(question.id, at));
 }
 
+/** 暂停后若已无有效作答证据，清空派生状态与排期，只保留课程、标题、前置与资料定位。 */
+function resetTopicEvidence(store: LearningLedger, topic: LearningTopic): LearningTopic {
+	store.syncMastered(topic.id, new Set());
+	store.clearSchedule(topic.id);
+	const reset: LearningTopic = {
+		id: topic.id,
+		courseId: topic.courseId,
+		title: topic.title,
+		stage: "new",
+		attempts: 0,
+		independentCorrect: 0,
+		activeErrors: 0,
+		reason: "还没有作答记录，尚未开始学习",
+		prerequisites: [...topic.prerequisites],
+		...(topic.materialRef ? { materialRef: { ...topic.materialRef } } : {}),
+	};
+	store.saveTopic(reset);
+	return reset;
+}
+
 /**
  * 按作答时序重建单个知识点的派生状态：迟交插入会改变后续题的类别、证据、掌握标记和 FSRS 排期。
  * 输入已由数据库按 at,rowid 排序；单遍完成分类、评估、有效首掌握和 FSRS，不重复排序或扫前缀。
@@ -153,8 +181,9 @@ export function attemptFor(topic: LearningTopic, history: GradedAttempt[], sessi
  */
 export function replayTopic(store: LearningLedger, topicId: string, options: { deferBatch?: string } = {}): LearningTopic {
 	const topic = required(store.topic(topicId), "知识点不存在。");
-	const stored = store.attempts(topicId);
-	if (stored.length === 0) return topic;
+	const paused = store.pausedQuestionIds();
+	const stored = store.attempts(topicId).filter(attempt => !paused.has(attempt.questionId));
+	if (stored.length === 0) return resetTopicEvidence(store, topic);
 
 	// 一次交卷的作答作为原子批次：中间先对后错不能留下临时的首次掌握标记。
 	const batches = store.attemptBatches(topicId);
@@ -207,8 +236,11 @@ export function replayTopic(store: LearningLedger, topicId: string, options: { d
 /** 必须在同一写事务内完成判题、状态迁移和调度，网络请求在事务外执行。 */
 export function submitPractice(store: LearningLedger, session: StoredSession, question: StoredQuestion,
 	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, now: number): GradedAttempt {
+	assertQuestionActive(question);
 	const topic = required(store.topic(question.topicId), "知识点不存在。");
-	const history = store.attempts(topic.id);
+	// 暂停题不再是学习证据：其它题继续作答时不能把暂停记录重新累计进掌握或排期。
+	const paused = store.pausedQuestionIds();
+	const history = store.attempts(topic.id).filter(attempt => !paused.has(attempt.questionId));
 	// 允许学生在保存试卷后继续练习。迟交的答案只按当时已有的证据判定。
 	const late = history.length > 0 && history.at(-1)!.at > now;
 	if (late) {
@@ -263,6 +295,7 @@ export function actOnSession(store: LearningLedger,
 	}
 	const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 	const question = required(store.question(session.questionId), "练习题不存在。");
+	assertQuestionActive(question);
 	if (input.action === "answer") {
 		const assistance = effectiveSessionAssistance(store, question, session, now);
 		return { attempt: submitPractice(store, { ...session, assistance }, question, input, now) };

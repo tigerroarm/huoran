@@ -34,6 +34,13 @@ export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number
 
 type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
 
+/** 暂停状态单独存表；题目正文保持原样，只在读取投影时附加服务端时间戳。 */
+function parseStoredQuestion(body: unknown, pausedAt: unknown): StoredQuestion {
+	const question = JSON.parse(String(body)) as StoredQuestion;
+	if (typeof pausedAt === "number" && Number.isFinite(pausedAt)) question.pausedAt = pausedAt;
+	return question;
+}
+
 /** 只读取已发生且仍在 24h 窗口内的查看证据；solution 始终强于 hint，过期后不保留。 */
 function activeQuestionView(row: QuestionViewRow | undefined, now: number, windowMs: number): QuestionViewEvidence | undefined {
 	if (!row) return undefined;
@@ -65,6 +72,7 @@ CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL R
 CREATE INDEX IF NOT EXISTS topics_course ON topics(course_id);
 CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id), body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS questions_topic ON questions(topic_id);
+CREATE TABLE IF NOT EXISTS paused_questions(question_id TEXT PRIMARY KEY REFERENCES questions(id), paused_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES questions(id), body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON sessions(question_id) WHERE closed=0;
 CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY REFERENCES sessions(id), topic_id TEXT NOT NULL REFERENCES topics(id), question_id TEXT NOT NULL REFERENCES questions(id), at INTEGER NOT NULL, mastered INTEGER NOT NULL, body TEXT NOT NULL);
@@ -77,7 +85,7 @@ CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), b
 CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY REFERENCES questions(id), hint_at INTEGER, solution_at INTEGER);
 CREATE INDEX IF NOT EXISTS recent_hint_views ON question_views(hint_at) WHERE hint_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS recent_solution_views ON question_views(solution_at) WHERE solution_at IS NOT NULL;
-PRAGMA user_version=5;
+PRAGMA user_version=6;
 COMMIT;
 `;
 
@@ -97,10 +105,10 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
-			if (readOnly && version !== 5) throw new Error("请先在课程页打开并升级学习档案。");
-			// v1 到 v5 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
-			if (version === 0 || version === 1 || version === 2 || version === 3 || version === 4) this.#db.exec(SCHEMA);
-			else if (version !== 5) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			if (readOnly && version !== 6) throw new Error("请先在课程页打开并升级学习档案。");
+			// v1 到 v6 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
+			if (version === 0 || version === 1 || version === 2 || version === 3 || version === 4 || version === 5) this.#db.exec(SCHEMA);
+			else if (version !== 6) throw new Error("学习档案来自较新的版本，请先升级豁然。");
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -142,6 +150,33 @@ export class LearningLedger {
 		if ((this.#storedBody("SELECT body FROM planning_policy WHERE id=1") ?? "{}") !== body) this.#changed = true;
 		this.#db.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
 			.run(body);
+	}
+	/** 全量暂停集合只从独立小表读取，供投影与重放过滤，不反序列化题目或作答。 */
+	pausedQuestionIds(): Set<string> {
+		return new Set(this.#db.prepare("SELECT question_id FROM paused_questions").all()
+			.map(row => String(row.question_id)));
+	}
+	pausedQuestions(): Map<string, number> {
+		return new Map(this.#db.prepare("SELECT question_id, paused_at FROM paused_questions").all()
+			.map(row => [String(row.question_id), Number(row.paused_at)]));
+	}
+	/** 重复暂停保留首次时间且不触发通知；返回是否真正写入。 */
+	pauseQuestion(questionId: string, at: number): boolean {
+		const result = this.#db.prepare("INSERT INTO paused_questions(question_id, paused_at) VALUES (?,?) ON CONFLICT(question_id) DO NOTHING")
+			.run(questionId, at);
+		const changed = Number(result.changes) > 0;
+		if (changed) this.#changed = true;
+		return changed;
+	}
+	resumeQuestion(questionId: string): boolean {
+		const result = this.#db.prepare("DELETE FROM paused_questions WHERE question_id=?").run(questionId);
+		const changed = Number(result.changes) > 0;
+		if (changed) this.#changed = true;
+		return changed;
+	}
+	hasAttemptsForQuestion(topicId: string, questionId: string): boolean {
+		return this.#db.prepare("SELECT 1 FROM attempts INDEXED BY topic_history WHERE topic_id=? AND question_id=? LIMIT 1")
+			.get(topicId, questionId) !== undefined;
 	}
 	/** 独立记录错题本/考试报告的查看证据；不创建会话、作答、排期或触发学习变化通知。 */
 	recordQuestionView(questionId: string, kind: "hint" | "solution", at: number) {
@@ -232,24 +267,38 @@ export class LearningLedger {
 	saveSchedule(id: string, schedule: Schedule) {
 		this.#db.prepare("UPDATE topics SET schedule=? WHERE id=?").run(JSON.stringify(schedule), id);
 	}
+	clearSchedule(id: string) {
+		this.#db.prepare("UPDATE topics SET schedule=NULL WHERE id=?").run(id);
+	}
 	questions(courseId?: string) {
-		return courseId === undefined ? this.#read<StoredQuestion>("SELECT body FROM questions ORDER BY rowid")
-			: this.#read<StoredQuestion>("SELECT q.body FROM questions q JOIN topics t ON q.topic_id=t.id WHERE t.course_id=? ORDER BY q.rowid", courseId);
+		const rows = courseId === undefined
+			? this.#db.prepare(`SELECT q.body AS body, p.paused_at AS paused_at FROM questions q
+				LEFT JOIN paused_questions p ON p.question_id=q.id ORDER BY q.rowid`).all()
+			: this.#db.prepare(`SELECT q.body AS body, p.paused_at AS paused_at FROM questions q
+				JOIN topics t ON q.topic_id=t.id LEFT JOIN paused_questions p ON p.question_id=q.id
+				WHERE t.course_id=? ORDER BY q.rowid`).all(courseId);
+		return rows.map(row => parseStoredQuestion((row as { body: unknown }).body, (row as { paused_at?: unknown }).paused_at));
 	}
 	/** 只读取指定知识点的题目正文，保持全局 rowid 顺序；用于复习投影避免读取未选课程。 */
 	questionsForTopics(topicIds: readonly string[]): StoredQuestion[] {
 		if (topicIds.length === 0) return [];
-		const rows: Array<{ rowid: number; body: string }> = [];
+		const rows: Array<{ rowid: number; body: unknown; paused_at?: unknown }> = [];
 		for (let offset = 0; offset < topicIds.length; offset += 500) {
 			const ids = topicIds.slice(offset, offset + 500);
 			const placeholders = ids.map(() => "?").join(",");
-			rows.push(...this.#db.prepare(`SELECT rowid, body FROM questions WHERE topic_id IN (${placeholders}) ORDER BY rowid`)
-				.all(...ids) as Array<{ rowid: number; body: string }>);
+			rows.push(...this.#db.prepare(`SELECT q.rowid AS rowid, q.body AS body, p.paused_at AS paused_at
+				FROM questions q LEFT JOIN paused_questions p ON p.question_id=q.id
+				WHERE q.topic_id IN (${placeholders}) ORDER BY q.rowid`)
+				.all(...ids) as Array<{ rowid: number; body: unknown; paused_at?: unknown }>);
 		}
 		return rows.sort((a, b) => Number(a.rowid) - Number(b.rowid))
-			.map(row => JSON.parse(String(row.body)) as StoredQuestion);
+			.map(row => parseStoredQuestion(row.body, row.paused_at));
 	}
-	question(id: string) { return this.#read<StoredQuestion>("SELECT body FROM questions WHERE id=?", id)[0]; }
+	question(id: string) {
+		const row = this.#db.prepare(`SELECT q.body AS body, p.paused_at AS paused_at FROM questions q
+			LEFT JOIN paused_questions p ON p.question_id=q.id WHERE q.id=?`).get(id) as { body: unknown; paused_at?: unknown } | undefined;
+		return row ? parseStoredQuestion(row.body, row.paused_at) : undefined;
+	}
 	addQuestion(question: StoredQuestion) {
 		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));
 		this.#changed = true;
@@ -283,15 +332,17 @@ export class LearningLedger {
 			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
 	}
 	questionIndex(courseId?: string): PlanningQuestion[] {
-		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
-		return this.#db.prepare(`SELECT id, topic_id FROM questions INDEXED BY summary_questions ${scope} ORDER BY rowid`)
+		const scope = courseId === undefined ? "" : "topic_id IN (SELECT id FROM topics WHERE course_id=?) AND ";
+		return this.#db.prepare(`SELECT id, topic_id FROM questions INDEXED BY summary_questions
+			WHERE ${scope}id NOT IN (SELECT question_id FROM paused_questions) ORDER BY rowid`)
 			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({ id: String(row.id), topicId: String(row.topic_id) }));
 	}
 	attemptIndex(courseId?: string): PlanningAttempt[] {
-		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		const scope = courseId === undefined ? "" : "topic_id IN (SELECT id FROM topics WHERE course_id=?) AND ";
 		return this.#db.prepare(`SELECT topic_id, question_id, at, json_extract(body,'$.correct') AS correct,
 			json_extract(body,'$.assistance') AS assistance, json_extract(body,'$.kind') AS kind
-			FROM attempts INDEXED BY summary_evidence ${scope} ORDER BY at, rowid`)
+			FROM attempts INDEXED BY summary_evidence
+			WHERE ${scope}question_id NOT IN (SELECT question_id FROM paused_questions) ORDER BY at, rowid`)
 			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({
 				topicId: String(row.topic_id), questionId: String(row.question_id), at: Number(row.at), correct: row.correct === 1,
 				assistance: row.assistance as PlanningAttempt["assistance"], kind: row.kind as PlanningAttempt["kind"],
@@ -302,7 +353,9 @@ export class LearningLedger {
 			"SELECT body FROM attempts WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?) ORDER BY at, rowid", courseId);
 	}
 	activitySince(since: number) {
-		return this.#db.prepare("SELECT at FROM attempts WHERE at>=? ORDER BY at").all(since).map(row => Number(row.at));
+		return this.#db.prepare(`SELECT at FROM attempts WHERE at>=?
+			AND question_id NOT IN (SELECT question_id FROM paused_questions) ORDER BY at`)
+			.all(since).map(row => Number(row.at));
 	}
 	submit(attempt: GradedAttempt, newlyMastered: boolean) {
 		this.#db.prepare("UPDATE sessions SET closed=1 WHERE id=?").run(attempt.id);
@@ -321,7 +374,8 @@ export class LearningLedger {
 		if (changed) this.#changed = true;
 	}
 	firstMasteries() {
-		return this.#db.prepare("SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1 GROUP BY topic_id").all()
+		return this.#db.prepare(`SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1
+			AND question_id NOT IN (SELECT question_id FROM paused_questions) GROUP BY topic_id`).all()
 			.map(row => ({ topicId: String(row.topic_id), at: Number(row.first_at) }));
 	}
 }

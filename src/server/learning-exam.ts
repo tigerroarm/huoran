@@ -65,8 +65,14 @@ export function startExam(store: LearningLedger, courseId: string, now: number):
 	const course = required(store.course(courseId), "找不到这门课程。");
 	const active = store.activeExam(course.id);
 	if (active) return examResult(active);
-	const questionIds = store.questions(course.id).map(question => question.id);
-	if (questionIds.length === 0) throw new LearningError("这门课程还没有题目，无法开始模拟考试。");
+	const allQuestions = store.questions(course.id);
+	const activeQuestions = allQuestions.filter(question => question.pausedAt === undefined);
+	const questionIds = activeQuestions.map(question => question.id);
+	if (questionIds.length === 0) {
+		throw new LearningError(allQuestions.length > 0
+			? "这门课程的题目都已暂停，恢复后才能开始模拟考试。"
+			: "这门课程还没有题目，无法开始模拟考试。", allQuestions.length > 0 ? 409 : 400);
+	}
 	const exam: LearningExam = { id: randomUUID(), courseId: course.id, startedAt: now, questionIds, answers: [] };
 	store.saveExam(exam);
 	return examResult(exam);
@@ -121,7 +127,9 @@ export function refreshExam(store: LearningLedger, examId: string, _now?: number
 		throw new LearningError("这场模拟考试已有锁定作答或已交卷，无法刷新试卷。", 409, "exam_changed");
 	}
 	const course = required(store.course(exam.courseId), "找不到这门课程。");
-	const currentIds = store.questions(course.id).map(question => question.id);
+	const currentIds = store.questions(course.id)
+		.filter(question => question.pausedAt === undefined)
+		.map(question => question.id);
 	const frozen = new Set(exam.questionIds);
 	const appended = currentIds.filter(questionId => !frozen.has(questionId));
 	if (appended.length === 0) return examResult(exam);

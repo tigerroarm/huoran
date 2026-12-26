@@ -9,7 +9,7 @@ import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, empty
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
 import { getExam, refreshExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
-import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice, viewMistake } from "./learning-session.ts";
+import { actOnSession, assertQuestionActive, getHelp, LearningError, recordReference, replayTopic, required, startPractice, submitPractice, viewMistake } from "./learning-session.ts";
 import type { StoredQuestion } from "../store/learning.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
 
@@ -78,6 +78,16 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			if (topic.stage === "new") store.saveTopic({ ...topic, stage: "exploring", lastAt: now, reason: "已看懂讲解，下一步请独立试一道题。" });
 			return { courseId: topic.courseId };
 		}
+		case "pause-question": {
+			const question = required(store.question(input.questionId), "这道题不存在。");
+			const currentlyPaused = question.pausedAt !== undefined;
+			if (currentlyPaused !== input.paused) {
+				const changed = input.paused ? store.pauseQuestion(question.id, now) : store.resumeQuestion(question.id);
+				// 只有确实改变状态且旧作答会参与证据时才重放；未答过的题暂停恢复不影响知识点。
+				if (changed && store.hasAttemptsForQuestion(question.topicId, question.id)) replayTopic(store, question.topicId);
+			}
+			return { questionId: question.id, paused: input.paused };
+		}
 		case "start": {
 			const question = required(store.question(input.questionId), "这道题不存在。");
 			return { sessionId: startPractice(store, question, now).id, questionId: question.id };
@@ -93,6 +103,7 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			if (existing) throw new LearningError("这次作答已提交，请重新开始练习。", 409, "session_closed");
 			const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 			const question = required(store.question(session.questionId), "练习题不存在。");
+			assertQuestionActive(question);
 			return recordReference(store, session, resolveQuestionReference(question), now);
 		}
 		default: return actOnSession(store, input, now);
@@ -151,11 +162,14 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
 			const course = required(store.course(topic.courseId), "找不到这门课程。");
 			if (course.archivedAt !== undefined) throw new LearningError("课程已归档，无法生成新题。", 409);
-			const courseQuestions = store.questions(course.id);
+			const activeQuestions = store.questions(course.id).filter(question => question.pausedAt === undefined);
 			const original = input.variantOf
 				? required(store.question(input.variantOf), "找不到原题。")
-				: courseQuestions.find(q => q.topicId === topic.id && q.source !== "generated")
-					?? courseQuestions.find(q => q.topicId === topic.id);
+				: activeQuestions.find(q => q.topicId === topic.id && q.source !== "generated")
+					?? activeQuestions.find(q => q.topicId === topic.id);
+			if (original && original.pausedAt !== undefined) {
+				throw new LearningError("这道题已暂停，恢复后才能生成变式。", 409);
+			}
 			if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
 			// 仅学生显式指定原题生成变式时携带该题尚未订正的错因标签，不发送任何作答明细。
 			const errorPattern = input.variantOf && original
@@ -171,6 +185,13 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 			const currentTopic = store.topic(topic.id);
 			if (!currentTopic || currentTopic.courseId !== currentCourse.id) {
 				throw new LearningError("知识点已失效，无法保存新题。", 409);
+			}
+			if (original) {
+				const currentOriginal = store.question(original.id);
+				if (!currentOriginal) throw new LearningError("原题已失效，无法保存新题。", 409);
+				if (currentOriginal.pausedAt !== undefined) {
+					throw new LearningError("原题在出题期间已暂停，无法保存新题。", 409);
+				}
 			}
 			if (currentCourse.sourceId) assertGeneratedMaterialCurrent(currentCourse.sourceId, question.materialRef);
 			const promptKey = questionPromptKey(question.prompt);
@@ -199,6 +220,8 @@ export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, ch
 		// 卡片只收首答。重做必须走新的作答会话，不能把旧判分标在学生刚选的答案上。
 		return { conflict: true as const, questionId: question.id };
 	}
+	// 已提交的幂等重放仍可读；暂停题的新提交、提示或看答案一律拒绝。
+	assertQuestionActive(question);
 	const session = startPractice(store, question, now);
 	if (choice === null) {
 		getHelp(store, session, question, "solution", now);
