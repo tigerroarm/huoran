@@ -231,11 +231,48 @@ describe("demo lesson state machine and completion-vs-mastery contract", () => {
 		assert.equal(summary.claimsLongTermMastery, false);
 		assert.equal(summary.status, "independent_completed");
 		assert.equal(summary.headline, "本节 3 题均独立答对");
-		assert.match(summary.detail, /延迟复习/);
+		// 保留「现在独立完成」与「过几天再独立做一次才知是否记住」的学生化区别，不出现工程话术。
+		assert.match(summary.detail, /过几天/);
 		assert.match(summary.detail, /不代表长期掌握/);
+		assert.doesNotMatch(`${summary.headline}${summary.detail}`, /延迟复习证据|本节完成摘要|已独立掌握|已掌握/);
 		// 反例约束：即便全部独立答对，示范课也不得宣称「已掌握」或「已独立掌握」。
 		assert.doesNotMatch(summary.headline, /已独立掌握|已掌握/);
 		assert.doesNotMatch(summary.detail, /已独立掌握|已掌握/);
+	});
+
+	it("keeps every student-facing summary free of engineering jargon across statuses", () => {
+		let needsReview = createInitialDemoState("practice");
+		needsReview = submitQuestion(selectQuestionOption(needsReview, "q1", "a"), "q1");
+		needsReview = submitQuestion(selectQuestionOption(needsReview, "q2", "d"), "q2");
+		needsReview = submitQuestion(selectQuestionOption(needsReview, "q3", "b"), "q3");
+
+		let recovered = submitRetryQuestion(selectRetryOption(needsReview, "q2", "c"), "q2");
+
+		let assisted = createInitialDemoState("practice");
+		assisted = toggleQuestionHint(assisted, "q1");
+		assisted = submitQuestion(selectQuestionOption(assisted, "q1", "a"), "q1");
+		assisted = submitQuestion(selectQuestionOption(assisted, "q2", "b"), "q2");
+		assisted = submitQuestion(selectQuestionOption(assisted, "q3", "b"), "q3");
+
+		let independent = createInitialDemoState("practice");
+		independent = submitQuestion(selectQuestionOption(independent, "q1", "a"), "q1");
+		independent = submitQuestion(selectQuestionOption(independent, "q2", "b"), "q2");
+		independent = submitQuestion(selectQuestionOption(independent, "q3", "b"), "q3");
+
+		const summaries = [
+			computeDemoSummary(createInitialDemoState("practice")),
+			computeDemoSummary(needsReview),
+			computeDemoSummary(recovered),
+			computeDemoSummary(assisted),
+			computeDemoSummary(independent),
+		];
+		for (const summary of summaries) {
+			assert.doesNotMatch(`${summary.headline}${summary.detail}`, /延迟复习证据|本节完成摘要|不含延迟复习|已掌握/);
+			assert.equal(summary.claimsLongTermMastery, false);
+		}
+		assert.match(computeDemoSummary(recovered).detail, /过几天/);
+		assert.match(computeDemoSummary(assisted).detail, /过几天/);
+		assert.match(computeDemoSummary(independent).detail, /过几天/);
 	});
 
 	it("persists to local storage only, honors URL step override, and clears cleanly", () => {
@@ -358,6 +395,13 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 				setRangeValue(slider, "0.05");
 			});
 			assert.match(host.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "", /2\.05 m\/s/);
+			// 重点数值必须完整且能代回算式：Δt = 0.05 时 Δs 不得被截断或四舍五入成 0.10。
+			const carTrack = host.querySelector('[data-testid="demo-car-track"]')!;
+			const carText = carTrack.textContent ?? "";
+			assert.match(carText, /t₁ = 1\.05 s/);
+			assert.match(carText, /s₁ = 1\.1025 m/);
+			assert.match(carText, /Δs \/ Δt = 0\.1025 \/ 0\.05 = 2\.05 m\/s/);
+			assert.doesNotMatch(carTrack.innerHTML, /truncate/);
 
 			// 清空确认支持 Esc 取消，不误删本地数据。
 			assert.ok(storage.getItem(DEMO_STORAGE_KEY));
@@ -424,7 +468,9 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 			assert.equal(verdict.getAttribute("data-claims-mastery"), "false");
 			assert.equal(verdict.getAttribute("data-status"), "independent_completed");
 			assert.match(verdict.textContent ?? "", /本节 3 题均独立答对/);
-			assert.match(verdict.textContent ?? "", /延迟复习/);
+			assert.match(verdict.textContent ?? "", /过几天/);
+			assert.match(verdict.textContent ?? "", /不代表长期掌握/);
+			assert.doesNotMatch(host.textContent ?? "", /延迟复习证据|本节完成摘要/);
 			// 反例：整页文本不得把本节独立答对宣称为「已掌握」。
 			assert.doesNotMatch(host.textContent ?? "", /已独立掌握|已掌握/);
 
@@ -462,6 +508,13 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 			assert.equal(host.querySelector('a[href="/courses"]'), null);
 			assert.equal(host.querySelector('[data-testid="demo-continue-courses"]'), null);
 			assert.ok(host.querySelector('[data-testid="demo-clear-local-trigger"]'));
+			// 公开模式说明由上层外壳统一说一次，DemoLesson 内不再重复隐私/零模型/本地数据说明。
+			assert.doesNotMatch(host.textContent ?? "", /离线可跑|零模型调用|进度仅存于当前浏览器本地|示范数据仅保存在当前浏览器本地/);
+			// 四个阶段按钮保持可触控（min-h-11）并提供完整无障碍名称。
+			const stepNav = host.querySelector('nav[aria-label="示范课步骤"]')!;
+			assert.equal(stepNav.querySelectorAll("button").length, 4);
+			assert.match(host.querySelector('[data-testid="demo-step-tab-predict"]')?.className ?? "", /min-h-11/);
+			assert.match(host.querySelector('[data-testid="demo-step-tab-explore"]')?.getAttribute("aria-label") ?? "", /第 2 步/);
 
 			// 验证在公开模式下依然可切换到探索步并持久化，再通过清空恢复初始状态。
 			await act(async () => {
@@ -517,6 +570,73 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 		} finally {
 			await act(async () => root2.unmount());
 			host2.remove();
+		}
+	});
+
+	it("empty summary is honest about 0 / 3 progress and offers a direct continue action", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="summary" showHeader={false} homeHref={null} />);
+			});
+			const verdict = host.querySelector('[data-testid="demo-summary-verdict"]')!;
+			assert.equal(verdict.getAttribute("data-status"), "incomplete");
+			assert.equal(verdict.getAttribute("data-completed-independently"), "false");
+			assert.match(verdict.textContent ?? "", /已完成 0 \/ 3 题/);
+			assert.equal(host.querySelector('[data-testid="demo-wrong-review"]'), null);
+			assert.doesNotMatch(host.textContent ?? "", /延迟复习证据|本节完成摘要/);
+
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-practice"]')?.click();
+			});
+			assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "practice");
+			assert.match(host.querySelector('[data-testid="demo-practice-progress"]')?.textContent ?? "", /0 \/ 3/);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("reveals the new stage after step navigation and focuses its content container", async () => {
+		const { dom } = setupDom();
+		const scrollCalls: Array<{ element: Element; options: unknown }> = [];
+		const focusState: { element: Element | null } = { element: null };
+		Object.defineProperty(dom.window.HTMLElement.prototype, "scrollIntoView", {
+			configurable: true,
+			value(this: Element, options: unknown) {
+				scrollCalls.push({ element: this, options });
+			},
+		});
+		const originalFocus = dom.window.HTMLElement.prototype.focus;
+		dom.window.HTMLElement.prototype.focus = function (this: Element, ...args: unknown[]) {
+			focusState.element = this;
+			return originalFocus.apply(this, args as never);
+		};
+
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="predict" showHeader={false} homeHref={null} />);
+			});
+			assert.equal(scrollCalls.length, 0, "首次渲染不得自动滚动");
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-step-tab-explore"]')?.click();
+			});
+			assert.equal(scrollCalls.length, 1);
+			assert.equal((scrollCalls[0]!.options as { block?: string }).block, "start");
+			assert.ok(scrollCalls[0]!.element.querySelector('[data-testid="demo-stage-explore"]'));
+			assert.equal(focusState.element, scrollCalls[0]!.element);
+			assert.equal(focusState.element?.getAttribute("tabindex"), "-1");
+			assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "explore");
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
 		}
 	});
 

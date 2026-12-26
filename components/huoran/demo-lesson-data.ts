@@ -11,7 +11,7 @@ import type { StudyUiBlock } from "@/src/core";
 
 export const DEMO_LESSON_TITLE = "为什么导数能表示瞬时速度？";
 export const DEMO_LESSON_SUBTITLE =
-	"无需配置模型密钥，离线 1 分钟走完「预测 → 拖动观察 → 独立检验 → 错题复练」本节练习流程。";
+	"看 Δt 越缩越小，平均速度怎样逼近 t = 1 s 的瞬时速度。";
 
 /** 与 components/artifacts/explorer-widget.tsx 中 secant-tangent 保持同一函数真值。 */
 export const DEMO_ANCHOR_T0 = 1.0;

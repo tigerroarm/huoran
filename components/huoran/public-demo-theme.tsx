@@ -114,7 +114,7 @@ export function PublicDemoThemeToggle({
 				title="浅色模式（纸墨）"
 				onClick={() => selectMode("light")}
 				className={cn(
-					"inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-[color,background-color,border-color,box-shadow] duration-150 sm:min-h-8 sm:min-w-0 sm:px-3",
+					"inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md border px-1 text-xs font-medium transition-[color,background-color,border-color,box-shadow] duration-150 sm:min-h-8 sm:min-w-0 sm:gap-1.5 sm:px-3",
 					mode === "light" ? activePillClass : inactivePillClass,
 				)}
 			>
@@ -130,7 +130,7 @@ export function PublicDemoThemeToggle({
 				title="深色模式（石墨）"
 				onClick={() => selectMode("dark")}
 				className={cn(
-					"inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-[color,background-color,border-color,box-shadow] duration-150 sm:min-h-8 sm:min-w-0 sm:px-3",
+					"inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md border px-1 text-xs font-medium transition-[color,background-color,border-color,box-shadow] duration-150 sm:min-h-8 sm:min-w-0 sm:gap-1.5 sm:px-3",
 					mode === "dark" ? activePillClass : inactivePillClass,
 				)}
 			>

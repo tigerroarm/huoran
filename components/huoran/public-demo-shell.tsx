@@ -25,18 +25,18 @@ interface NavigationNotice {
 
 const HOME_NOTICE: NavigationNotice = {
 	kind: "home",
-	message: "当前为公开示范课，已回到示范课顶部；个人工作台与完整功能请下载桌面版或自托管使用。",
+	message: "已回到公开示范课顶部；个人工作台与完整功能见桌面版发布页或自托管指南。",
 };
 
 const BLOCKED_PRIVATE_NOTICE: NavigationNotice = {
 	kind: "blocked-private",
-	message: "公开示范课仅开放当前示范内容，不提供个人页面与后台 API；完整工作台请下载桌面版或自托管。",
+	message: "公开示范课只开放当前体验内容，不提供个人页面与后台 API；完整功能见桌面版发布页或自托管指南。",
 };
 
 /**
  * 公开示范课隔离外壳：
  * - 零个人上下文依赖（不连接 SSE、不挂载 Sidebar/Plugins/Appearance/UpdateBanner）；
- * - 清晰呈现「公开示范课」、不收密钥与个人数据、学习数据保存在本机，并提供桌面版下载与自托管入口；
+ * - 清晰呈现「公开示范课」、不收密钥与个人数据、学习记录保存在本机，并提供桌面版发布页与自托管入口；
  * - 对 children（如独立实现的 DemoLesson）中的「返回首页」及私有路径提供受控导航处理；
  * - 兼顾桌面宽屏与 390px 手机端阅读，所有交互控件满足移动端 44px 触控目标与键盘焦点规范。
  */
@@ -131,12 +131,12 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 			</a>
 
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-3 sm:flex-nowrap sm:gap-4 sm:px-6 lg:px-8">
-					<div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8">
+					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
 						<Link
 							href="/demo"
 							aria-label="豁然 Huoran · 公开示范课"
-							className="group inline-flex min-h-11 items-center gap-2.5 rounded-md text-[var(--text-primary)] sm:min-h-9"
+							className="group inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-[var(--text-primary)] sm:min-h-9 sm:gap-2.5"
 						>
 							<span
 								aria-hidden="true"
@@ -149,63 +149,60 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 								<span className="font-title text-base font-semibold text-[var(--text-primary)]">
 									豁然
 								</span>
-								<span className="mt-1 font-mono text-xs font-medium text-[var(--text-muted)]">
+								<span className="mt-1 hidden font-mono text-xs font-medium text-[var(--text-muted)] sm:block">
 									Huoran
 								</span>
 							</span>
 						</Link>
-						<span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--border-hairline)]" />
+						<span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--border-hairline)] md:block" />
 						<span
 							data-testid="public-demo-badge"
-							className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]"
+							className="hidden shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] md:inline-flex"
 						>
 							公开示范课
 						</span>
 					</div>
 
-					{/* 单一主题切换实例：窄屏位于首行右侧，桌面端自然排布在操作按钮左侧，避免重复控件与状态分叉。 */}
-					<div className="flex shrink-0 items-center sm:ml-auto">
+					{/* 单一主题切换实例与下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
+					<div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
 						<PublicDemoThemeToggle />
+						<nav aria-label="公开示范课操作" className="flex items-center gap-1.5 sm:gap-2">
+							<Button
+								asChild
+								variant="outline"
+								size="sm"
+								className="hidden min-h-11 sm:inline-flex sm:min-h-9"
+							>
+								<a
+									href={PUBLIC_DEMO_SELF_HOST_URL}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									<ServerIcon className="size-4 shrink-0" aria-hidden="true" />
+									<span>自托管部署</span>
+									<ExternalLinkIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+								</a>
+							</Button>
+							<Button
+								asChild
+								variant="default"
+								size="sm"
+								className="min-h-11 gap-1 px-2 text-xs sm:min-h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
+							>
+								<a
+									href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
+									target="_blank"
+									rel="noopener noreferrer"
+									data-testid="public-demo-desktop-link"
+									aria-label="桌面版发布页（GitHub，新标签打开）"
+								>
+									<DownloadIcon className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />
+									<span className="sm:hidden">桌面版</span>
+									<span className="hidden sm:inline">桌面版发布页</span>
+								</a>
+							</Button>
+						</nav>
 					</div>
-
-					<nav
-						aria-label="公开示范课操作"
-						className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0"
-					>
-						<Button
-							asChild
-							variant="outline"
-							size="sm"
-							className="min-h-11 flex-1 sm:min-h-9 sm:flex-none"
-						>
-							<a
-								href={PUBLIC_DEMO_SELF_HOST_URL}
-								target="_blank"
-								rel="noopener noreferrer"
-								data-testid="public-demo-self-host-link"
-							>
-								<ServerIcon className="size-4 shrink-0" aria-hidden="true" />
-								<span>自托管部署</span>
-								<ExternalLinkIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-							</a>
-						</Button>
-						<Button
-							asChild
-							variant="default"
-							size="sm"
-							className="min-h-11 flex-1 sm:min-h-9 sm:flex-none"
-						>
-							<a
-								href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
-								target="_blank"
-								rel="noopener noreferrer"
-								data-testid="public-demo-desktop-link"
-							>
-								<DownloadIcon className="size-4 shrink-0" aria-hidden="true" />
-								<span>下载桌面版</span>
-							</a>
-						</Button>
-					</nav>
 				</div>
 			</header>
 
@@ -214,18 +211,12 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 				data-testid="public-demo-notice-strip"
 				className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
 			>
-				<div className="mx-auto flex w-full max-w-6xl items-start gap-2.5 px-4 py-3 text-xs leading-relaxed text-[var(--text-secondary)] sm:items-center sm:px-6 lg:px-8">
-					<ShieldCheckIcon
-						className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)] sm:mt-0"
-						aria-hidden="true"
-					/>
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
+					<ShieldCheckIcon className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 					<p className="min-w-0 flex-1 text-pretty">
-						<span className="font-medium text-[var(--text-primary)]">公开示范课</span>
-						：仅用于体验豁然的讲解与练习流程，
+						公开示范课：
 						<span className="font-medium text-[var(--text-primary)]">不收集模型密钥与个人数据</span>
-						。正式使用时，笔记、卡点、讲义与学习记录均
-						<span className="font-medium text-[var(--text-primary)]">保存在本机</span>
-						，可下载桌面版或按文档自托管。
+						，<span className="font-medium text-[var(--text-primary)]">学习记录保存在本机</span>。
 					</p>
 				</div>
 			</section>
@@ -266,17 +257,15 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 				id="public-demo-main"
 				ref={mainRef}
 				tabIndex={-1}
-				className="mx-auto flex w-full max-w-6xl flex-1 min-w-0 flex-col px-4 py-6 outline-none sm:px-6 sm:py-8 lg:px-8"
+				className="mx-auto flex w-full max-w-6xl flex-1 min-w-0 flex-col px-4 py-3 outline-none sm:px-6 sm:py-6 lg:px-8"
 			>
 				{children}
 			</main>
 
 			<footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-[var(--text-muted)] sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 lg:px-8">
-					<p className="text-pretty">
-						豁然 Huoran · 公开示范课不收集密钥与个人数据，完整学习数据保存在本机。
-					</p>
-					<div className="flex flex-wrap items-center gap-4">
+				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
+					<p>豁然 Huoran</p>
+					<div className="flex flex-wrap items-center gap-x-4">
 						<a
 							href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
 							target="_blank"
@@ -284,12 +273,13 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
 						>
 							<DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
-							<span>桌面版下载</span>
+							<span>桌面版发布页</span>
 						</a>
 						<a
 							href={PUBLIC_DEMO_SELF_HOST_URL}
 							target="_blank"
 							rel="noopener noreferrer"
+							data-testid="public-demo-self-host-link"
 							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
 						>
 							<ServerIcon className="size-3.5 shrink-0" aria-hidden="true" />

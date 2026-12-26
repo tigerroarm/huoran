@@ -283,7 +283,7 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 			completedIndependently: false,
 			status: "incomplete",
 			headline: `已完成 ${submittedCount} / ${totalQuestions} 题，继续完成本节练习`,
-			detail: "每道题提交后锁定并计入本节小结；提示与参考答案可按需查看，但不会计入独立答对。",
+			detail: "每题提交后会锁定，对错都记入本节结果；看提示或参考答案可以继续，但不会算作独立答对。",
 		};
 	}
 
@@ -293,7 +293,7 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 			completedIndependently: false,
 			status: "needs_review",
 			headline: `还有 ${unresolvedWrongIds.length} 道错题待独立复练`,
-			detail: "先在下方错题区看清错因，再不看提示与参考答案独立完成同类变式复练，补齐本节卡点。",
+			detail: "先看清下面错在哪里，再不看提示、不翻答案，独立做对同类变式题。",
 		};
 	}
 
@@ -302,8 +302,8 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 			...base,
 			completedIndependently: false,
 			status: "recovered_needs_fresh_run",
-			headline: "错题复练已独立通过，本轮非一次独立完成",
-			detail: "你已通过同类变式复练补上刚才暴露的卡点；建议点「再来一次」合上提示重测一遍。长期掌握仍需后续延迟复习验证。",
+			headline: "错题已通过复练，但这次不算一次独立完成",
+			detail: "你借着错因讲解做对了同类变式题。建议点「再来一次」合上提示独立重做整节；过几天再独立做一次，才能看出是否真的记住。",
 		};
 	}
 
@@ -313,7 +313,7 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 			completedIndependently: false,
 			status: "assisted_only",
 			headline: `本节 ${totalQuestions} 题均答对，但过程中看过提示或参考答案`,
-			detail: `本轮独立答对 ${independentCorrectCount} / ${totalQuestions} 题（借助提示 ${hintAssistedCount} 题、看过参考答案 ${answerRevealedCount} 题）。看懂解析不等于独立会做，建议点「再来一次」不看提示重做。`,
+			detail: `本轮独立答对 ${independentCorrectCount} / ${totalQuestions} 题（看了提示 ${hintAssistedCount} 题、看了参考答案 ${answerRevealedCount} 题）。看懂解析不等于能独立做题，建议点「再来一次」不看提示重做；过几天再独立做一次，才能看出是否真的记住。`,
 		};
 	}
 
@@ -322,7 +322,7 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 		completedIndependently: true,
 		status: "independent_completed",
 		headline: `本节 ${totalQuestions} 题均独立答对`,
-		detail: `你未查看提示与参考答案，独立完成了本节全部 ${totalQuestions} 道概念与变式题。当前仅代表本节即时练习通过，示范课不含延迟复习证据，不代表长期掌握。`,
+		detail: `你这次没有看提示或参考答案，独立答对了本节全部 ${totalQuestions} 道概念与变式题。这只说明本节独立完成，不代表长期掌握——过几天再独立重做一次，才能看出是否真的记住。`,
 	};
 }
 

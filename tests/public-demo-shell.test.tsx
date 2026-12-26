@@ -1,7 +1,7 @@
 /**
  * 公开示范课外壳与隔离约束测试：
  * - 验证首屏主题纯内存计算，完全跳过 readThemeBoot() 与本机设置文件；
- * - 验证公开示范课文案、桌面版 releases/latest 链接、自托管链接、不收密钥表单与 44px 移动端触控目标；
+ * - 验证公开示范课文案、桌面版发布页链接、自托管链接、不收密钥表单与 44px 移动端触控目标；
  * - 验证客户端挂载与双主题切换零 /api fetch、零 EventSource SSE；
  * - 验证 DemoLesson「返回首页」与私有路由的受控导航拦截，以及合法链接放行反例；
  * - 验证 app/layout.tsx 公开/私有双分支隔离边界与字体变量复用。
@@ -189,18 +189,26 @@ describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
 		assert.match(html, /保存在本机/);
 		assert.match(html, /导数与瞬时速度示范课/);
 
-		// 桌面版下载指向 GitHub releases/latest，自托管指向部署文档，均新开且带 noopener noreferrer。
+		// 桌面版链接指向 GitHub releases/latest 的发布页（不承诺已有可下载的正式包），自托管指向部署文档，均新开且带 noopener noreferrer。
 		assert.ok(html.includes(`href="${PUBLIC_DEMO_DESKTOP_RELEASE_URL}"`));
 		assert.ok(html.includes(`href="${PUBLIC_DEMO_SELF_HOST_URL}"`));
 		assert.match(html, /rel="noopener noreferrer"/);
+		assert.match(html, /桌面版发布页/);
+		assert.doesNotMatch(html, /下载桌面版|桌面版下载/);
+
+		// 隐私/本机说明只出现一次：页头提示条已承担，页脚不再重复。
+		assert.equal(html.match(/不收集模型密钥与个人数据/g)?.length, 1);
+		assert.equal(html.match(/保存在本机/g)?.length, 1);
 
 		// 品牌字标指向 /demo 而非私有根路由 /，且全页只有一个主题切换器，不出现密钥输入框。
 		assert.match(html, /aria-label="豁然 Huoran · 公开示范课"[^>]*href="\/demo"|href="\/demo"[^>]*aria-label="豁然 Huoran · 公开示范课"/);
 		assert.equal(html.match(/data-testid="huoran-theme-toggle"/g)?.length, 1);
 		assert.doesNotMatch(html, /<input\b|<textarea\b/i);
 
-		// 移动端 44px（min-h-11）触控目标覆盖主要顶栏控件。
+		// 移动端 44px（min-h-11）触控目标覆盖主要顶栏与页脚链接。
 		assert.match(html, /min-h-11/);
+		assert.ok(html.includes('data-testid="public-demo-self-host-link"'));
+		assert.ok(html.includes('data-testid="public-demo-desktop-link"'));
 	});
 });
 

@@ -30,30 +30,30 @@ const OUTCOME_META: Record<
 	independent_correct: {
 		icon: CheckCircle2Icon,
 		badgeLabel: "独立答对",
-		feedbackTitle: "回答正确，已计入本节独立答对",
+		feedbackTitle: "回答正确，算作独立答对",
 		badgeTone: "border-[var(--semantic-mastered)]/40 bg-[var(--semantic-mastered-bg)] text-[var(--semantic-mastered)]",
-		panelTone: "border-[var(--semantic-mastered)]/40 bg-[var(--semantic-mastered-bg)]",
+		panelTone: "border-[var(--semantic-mastered)]",
 	},
 	assisted_correct: {
 		icon: LightbulbIcon,
-		badgeLabel: "借助提示答对（未计入独立答对）",
-		feedbackTitle: "回答正确，但因提交前看过提示，未计入独立答对",
+		badgeLabel: "借助提示答对（不算独立答对）",
+		feedbackTitle: "回答正确，但提交前看过提示，不算独立答对",
 		badgeTone: "border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] text-[var(--semantic-stuck)]",
-		panelTone: "border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)]",
+		panelTone: "border-[var(--semantic-stuck)]",
 	},
 	answer_revealed: {
 		icon: EyeIcon,
-		badgeLabel: "看过参考答案（未计入独立答对）",
-		feedbackTitle: "回答与参考答案一致，但因提交前看过参考答案，未计入独立答对",
+		badgeLabel: "看过参考答案（不算独立答对）",
+		feedbackTitle: "回答与参考答案一致，但提交前看过参考答案，不算独立答对",
 		badgeTone: "border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] text-[var(--semantic-stuck)]",
-		panelTone: "border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)]",
+		panelTone: "border-[var(--semantic-stuck)]",
 	},
 	incorrect: {
 		icon: AlertCircleIcon,
 		badgeLabel: "回答有误",
-		feedbackTitle: "回答有误，本题已锁定并加入错题回顾与复练",
+		feedbackTitle: "回答有误，本题已锁定，后面会做同类变式复练",
 		badgeTone: "border-destructive/40 bg-destructive/10 text-[var(--lh-error)]",
-		panelTone: "border-destructive/40 bg-destructive/10",
+		panelTone: "border-destructive",
 	},
 };
 
@@ -84,7 +84,7 @@ export function DemoQuestionCard({
 			data-testid={`${testIdPrefix}-card`}
 			data-outcome={outcome}
 			data-locked={attempt.submitted ? "true" : "false"}
-			className="space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5"
+			className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 sm:p-4"
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex flex-wrap items-center gap-2">
@@ -108,7 +108,7 @@ export function DemoQuestionCard({
 
 			<p className="text-base font-medium leading-relaxed text-[var(--text-primary)]">{question.stem}</p>
 
-			<div role="radiogroup" aria-label={`${indexLabel}选项`} className="space-y-2">
+			<div role="radiogroup" aria-label={`${indexLabel}选项`} className="space-y-1.5">
 				{question.options.map((option) => {
 					const selected = attempt.selectedOptionId === option.id;
 					const isCorrectOption = option.id === question.correctOptionId;
@@ -125,7 +125,7 @@ export function DemoQuestionCard({
 							data-testid={`${testIdPrefix}-option-${option.id}`}
 							onClick={() => onSelect(option.id)}
 							className={cn(
-								"flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-left text-sm leading-normal transition-colors disabled:cursor-default",
+								"flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-sm leading-normal transition-colors disabled:cursor-default",
 								showCorrectMark && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)] text-[var(--text-primary)]",
 								showWrongMark && "border-destructive/60 bg-destructive/10 text-[var(--text-primary)]",
 								!attempt.submitted && selected && "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--text-primary)]",
@@ -136,7 +136,7 @@ export function DemoQuestionCard({
 							<span
 								aria-hidden="true"
 								className={cn(
-									"mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md border font-mono text-xs font-medium",
+									"mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md border font-mono text-xs font-medium",
 									showCorrectMark && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered)] text-[var(--bg-canvas)]",
 									showWrongMark && "border-destructive bg-destructive text-white",
 									!attempt.submitted && selected && "border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--bg-canvas)]",
@@ -168,6 +168,7 @@ export function DemoQuestionCard({
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<Button
 							type="button"
+							size="sm"
 							data-testid={`${testIdPrefix}-submit`}
 							disabled={!attempt.selectedOptionId}
 							onClick={onSubmit}
@@ -175,10 +176,11 @@ export function DemoQuestionCard({
 						>
 							提交本题
 						</Button>
-						<div className="flex flex-wrap items-center gap-2">
+						<div className="flex flex-wrap items-center gap-1.5">
 							<Button
 								type="button"
 								variant="outline"
+								size="sm"
 								data-testid={`${testIdPrefix}-hint-btn`}
 								aria-expanded={attempt.hintOpen}
 								onClick={onToggleHint}
@@ -190,6 +192,7 @@ export function DemoQuestionCard({
 							<Button
 								type="button"
 								variant="ghost"
+								size="sm"
 								data-testid={`${testIdPrefix}-answer-btn`}
 								aria-expanded={attempt.answerOpen}
 								onClick={onToggleAnswer}
@@ -205,7 +208,7 @@ export function DemoQuestionCard({
 					{attempt.hintOpen && (
 						<div
 							data-testid={`${testIdPrefix}-hint-panel`}
-							className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 text-sm leading-relaxed text-[var(--text-secondary)]"
+							className="border-l-2 border-[var(--border-strong)] py-0.5 pl-3 text-sm leading-relaxed text-[var(--text-secondary)]"
 						>
 							<div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
 								<LightbulbIcon className="size-3.5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
@@ -213,7 +216,7 @@ export function DemoQuestionCard({
 							</div>
 							<p className="mt-1.5 text-[var(--text-primary)]">{question.hint}</p>
 							<p className="mt-1.5 text-xs text-[var(--text-muted)]">
-								查看提示后，本题即使答对也会标记为「借助提示」，未计入独立答对。
+								看过提示后，就算答对也不算独立答对。
 							</p>
 						</div>
 					)}
@@ -222,7 +225,7 @@ export function DemoQuestionCard({
 					{attempt.answerOpen && (
 						<div
 							data-testid={`${testIdPrefix}-answer-panel`}
-							className="rounded-lg border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] p-3.5 text-sm leading-relaxed text-[var(--text-primary)]"
+							className="border-l-2 border-[var(--semantic-stuck)] py-0.5 pl-3 text-sm leading-relaxed text-[var(--text-primary)]"
 						>
 							<div className="flex items-center gap-1.5 text-xs font-medium text-[var(--semantic-stuck)]">
 								<EyeIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -230,7 +233,7 @@ export function DemoQuestionCard({
 							</div>
 							<p className="mt-1.5">{question.answerText}</p>
 							<p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-								看过参考答案不等于独立会做，提交后本题不会计入独立答对。
+								看过参考答案不等于独立会做，提交后不算独立答对。
 							</p>
 						</div>
 					)}
@@ -240,7 +243,7 @@ export function DemoQuestionCard({
 					<div
 						data-testid={`${testIdPrefix}-feedback`}
 						aria-live="polite"
-						className={cn("space-y-2 rounded-lg border p-3.5 text-sm leading-relaxed", meta.panelTone)}
+						className={cn("space-y-1.5 border-l-2 py-0.5 pl-3 text-sm leading-relaxed", meta.panelTone)}
 					>
 						<div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
 							<LockIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
