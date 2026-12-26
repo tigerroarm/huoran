@@ -24,10 +24,10 @@ import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
 import {
 	buildMaterialRefUrl,
-	clampLine,
 	isMaterialRevisionTrusted,
 	parseMaterialDocument,
 	readMaterialRef,
+	withResolvedMaterialRevision,
 	type MaterialDetailResponse,
 	type MaterialReference,
 } from "./material-types";
@@ -51,9 +51,18 @@ function formatMaterialLocation(reference: MaterialReference): string {
 		: `第 ${reference.line} 行`;
 }
 
+const REFERENCE_EXCERPT_LINE_LIMIT = 160;
+
+function truncateExcerptLine(content: string): { text: string; truncated: boolean } {
+	const chars = Array.from(content);
+	if (chars.length <= REFERENCE_EXCERPT_LINE_LIMIT) return { text: content, truncated: false };
+	return { text: `${chars.slice(0, REFERENCE_EXCERPT_LINE_LIMIT).join("")}…`, truncated: true };
+}
+
 interface ReferenceExcerpt {
 	title: string;
 	lines: Array<{ lineNo: number; content: string }>;
+	truncated: boolean;
 }
 
 export interface ReviewPracticeCardProps {
@@ -274,23 +283,33 @@ export function ReviewPracticeCard({
 				setReferenceExcerptError(reason ? `${reason} 可打开完整原文查看。` : "未能读取原文片段，可打开完整原文查看。");
 				return;
 			}
-			if (!isMaterialRevisionTrusted(data.material, reference.revision)) {
+			// 普通文档的版本在详情顶层 sourceRevision，统一解析并保持媒体自身 revision 优先。
+			const material = withResolvedMaterialRevision(data.material, data.sourceRevision);
+			if (!isMaterialRevisionTrusted(material, reference.revision)) {
 				setReferenceExcerptError("资料内容已更新，无法按当前引用显示原文片段，请打开完整原文核对。");
 				return;
 			}
-			const parsed = parseMaterialDocument(data.text, data.material.sections ?? []);
+			const parsed = parseMaterialDocument(data.text, material.sections ?? []);
 			if (parsed.totalLines === 0) {
 				setReferenceExcerptError("原文内容为空，请打开完整原文查看。");
 				return;
 			}
-			const targetLine = clampLine(reference.line, parsed.totalLines);
+			// 越界不能再 clamp 到末行，否则会把无关的最后一行当成引用内容展示。
+			if (reference.line < 1 || reference.line > parsed.totalLines) {
+				setReferenceExcerptError("引用位置已超出当前原文范围，请打开完整原文核对。");
+				return;
+			}
+			const targetLine = reference.line;
 			const startLine = Math.max(1, targetLine - 2);
 			const endLine = Math.min(parsed.totalLines, targetLine + 2);
 			const lines: ReferenceExcerpt["lines"] = [];
+			let truncated = false;
 			for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
-				lines.push({ lineNo, content: parsed.lines[lineNo - 1] ?? "" });
+				const display = truncateExcerptLine(parsed.lines[lineNo - 1] ?? "");
+				if (display.truncated) truncated = true;
+				lines.push({ lineNo, content: display.text });
 			}
-			setReferenceExcerpt({ title: data.material.title, lines });
+			setReferenceExcerpt({ title: material.title, lines, truncated });
 		} catch {
 			if (seq !== referenceSeqRef.current) return;
 			setReferenceExcerptError("读取原文片段失败，可打开完整原文查看。");
@@ -536,14 +555,14 @@ export function ReviewPracticeCard({
 								</p>
 							) : referenceExcerpt ? (
 								<>
-									<p className="mb-1.5 text-xs text-[var(--text-muted)]">{referenceExcerpt.title}</p>
-									<ol className="space-y-0.5 text-sm leading-relaxed">
+									<p className="mb-1.5 text-xs wrap-anywhere text-[var(--text-muted)]">{referenceExcerpt.title}</p>
+									<ol className="min-w-0 space-y-0.5 text-sm leading-relaxed">
 										{referenceExcerpt.lines.map((line) => (
 											<li
 												key={line.lineNo}
 												data-testid={`practice-reference-line-${line.lineNo}`}
 												className={cn(
-													"grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded px-1 py-0.5",
+													"grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-2 rounded px-1 py-0.5",
 													line.lineNo === materialRef.line
 														? "bg-[var(--bg-canvas)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
 														: "text-[var(--text-secondary)]",
@@ -552,10 +571,13 @@ export function ReviewPracticeCard({
 												<span className="select-none font-mono text-xs text-[var(--text-muted)]">
 													{line.lineNo}
 												</span>
-												<span className="whitespace-pre-wrap break-words">{line.content || " "}</span>
+												<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{line.content || " "}</span>
 											</li>
 										))}
 									</ol>
+									{referenceExcerpt.truncated && (
+										<p className="mt-1.5 text-xs text-[var(--text-muted)]">片段过长已截断，可查看完整原文。</p>
+									)}
 								</>
 							) : null}
 						</div>

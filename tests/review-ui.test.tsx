@@ -958,6 +958,184 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.equal(referenceCalls, 1, "提交后的普通看原文链接不再增加帮助");
 	});
 
+	it("普通文档通过详情顶层 sourceRevision 校验并展示原文片段", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		const detail = makeReferenceDetail();
+		const { revision: _materialRevision, ...materialWithoutRevision } = detail.material;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: materialWithoutRevision,
+						text: detail.text,
+						sourceRevision: "rev_calc_2",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") return Response.json({ materialRef });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-line-6"]')?.textContent ?? "",
+			/函数在某点可导则在该点连续/,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-reference-excerpt-error-q1"]'), null);
+	});
+
+	it("原文版本优先采用媒体自身 revision，过期时不展示片段", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		const detail = makeReferenceDetail();
+		const { revision: _materialRevision, ...materialWithoutRevision } = detail.material;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: materialWithoutRevision,
+						text: detail.text,
+						sourceRevision: "rev_calc_1",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") return Response.json({ materialRef });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-excerpt-error-q1"]')?.textContent ?? "",
+			/资料内容已更新/,
+		);
+		assert.equal(document.querySelector('[data-testid^="practice-reference-line-"]'), null);
+		assert.ok(!(document.querySelector('[data-testid="practice-reference-panel-q1"]')?.textContent ?? "").includes("函数在某点可导则在该点连续"));
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		// 顶层 sourceRevision 与引用不同，但媒体自身 revision 一致时仍应展示片段。
+		const detailSourceRevision = "rev_source_old";
+		const mediaRef = { ...materialRef, revision: "rev_media_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef: mediaRef });
+		const mediaFetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: { ...detail.material, revision: "rev_media_2" },
+						text: detail.text,
+						sourceRevision: detailSourceRevision,
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") return Response.json({ materialRef: mediaRef });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={mediaFetchMock} />);
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-line-6"]')?.textContent ?? "",
+			/函数在某点可导则在该点连续/,
+		);
+	});
+
+	it("引用行号超出原文范围时报错，不 clamp 到无关末行", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 99, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		const detail = makeReferenceDetail();
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) return Response.json(detail);
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") return Response.json({ materialRef });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-excerpt-error-q1"]')?.textContent ?? "",
+			/超出当前原文范围/,
+		);
+		assert.equal(document.querySelector('[data-testid^="practice-reference-line-"]'), null);
+		const panel = document.querySelector('[data-testid="practice-reference-panel-q1"]');
+		assert.ok(panel);
+		assert.ok(!(panel.textContent ?? "").includes("反例说明"), "越界不得把无关的最后一行当作引用内容");
+		assert.ok(panel.querySelector('[data-testid="practice-reference-full-link-q1"]'), "越界仍保留完整原文入口");
+	});
+
+	it("原文超长行与长英文按显示上限截断并换行，保留完整原文入口", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		const detail = makeReferenceDetail();
+		const longChinese = `第 6 行：${"长".repeat(300)}末尾标记甲`;
+		const longEnglish = `https://example.com/${"a".repeat(400)}末尾标记乙`;
+		const text = [
+			"第 1 行：极限的定义",
+			"第 2 行：连续的定义",
+			"第 3 行：导数的引入",
+			"第 4 行：平均变化率",
+			"第 5 行：瞬时变化率",
+			longChinese,
+			longEnglish,
+			"第 8 行：反例说明",
+		].join("\n");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) return Response.json({ ...detail, text });
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") return Response.json({ materialRef });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-material-link-q1"]');
+		const chineseLine = document.querySelector('[data-testid="practice-reference-line-6"] span:last-child');
+		const englishLine = document.querySelector('[data-testid="practice-reference-line-7"] span:last-child');
+		assert.ok(chineseLine);
+		assert.ok(englishLine);
+		const chineseText = chineseLine.textContent ?? "";
+		const englishText = englishLine.textContent ?? "";
+		assert.ok(chineseText.length <= 200, "超长中文行必须有显示上限");
+		assert.ok(englishText.length <= 200, "超长英文行必须有显示上限");
+		assert.ok(chineseText.endsWith("…"), "截断行以省略号收尾");
+		assert.ok(englishText.endsWith("…"), "超长英文以省略号收尾");
+		assert.ok(!chineseText.includes("末尾标记甲"));
+		assert.ok(!englishText.includes("末尾标记乙"));
+		assert.match(chineseLine.className, /min-w-0/);
+		assert.match(chineseLine.className, /wrap-anywhere/);
+		assert.match(document.querySelector('[data-testid="practice-reference-panel-q1"]')?.textContent ?? "", /片段过长已截断/);
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="practice-reference-full-link-q1"]');
+		assert.ok(fullLink);
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+	});
+
 	it("缺少 revision 或结构非法的 materialRef 不渲染原文入口，也不从 citation 猜链接", async () => {
 		const snapshot = makeRichSnapshot();
 		Object.assign(snapshot.questions[1]!, {
