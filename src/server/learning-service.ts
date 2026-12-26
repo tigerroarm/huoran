@@ -42,6 +42,16 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			store.saveCourse({ ...course, title: input.title, goal: input.goal, examDate: input.examDate || undefined, minutes: input.minutes });
 			return { courseId: course.id };
 		}
+		case "archive": {
+			const course = required(store.course(input.courseId), "找不到这门课程。");
+			// 重复归档保留首次时间，恢复则彻底去掉字段；两者均幂等。
+			if (input.archived && course.archivedAt === undefined) store.saveCourse({ ...course, archivedAt: now });
+			else if (!input.archived && course.archivedAt !== undefined) {
+				const { archivedAt: _archivedAt, ...active } = course;
+				store.saveCourse(active);
+			}
+			return { courseId: course.id };
+		}
 		case "import": return { courseId: importCourse(store, input.pack, now).id };
 		case "understood": {
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");

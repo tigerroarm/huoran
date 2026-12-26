@@ -23,6 +23,8 @@ export interface LearningCourse {
 	minutes: number;
 	createdAt: number;
 	sourceId?: string;
+	/** 归档只从首页、练习和提醒隐藏课程，不删除课程包或学习证据。 */
+	archivedAt?: number;
 }
 
 export interface LearningTopic {
@@ -125,6 +127,7 @@ export interface LearningCourseInput {
 export type LearningCommand =
 	| { action: "create"; course: LearningCourseInput }
 	| { action: "update"; courseId: string; title: string; goal: string; examDate?: string; minutes: number }
+	| { action: "archive"; courseId: string; archived: boolean }
 	| { action: "start"; questionId: string }
 	| { action: "hint" | "solution"; sessionId: string }
 	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }

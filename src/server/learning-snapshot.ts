@@ -9,23 +9,50 @@ export function studentQuestion(q: StoredQuestion): PracticeQuestion {
 		source: q.source, hasHint: q.hasHint, ...(q.citation && { citation: q.citation }) };
 }
 
-export interface SnapshotOptions { now: number; timeZone?: string; minutes?: number; courseId?: string }
+export interface SnapshotOptions {
+	now: number;
+	timeZone?: string;
+	minutes?: number;
+	courseId?: string;
+	scope?: "active" | "archived" | "all";
+}
+
+/** 归档只过滤可见投影；历史统计仍统计该课程的完整证据，避免归档抹掉已产生的数字。 */
+function scopeContext(store: LearningLedger, options: SnapshotOptions) {
+	const scope = options.scope ?? "active";
+	const { courseId } = options;
+	const allCourses = store.courses();
+	const courses = allCourses.filter(course => (courseId === undefined || course.id === courseId)
+		&& (scope === "all" || (scope === "archived") === (course.archivedAt !== undefined)));
+	const allTopics = store.topics(courseId);
+	const visibleCourseIds = new Set(courses.map(course => course.id));
+	// 显式指定被当前 scope 隐藏的课程时不返回它的任何统计，避免绕过归档投影。
+	const historyCourseIds = new Set((courseId === undefined ? allCourses : courses).map(course => course.id));
+	return {
+		courses,
+		topics: allTopics.filter(topic => visibleCourseIds.has(topic.courseId)),
+		historyTopics: allTopics.filter(topic => historyCourseIds.has(topic.courseId)),
+	};
+}
 
 function summary<T extends PlanningAttempt>(store: LearningLedger, options: SnapshotOptions,
-	questions: PlanningQuestion[], attempts: T[]) {
-	const { now, timeZone, courseId } = options;
+	context: ReturnType<typeof scopeContext>, questions: PlanningQuestion[], attempts: T[],
+	historyQuestions: PlanningQuestion[], historyAttempts: T[]) {
+	const { now, timeZone } = options;
+	const { courses, topics, historyTopics } = context;
 	const day = createDayKeyer(timeZone);
 	const date = day(now);
 	const week = new Set(sevenLocalDayKeys(date));
-	const courses = store.courses().filter(c => courseId === undefined || c.id === courseId);
-	const minutes = options.minutes ?? courses[0]?.minutes ?? 25;
-	const topics = store.topics(courseId);
+	const activeCourses = courses.filter(course => course.archivedAt === undefined);
+	const activeCourseIds = new Set(activeCourses.map(course => course.id));
+	const activeTopics = topics.filter(topic => activeCourseIds.has(topic.courseId));
+	const activeTopicIds = new Set(activeTopics.map(topic => topic.id));
+	const minutes = options.minutes ?? activeCourses[0]?.minutes ?? courses[0]?.minutes ?? 25;
 	const byId = new Map(topics.map(topic => [topic.id, topic]));
 	const histories = Map.groupBy(attempts, a => a.questionId);
 	const errors = new Map<string, { attempt: T; history: T[]; resolvedAt?: number }>();
 	const openErrorsByCourse = new Map<string, number>();
 	let openErrors = 0;
-	let correctedToday = 0;
 	for (const question of questions) {
 		const history = histories.get(question.id);
 		if (!history) continue;
@@ -38,18 +65,35 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 			openErrors++;
 			openErrorsByCourse.set(topic.courseId, (openErrorsByCourse.get(topic.courseId) ?? 0) + 1);
 		}
-		const corrected = history.find(a => a.at > attempt.at && a.assistance === "none" && a.correct);
+	}
+	// 今日订正与延迟复习属于历史学习活动，归档后仍按完整记录统计。
+	const historyHistories = Map.groupBy(historyAttempts, a => a.questionId);
+	let correctedToday = 0;
+	for (const question of historyQuestions) {
+		const history = historyHistories.get(question.id);
+		if (!history) continue;
+		const wrong = history.findLast(a => !a.correct);
+		if (!wrong) continue;
+		const corrected = history.find(a => a.at > wrong.at && a.assistance === "none" && a.correct);
 		if (corrected && day(corrected.at) === date) correctedToday++;
 	}
-	const first = store.firstMasteries().filter(entry => byId.has(entry.topicId) && week.has(day(entry.at)));
+	const historyTopicIds = new Set(historyTopics.map(topic => topic.id));
+	const first = store.firstMasteries().filter(entry => historyTopicIds.has(entry.topicId) && week.has(day(entry.at)));
 	let delayedCorrect = 0, delayedTotal = 0;
-	for (const attempt of attempts) {
+	for (const attempt of historyAttempts) {
 		if (attempt.assistance === "none" && attempt.kind === "review") {
 			delayedTotal++;
 			if (attempt.correct) delayedCorrect++;
 		}
 	}
-	const plan = planLearning({ courses, topics, questions, attempts, minutes, now, date });
+	// 学习计划只为在学课程安排任务，归档课程即使通过 scope=all 读取也不产生任务。
+	const plan = planLearning({
+		courses: activeCourses,
+		topics: activeTopics,
+		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
+		attempts: attempts.filter(attempt => activeTopicIds.has(attempt.topicId)),
+		minutes, now, date,
+	});
 	return {
 		courses, topics, errors, openErrorsByCourse, plan, minutes, date,
 		stats: {
@@ -62,14 +106,30 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 }
 
 export function homeLearningSnapshot(store: LearningLedger, options: SnapshotOptions): HomeLearningSnapshot {
-	const { errors: _errors, openErrorsByCourse, ...progress } = summary(store, options,
-		store.questionIndex(options.courseId), store.attemptIndex(options.courseId));
+	const context = scopeContext(store, options);
+	const index = store.questionIndex(options.courseId);
+	const attempts = store.attemptIndex(options.courseId);
+	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
+	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
+	const { errors: _errors, openErrorsByCourse, ...progress } = summary(store, options, context,
+		index.filter(question => visibleTopicIds.has(question.topicId)),
+		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
+		index.filter(question => historyTopicIds.has(question.topicId)),
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
 	return { ...progress, openErrorsByCourse: Object.fromEntries(openErrorsByCourse) };
 }
 
 export function learningSnapshot(store: LearningLedger, options: SnapshotOptions): LearningSnapshot {
-	const questions = store.questions(options.courseId).map(studentQuestion);
-	const { errors, openErrorsByCourse: _counts, ...progress } = summary(store, options, questions, store.courseAttempts(options.courseId));
+	const context = scopeContext(store, options);
+	const stored = store.questions(options.courseId);
+	const attempts = store.courseAttempts(options.courseId);
+	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
+	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
+	const questions = stored.filter(question => visibleTopicIds.has(question.topicId)).map(studentQuestion);
+	const { errors, openErrorsByCourse: _counts, ...progress } = summary(store, options, context, questions,
+		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
+		stored.filter(question => historyTopicIds.has(question.topicId)),
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
 	const mistakes: LearningMistake[] = [];
 	for (const question of questions) {
 		const mistake = errors.get(question.id);

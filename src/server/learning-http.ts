@@ -14,10 +14,12 @@ const choice = z.number().int().min(0).max(7);
 const reasoning = z.string().trim().max(4000).optional();
 const goal = z.string().trim().max(2000);
 const examDate = z.union([z.iso.date(), z.literal("")]).optional();
+const scope = z.enum(["active", "archived", "all"]);
 const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("create"), course: z.strictObject({ title, goal: goal.optional(), examDate,
 		minutes: minutes.optional(), topics: z.array(title).min(1).max(MAX_COURSE_TOPICS), sourceId: id.optional() }) }),
 	z.strictObject({ action: z.literal("update"), courseId: id, title, goal, examDate, minutes }),
+	z.strictObject({ action: z.literal("archive"), courseId: id, archived: z.boolean() }),
 	z.strictObject({ action: z.literal("start"), questionId: id }),
 	z.strictObject({ action: z.literal("hint"), sessionId: id }),
 	z.strictObject({ action: z.literal("solution"), sessionId: id }),
@@ -51,7 +53,8 @@ export function learningGet(request: Request) {
 		const params = new URL(request.url).searchParams;
 		const options = { now: Date.now(), timeZone: params.get("timeZone")?.slice(0, 80),
 			minutes: params.has("minutes") ? minutes.parse(Number(params.get("minutes"))) : undefined,
-			courseId: params.has("courseId") ? id.parse(params.get("courseId")) : undefined };
+			courseId: params.has("courseId") ? id.parse(params.get("courseId")) : undefined,
+			scope: params.has("scope") ? scope.parse(params.get("scope")) : undefined };
 		const project = params.get("view") === "home" ? homeLearningSnapshot : learningSnapshot;
 		return Response.json(withLedger(store => project(store, options)), { headers });
 	} catch (error) { return failure(error); }
