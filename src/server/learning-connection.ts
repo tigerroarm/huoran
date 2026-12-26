@@ -72,7 +72,7 @@ const ERROR_MESSAGES: Record<LearningConnectionErrorCode, string> = {
 	insufficient_balance: "模型账户余额或额度不足，请充值或更换密钥后重试。",
 	rate_limited: "模型服务请求过于频繁或已达到限频，请稍后重试。",
 	network_error: "无法连接模型服务，请检查网络或服务地址后重试。",
-	model_unavailable: "当前 strong 模型不可用，请检查模型是否仍受支持。",
+	model_unavailable: "当前文字模型没有返回内容，请检查模型是否可用。",
 	timeout: "连接验证超时，请检查网络后重试。",
 	cancelled: "连接验证已取消。",
 	provider_error: "模型服务返回了错误，请稍后重试。",
@@ -350,13 +350,13 @@ export async function verifyLearningConnection(
 	} catch {
 		return responseFor("provider_error");
 	}
-	if (!strong) return responseFor("not_configured", "尚未配置 strong 文字模型，请先在设置中选择模型并填写密钥。");
+	if (!strong) return responseFor("not_configured", "还没有连接文字模型，请先选择模型服务或本机模型。");
 	if (!KEY_PROVIDERS.has(strong.provider)) {
 		return responseFor(
 			"model_unavailable",
 			BLOCKED_EXTERNAL_PROVIDERS.has(strong.provider)
-				? "当前 strong 模型来自订阅账户或外部 CLI，连接验证不会自动启动它，请改用 API 密钥模型。"
-				: "当前 strong 模型不受支持或不可用，请重新选择模型。",
+				? "文字模型使用了订阅账户或外部程序，暂时无法在这里验证。可以直接开始学习。"
+				: "当前文字模型暂不支持连接验证，请检查所选服务。",
 		);
 	}
 	let keyPresent = false;
@@ -365,7 +365,7 @@ export async function verifyLearningConnection(
 	} catch {
 		return responseFor("provider_error");
 	}
-	if (!keyPresent) return responseFor("not_configured", "尚未配置当前 strong 模型的连接或 API 密钥，请先在设置中填写密钥或连接信息。");
+	if (!keyPresent) return responseFor("not_configured", "请先在设置中填写文字模型的 API 密钥或本机服务地址。");
 
 	const lock = connectionState();
 	// 先同步占锁再做任何异步工作，保证并发/重复点击不会启动第二次计费请求。

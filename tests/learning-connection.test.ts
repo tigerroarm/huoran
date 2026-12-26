@@ -201,7 +201,8 @@ describe("POST /api/huoran/connection request and gates", () => {
 		const missingModelBody = await missingModel.json() as { ok: boolean; code: string; error: string };
 		assert.equal(missingModelBody.ok, false);
 		assert.equal(missingModelBody.code, "not_configured");
-		assert.match(missingModelBody.error, /strong/);
+		assert.match(missingModelBody.error, /文字模型/);
+		assert.doesNotMatch(missingModelBody.error, /strong/);
 
 		const missingKey = await verifyLearningConnection(postRequest(), {
 			readStrong: () => savedStrong,
@@ -232,7 +233,8 @@ describe("POST /api/huoran/connection request and gates", () => {
 			const payload = await response.json() as { ok: boolean; code: string; error: string };
 			assert.equal(payload.ok, false);
 			assert.equal(payload.code, "model_unavailable");
-			assert.match(payload.error, /strong/);
+			assert.match(payload.error, /文字模型/);
+			assert.doesNotMatch(payload.error, /strong/);
 			assert.equal(keyChecks, 0, provider);
 			assert.equal(engine, 0, provider);
 		}
