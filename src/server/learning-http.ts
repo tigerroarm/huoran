@@ -95,6 +95,7 @@ export async function learningPost(request: Request) {
 
 export async function learningQuizPost(request: Request) {
 	try {
+		if (isPublicDemo()) throw new LearningError("公开示范课不连接个人工作区。", 403);
 		const input = quizRequest.parse(await readBoundedJson(request, 32 * 1024));
 		const quiz = resolveLearningQuiz(input);
 		if (!quiz) return Response.json({ ungraded: true }, { headers });

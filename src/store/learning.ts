@@ -4,6 +4,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { PATHS } from "../../config.ts";
 import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
 import type { PackQuestion } from "../core/course-pack.ts";
+import { emit } from "../core/events.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 
@@ -70,6 +71,8 @@ export function learningFile() {
 /** 索引列用于限定读取范围和保证唯一性，详情直接序列化经过校验的领域对象。 */
 export class LearningLedger {
 	readonly #db: DatabaseSync;
+	/** 仅标记会改变展示数据或学习进展的真实写入；开题、草稿和帮助记录不算。 */
+	#changed = false;
 	constructor(file = learningFile(), { readOnly = false }: { readOnly?: boolean } = {}) {
 		if (!readOnly && file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 		this.#db = new DatabaseSync(file, { readOnly });
@@ -89,31 +92,46 @@ export class LearningLedger {
 	close() { this.#db.close(); }
 	transaction<T>(write: () => T, readOnly = false): T {
 		this.#db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
+		let changed = false;
 		try {
 			const value = write();
 			if (value instanceof Promise) throw new TypeError("禁止在事务中等待外部任务");
 			this.#db.exec("COMMIT");
+			changed = !readOnly && this.#changed;
 			return value;
 		} catch (error) {
 			this.#db.exec("ROLLBACK");
 			throw error;
+		} finally {
+			this.#changed = false;
+			// 仅在 COMMIT 成功后通知一次；回滚、只读查询和幂等写入都不触发。
+			if (changed) emit("learning-changed", {});
 		}
 	}
 	#read<T>(sql: string, ...args: SQLInputValue[]): T[] {
 		return this.#db.prepare(sql).all(...args).map(row => JSON.parse(String(row.body)) as T);
+	}
+	#storedBody(sql: string, ...args: SQLInputValue[]): string | undefined {
+		const row = this.#db.prepare(sql).get(...args) as { body?: unknown } | undefined;
+		return typeof row?.body === "string" ? row.body : undefined;
 	}
 	policy(): LearningPolicy {
 		const [raw] = this.#read<unknown>("SELECT body FROM planning_policy WHERE id=1");
 		return raw === undefined ? {} : parseLearningPolicy(raw);
 	}
 	savePolicy(policy: LearningPolicy) {
+		const body = JSON.stringify(parseLearningPolicy(policy));
+		// 未存过策略时有效值等同 {}，保存空策略不算展示变更。
+		if ((this.#storedBody("SELECT body FROM planning_policy WHERE id=1") ?? "{}") !== body) this.#changed = true;
 		this.#db.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
-			.run(JSON.stringify(parseLearningPolicy(policy)));
+			.run(body);
 	}
 	courses() { return this.#read<LearningCourse>("SELECT body FROM courses ORDER BY rowid DESC"); }
 	course(id: string) { return this.#read<LearningCourse>("SELECT body FROM courses WHERE id=?", id)[0]; }
 	saveCourse(course: LearningCourse) {
-		this.#db.prepare("INSERT INTO courses(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(course.id, JSON.stringify(course));
+		const body = JSON.stringify(course);
+		if (this.#storedBody("SELECT body FROM courses WHERE id=?", course.id) !== body) this.#changed = true;
+		this.#db.prepare("INSERT INTO courses(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(course.id, body);
 	}
 	exam(id: string) { return this.#read<StoredExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
 	activeExam(courseId: string) {
@@ -148,8 +166,11 @@ export class LearningLedger {
 			}));
 	}
 	saveExam(exam: StoredExam) {
+		const body = JSON.stringify(exam);
+		// 开题与保存考试草稿不通知；只有交卷写入才影响学习进展展示。
+		if (exam.submittedAt !== undefined && this.#storedBody("SELECT body FROM exams WHERE id=?", exam.id) !== body) this.#changed = true;
 		this.#db.prepare("INSERT INTO exams(id,course_id,submitted_at,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id, submitted_at=excluded.submitted_at, body=excluded.body")
-			.run(exam.id, exam.courseId, exam.submittedAt ?? null, JSON.stringify(exam));
+			.run(exam.id, exam.courseId, exam.submittedAt ?? null, body);
 	}
 	topics(courseId?: string) {
 		return courseId === undefined ? this.#read<LearningTopic>("SELECT body FROM topics ORDER BY rowid")
@@ -157,8 +178,10 @@ export class LearningLedger {
 	}
 	topic(id: string) { return this.#read<LearningTopic>("SELECT body FROM topics WHERE id=?", id)[0]; }
 	saveTopic(topic: LearningTopic) {
+		const body = JSON.stringify(topic);
+		if (this.#storedBody("SELECT body FROM topics WHERE id=?", topic.id) !== body) this.#changed = true;
 		this.#db.prepare("INSERT INTO topics(id,course_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
-			.run(topic.id, topic.courseId, JSON.stringify(topic));
+			.run(topic.id, topic.courseId, body);
 	}
 	schedule(id: string) { return this.#read<Schedule>("SELECT schedule AS body FROM topics WHERE id=? AND schedule IS NOT NULL", id)[0]; }
 	saveSchedule(id: string, schedule: Schedule) {
@@ -184,6 +207,7 @@ export class LearningLedger {
 	question(id: string) { return this.#read<StoredQuestion>("SELECT body FROM questions WHERE id=?", id)[0]; }
 	addQuestion(question: StoredQuestion) {
 		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));
+		this.#changed = true;
 	}
 	openSession(questionId: string) {
 		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];
@@ -201,6 +225,7 @@ export class LearningLedger {
 	attempt(id: string) { return this.#read<GradedAttempt>("SELECT body FROM attempts WHERE id=?", id)[0]; }
 	updateAttempt(attempt: GradedAttempt) {
 		this.#db.prepare("UPDATE attempts SET body=? WHERE id=?").run(JSON.stringify(attempt), attempt.id);
+		this.#changed = true;
 	}
 	attemptBatches(topicId: string) {
 		return new Map(this.#db.prepare(`SELECT a.id AS id, json_extract(s.body,'$.batch') AS batch
@@ -238,14 +263,17 @@ export class LearningLedger {
 		this.#db.prepare("UPDATE sessions SET closed=1 WHERE id=?").run(attempt.id);
 		this.#db.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)")
 			.run(attempt.id, attempt.topicId, attempt.questionId, attempt.at, Number(newlyMastered), JSON.stringify(attempt));
+		this.#changed = true;
 	}
 	/** 只更新与最终时序结论不一致的掌握标记，避免无谓改写历史作答。 */
 	syncMastered(topicId: string, masteredIds: ReadonlySet<string>) {
 		const current = new Set(this.#db.prepare("SELECT id FROM attempts WHERE topic_id=? AND mastered=1").all(topicId)
 			.map(row => String(row.id)));
 		const update = this.#db.prepare("UPDATE attempts SET mastered=? WHERE id=?");
-		for (const id of current) if (!masteredIds.has(id)) update.run(0, id);
-		for (const id of masteredIds) if (!current.has(id)) update.run(1, id);
+		let changed = false;
+		for (const id of current) if (!masteredIds.has(id)) { update.run(0, id); changed = true; }
+		for (const id of masteredIds) if (!current.has(id)) { update.run(1, id); changed = true; }
+		if (changed) this.#changed = true;
 	}
 	firstMasteries() {
 		return this.#db.prepare("SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1 GROUP BY topic_id").all()
