@@ -128,6 +128,10 @@ function invalidReview(): LearningError {
 	return new LearningError("模型返回的批阅格式无效，请重新请求。", 502);
 }
 
+function cancelledReview(): LearningError {
+	return new LearningError("批阅思路已取消，可以重新请求。", 502);
+}
+
 function parseReview(response: string): ReasoningReview {
 	let value: unknown;
 	try {
@@ -141,7 +145,7 @@ function parseReview(response: string): ReasoningReview {
 }
 
 async function requestReview(snapshot: ReviewSnapshot, signal: AbortSignal): Promise<ReasoningReview> {
-	if (signal.aborted) throw new LearningError("批阅思路已取消，可以重新请求。", 502);
+	if (signal.aborted) throw cancelledReview();
 	const strong = effectiveSettings().models.strong;
 	if (!strong) throw new LearningError("请先在设置中连接一个文字模型，再检查思路。你的作答已保存。", 503);
 	const data = modelPayload(snapshot);
@@ -172,7 +176,7 @@ async function requestReview(snapshot: ReviewSnapshot, signal: AbortSignal): Pro
 			usage.finish();
 		}
 	} catch {
-		if (signal.aborted) throw new LearningError("批阅思路已取消，可以重新请求。", 502);
+		if (signal.aborted) throw cancelledReview();
 		if (deadline.aborted) throw new LearningError("批阅思路超时，请稍后重试。", 502);
 		throw new LearningError("模型未能批阅思路，请检查连接和额度后重试。", 502);
 	}
@@ -191,40 +195,94 @@ function persistReview(attemptId: string, review: ReasoningReview): ReasoningRev
 	}, true);
 }
 
+interface InFlightReview {
+	controller: AbortController;
+	task: Promise<ReasoningReviewResult>;
+	waiters: number;
+}
+
 const IN_FLIGHT_KEY = Symbol.for("huoran.learning-reasoning.inflight.v1");
 const inFlightGlobal = globalThis as typeof globalThis & {
-	[IN_FLIGHT_KEY]?: Map<string, Promise<ReasoningReviewResult>>;
+	[IN_FLIGHT_KEY]?: Map<string, InFlightReview>;
 };
 
-function inFlightMap(): Map<string, Promise<ReasoningReviewResult>> {
+function inFlightMap(): Map<string, InFlightReview> {
 	return (inFlightGlobal[IN_FLIGHT_KEY] ??= new Map());
+}
+
+/** 订阅共享任务；每个请求只监听自己的 signal，挂断后立即退出而不影响仍在等待的页面。 */
+function subscribeReview(
+	entry: InFlightReview,
+	signal: AbortSignal,
+	cached: boolean,
+	key: string,
+	map: Map<string, InFlightReview>,
+): Promise<ReasoningReviewResult> {
+	if (signal.aborted) return Promise.reject(cancelledReview());
+	entry.waiters += 1;
+	let active = true;
+	let rejectCancelled!: (reason: unknown) => void;
+	const cancelled = new Promise<never>((_resolve, reject) => { rejectCancelled = reject; });
+	let onAbort: (() => void) | undefined;
+	const release = (aborted: boolean) => {
+		if (!active) return;
+		active = false;
+		if (onAbort) signal.removeEventListener("abort", onAbort);
+		entry.waiters -= 1;
+		if (aborted && entry.waiters === 0) {
+			// 全量取消时立即摘除旧任务，后续重试可以立刻建立新任务。
+			if (map.get(key) === entry) map.delete(key);
+			entry.controller.abort();
+		}
+	};
+	onAbort = () => {
+		if (!active) return;
+		release(true);
+		rejectCancelled(cancelledReview());
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
+	if (signal.aborted) onAbort();
+	return Promise.race([
+		entry.task.then(result => ({
+			review: cloneReview(result.review),
+			cached: cached || result.cached,
+		})),
+		cancelled,
+	]).finally(() => release(false));
 }
 
 /**
  * 同一进程内对同一作答的并发请求共享一次模型调用；后到者拿到同一结果并标记 cached。
+ * 共享任务只使用共享 AbortController；任一页面挂断只结束自己的等待，全部挂断才中止底层。
  * 网络等待在事务外执行，结束后再按最新作答合并写回。
  */
 export async function reviewReasoning(attemptId: string, signal: AbortSignal): Promise<ReasoningReviewResult> {
 	const loaded = loadAttempt(attemptId);
 	if ("review" in loaded) return { review: loaded.review, cached: true };
+	// 已取消的请求不得触发模型调用或计入用量；已有评语仍由上面的本地读取直接复用。
+	if (signal.aborted) throw cancelledReview();
 	const key = JSON.stringify([learningFile(), attemptId]);
 	const map = inFlightMap();
 	const existing = map.get(key);
-	if (existing) {
-		const shared = await existing;
-		return { review: cloneReview(shared.review), cached: true };
-	}
+	if (existing) return subscribeReview(existing, signal, true, key, map);
+	const controller = new AbortController();
+	let entry!: InFlightReview;
 	const task = (async () => {
-		const review = await requestReview(loaded.snapshot, signal);
-		return persistReview(attemptId, review);
+		try {
+			const review = await requestReview(loaded.snapshot, controller.signal);
+			// 取消发生在响应完成与写库之间时，不得落下迟到的评语。
+			if (controller.signal.aborted) throw cancelledReview();
+			return persistReview(attemptId, review);
+		} finally {
+			// 旧任务收尾只能清理自己；全量取消后新任务可能已经占用同一个 key。
+			if (map.get(key) === entry) map.delete(key);
+		}
 	})();
-	map.set(key, task);
-	try {
-		const result = await task;
-		return { review: cloneReview(result.review), cached: result.cached };
-	} finally {
-		if (map.get(key) === task) map.delete(key);
-	}
+	entry = { controller, task, waiters: 0 };
+	// 全部页面已取消时任务仍可能以拒绝收尾，提前挂接处理器避免 unhandled rejection。
+	void task.catch(() => undefined);
+	map.set(key, entry);
+	return subscribeReview(entry, signal, false, key, map);
 }
 
 function failure(error: unknown): Response {

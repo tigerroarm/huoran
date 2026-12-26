@@ -144,7 +144,7 @@ function reviewJson(review: ReasoningReview): string {
 	return JSON.stringify(review);
 }
 
-function sseResponse(text: string, inputTokens = 13, outputTokens = 8): Response {
+function sseEvents(text: string, inputTokens = 13, outputTokens = 8): string[] {
 	const item = {
 		type: "message",
 		id: "msg_reasoning",
@@ -167,9 +167,66 @@ function sseResponse(text: string, inputTokens = 13, outputTokens = 8): Response
 			},
 		},
 	];
-	return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+	return events.map(event => `data: ${JSON.stringify(event)}\n\n`);
+}
+
+function sseResponse(text: string, inputTokens = 13, outputTokens = 8): Response {
+	return new Response(sseEvents(text, inputTokens, outputTokens).join(""), {
 		headers: { "content-type": "text/event-stream" },
 	});
+}
+
+interface ControlledSse {
+	response: Response;
+	readonly aborted: boolean;
+	release(text: string, inputTokens?: number, outputTokens?: number): void;
+}
+
+/** 可控 SSE 流：保持打开直到 release，并在 request.signal 中止时按配置结束或仅记录。 */
+function controlledSse(request: Request, options: { ignoreAbort?: boolean } = {}): ControlledSse {
+	const encoder = new TextEncoder();
+	let streamController!: ReadableStreamDefaultController<Uint8Array>;
+	let ended = false;
+	let aborted = false;
+	let onAbort: (() => void) | undefined;
+	const detach = () => {
+		if (!onAbort) return;
+		request.signal.removeEventListener("abort", onAbort);
+		onAbort = undefined;
+	};
+	const response = new Response(new ReadableStream<Uint8Array>({
+		start(controller) {
+			streamController = controller;
+			onAbort = () => {
+				aborted = true;
+				detach();
+				if (options.ignoreAbort || ended) return;
+				ended = true;
+				try { controller.error(new DOMException("Aborted", "AbortError")); } catch { /* 消费方已关闭流 */ }
+			};
+			if (request.signal.aborted) onAbort();
+			else request.signal.addEventListener("abort", onAbort, { once: true });
+		},
+		cancel() {
+			ended = true;
+			detach();
+		},
+	}), { headers: { "content-type": "text/event-stream" } });
+	return {
+		response,
+		get aborted() { return aborted; },
+		release(text, inputTokens = 13, outputTokens = 8) {
+			if (ended) return;
+			ended = true;
+			detach();
+			for (const event of sseEvents(text, inputTokens, outputTokens)) streamController.enqueue(encoder.encode(event));
+			streamController.close();
+		},
+	};
+}
+
+function settleTurn(): Promise<void> {
+	return new Promise(resolve => setImmediate(resolve));
 }
 
 /** 只提取发给模型的用户消息原文，排除系统提示。 */
@@ -277,7 +334,7 @@ test("请求体严格、公开示范403、无思路/未判分/未交卷拒绝且
 	writeSettings({ version: 1 });
 	const noModel = await post({ attemptId: target.attempt.id });
 	assert.equal(noModel.status, 503);
-	assertOnlyError(await noModel.json());
+	assert.equal(assertOnlyError(await noModel.json()), "请先在设置中连接一个文字模型，再检查思路。你的作答已保存。");
 	assert.equal(fetchCalls, 0);
 });
 
@@ -570,4 +627,212 @@ test("同一作答并发只调用一次模型，迟到重放更新其余字段�
 	assert.equal("attempts" in unsubmitted, false);
 	assert.equal(JSON.stringify(unsubmitted).includes("reasoningReview"), false);
 	assert.equal(JSON.stringify(unsubmitted).includes(expected.feedback), false);
+});
+
+test("任一窗口取消立即返回安全错误，另一窗口继续同一次模型调用且已有评语仍本地读取", async () => {
+	// 先请求的窗口取消：它立即拿到安全错误，后加入的窗口不中止共享请求并继续等待。
+	const firstTarget = createAttempt(makePack("单方取消课程甲", [
+		makeQuestion("单方取消题甲", ["正确甲", "错误甲"], 0),
+	]), 0, "先请求窗口的私有思路");
+	const firstReview = validReview({ judgment: "calculation", feedback: "先请求取消后仍应为另一窗口落库。", nextStep: "核对第一阶段计算。" });
+	let firstStream!: ControlledSse;
+	let markFirstStarted!: () => void;
+	const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
+	fetchHandler = (request) => {
+		firstStream = controlledSse(request);
+		markFirstStarted();
+		return firstStream.response;
+	};
+	const firstController = new AbortController();
+	const secondController = new AbortController();
+	const firstPending = post({ attemptId: firstTarget.attempt.id }, { signal: firstController.signal });
+	await firstStarted;
+	const secondPending = post({ attemptId: firstTarget.attempt.id }, { signal: secondController.signal });
+	await settleTurn();
+	assert.equal(fetchCalls, 1);
+	assert.equal(firstStream.aborted, false);
+
+	// 已在途时另一个带已取消信号的请求不得加入、中止共享请求或追加模型调用。
+	const preCancelled = new AbortController();
+	preCancelled.abort();
+	const preCancelledResponse = await post({ attemptId: firstTarget.attempt.id }, { signal: preCancelled.signal });
+	assert.equal(preCancelledResponse.status, 502);
+	assert.match(assertOnlyError(await preCancelledResponse.json()), /取消|中止/);
+	assert.equal(firstStream.aborted, false);
+	assert.equal(fetchCalls, 1);
+
+	let secondSettled = false;
+	void secondPending.then(() => { secondSettled = true; });
+	firstController.abort();
+	const firstCancelled = await firstPending;
+	assert.equal(firstCancelled.status, 502);
+	assert.match(assertOnlyError(await firstCancelled.json()), /取消|中止/);
+	assert.equal(firstStream.aborted, false, "仅一方取消不得中止共享底层请求");
+	assert.equal(secondSettled, false, "取消方立即返回时另一方仍应等待同一次调用");
+	assert.equal(storedAttempt(firstTarget.attempt.id)!.reasoningReview, undefined);
+
+	firstStream.release(reviewJson(firstReview));
+	const secondDone = await secondPending;
+	assert.equal(secondDone.status, 200);
+	assert.deepEqual(await secondDone.json(), { review: firstReview, cached: true });
+	assert.equal(fetchCalls, 1);
+	assert.deepEqual(storedAttempt(firstTarget.attempt.id)!.reasoningReview, firstReview);
+
+	// 已落库评语即使请求信号早已取消也直接本地读取，不再调用模型。
+	const localRetry = await post({ attemptId: firstTarget.attempt.id }, { signal: firstController.signal });
+	assert.equal(localRetry.status, 200);
+	assert.deepEqual(await localRetry.json(), { review: firstReview, cached: true });
+	assert.equal(fetchCalls, 1);
+
+	// 后加入的窗口取消：先请求窗口仍可继续完成同一次模型调用。
+	const secondTarget = createAttempt(makePack("单方取消课程乙", [
+		makeQuestion("单方取消题乙", ["正确乙", "错误乙"], 0),
+	]), 0, "后加入窗口的私有思路", undefined, T0 + 1000);
+	const secondReview = validReview({ judgment: "sound", feedback: "后加入窗口取消不影响最早请求。", nextStep: "口述关键推导后自测。" });
+	let secondStream!: ControlledSse;
+	let markSecondStarted!: () => void;
+	const secondStarted = new Promise<void>(resolve => { markSecondStarted = resolve; });
+	fetchHandler = (request) => {
+		secondStream = controlledSse(request);
+		markSecondStarted();
+		return secondStream.response;
+	};
+	const survivorController = new AbortController();
+	const joinerController = new AbortController();
+	const survivorPending = post({ attemptId: secondTarget.attempt.id }, { signal: survivorController.signal });
+	await secondStarted;
+	const joinerPending = post({ attemptId: secondTarget.attempt.id }, { signal: joinerController.signal });
+	await settleTurn();
+	assert.equal(fetchCalls, 2);
+	let survivorSettled = false;
+	void survivorPending.then(() => { survivorSettled = true; });
+	joinerController.abort();
+	const joinerCancelled = await joinerPending;
+	assert.equal(joinerCancelled.status, 502);
+	assert.match(assertOnlyError(await joinerCancelled.json()), /取消|中止/);
+	assert.equal(secondStream.aborted, false, "后加入者取消不得中止共享底层请求");
+	assert.equal(survivorSettled, false);
+	assert.equal(storedAttempt(secondTarget.attempt.id)!.reasoningReview, undefined);
+
+	secondStream.release(reviewJson(secondReview));
+	const survivorDone = await survivorPending;
+	assert.equal(survivorDone.status, 200);
+	assert.deepEqual(await survivorDone.json(), { review: secondReview, cached: false });
+	assert.deepEqual(storedAttempt(secondTarget.attempt.id)!.reasoningReview, secondReview);
+	assert.equal(fetchCalls, 2);
+});
+
+test("并发双方都取消立即中止共享底层且不落评语，新重试不被旧任务清理或覆盖", async () => {
+	const target = createAttempt(makePack("双方取消课程", [
+		makeQuestion("双方取消题", ["正确", "错误"], 0),
+	]), 0, "双方取消私有思路");
+	const staleReview = validReview({ judgment: "concept", feedback: "旧任务迟到评语不得落库。", nextStep: "旧任务自查。" });
+	const freshReview = validReview({ judgment: "calculation", feedback: "重试任务的新评语。", nextStep: "新任务自查。" });
+
+	let oldStream!: ControlledSse;
+	let markOldStarted!: () => void;
+	const oldStarted = new Promise<void>(resolve => { markOldStarted = resolve; });
+	let newStream!: ControlledSse;
+	let markNewStarted!: () => void;
+	const newStarted = new Promise<void>(resolve => { markNewStarted = resolve; });
+	let calls = 0;
+	fetchHandler = (request) => {
+		calls += 1;
+		if (calls === 1) {
+			// 模拟不立刻响应中止的旧底层流，留出取消后重试且旧任务迟到的窗口。
+			oldStream = controlledSse(request, { ignoreAbort: true });
+			markOldStarted();
+			return oldStream.response;
+		}
+		if (calls === 2) {
+			newStream = controlledSse(request);
+			markNewStarted();
+			return newStream.response;
+		}
+		throw new Error("同一作答并发或重试不应发起额外模型调用");
+	};
+
+	const firstController = new AbortController();
+	const secondController = new AbortController();
+	const firstPending = post({ attemptId: target.attempt.id }, { signal: firstController.signal });
+	await oldStarted;
+	const secondPending = post({ attemptId: target.attempt.id }, { signal: secondController.signal });
+	await settleTurn();
+	assert.equal(fetchCalls, 1);
+
+	firstController.abort();
+	const firstCancelled = await firstPending;
+	assert.equal(firstCancelled.status, 502);
+	assert.match(assertOnlyError(await firstCancelled.json()), /取消|中止/);
+	assert.equal(oldStream.aborted, false, "只有一方取消时共享底层请求仍应继续");
+	assert.equal(storedAttempt(target.attempt.id)!.reasoningReview, undefined);
+
+	secondController.abort();
+	const secondCancelled = await secondPending;
+	assert.equal(secondCancelled.status, 502);
+	assert.match(assertOnlyError(await secondCancelled.json()), /取消|中止/);
+	await settleTurn();
+	assert.equal(oldStream.aborted, true, "两方都取消必须及时中止共享底层请求");
+	assert.equal(storedAttempt(target.attempt.id)!.reasoningReview, undefined);
+
+	// 旧任务尚未收尾时立即重试，必须建立新共享任务并允许其他窗口加入。
+	const retryController = new AbortController();
+	const retryPending = post({ attemptId: target.attempt.id }, { signal: retryController.signal });
+	await newStarted;
+	assert.equal(fetchCalls, 2);
+	const joinedPending = post({ attemptId: target.attempt.id });
+	await settleTurn();
+	assert.equal(fetchCalls, 2, "新任务在途时后到请求应复用同一次调用");
+
+	// 旧流迟到返回有效评语：旧任务必须被取消信号拒绝，不能写评语或删除新任务表项。
+	oldStream.release(reviewJson(staleReview));
+	await settleTurn();
+	assert.equal(storedAttempt(target.attempt.id)!.reasoningReview, undefined, "旧任务不得写入迟到评语");
+	const lateJoin = post({ attemptId: target.attempt.id });
+	await settleTurn();
+	assert.equal(fetchCalls, 2, "旧任务收尾不能清掉新任务，迟到加入仍应复用");
+
+	newStream.release(reviewJson(freshReview));
+	const [retryResponse, joinedResponse, lateJoinResponse] = await Promise.all([retryPending, joinedPending, lateJoin]);
+	assert.equal(fetchCalls, 2);
+	for (const response of [retryResponse, joinedResponse, lateJoinResponse]) {
+		assert.equal(response.status, 200);
+	}
+	assert.deepEqual(await retryResponse.json(), { review: freshReview, cached: false });
+	assert.deepEqual(await joinedResponse.json(), { review: freshReview, cached: true });
+	assert.deepEqual(await lateJoinResponse.json(), { review: freshReview, cached: true });
+	assert.deepEqual(storedAttempt(target.attempt.id)!.reasoningReview, freshReview);
+});
+
+test("已取消信号不触发模型调用与用量，已有评语仍本地读取", async () => {
+	const target = createAttempt(makePack("预取消课程", [
+		makeQuestion("预取消题", ["正确项", "错误项"], 0),
+	]), 0, "预取消测试私有思路");
+	const usageFile = path.join(dataDir, "huoran", "model-usage.jsonl");
+	const preCancelled = new AbortController();
+	preCancelled.abort();
+	const cancelled = await post({ attemptId: target.attempt.id }, { signal: preCancelled.signal });
+	assert.equal(cancelled.status, 502);
+	assert.match(assertOnlyError(await cancelled.json()), /取消|中止/);
+	assert.equal(fetchCalls, 0, "已取消信号不得触发模型请求");
+	assert.equal(fs.existsSync(usageFile), false, "已取消信号不得记录用量或产生费用");
+	assert.equal(storedAttempt(target.attempt.id)!.reasoningReview, undefined);
+
+	const review = validReview({ judgment: "sound", feedback: "重试后可正常批阅。", nextStep: "继续独立完成下一题。" });
+	fetchHandler = () => sseResponse(reviewJson(review), 21, 9);
+	const retried = await post({ attemptId: target.attempt.id });
+	assert.equal(retried.status, 200);
+	assert.deepEqual(await retried.json(), { review, cached: false });
+	assert.equal(fetchCalls, 1);
+	const rowsBefore = fs.readFileSync(usageFile, "utf8").split("\n").filter(Boolean);
+	assert.equal(rowsBefore.length, 1);
+	assert.equal((JSON.parse(rowsBefore[0]!) as Record<string, any>).usage.inputTokens, 21);
+
+	const after = new AbortController();
+	after.abort();
+	const cached = await post({ attemptId: target.attempt.id }, { signal: after.signal });
+	assert.equal(cached.status, 200);
+	assert.deepEqual(await cached.json(), { review, cached: true });
+	assert.equal(fetchCalls, 1);
+	assert.equal(fs.readFileSync(usageFile, "utf8").split("\n").filter(Boolean).length, 1);
 });
