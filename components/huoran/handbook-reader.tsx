@@ -645,6 +645,7 @@ function Block({ block }: { block: HandbookBlock }) {
 						};
 		return (
 			<aside
+				data-print-content="true"
 				className="rounded-[10px] border border-[var(--border-hairline)] px-4 py-3.5"
 				style={{
 					borderLeftWidth: "3px",
