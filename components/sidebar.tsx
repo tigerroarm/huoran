@@ -660,6 +660,7 @@ function SessionsSidebar() {
 		return buildSessionTree(chats, organization, { query, include });
 	}, [chats, kindFilter, organization, query]);
 	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
+	const hasChats = (chats?.length ?? 0) > 0;
 	// The keyboard walk follows the visible session rows in tree order.
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
 
@@ -1029,11 +1030,9 @@ function SessionsSidebar() {
 					{renderTree(tree ?? [], 0)}
 				</div>
 			)}
-			{rows === null ? (
-				<div className="px-4 py-4 text-xs text-[var(--text-muted)]">正在加载…</div>
-			) : rows.length === 0 && (
-				<div className="px-4 py-4 text-xs text-[var(--text-muted)]">
-					{query.trim() ? "没有匹配的学习记录。" : "还没有学习记录。"}
+			{rows !== null && rows.length === 0 && (
+				<div className="px-4 py-2 text-xs text-[var(--text-muted)]">
+					{query.trim() || kindFilter !== "all" ? "没有匹配的对话。" : "还没有对话。"}
 				</div>
 			)}
 			{organization && (
@@ -1220,7 +1219,7 @@ function SessionsSidebar() {
 					</Hint>
 				</div>
 
-				{/* 窄屏/手机覆盖抽屉让导航、最近学习、学习工具与底部设置整体可滚动，顶栏关闭按钮常驻易退出。 */}
+				{/* 窄屏/手机覆盖抽屉让导航、最近对话、学习工具与底部设置整体可滚动，顶栏关闭按钮常驻易退出。 */}
 				<div
 					data-testid="sidebar-scroll-body"
 					className={cn("flex min-h-0 flex-1 flex-col", overlay && "overflow-y-auto overscroll-contain")}
@@ -1294,9 +1293,9 @@ function SessionsSidebar() {
 
 					<div className="mx-3.5 shrink-0 border-t border-[var(--border-hairline)]" />
 
-					{/* 最近学习 / recent sessions tree */}
+					{/* 最近对话 / recent sessions tree */}
 					<div className="mx-3.5 mt-3 mb-2 flex shrink-0 items-center justify-between gap-2">
-						<span className="text-xs font-medium text-[var(--text-muted)]">最近学习</span>
+						<span className="text-xs font-medium text-[var(--text-muted)]">最近对话</span>
 						<div className="flex items-center gap-1">
 							{organization && (
 								<Hint label="新建文件夹" side="bottom">
@@ -1317,9 +1316,10 @@ function SessionsSidebar() {
 						</div>
 					</div>
 
-					{/* Quick session filter input (mod+shift+f) — quiet soft tint */}
+					{/* 无对话时不展示筛选控件，避免空列表堆叠无效工具；有对话后保留搜索与筛选。 */}
+					{hasChats && (
 					<div className="mx-3 mb-2 shrink-0">
-						<Hint label="筛选学习记录" action="sessions-search" side="bottom">
+						<Hint label="筛选对话" action="sessions-search" side="bottom">
 							<span className="relative block">
 								<Input
 									ref={searchRef}
@@ -1358,8 +1358,8 @@ function SessionsSidebar() {
 											e.currentTarget.blur();
 										}
 									}}
-									placeholder="筛选记录…"
-									aria-label="搜索学习记录"
+									placeholder="筛选对话…"
+									aria-label="搜索对话"
 									className={cn(
 										"rounded-lg border-transparent bg-[var(--bg-hover)] pl-8 pr-2.5 text-sm placeholder:text-[var(--text-muted)] focus-visible:border-[var(--border-strong)] focus-visible:bg-[var(--bg-canvas)]",
 										overlay ? "h-11" : "h-9",
@@ -1369,8 +1369,10 @@ function SessionsSidebar() {
 							</span>
 						</Hint>
 					</div>
+					)}
 
-					{/* Three-way kind filter — borderless soft pill well */}
+					{/* Three-way kind filter — only when there are chats to filter */}
+					{hasChats && (
 					<div data-testid="session-kind-filter-band" className="shrink-0 pb-2">
 						<div className="mx-3 flex items-center gap-0.5 rounded-lg bg-[var(--bg-hover)] p-0.5" data-testid="session-kind-filter">
 							{(["teach", "practice", "all"] as const).map((f) => (
@@ -1392,6 +1394,7 @@ function SessionsSidebar() {
 							))}
 						</div>
 					</div>
+					)}
 
 					{folderFailure && (
 						<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex shrink-0 items-start gap-2 text-xs text-error">

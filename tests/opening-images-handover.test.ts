@@ -137,10 +137,11 @@ describe("Opening images & confidence label wiring", () => {
 		assert.match(chatSource, /toOpeningImageAttachments\(/);
 	});
 
-	it("components/huoran/home.tsx guards stashOpeningImages failure and shows 记录置信度 label", () => {
+	it("components/huoran/home.tsx guards stashOpeningImages failure and leaves stuck-point cards to memory/graph", () => {
 		const homeSource = readFileSync(resolve(root, "components/huoran/home.tsx"), "utf8");
 		assert.match(homeSource, /!stashOpeningImages\(match\[1\],\s*images\)/);
-		assert.match(homeSource, /记录置信度/);
+		// 首页已移除独立“待攻克卡点”卡，卡点信息只在学习记忆/知识地图中呈现。
+		assert.doesNotMatch(homeSource, /记录置信度|待攻克卡点/);
 	});
 
 	it("components/graph-view.tsx shows 记录置信度 label on right-drawer stuck-point cards", () => {

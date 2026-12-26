@@ -44,6 +44,7 @@ import {
 	TIME_BUDGET_OPTIONS,
 	buildDashboardApiUrl,
 	buildLearningApiUrl,
+	deriveHomeStats,
 	deriveHomeView,
 	describeModelEntry,
 	detectLocalTimeZone,
@@ -54,6 +55,7 @@ import {
 	parseDashboardRefreshPayload,
 	pickStarterSuggestions,
 	reviewTopicHref,
+	snapshotNeedsExamScope,
 	SPEECH_LANG,
 	type BrowserSpeechRecognition,
 	type BrowserSpeechRecognitionCtor,
@@ -61,9 +63,9 @@ import {
 	type SpeechMode,
 } from "./home-state";
 import { cn } from "@/lib/utils";
+import { DEMO_LESSON_TITLE } from "./demo-lesson-data";
 import {
 	LEARNING_STAGE_LABEL,
-	MEMORY_KIND_LABEL,
 	type HomeDashboardData,
 	type RecentCanvasItem,
 	type StudyTask,
@@ -91,6 +93,7 @@ export function HuoranHome({
 	const [selectedMinutes, setSelectedMinutes] = useState<number | null>(null);
 	const [refreshingMinutes, setRefreshingMinutes] = useState(false);
 	const [planRefreshError, setPlanRefreshError] = useState<string | null>(null);
+	const [scopeError, setScopeError] = useState<string | null>(null);
 
 	const [mode, setMode] = useState<"teach" | "practice">("teach");
 	const [topic, setTopic] = useState("");
@@ -119,6 +122,8 @@ export function HuoranHome({
 	const speechBaseRef = useRef("");
 	const learningAbortRef = useRef<AbortController | null>(null);
 	const localTimeZoneRef = useRef<string | null>(null);
+	// 记录已按课程触发过范围刷新的考试课程，防止接口异常仍返回全量快照时反复请求。
+	const examScopeRequestedRef = useRef<string | null>(null);
 
 	// 当服务端 props 更新（如路由刷新）时同步基准数据。
 	useEffect(() => {
@@ -126,28 +131,38 @@ export function HuoranHome({
 		setProfileName(initialProfileName);
 	}, [initialDashboard, initialProfileName]);
 
-	// 拉取真实学习快照：支持传入学习者本地 IANA 时区与可选时间预算。
-	const fetchLearningSnapshot = useCallback(async (minutes: number | null, preserveExisting: boolean) => {
+	// 拉取真实学习快照：支持学习者本地 IANA 时区、可选时间预算，以及考试态的 courseId 范围。
+	const fetchLearningSnapshot = useCallback(async (
+		minutes: number | null,
+		preserveExisting: boolean,
+		courseId?: string | null,
+	) => {
 		learningAbortRef.current?.abort();
 		const controller = new AbortController();
 		learningAbortRef.current = controller;
 		setPlanRefreshError(null);
 		if (preserveExisting) {
 			setRefreshingMinutes(true);
+			if (courseId) setScopeError(null);
 		} else {
 			setLearning({ status: "loading" });
+			setScopeError(null);
 		}
+		const scopedPreserveMessage = courseId
+			? "暂时无法读取本课程统计，已保留当前内容。"
+			: "切换时段失败，已保留当前学习计划。";
 		try {
 			const tz = localTimeZoneRef.current ?? detectLocalTimeZone();
 			localTimeZoneRef.current = tz;
-			const res = await fetch(buildLearningApiUrl(tz, minutes), {
+			const res = await fetch(buildLearningApiUrl(tz, minutes, courseId), {
 				cache: "no-store",
 				signal: controller.signal,
 			});
 			if (controller.signal.aborted) return;
 			if (!res.ok) {
 				if (preserveExisting) {
-					setPlanRefreshError("切换时段失败，已保留当前学习计划。");
+					setPlanRefreshError(scopedPreserveMessage);
+					if (courseId) setScopeError(scopedPreserveMessage);
 				} else {
 					setLearning({ status: "error", message: "暂时无法读取学习计划，请稍后重试。" });
 				}
@@ -157,7 +172,8 @@ export function HuoranHome({
 			if (controller.signal.aborted) return;
 			if (!isLearningSnapshot(data)) {
 				if (preserveExisting) {
-					setPlanRefreshError("切换时段返回格式异常，已保留当前学习计划。");
+					setPlanRefreshError(courseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
+					if (courseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
 				} else {
 					setLearning({ status: "error", message: "学习计划数据格式异常，请稍后重试。" });
 				}
@@ -165,10 +181,12 @@ export function HuoranHome({
 			}
 			setLearning({ status: "ready", snapshot: data });
 			setSelectedMinutes(data.minutes);
+			setScopeError(null);
 		} catch (err) {
 			if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
 			if (preserveExisting) {
-				setPlanRefreshError("网络异常，未能按所选时长刷新学习计划。");
+				setPlanRefreshError(courseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
+				if (courseId) setScopeError("网络异常，未能读取本课程统计。");
 			} else {
 				setLearning({ status: "error", message: "暂时无法读取学习计划，请检查连接后重试。" });
 			}
@@ -259,10 +277,28 @@ export function HuoranHome({
 
 	const activeMinutes = selectedMinutes
 		?? (learning.status === "ready" ? learning.snapshot.minutes : null);
+	const examCourseId = view.mode === "exam" && view.activeExam ? view.activeExam.course.id : null;
+	const statsScopePending = learning.status === "ready"
+		&& view.activeExam !== null
+		&& snapshotNeedsExamScope(learning.snapshot, view.activeExam);
+
+	// 考试态专用：首屏全量快照若含其他课程，按当前考试课程重新拉取，统计与任务都不串课。
+	useEffect(() => {
+		if (learning.status !== "ready") return;
+		const activeExam = view.activeExam;
+		if (!activeExam) {
+			examScopeRequestedRef.current = null;
+			return;
+		}
+		if (!snapshotNeedsExamScope(learning.snapshot, activeExam)) return;
+		if (examScopeRequestedRef.current === activeExam.course.id) return;
+		examScopeRequestedRef.current = activeExam.course.id;
+		void fetchLearningSnapshot(null, true, activeExam.course.id);
+	}, [learning, view.activeExam, fetchLearningSnapshot]);
 
 	const handleSelectMinutes = (minutes: number) => {
 		if (minutes === activeMinutes && learning.status === "ready") return;
-		void fetchLearningSnapshot(minutes, learning.status === "ready");
+		void fetchLearningSnapshot(minutes, learning.status === "ready", examCourseId);
 	};
 
 	const addImageFiles = async (files: readonly File[]) => {
@@ -456,11 +492,8 @@ export function HuoranHome({
 		[mode, suggestionRotation, knownTitles],
 	);
 
-	const rhythmSummaryText = view.mode === "first"
-		? "尚无学习记录，开始后会保存在本机。"
-		: dashboard.rhythm.totalEvents > 0
-			? `窗口内 ${dashboard.rhythm.totalEvents} 次真实记录 · ${dashboard.counts.handbookCount} 份讲义`
-			: "近 7 日暂无新增记录";
+	// 首次访问只说明数据归属，不渲染空“暂无/尚无”统计占位。
+	const firstRunSummaryText = "对话与学习记录只保存在本机。";
 
 	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
 
@@ -769,60 +802,54 @@ export function HuoranHome({
 							</div>
 						</section>
 
-						{/* 免费体验入口：示范课 /demo 与示范试题 /demo?step=practice */}
+						{/* 免费体验入口：标题直接使用真实示范课标题，主行动是体验课，/demo?step=practice 保留为次级入口 */}
 						<section
 							aria-label="免费体验示范课"
 							data-testid="home-demo-strip"
 							className="mt-6 flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
 						>
 							<div className="min-w-0">
-								<p className="font-ui text-sm font-medium text-[var(--text-primary)]">
-									先看一节示范课
+								<p className="font-ui text-xs text-[var(--text-muted)]">
+									免费体验 · 约 1 分钟 · 无需密钥
 								</p>
-								<p className="mt-1 font-ui text-xs text-[var(--text-secondary)]">
-									无需密钥，可直接看讲解或试做示范题。
+								<p className="mt-1 font-ui text-sm font-medium text-[var(--text-primary)] text-balance">
+									{DEMO_LESSON_TITLE}
 								</p>
 							</div>
 							<div className="flex flex-wrap items-center gap-2">
-								<Button asChild variant="outline" size="sm" className="min-h-11 sm:min-h-9">
+								<Button asChild size="sm" className="min-h-11 sm:min-h-9">
 									<Link href="/demo" data-testid="home-demo-lesson">
 										<BookOpenIcon className="size-4" />
-										<span>体验示范课</span>
+										<span>开始示范课</span>
 									</Link>
 								</Button>
 								<Button asChild variant="ghost" size="sm" className="min-h-11 sm:min-h-9">
 									<Link href="/demo?step=practice" data-testid="home-demo-practice">
 										<ClipboardCheckIcon className="size-4" />
-										<span>体验试题</span>
+										<span>直接做题</span>
 									</Link>
 								</Button>
 							</div>
 						</section>
 
-						{/* 诚实小字说明，不伪造统计，同时稳定保留 smoke 依赖的 home-rhythm-summary */}
+						{/* 稳定保留 smoke 依赖的 home-rhythm-summary（含中文字形用于生产字体探针）。 */}
 						<p
 							data-testid="home-rhythm-summary"
-							className="lh-tabular mt-6 text-center font-ui text-xs text-[var(--text-muted)]"
+							className="mt-6 text-center font-ui text-xs text-[var(--text-muted)]"
 						>
-							{rhythmSummaryText}
+							{firstRunSummaryText}
 						</p>
 					</div>
 				)}
 
 				{/* ════════════════════ 态二：回访状态 ════════════════════ */}
-				{/* 首屏顺序：继续学习 / 今日安排（含首个任务与开始按钮）→ 随时提问 → 到期与卡点 → 统计。 */}
+				{/* 统一 740px 内容列：计划、输入框、到期与统计左右对齐；仅输入框保留浮层阴影。 */}
 				{view.mode === "returning" && (
-					<div className="space-y-7">
+					<div className="mx-auto max-w-[740px] space-y-7">
 						<h1 className="sr-only">学习首页</h1>
 
-						<section
-							aria-label="继续学习与今日安排"
-							className={cn(
-								"grid grid-cols-1 gap-4",
-								hasRecentCanvases ? "lg:grid-cols-2" : "mx-auto max-w-[740px]",
-							)}
-						>
-							{/* 没有最近会话时不渲染空卡片，把首屏让给下一个可执行任务 */}
+						<section aria-label="继续学习与今日安排" className="space-y-7">
+							{/* 没有最近对话时不渲染空卡片，把首屏让给下一个可执行任务 */}
 							{hasRecentCanvases && (
 								<RecentSessionsCard recentCanvases={dashboard.recentCanvases} highlightContinue />
 							)}
@@ -834,11 +861,11 @@ export function HuoranHome({
 								refreshError={planRefreshError}
 								openMistakeCount={view.openMistakeCount}
 								onSelectMinutes={handleSelectMinutes}
-								onRetry={() => void fetchLearningSnapshot(selectedMinutes, false)}
+								onRetry={() => void fetchLearningSnapshot(selectedMinutes, false, examCourseId)}
 							/>
 						</section>
 
-						<section aria-label="随时提问或刷题" className="mx-auto max-w-[740px]">
+						<section aria-label="随时提问或刷题">
 							<h2 className="pb-3 font-ui text-base font-semibold text-[var(--text-primary)]">
 								随时提问
 							</h2>
@@ -846,70 +873,52 @@ export function HuoranHome({
 							{composerNotices}
 						</section>
 
-						{/* 次要重点区：未在今日安排中出现的到期知识点 & 待攻克卡点（有真实内容才渲染） */}
-						{(view.extraDueTopics.length > 0 || dashboard.stuckPoints.length > 0) && (
-							<section
-								aria-label="到期复习与待攻克卡点"
-								className={cn(
-									"grid grid-cols-1 gap-4",
-									view.extraDueTopics.length > 0 && dashboard.stuckPoints.length > 0 && "lg:grid-cols-2",
-								)}
-							>
-								{view.extraDueTopics.length > 0 && (
-									<div
-										data-testid="home-due-section"
-										className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
-									>
-										<div className="flex items-center justify-between gap-2 pb-3">
-											<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-												其他到期与易错点
-											</h2>
-											<Link
-												href="/mistakes"
-												className="lh-tabular group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
-											>
-												错题本{view.openMistakeCount > 0 ? ` (${view.openMistakeCount})` : ""}
-												<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-											</Link>
-										</div>
-
-										<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
-											{view.extraDueTopics.slice(0, 4).map((item) => (
-												<Link
-													key={item.id}
-													href={reviewTopicHref(item.id)}
-													className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
-												>
-													<div className="min-w-0 flex-1">
-														<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-															{item.title}
-														</p>
-														<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
-															{LEARNING_STAGE_LABEL[item.stage]}
-															{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : item.reason ? ` · ${item.reason}` : " · 已到期"}
-														</p>
-													</div>
-													<ArrowRightIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
-												</Link>
-											))}
-										</div>
+						{/* 次要重点区：仅保留未在今日安排中出现的到期/待纠错知识点，不再展示独立卡点卡 */}
+						{view.extraDueTopics.length > 0 && (
+							<section aria-label="其他到期与易错点">
+								<div data-testid="home-due-section" className="flex flex-col">
+									<div className="flex items-center justify-between gap-2 pb-3">
+										<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
+											其他到期与易错点
+										</h2>
+										<Link
+											href="/mistakes"
+											className="lh-tabular group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+										>
+											错题本{view.openMistakeCount > 0 ? ` (${view.openMistakeCount})` : ""}
+											<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+										</Link>
 									</div>
-								)}
 
-								{dashboard.stuckPoints.length > 0 && (
-									<StuckPointsCard
-										stuckPoints={dashboard.stuckPoints}
-										stuckCount={dashboard.counts.stuckCount}
-									/>
-								)}
+									<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+										{view.extraDueTopics.slice(0, 4).map((item) => (
+											<Link
+												key={item.id}
+												href={reviewTopicHref(item.id)}
+												className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+											>
+												<div className="min-w-0 flex-1">
+													<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
+														{item.title}
+													</p>
+													<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
+														{LEARNING_STAGE_LABEL[item.stage]}
+														{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : item.reason ? ` · ${item.reason}` : " · 已到期"}
+													</p>
+												</div>
+												<ArrowRightIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
+											</Link>
+										))}
+									</div>
+								</div>
 							</section>
 						)}
 
-						{/* 统计与 7 日节奏下移至底部 */}
+						{/* 统计与 7 日活跃位于底部，使用真实学习档案字段，不再以全时聊天数冒充学习次数 */}
 						<BottomStatsSection
 							dashboard={dashboard}
 							learning={learning}
-							rhythmSummaryText={rhythmSummaryText}
+							scope="all"
 						/>
 					</div>
 				)}
@@ -1075,29 +1084,20 @@ export function HuoranHome({
 							{composerNotices}
 						</section>
 
-						{/* 有真实历史时展示最近会话与卡点 */}
-						{(dashboard.recentCanvases.length > 0 || dashboard.stuckPoints.length > 0) && (
-							<section
-								aria-label="最近会话与待攻克卡点"
-								className="grid grid-cols-1 gap-4 lg:grid-cols-2"
-							>
-								{dashboard.recentCanvases.length > 0 && (
-									<RecentSessionsCard recentCanvases={dashboard.recentCanvases} />
-								)}
-								{dashboard.stuckPoints.length > 0 && (
-									<StuckPointsCard
-										stuckPoints={dashboard.stuckPoints}
-										stuckCount={dashboard.counts.stuckCount}
-									/>
-								)}
+						{/* 有真实历史时只展示最近对话；倒计时与任务已限定本课程 */}
+						{dashboard.recentCanvases.length > 0 && (
+							<section aria-label="最近对话" className="mx-auto max-w-[740px]">
+								<RecentSessionsCard recentCanvases={dashboard.recentCanvases} />
 							</section>
 						)}
 
-						{/* 统计与 7 日节奏下移至底部 */}
+						{/* 统计仅取本课程快照；未完成范围切换前不展示全局数字 */}
 						<BottomStatsSection
 							dashboard={dashboard}
 							learning={learning}
-							rhythmSummaryText={rhythmSummaryText}
+							scope="exam"
+							scopePending={statsScopePending}
+							scopeError={scopeError}
 						/>
 					</div>
 				)}
@@ -1179,10 +1179,7 @@ function PlanCard({
 	onRetry: () => void;
 }) {
 	return (
-		<div
-			data-testid="home-plan-section"
-			className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
-		>
+		<div data-testid="home-plan-section" className="flex flex-col">
 			<div className="flex flex-wrap items-center justify-between gap-2 pb-3">
 				<div className="flex items-center gap-2">
 					<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">今日安排</h2>
@@ -1340,13 +1337,10 @@ function RecentSessionsCard({
 	highlightContinue?: boolean;
 }) {
 	return (
-		<div
-			data-testid="home-continue-section"
-			className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
-		>
+		<div data-testid="home-continue-section" className="flex flex-col">
 			<div className="flex items-center justify-between gap-2 pb-3">
 				<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-					{highlightContinue ? "继续学习" : "最近学习"}
+					{highlightContinue ? "继续学习" : "最近对话"}
 				</h2>
 				<button
 					type="button"
@@ -1388,127 +1382,133 @@ function RecentSessionsCard({
 	);
 }
 
-function StuckPointsCard({
-	stuckPoints,
-	stuckCount,
-}: {
-	stuckPoints: HomeDashboardData["stuckPoints"];
-	stuckCount: number;
-}) {
-	return (
-		<div
-			data-testid="home-stuck-section"
-			className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
-		>
-			<div className="flex items-center justify-between gap-2 pb-3">
-				<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-					待攻克卡点
-				</h2>
-				<Link
-					href="/memory"
-					className="group lh-tabular inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)] sm:min-h-8"
-				>
-					去记忆库 ({stuckCount})
-					<ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-				</Link>
-			</div>
-
-			<div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
-				{stuckPoints.map((item) => {
-					const pct = Math.round(item.confidence * 100);
-					return (
-						<Link
-							key={item.id}
-							href="/memory"
-							className="-mx-2 block min-h-11 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
-						>
-							<div className="flex items-baseline justify-between gap-2">
-								<span className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-									{item.title}
-								</span>
-								<span className="lh-tabular shrink-0 whitespace-nowrap font-ui text-xs text-[var(--semantic-stuck)]">
-									记录置信度 <span className="font-mono">{pct}%</span>
-								</span>
-							</div>
-							<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
-								<div
-									className="h-full rounded-full bg-[var(--semantic-stuck)] transition-[width] duration-300"
-									style={{ width: `${Math.max(4, pct)}%` }}
-								/>
-							</div>
-							<p suppressHydrationWarning className="lh-tabular mt-1.5 font-mono text-xs text-[var(--text-muted)]">
-								{MEMORY_KIND_LABEL[item.kind]} · {formatRelative(item.updatedAt)}
-							</p>
-						</Link>
-					);
-				})}
-			</div>
-		</div>
-	);
-}
-
 function BottomStatsSection({
 	dashboard,
 	learning,
-	rhythmSummaryText,
+	scope,
+	scopePending = false,
+	scopeError = null,
 }: {
 	dashboard: HomeDashboardData;
 	learning: LearningFetchState;
-	rhythmSummaryText: string;
+	scope: "all" | "exam";
+	scopePending?: boolean;
+	scopeError?: string | null;
 }) {
+	// 考试态范围刷新完成前不展示全局数字，避免其他课程统计冒泡进来。
+	const stats = scope === "exam" && (scopePending || scopeError)
+		? null
+		: deriveHomeStats(dashboard, learning);
+	const activeDays = dashboard.counts.activeDaysCount;
+	const loading = learning.status === "loading" || (scope === "exam" && scopePending && !scopeError);
+	const error = learning.status === "error" || (scope === "exam" && Boolean(scopeError));
+	const errorText = scope === "exam" && scopeError ? scopeError : "暂时无法读取学习统计。";
+
+	const metrics = [
+		{
+			key: "corrected",
+			label: "今天独立订正",
+			value: stats ? stats.correctedToday : "—",
+			hint: "今天把此前做错的题独立订正正确的题数，不含看过提示或答案。",
+			testId: "home-stat-corrected-today",
+		},
+		{
+			key: "masteredWeek",
+			label: "7 天新增掌握",
+			value: stats ? stats.masteredWeek : "—",
+			hint: "近 7 个自然日内首次达到稳定掌握的知识点数。",
+			testId: "home-stat-mastered-week",
+		},
+		{
+			key: "due",
+			label: "待复习",
+			value: stats ? stats.due : "—",
+			hint: "已到复习时间、等待复习的知识点数。",
+			testId: "home-stat-due",
+		},
+		{
+			key: "activeDays",
+			label: "7 天活跃天数",
+			value: activeDays,
+			hint: "近 7 个自然日中有真实对话或作答记录的天数。",
+			testId: "home-stat-active-days",
+		},
+	] as const;
+
 	return (
 		<section
-			aria-label="学习节奏与统计"
+			aria-label={scope === "exam" ? "当前考试课程学习统计" : "学习统计"}
+			aria-describedby="home-stats-scope-note"
 			data-testid="home-stats-section"
-			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]"
+			className="mx-auto flex w-full max-w-[740px] flex-col"
 		>
-			<div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-				<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-					学习节奏与记录
-				</h2>
-				<span className="font-ui text-xs text-[var(--text-muted)]">
-					{dashboard.rhythm.windowLabel}
-				</span>
+			<div className="flex flex-wrap items-baseline justify-between gap-2 pb-3">
+				<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">学习统计</h2>
+				{scope === "exam" && (
+					<span className="font-ui text-xs text-[var(--text-muted)]">当前考试课程</span>
+				)}
 			</div>
 
-			<div className="grid grid-cols-1 items-center gap-5 border-t border-[var(--border-hairline)] pt-4 md:grid-cols-12">
-				<div className="md:col-span-6">
-					<RhythmChart days={dashboard.rhythm.days} />
-				</div>
-				<div className="grid grid-cols-3 gap-3 md:col-span-6">
-					<div>
-						<p className="lh-tabular font-mono text-xl font-semibold text-[var(--text-primary)]">
-							{dashboard.counts.totalSessions}
-						</p>
-						<p className="mt-1 font-ui text-xs text-[var(--text-muted)]">学习次数</p>
-					</div>
-					<div>
-						<p className="lh-tabular font-mono text-xl font-semibold text-[var(--text-primary)]">
-							{learning.status === "ready" && learning.snapshot.stats.masteredWeek > 0
-								? learning.snapshot.stats.masteredWeek
-								: dashboard.counts.strengthCount}
-						</p>
-						<p className="mt-1 font-ui text-xs text-[var(--text-muted)]">
-							{learning.status === "ready" && learning.snapshot.stats.masteredWeek > 0
-								? "本周掌握"
-								: "已记录强项"}
-						</p>
-					</div>
-					<div>
-						<p className="lh-tabular font-mono text-xl font-semibold text-[var(--text-primary)]">
-							{dashboard.counts.activeDaysCount}
-						</p>
-						<p className="mt-1 font-ui text-xs text-[var(--text-muted)]">活跃天数</p>
-					</div>
-				</div>
-			</div>
+			<div className="border-t border-[var(--border-hairline)] pt-4">
+				{loading && (
+					<p role="status" data-testid="home-stats-loading" className="mb-3 font-ui text-xs text-[var(--text-muted)]">
+						{scope === "exam" ? "正在按当前考试课程读取统计…" : "正在读取学习统计…"}
+					</p>
+				)}
+				{!loading && error && (
+					<p role="alert" data-testid="home-stats-error" className="mb-3 font-ui text-xs text-[var(--semantic-stuck)]">
+						{errorText}
+					</p>
+				)}
 
-			<p
-				data-testid="home-rhythm-summary"
-				className="lh-tabular mt-3 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]"
-			>
-				{rhythmSummaryText}
-			</p>
+				<div className="grid grid-cols-1 items-center gap-5 sm:grid-cols-12">
+					<div className="sm:col-span-5">
+						<RhythmChart days={dashboard.rhythm.days} />
+					</div>
+					<div className="sm:col-span-7">
+						<dl className="grid grid-cols-2 gap-x-4 gap-y-4">
+							{metrics.map((metric) => (
+								<div key={metric.key}>
+									<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
+										{metric.label}
+									</dt>
+									<dd
+										data-testid={metric.testId}
+										className="lh-tabular mt-1 font-mono text-xl font-semibold text-[var(--text-primary)]"
+									>
+										{metric.value}
+									</dd>
+								</div>
+							))}
+						</dl>
+
+						<dl className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
+							<div className="flex items-baseline gap-1.5">
+								<dt title="今天首次达到稳定掌握的知识点数。">今日新掌握</dt>
+								<dd data-testid="home-stat-mastered-today" className="lh-tabular font-mono text-[var(--text-primary)]">
+									{stats ? stats.masteredToday : "—"}
+								</dd>
+							</div>
+							<div className="flex items-baseline gap-1.5">
+								<dt title="间隔至少 7 天的独立复习中答对的题数 / 已作答的题数。">延迟复习答对</dt>
+								<dd data-testid="home-stat-delayed" className="lh-tabular font-mono text-[var(--text-primary)]">
+									{stats ? `${stats.delayedCorrect} / ${stats.delayedTotal}` : "—"}
+								</dd>
+							</div>
+						</dl>
+					</div>
+				</div>
+
+				<p
+					id="home-stats-scope-note"
+					data-testid="home-rhythm-summary"
+					className="mt-4 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]"
+				>
+					{scope === "exam"
+						? "订正、掌握与待复习仅统计当前考试课程；活跃按近 7 个自然日的全部对话与作答计。"
+						: "活跃按近 7 个自然日的真实对话与作答计；延迟复习指间隔 7 天后的独立复习。"}
+				</p>
+			</div>
 		</section>
 	);
 }
@@ -1594,7 +1594,7 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 			viewBox={`0 0 ${width} ${height}`}
 			className="h-20 w-full overflow-visible"
 			role="img"
-			aria-label="学习活动分布图"
+			aria-label="近 7 日对话与作答活动分布"
 		>
 			<line
 				x1={padX}

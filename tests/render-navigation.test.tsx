@@ -357,7 +357,7 @@ describe("HuoranPageShell 分区扩展与免密钥示范课", () => {
 });
 
 describe("侧栏新结构、折叠学习工具与移动端导航交互", () => {
-	it("桌面端展示单主操作「新建学习」、5 项主导航、最近学习、默认折叠的学习工具及底部设置", async () => {
+	it("桌面端展示单主操作「新建学习」、5 项主导航、最近对话、默认折叠的学习工具及底部设置", async () => {
 		const dom = await mountNavDom({ width: 1280, storage: { "lh:sidebar-open": "1" } });
 		try {
 			await dom.render(
@@ -386,11 +386,18 @@ describe("侧栏新结构、折叠学习工具与移动端导航交互", () => {
 				],
 			);
 			assert.equal(primaryLinks[0]?.getAttribute("aria-current"), "page");
-			assert.ok(dom.document.body.textContent?.includes("最近学习"));
-			assert.ok(dom.document.querySelector('[data-testid="session-search"]'));
-			assert.ok(dom.document.querySelector('[data-testid="session-kind-filter"]'));
+			assert.ok(dom.document.body.textContent?.includes("最近对话"));
+			assert.ok(!dom.document.body.textContent?.includes("最近学习"));
+			// 无对话时隐藏不必要的筛选控件，但保留创建、导航、搜索面板、学习工具、主题与设置快捷入口。
+			assert.equal(dom.document.querySelector('[data-testid="session-search"]'), null);
+			assert.equal(dom.document.querySelector('[data-testid="session-kind-filter"]'), null);
+			assert.equal(dom.document.querySelector('[data-testid="session-kind-filter-band"]'), null);
+			assert.ok(dom.document.querySelector('[data-testid="command-palette-trigger"]'));
+			assert.ok(dom.document.querySelector('[data-testid="learning-tools-toggle"]'));
 			assert.ok(dom.document.querySelector('[data-testid="huoran-theme-toggle"]'));
 			assert.ok(dom.document.querySelector('[data-testid="settings-entry"]'));
+			assert.ok(dom.document.querySelector('[data-testid="new-session"]'));
+			assert.match(dom.document.body.textContent ?? "", /还没有对话。/);
 
 			// 展开「学习工具」后可访问刷题巩固、知识地图、智能讲义、学习记忆与后台任务
 			const toolsToggle = dom.document.querySelector('[data-testid="learning-tools-toggle"]');
@@ -412,6 +419,53 @@ describe("侧栏新结构、折叠学习工具与移动端导航交互", () => {
 
 			await dom.click(newBtn);
 			assert.deepEqual(dom.pushed, ["/chat/new"]);
+		} finally {
+			await dom.close();
+		}
+	});
+
+	it("有对话时显示搜索与类型筛选，并保留全部快捷入口", async () => {
+		const chats = [
+			{
+				id: "chat_1",
+				title: "导数与瞬时速度",
+				kind: "teach",
+				createdAt: "2026-12-26T09:00:00.000Z",
+				updatedAt: "2026-12-26T10:00:00.000Z",
+				messageCount: 4,
+				phase: "teach",
+				pendingQuestion: false,
+				pendingProblem: false,
+				busy: false,
+				compacting: false,
+			},
+		];
+		const dom = await mountNavDom({
+			width: 1280,
+			storage: { "lh:sidebar-open": "1" },
+			fetchHandler: (url) => (url.startsWith("/api/chats") ? Response.json({ chats }) : undefined),
+		});
+		try {
+			await dom.render(
+				<Providers pathname="/" pushed={dom.pushed}>
+					<AppShell>
+						<main>首页正文</main>
+					</AppShell>
+				</Providers>,
+			);
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			});
+			assert.ok(dom.document.body.textContent?.includes("最近对话"));
+			assert.ok(dom.document.querySelector('[data-testid="session-search"]'), "search appears once chats exist");
+			assert.ok(dom.document.querySelector('[data-testid="session-kind-filter"]'), "kind filter appears once chats exist");
+			assert.ok(dom.document.body.textContent?.includes("导数与瞬时速度"));
+			// 快捷入口仍全部可用。
+			assert.ok(dom.document.querySelector('[data-testid="new-session"]'));
+			assert.ok(dom.document.querySelector('[data-testid="command-palette-trigger"]'));
+			assert.ok(dom.document.querySelector('[data-testid="learning-tools-toggle"]'));
+			assert.ok(dom.document.querySelector('[data-testid="huoran-theme-toggle"]'));
+			assert.ok(dom.document.querySelector('[data-testid="settings-entry"]'));
 		} finally {
 			await dom.close();
 		}
@@ -482,6 +536,13 @@ describe("侧栏新结构、折叠学习工具与移动端导航交互", () => {
 			for (const link of dom.document.querySelectorAll('nav[aria-label="主导航"] a')) {
 				assert.ok(link.className.includes("min-h-11"), "手机端每个主导航项至少 44px 高");
 			}
+			// 无对话时手机抽屉也不堆叠筛选控件，创建与全部快捷入口仍保留。
+			assert.equal(dom.document.querySelector('[data-testid="session-search"]'), null);
+			assert.equal(dom.document.querySelector('[data-testid="session-kind-filter"]'), null);
+			assert.ok(dom.document.querySelector('[data-testid="command-palette-trigger"]'));
+			assert.ok(dom.document.querySelector('[data-testid="learning-tools-toggle"]'));
+			assert.ok(dom.document.querySelector('[data-testid="huoran-theme-toggle"]'));
+			assert.ok(dom.document.querySelector('[data-testid="settings-entry"]'));
 			assert.ok(dom.document.querySelector('[data-testid="sidebar-backdrop"]'), "打开时展示可点按退出的遮罩层");
 
 			// 通过 Esc 退出抽屉

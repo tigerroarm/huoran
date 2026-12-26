@@ -46,6 +46,17 @@ export interface ModelEntryDescriptor {
 	testId?: "setup-cta-keys" | "setup-cta";
 }
 
+/** 首页底部统计只取真实学习快照与近 7 日活跃，不用全时会话数冒充学习次数。 */
+export interface HomeStatsView {
+	correctedToday: number;
+	masteredWeek: number;
+	due: number;
+	masteredToday: number;
+	delayedCorrect: number;
+	delayedTotal: number;
+	activeDays: number;
+}
+
 export const TIME_BUDGET_OPTIONS = [10, 15, 30, 45, 60] as const;
 
 export const STUDY_TASK_KIND_LABEL: Record<StudyTask["kind"], string> = {
@@ -122,6 +133,8 @@ export function isLearningSnapshot(raw: unknown): raw is LearningSnapshot {
 		&& typeof stats.masteredToday === "number"
 		&& typeof stats.masteredWeek === "number"
 		&& typeof stats.correctedToday === "number"
+		&& typeof stats.delayedCorrect === "number"
+		&& typeof stats.delayedTotal === "number"
 	);
 }
 
@@ -154,14 +167,47 @@ export function detectLocalTimeZone(): string | null {
 	}
 }
 
-export function buildLearningApiUrl(timeZone?: string | null, minutes?: number | null): string {
+export function buildLearningApiUrl(
+	timeZone?: string | null,
+	minutes?: number | null,
+	courseId?: string | null,
+): string {
 	const params = new URLSearchParams();
 	if (timeZone && timeZone.trim()) params.set("timeZone", timeZone.trim());
 	if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) {
 		params.set("minutes", String(Math.round(minutes)));
 	}
+	// 考试态只读取当前考试课程快照，避免统计、任务与错题串课。
+	if (courseId && courseId.trim()) params.set("courseId", courseId.trim());
 	const qs = params.toString();
 	return qs ? `/api/huoran/learning?${qs}` : "/api/huoran/learning";
+}
+
+/** 由真实学习快照与看板近 7 日活跃推导首页统计；加载或报错时返回 null，不伪造零值。 */
+export function deriveHomeStats(
+	dashboard: HomeDashboardData,
+	learning: LearningFetchState,
+): HomeStatsView | null {
+	if (learning.status !== "ready") return null;
+	const { stats } = learning.snapshot;
+	return {
+		correctedToday: stats.correctedToday,
+		masteredWeek: stats.masteredWeek,
+		due: stats.due,
+		masteredToday: stats.masteredToday,
+		delayedCorrect: stats.delayedCorrect,
+		delayedTotal: stats.delayedTotal,
+		activeDays: dashboard.counts.activeDaysCount,
+	};
+}
+
+/** 考试态快照若仍包含其他课程，需按当前考试课程重新拉取后再展示统计。 */
+export function snapshotNeedsExamScope(
+	snapshot: LearningSnapshot,
+	activeExam: ActiveExamSummary | null,
+): boolean {
+	if (!activeExam) return false;
+	return snapshot.courses.some((course) => course.id !== activeExam.course.id);
 }
 
 export function buildDashboardApiUrl(timeZone?: string | null): string {

@@ -12,6 +12,7 @@ import {
 	buildDashboardApiUrl,
 	buildLearningApiUrl,
 	computeExamCountdown,
+	deriveHomeStats,
 	deriveHomeView,
 	describeModelEntry,
 	detectNativeSpeechRecognition,
@@ -24,7 +25,9 @@ import {
 	pickStarterSuggestions,
 	reviewTopicHref,
 	selectActiveExam,
+	snapshotNeedsExamScope,
 } from "../components/huoran/home-state.ts";
+import { DEMO_LESSON_TITLE } from "../components/huoran/demo-lesson-data.ts";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
 import { AppearanceProvider } from "../components/settings/appearance.tsx";
@@ -565,15 +568,96 @@ describe("home-state pure contracts", () => {
 		assert.equal(deriveHomeView(emptyDash, { status: "ready", snapshot: pastExamSnap }).mode, "returning");
 	});
 
+	it("derives home stats from real learning fields and 7-day activity, not all-time chat counts", () => {
+		const now = new Date("2026-12-27T08:00:00.000Z");
+		const dashboard = buildHomeDashboard({
+			chats: [
+				{
+					id: "recent-chat",
+					title: "近期对话",
+					kind: "teach",
+					createdAt: "2026-12-27T06:00:00.000Z",
+					updatedAt: "2026-12-27T07:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-12-27T07:00:00.000Z")],
+				},
+				{
+					id: "old-chat",
+					title: "旧对话",
+					kind: "teach",
+					createdAt: "2026-11-01T07:00:00.000Z",
+					updatedAt: "2026-11-01T08:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-11-01T08:00:00.000Z")],
+				},
+			],
+			memory: emptyLearnerMemory(now.toISOString()),
+			handbooks: [],
+			now,
+			timeZone: "UTC",
+		});
+		assert.equal(dashboard.counts.totalSessions, 2);
+		assert.equal(dashboard.counts.activeDaysCount, 1);
+		const snapshot = makeSnapshot({
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 4,
+				correctedToday: 2,
+				due: 3,
+				openErrors: 1,
+				delayedCorrect: 3,
+				delayedTotal: 5,
+			},
+		});
+		assert.deepEqual(deriveHomeStats(dashboard, { status: "ready", snapshot }), {
+			correctedToday: 2,
+			masteredWeek: 4,
+			due: 3,
+			masteredToday: 1,
+			delayedCorrect: 3,
+			delayedTotal: 5,
+			activeDays: 1,
+		});
+		// 反例：加载中、报错或仅聊天快照绝不伪造学习统计零值。
+		assert.equal(deriveHomeStats(dashboard, { status: "loading" }), null);
+		assert.equal(deriveHomeStats(dashboard, { status: "error", message: "boom" }), null);
+		assert.deepEqual(deriveHomeStats(dashboard, { status: "ready", snapshot: makeSnapshot() }), {
+			...{ correctedToday: 0, masteredWeek: 0, due: 0, masteredToday: 0, delayedCorrect: 0, delayedTotal: 0 },
+			activeDays: 1,
+		});
+	});
+
+	it("detects when an exam snapshot still needs course scoping", () => {
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const globalSnapshot = makeSnapshot({ date: "2026-12-27", courses: [examCourse, otherCourse] });
+		const activeExam = selectActiveExam(globalSnapshot, Date.parse("2026-12-27T00:00:00.000Z"));
+		assert.ok(activeExam);
+		assert.equal(activeExam.course.id, "exam");
+		assert.equal(snapshotNeedsExamScope(globalSnapshot, activeExam), true);
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse, examCourse] }), activeExam), true);
+		// 反例：已按考试课程返回或非考试态不再触发额外拉取。
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ date: "2026-12-27", courses: [examCourse] }), activeExam), false);
+		assert.equal(snapshotNeedsExamScope(globalSnapshot, null), false);
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse] }), activeExam), true);
+	});
+
 	it("validates snapshot/dashboard payloads, URL builders, model entry, and speech detection", () => {
 		assert.equal(isLearningSnapshot(makeSnapshot()), true);
 		assert.equal(isLearningSnapshot({ courses: [] }), false);
 		assert.equal(isLearningSnapshot(null), false);
+		const missingDelayed = { ...makeSnapshot().stats } as Record<string, unknown>;
+		delete missingDelayed.delayedCorrect;
+		assert.equal(isLearningSnapshot({ ...makeSnapshot(), stats: missingDelayed }), false, "missing delayed stats must be rejected");
+		const missingDelayedTotal = { ...makeSnapshot().stats } as Record<string, unknown>;
+		delete missingDelayedTotal.delayedTotal;
+		assert.equal(isLearningSnapshot({ ...makeSnapshot(), stats: missingDelayedTotal }), false);
 
 		assert.ok(parseDashboardRefreshPayload({ dashboard: emptyDashboard(), profileName: "小明" }));
 		assert.equal(parseDashboardRefreshPayload({ dashboard: null }), null);
 
 		assert.equal(buildLearningApiUrl("Asia/Shanghai", 45), "/api/huoran/learning?timeZone=Asia%2FShanghai&minutes=45");
+		assert.equal(buildLearningApiUrl("Asia/Shanghai", 45, "course_1"), "/api/huoran/learning?timeZone=Asia%2FShanghai&minutes=45&courseId=course_1");
 		assert.equal(buildDashboardApiUrl("Asia/Shanghai"), "/api/huoran/dashboard?timeZone=Asia%2FShanghai");
 		assert.equal(reviewTopicHref("topic/a b"), "/review?topic=topic%2Fa%20b");
 		assert.equal(examSimulationHref("course 1"), "/review?mode=exam&course=course%201");
@@ -620,8 +704,18 @@ describe("HuoranHome three-state UI", () => {
 			// 问答 / 刷题模式切换与拖图/拍照、我的资料、免费示范课与试题入口。
 			assert.ok(document.querySelector('[data-testid="home-composer-input"]'));
 			assert.equal(document.querySelector('[data-testid="home-materials-link"]')?.getAttribute("href"), "/materials");
-			assert.equal(document.querySelector('[data-testid="home-demo-lesson"]')?.getAttribute("href"), "/demo");
-			assert.equal(document.querySelector('[data-testid="home-demo-practice"]')?.getAttribute("href"), "/demo?step=practice");
+			const demoLesson = document.querySelector('[data-testid="home-demo-lesson"]');
+			const demoPractice = document.querySelector('[data-testid="home-demo-practice"]');
+			assert.equal(demoLesson?.getAttribute("href"), "/demo");
+			assert.equal(demoPractice?.getAttribute("href"), "/demo?step=practice");
+			// 新用户示范课：真实课程标题、主行动明确（主按钮 vs 次级 ghost），不再重复说明。
+			const demoText = document.querySelector('[data-testid="home-demo-strip"]')?.textContent ?? "";
+			assert.ok(demoText.includes(DEMO_LESSON_TITLE), "demo strip title matches the actual lesson");
+			assert.match(demoText, /开始示范课/);
+			assert.match(demoText, /直接做题/);
+			assert.match(demoLesson?.className ?? "", /bg-primary/);
+			assert.doesNotMatch(demoText, /先看一节示范课|无需密钥，可直接看讲解或试做示范题|体验试题/);
+			assert.equal(document.querySelector('[data-testid="home-stats-section"]'), null, "first state never renders empty stats card");
 
 			// smoke 强依赖节点：home-model-status span:last-child、setup-cta-keys、home-rhythm-summary。
 			const statusLabel = document.querySelector('[data-testid="home-model-status"] span:last-child');
@@ -631,11 +725,12 @@ describe("HuoranHome three-state UI", () => {
 			assert.equal(document.querySelectorAll('[data-testid="home-onboarding"]').length, 0, "no duplicate onboarding card");
 			assert.equal(document.querySelectorAll('[data-testid="home-onboarding-setup"]').length, 0, "no duplicate onboarding setup CTA");
 
-			// 空态去掉空白卡片，但保留诚实的 home-rhythm-summary 小字提示。
-			assert.doesNotMatch(document.body.textContent ?? "", /还没有学习记录|暂无已记录的卡点/);
+			// 空态去掉空白卡片与“暂无/尚无”占位，保留 smoke 依赖且含中文字形的 home-rhythm-summary。
+			assert.doesNotMatch(document.body.textContent ?? "", /还没有学习记录|暂无已记录的卡点|暂无|尚无/);
 			const summary = document.querySelector('[data-testid="home-rhythm-summary"]');
-			assert.ok(summary && /尚无学习记录/.test(summary.textContent ?? ""));
+			assert.ok(summary && /只保存在本机/.test(summary.textContent ?? ""));
 			assert.match(summary.className, /font-ui/);
+			assert.doesNotMatch(main?.textContent ?? "", /学习次数|已记录强项|待攻克卡点|窗口内/);
 
 			// 语音不可用时不展示语音按钮。
 			assert.equal(document.querySelector('[data-testid="home-voice-button"]'), null);
@@ -789,7 +884,7 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("returning state: prioritizes continue sessions, plan tasks with time selector, due topics, stuck points, and moves stats down", async () => {
+	it("returning state: aligns plan/composer/stats, shows due topics and real stats, and omits the stuck card", async () => {
 		const requestedMinutes: string[] = [];
 		const snapshot30 = makeSnapshot({
 			minutes: 30,
@@ -887,9 +982,26 @@ describe("HuoranHome three-state UI", () => {
 					TIME_BUDGET_OPTIONS.map((mins) => `${mins} 分钟`),
 				);
 
-				// 卡点保留诚实标签“记录置信度”。
-				const stuckText = document.querySelector('[data-testid="home-stuck-section"]')?.textContent ?? "";
-				assert.match(stuckText, /记录置信度/);
+				// 去掉独立“待攻克卡点”卡；统计改为真实学习字段，不再出现旧的学习次数/已记录强项/窗口内。
+				assert.equal(document.querySelector('[data-testid="home-stuck-section"]'), null);
+				assert.doesNotMatch(document.querySelector("main")?.textContent ?? "", /待攻克卡点|记录置信度|学习次数|已记录强项|窗口内/);
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "0 / 0");
+				const statsText = statsSec.textContent ?? "";
+				for (const label of ["今天独立订正", "7 天新增掌握", "待复习", "7 天活跃天数", "今日新掌握", "延迟复习答对"]) {
+					assert.ok(statsText.includes(label), `stats must present ${label}`);
+				}
+				assert.equal(statsSec.getAttribute("aria-describedby"), "home-stats-scope-note");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /近 7 个自然日/);
+
+				// 三块内容统一在 740px 列内对齐，计划与统计是平铺区块而非悬浮卡（不叠加阴影）。
+				assert.ok(statsSec.parentElement?.className.includes("max-w-[740px]"), "stats shares the 740px aligned column");
+				assert.ok(planSec.className.includes("flex flex-col") && !planSec.className.includes("shadow-"), "plan is flat, not a floating card");
+				assert.equal(statsSec.className.includes("shadow-"), false, "stats is flat, not a floating card");
 
 				// 点击时间选择 15 分钟会向 /api/huoran/learning 传 minutes=15。
 				const btn15 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
@@ -1007,6 +1119,100 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
+	it("returning chat-only state: reports real 7-day active days, not all-time chat count as study times", async () => {
+		const now = new Date("2026-12-27T08:00:00.000Z");
+		const dashboard = buildHomeDashboard({
+			chats: [
+				{
+					id: "chat_recent",
+					title: "昨天的导数问题",
+					kind: "teach",
+					createdAt: "2026-12-27T06:00:00.000Z",
+					updatedAt: "2026-12-27T07:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-12-27T07:00:00.000Z")],
+				},
+				{
+					id: "chat_old",
+					title: "上个月的旧对话",
+					kind: "teach",
+					createdAt: "2026-11-01T07:00:00.000Z",
+					updatedAt: "2026-11-01T08:00:00.000Z",
+					messageCount: 3,
+					messageTimestamps: [
+						Date.parse("2026-11-01T07:30:00.000Z"),
+						Date.parse("2026-11-01T07:45:00.000Z"),
+						Date.parse("2026-11-01T08:00:00.000Z"),
+					],
+				},
+			],
+			memory: emptyLearnerMemory(now.toISOString()),
+			handbooks: [],
+			now,
+			timeZone: "UTC",
+		});
+		assert.equal(dashboard.counts.totalSessions, 2);
+		assert.equal(dashboard.counts.activeDaysCount, 1);
+		await withMountedHome(
+			{
+				dashboard,
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeSnapshot()),
+			},
+			async ({ document }) => {
+				const main = document.querySelector("main");
+				assert.equal(main?.getAttribute("data-home-mode"), "returning");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "0");
+				assert.doesNotMatch(main?.textContent ?? "", /学习次数|已记录强项|窗口内/);
+				const chart = document.querySelector('[data-testid="home-stats-section"] svg[role="img"]');
+				assert.equal(chart?.getAttribute("aria-label"), "近 7 日对话与作答活动分布");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /真实对话与作答/);
+			},
+		);
+	});
+
+	it("returning stats: exposes masteredToday, delayed review accuracy and metric definitions", async () => {
+		const snapshot = makeSnapshot({
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 4,
+				correctedToday: 2,
+				due: 3,
+				openErrors: 1,
+				delayedCorrect: 3,
+				delayedTotal: 5,
+			},
+		});
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(snapshot),
+			},
+			async ({ document }) => {
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "4");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "3");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "3 / 5");
+				const statsSec = document.querySelector('[data-testid="home-stats-section"]');
+				assert.equal(statsSec?.getAttribute("aria-describedby"), "home-stats-scope-note");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /延迟复习/);
+				const labels = [...document.querySelectorAll('[data-testid="home-stats-section"] dt')];
+				for (const label of ["今天独立订正", "7 天新增掌握", "待复习", "7 天活跃天数", "今日新掌握", "延迟复习答对"]) {
+					const node = labels.find((el) => el.textContent?.trim() === label);
+					assert.ok(node?.getAttribute("title"), `${label} keeps its definition hint`);
+				}
+			},
+		);
+	});
+
 	it("returning state counterexamples: pending or failed learning API never misreports empty tasks", async () => {
 		// 反例 1：接口处于未返回（挂起）状态，不能误报无任务。
 		let resolvePending!: (res: Response) => void;
@@ -1023,6 +1229,9 @@ describe("HuoranHome three-state UI", () => {
 			async ({ document }) => {
 				assert.ok(document.querySelector('[data-testid="home-plan-loading"]'));
 				assert.equal(document.querySelector('[data-testid="home-plan-empty"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-loading"]'), "stats keeps an honest loading state");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
 				resolvePending(Response.json(makeSnapshot()));
 			},
 		);
@@ -1038,6 +1247,8 @@ describe("HuoranHome three-state UI", () => {
 			async ({ document }) => {
 				assert.ok(document.querySelector('[data-testid="home-plan-error"]'));
 				assert.equal(document.querySelector('[data-testid="home-plan-empty"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-error"]'), "stats never fabricates zeros on failure");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
 			},
 		);
 
@@ -1125,15 +1336,47 @@ describe("HuoranHome three-state UI", () => {
 				delayedTotal: 0,
 			},
 		});
+		const scopedStats = {
+			masteredToday: 1,
+			masteredWeek: 2,
+			correctedToday: 1,
+			due: 1,
+			openErrors: 1,
+			delayedCorrect: 2,
+			delayedTotal: 3,
+		};
+		const scopedSnapshot = makeSnapshot({
+			...examSnapshot,
+			courses: examSnapshot.courses.filter((course) => course.id === "math-final"),
+			topics: examSnapshot.topics.filter((topic) => topic.courseId === "math-final"),
+			mistakes: examSnapshot.mistakes.filter((mistake) =>
+				examSnapshot.topics.some((topic) => topic.id === mistake.question.topicId && topic.courseId === "math-final"),
+			),
+			plan: examSnapshot.plan.filter((task) =>
+				examSnapshot.topics.some((topic) => topic.id === task.topicId && topic.courseId === "math-final"),
+			),
+			// 在真实接口语义下按 courseId 返回裁剪后的考试课程快照。
+			stats: scopedStats,
+		});
+		let scopedRequests = 0;
 
 		await withMountedHome(
 			{
 				dashboard: emptyDashboard(),
 				catalog: readyCatalog(),
 				initialConfigured: true,
-				learningResponse: async () => Response.json(examSnapshot),
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId) {
+						assert.equal(courseId, "math-final");
+						scopedRequests += 1;
+						return Response.json(scopedSnapshot);
+					}
+					return Response.json(examSnapshot);
+				},
 			},
-			async ({ document }) => {
+			async ({ document, flush, fetchedUrls }) => {
+				await flush();
 				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
 				assert.equal(
 					document.querySelector('[data-testid="home-exam-countdown"]')?.textContent?.trim(),
@@ -1172,6 +1415,96 @@ describe("HuoranHome three-state UI", () => {
 					/错题本 \(1\)/,
 					"exam mistakes count only includes the active exam course",
 				);
+
+				// 考试态统计只展示带 courseId 拉取后的本课程快照，不串用其他课程数字。
+				assert.ok(scopedRequests >= 1, "exam mode refetches scoped snapshot");
+				assert.ok(fetchedUrls.some((url) => url.includes("courseId=math-final")), "scoped request carries courseId");
+				const statsSec = document.querySelector('[data-testid="home-stats-section"]');
+				assert.equal(statsSec?.getAttribute("aria-label"), "当前考试课程学习统计");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "2 / 3");
+				assert.match(statsSec?.textContent ?? "", /仅统计当前考试课程/);
+			},
+		);
+	});
+
+	it("exam scope: pending course-scoped snapshot never flashes other-course stats", async () => {
+		const globalSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [
+				{ id: "exam-course", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 },
+				{ id: "other-course", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 },
+			],
+			topics: [
+				{ id: "exam-topic", courseId: "exam-course", title: "特征值", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "other-topic", courseId: "other-course", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+			],
+			stats: {
+				masteredToday: 6,
+				masteredWeek: 7,
+				correctedToday: 5,
+				due: 9,
+				openErrors: 8,
+				delayedCorrect: 4,
+				delayedTotal: 9,
+			},
+		});
+		const scopedSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [globalSnapshot.courses[0]!],
+			topics: [globalSnapshot.topics[0]!],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 2,
+				correctedToday: 1,
+				due: 1,
+				openErrors: 1,
+				delayedCorrect: 2,
+				delayedTotal: 3,
+			},
+		});
+		let resolveScoped!: (res: Response) => void;
+		const pending = new Promise<Response>((resolve) => {
+			resolveScoped = resolve;
+		});
+		let scopedUrl = "";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "exam-course") {
+						scopedUrl = url;
+						return pending;
+					}
+					assert.equal(courseId, null);
+					return Response.json(globalSnapshot);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				assert.ok(scopedUrl.includes("courseId=exam-course"), "scoped request fired for active exam course");
+				assert.ok(document.querySelector('[data-testid="home-stats-loading"]'));
+				assert.match(document.querySelector('[data-testid="home-stats-loading"]')?.textContent ?? "", /当前考试课程/);
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "—");
+				assert.doesNotMatch(document.querySelector('[data-testid="home-stats-section"]')?.textContent ?? "", /1 \/ 2|2 \/ 3/);
+				resolveScoped(Response.json(scopedSnapshot));
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "2 / 3");
 			},
 		);
 	});
