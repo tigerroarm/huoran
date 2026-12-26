@@ -79,6 +79,7 @@ import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
 import { latestLearnerQuestion, learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
 import { searchKnowledge } from "./huoran-knowledge.ts";
+import { studyPlan } from "./study-plan.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -792,6 +793,7 @@ export async function handleChatInput(
 						searchAvailable,
 						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
+						studyPlan: (input) => studyPlan(input),
 					},
 					agentOpts,
 				)
@@ -808,6 +810,8 @@ export async function handleChatInput(
 						searchAvailable,
 						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
+						// 直接答疑读取真实学习档案排计划；普通 probe 不注入。
+						...(agentOpts.direct ? { studyPlan: (input) => studyPlan(input) } : {}),
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.

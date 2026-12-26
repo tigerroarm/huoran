@@ -28,6 +28,7 @@ import { practiceTools, createPracticeGate, type PracticeGate, type PracticeTool
 import { pluginProblemTools, isPluginProblemPoseAcknowledgment, type NativePluginProblemContribution } from "./plugin-problem-tools.ts";
 import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
+import { studyPlanTool } from "./tools/study-plan.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
@@ -70,7 +71,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep", CALCULATE_TOOL,
-	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", "study_ui", "remember_learner", "search_knowledge", sendToUserTool.name,
+	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", "study_ui", "remember_learner", "search_knowledge", "study_plan", sendToUserTool.name,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -477,9 +478,16 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOptions = {}) {
 	const tools = createProberTools(ctx, opts.toolToggles);
 	// 问答只查用户导入的资料，避免单题被切换到诊断流程或扩大到本机文件搜索。
-	// calculate 仅在这里和教师注册表中追加，不进入 createProberTools，避免污染 probe 注册表与显式自定义工具测试通路。
+	// calculate 与 study_plan 仅在直接答疑和教师注册表中追加，不进入 createProberTools，避免污染普通 probe 注册表与显式自定义工具测试通路。
 	const available = opts.direct
-		? [tools.study_ui, tools.remember_learner, tools.search_knowledge, tools.research, withArgumentHeal(calculateTool)].filter(tool => tool !== undefined)
+		? [
+			tools.study_ui,
+			tools.remember_learner,
+			tools.search_knowledge,
+			tools.research,
+			ctx.studyPlan ? withArgumentHeal(studyPlanTool(ctx.studyPlan)) : undefined,
+			withArgumentHeal(calculateTool),
+		].filter(tool => tool !== undefined)
 		: Object.values(tools);
 	return baseAgentOptions("prober", opts, available);
 }
