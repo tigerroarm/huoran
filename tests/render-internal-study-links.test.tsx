@@ -29,6 +29,9 @@ describe("allowedStudyHref", () => {
 		"/courses?id=course_calc-01",
 		"/courses?id=5f72ece0-0d7f-4509-b327-d6364777ace3",
 		`/courses?id=${"a".repeat(128)}`,
+		"/courses?id=course_calc-01&examDate=2027-01-20",
+		"/courses?examDate=2027-01-20&id=course-a",
+		"/courses?id=course-a&examDate=2028-02-29",
 		"/review?question=5f72ece0-0d7f-4509-b327-d6364777ace3&minutes=10",
 		"/review?question=q-1&topic=topic_1&minutes=1",
 		"/review?minutes=480&course=course-b&topic=topic-a&question=question_b",
@@ -120,6 +123,24 @@ describe("allowedStudyHref", () => {
 			"/review?course=c%2E1",
 			"/review?question=",
 		],
+		"invalid exam date links": [
+			"/courses?examDate=2027-01-20",
+			"/courses?id=course-a&examDate=",
+			"/courses?id=course-a&examDate=2026-02-30",
+			"/courses?id=course-a&examDate=2027-02-29",
+			"/courses?id=course-a&examDate=2027-13-01",
+			"/courses?id=course-a&examDate=2027-00-10",
+			"/courses?id=course-a&examDate=2027-1-01",
+			"/courses?id=course-a&examDate=2027-01-1",
+			"/courses?id=course-a&examDate=0000-01-01",
+			"/courses?id=course-a&examDate=2027-01-20T00:00:00",
+			"/courses?id=course-a&examDate=2027-01-20%20",
+			"/courses?id=course-a&examDate=2027-01-20&examDate=2027-01-21",
+			"/courses?id=course-a&id=course-b&examDate=2027-01-20",
+			"/courses?id=course-a&examDate=2027-01-20&foo=bar",
+			"/courses?id=course-a&examDate=2027-01-20#frag",
+			"/review?course=course-a&examDate=2027-01-20",
+		],
 		"malformed query/fragment": [
 			"/review?",
 			"/courses?",
@@ -152,6 +173,7 @@ describe("MessageResponse 普通聊天站内学习链接", () => {
 			["/review?question=5f72ece0-0d7f-4509-b327-d6364777ace3&minutes=10", "今日计划"],
 			["/review?course=course-b&minutes=480&topic=topic_1&question=q-1", "完整计划"],
 			["/review?topic=topic_chain&minutes=1", "边界分钟"],
+			["/courses?id=course-a&examDate=2027-01-20", "核对考试日期"],
 		];
 		for (const [href, text] of cases) {
 			const doc = chat(`[${text}](${href})`);
@@ -258,6 +280,10 @@ describe("MessageResponse 普通聊天站内学习链接", () => {
 			"[考试编号](/review?exam=exam-1&course=course-a)",
 			"[课程重复](/courses?id=course-a&id=course-b)",
 			"[课程未知参数](/courses?id=course-a&topic=topic-1)",
+			"[非法考试日期](/courses?id=course-a&examDate=2026-02-30)",
+			"[重复考试日期](/courses?id=course-a&examDate=2027-01-20&examDate=2027-01-21)",
+			"[缺少课程编号](/courses?examDate=2027-01-20)",
+			"[考试日期未知参数](/courses?id=course-a&examDate=2027-01-20&foo=bar)",
 		];
 		for (const md of cases) {
 			assert.equal(chat(md).querySelector("a"), null, md);

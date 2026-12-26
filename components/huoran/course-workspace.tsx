@@ -24,6 +24,9 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+// 复用核心日期校验：建议链接的有效自然日与学习档案/学习计划保持一致。
+// eslint-disable-next-line import/no-restricted-paths -- 本次批准范围直接复用纯核心日期校验
+import { validStudyDate } from "@/src/core/study-stats";
 import type {
 	LearningCommand,
 	LearningCourse,
@@ -56,6 +59,7 @@ import {
 	emptyCourseCreateDraft,
 	type CourseCreateDraft,
 	type CourseEditDraft,
+	type CourseEditExamSuggestion,
 } from "./course-forms";
 import { CourseTopicList } from "./course-topic-list";
 import { courseAtlasHref } from "./course-atlas-model";
@@ -64,6 +68,56 @@ import { TeacherCourseCoach } from "./course-coach-teacher";
 import { buildMaterialUrl } from "./material-types";
 
 type OpenPanel = "none" | "create" | "import";
+
+type EditExamSuggestion = CourseEditExamSuggestion & { courseId: string };
+
+interface IncomingExamSuggestion {
+	courseId: string;
+	examDate: string;
+}
+
+// 仅解析合法的 id + examDate 到达参数；null 表示地址栏不可信，不再回退读取。
+function resolveIncomingExamSuggestion(
+	initialCourseId: string | undefined,
+	initialExamDate: string | null | undefined,
+): IncomingExamSuggestion | null {
+	let rawDate: string | null = null;
+	if (typeof initialExamDate === "string") {
+		rawDate = initialExamDate;
+	} else if (initialExamDate === undefined && typeof window !== "undefined") {
+		const params = new URLSearchParams(window.location.search);
+		const keys = [...new Set(params.keys())];
+		if (!keys.every((key) => key === "id" || key === "examDate")) return null;
+		if (params.getAll("id").length !== 1 || params.getAll("examDate").length !== 1) return null;
+		rawDate = params.get("examDate");
+	}
+	if (typeof rawDate !== "string" || !validStudyDate(rawDate)) return null;
+	let courseId = initialCourseId?.trim() ?? "";
+	if (!courseId && typeof window !== "undefined") {
+		courseId = new URLSearchParams(window.location.search).get("id")?.trim() ?? "";
+	}
+	if (!courseId) return null;
+	return { courseId, examDate: rawDate };
+}
+
+// 建议参数只消费一次：清理地址栏，避免刷新、切课或前进后退时重复触发。
+function clearExamDateParamFromUrl(): void {
+	if (typeof window === "undefined" || !window.history) return;
+	const replace = window.history.replaceState;
+	if (typeof replace !== "function") return;
+	try {
+		const url = new URL(window.location.href);
+		if (url.protocol !== "http:" && url.protocol !== "https:") return;
+		if (!url.searchParams.has("examDate")) return;
+		url.searchParams.delete("examDate");
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+			replace.call(window.history, null, "", next);
+		}
+	} catch {
+		// 非标准 URL 环境下忽略地址栏同步，不影响建议展示与编辑流程。
+	}
+}
 
 function RelatedLinkIcon({ linkKey }: { linkKey: (typeof COURSE_RELATED_LINKS)[number]["key"] }) {
 	switch (linkKey) {
@@ -87,9 +141,11 @@ function RelatedLinkIcon({ linkKey }: { linkKey: (typeof COURSE_RELATED_LINKS)[n
  */
 export function CourseWorkspace({
 	initialCourseId,
+	initialExamDate,
 	timeZone: explicitTimeZone,
 }: {
 	initialCourseId?: string;
+	initialExamDate?: string | null;
 	timeZone?: string;
 }) {
 	const timeZone = useMemo(() => explicitTimeZone ?? detectTimeZone(), [explicitTimeZone]);
@@ -117,6 +173,14 @@ export function CourseWorkspace({
 	const [editDraft, setEditDraft] = useState<CourseEditDraft | null>(null);
 	const [editBusy, setEditBusy] = useState(false);
 	const [editError, setEditError] = useState<string | null>(null);
+	const [pendingExamSuggestion, setPendingExamSuggestion] = useState<IncomingExamSuggestion | null>(() =>
+		resolveIncomingExamSuggestion(initialCourseId, initialExamDate),
+	);
+	const [editExamSuggestion, setEditExamSuggestion] = useState<EditExamSuggestion | null>(null);
+	const initialArrivalToken = pendingExamSuggestion
+		? `${pendingExamSuggestion.courseId}\n${pendingExamSuggestion.examDate}`
+		: null;
+	const handledArrivalRef = useRef<string | null>(initialArrivalToken);
 
 	const [calculusBusy, setCalculusBusy] = useState(false);
 	const [pageError, setPageError] = useState<string | null>(null);
@@ -200,6 +264,41 @@ export function CourseWorkspace({
 		};
 	}, []);
 
+	// 捕获新到达的合法考试日期建议，并立即从地址栏移除参数只消费一次。
+	useEffect(() => {
+		const incoming = resolveIncomingExamSuggestion(initialCourseId, initialExamDate);
+		if (incoming) {
+			const token = `${incoming.courseId}\n${incoming.examDate}`;
+			if (handledArrivalRef.current !== token) {
+				handledArrivalRef.current = token;
+				setPendingExamSuggestion(incoming);
+			}
+		}
+		clearExamDateParamFromUrl();
+	}, [initialCourseId, initialExamDate]);
+
+	// 快照到位后仅对目标在学课程核对建议；无效、过期、已归档或找不到时丢弃，绝不套到其他课程。
+	useEffect(() => {
+		if (!pendingExamSuggestion || !snapshot) return;
+		const incoming = pendingExamSuggestion;
+		setPendingExamSuggestion(null);
+		clearExamDateParamFromUrl();
+		// 用户正在编辑时保留原草稿与焦点，不被到达建议覆盖。
+		if (editingCourseId !== null) return;
+		const target = snapshot.courses.find((course) => course.id === incoming.courseId);
+		if (!target || isCourseArchived(target) || selectedIdRef.current !== target.id) return;
+		if (incoming.examDate < snapshot.date) return;
+		if ((target.examDate ?? "") === incoming.examDate) return;
+		setEditingCourseId(target.id);
+		setEditDraft({ ...courseEditDraftFrom(target), examDate: incoming.examDate });
+		setEditError(null);
+		setEditExamSuggestion({
+			courseId: target.id,
+			suggestedExamDate: incoming.examDate,
+			savedExamDate: target.examDate,
+		});
+	}, [pendingExamSuggestion, snapshot, editingCourseId]);
+
 	// 响应浏览器前进/后退对 ?id= 的切换，并为缺失/失效的 id 回退到在学课程。
 	useEffect(() => {
 		const onPopState = () => {
@@ -212,9 +311,12 @@ export function CourseWorkspace({
 			setEditingCourseId(null);
 			setEditDraft(null);
 			setEditError(null);
+			setEditExamSuggestion(null);
+			setPendingExamSuggestion(null);
 			setArchiveConfirmingId(null);
 			setHighlightedTopicId(null);
 			if (resolvedId !== urlId) syncCourseIdToUrl(resolvedId);
+			clearExamDateParamFromUrl();
 		};
 		window.addEventListener("popstate", onPopState);
 		return () => window.removeEventListener("popstate", onPopState);
@@ -276,6 +378,7 @@ export function CourseWorkspace({
 		setEditingCourseId(null);
 		setEditDraft(null);
 		setEditError(null);
+		setEditExamSuggestion(null);
 		setArchiveConfirmingId(null);
 		setHighlightedTopicId(null);
 	};
@@ -322,6 +425,7 @@ export function CourseWorkspace({
 				setEditingCourseId(null);
 				setEditDraft(null);
 				setEditError(null);
+				setEditExamSuggestion(null);
 				setStatusMessage(`已归档课程「${course.title}」。`);
 			} else {
 				pendingFocusCourseIdRef.current = course.id;
@@ -394,6 +498,7 @@ export function CourseWorkspace({
 			}
 			setEditingCourseId(null);
 			setEditDraft(null);
+			setEditExamSuggestion(null);
 			await fetchSnapshot();
 			setStatusMessage(`已更新课程「${payload.title}」的目标与计划。`);
 			editTriggerRef.current?.focus();
@@ -936,10 +1041,12 @@ export function CourseWorkspace({
 															setEditingCourseId(null);
 															setEditDraft(null);
 															setEditError(null);
+															setEditExamSuggestion(null);
 														} else {
 															setEditingCourseId(selectedCourse.id);
 															setEditDraft(courseEditDraftFrom(selectedCourse));
 															setEditError(null);
+															setEditExamSuggestion(null);
 														}
 													}}
 													className="min-h-11 sm:min-h-9"
@@ -1117,11 +1224,17 @@ export function CourseWorkspace({
 										onDraftChange={setEditDraft}
 										busy={editBusy}
 										error={editError}
+										examDateSuggestion={
+											editExamSuggestion?.courseId === selectedCourse.id
+												? editExamSuggestion
+												: null
+										}
 										onSubmit={handleUpdateCourse}
 										onCancel={() => {
 											setEditingCourseId(null);
 											setEditDraft(null);
 											setEditError(null);
+											setEditExamSuggestion(null);
 											editTriggerRef.current?.focus();
 										}}
 									/>

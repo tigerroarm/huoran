@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { AlertCircleIcon, FileUpIcon, Loader2Icon, XIcon } from "lucide-react";
+import { AlertCircleIcon, CalendarIcon, FileUpIcon, Loader2Icon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -37,6 +37,11 @@ export interface CourseEditDraft {
 	goal: string;
 	examDate: string;
 	minutes: string;
+}
+
+export interface CourseEditExamSuggestion {
+	suggestedExamDate: string;
+	savedExamDate?: string;
 }
 
 export function courseEditDraftFrom(course: LearningCourse): CourseEditDraft {
@@ -281,6 +286,7 @@ export function CourseEditForm({
 	onDraftChange,
 	busy,
 	error,
+	examDateSuggestion = null,
 	onSubmit,
 	onCancel,
 }: {
@@ -289,17 +295,23 @@ export function CourseEditForm({
 	onDraftChange: (next: CourseEditDraft) => void;
 	busy: boolean;
 	error: string | null;
+	examDateSuggestion?: CourseEditExamSuggestion | null;
 	onSubmit: (payload: { courseId: string; title: string; goal: string; examDate?: string; minutes: number }) => Promise<void> | void;
 	onCancel: () => void;
 }) {
 	const baseId = useId();
 	const goalRef = useRef<HTMLInputElement>(null);
+	const examDateRef = useRef<HTMLInputElement>(null);
+	const hasExamDateSuggestion = Boolean(examDateSuggestion);
 	const [validationError, setValidationError] = useState<string | null>(null);
 	const visibleError = validationError ?? error;
 
 	useEffect(() => {
-		goalRef.current?.focus();
-	}, [course.id]);
+		// 建议到达时把焦点放到待核对日期；普通编辑仍聚焦学习目标。
+		// 只在表单挂载或建议出现时定焦，避免后续快照刷新抢走输入焦点。
+		if (hasExamDateSuggestion) examDateRef.current?.focus();
+		else goalRef.current?.focus();
+	}, [course.id, hasExamDateSuggestion]);
 
 	const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -352,6 +364,28 @@ export function CourseEditForm({
 				</Button>
 			</div>
 
+			{examDateSuggestion && (
+				<div
+					id={`${baseId}-exam-suggestion`}
+					role="note"
+					data-testid="course-edit-exam-suggestion"
+					className="flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]"
+				>
+					<CalendarIcon
+						aria-hidden="true"
+						className="mt-0.5 size-4 shrink-0 text-[var(--accent-primary)]"
+					/>
+					<p>
+						<span className="font-medium text-[var(--text-primary)]">
+							考试日期建议：{examDateSuggestion.suggestedExamDate}
+						</span>
+						<span>
+							（原保存：{examDateSuggestion.savedExamDate?.trim() || "未设置"}）。已预填到下方，需你核对后点击“保存修改”确认，不会自动写入。
+						</span>
+					</p>
+				</div>
+			)}
+
 			<div className="grid gap-4 md:grid-cols-2">
 				<div className="space-y-1.5">
 					<label htmlFor={`${baseId}-title`} className="block text-sm font-medium text-[var(--text-primary)]">
@@ -392,9 +426,11 @@ export function CourseEditForm({
 						考试或目标日期
 					</label>
 					<Input
+						ref={examDateRef}
 						id={`${baseId}-exam`}
 						data-testid="course-edit-exam-date"
 						type="date"
+						aria-describedby={examDateSuggestion ? `${baseId}-exam-suggestion` : undefined}
 						value={draft.examDate}
 						onChange={(event) => {
 							setValidationError(null);

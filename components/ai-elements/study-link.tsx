@@ -4,6 +4,9 @@ import type { ComponentProps } from "react";
 import type { Element, Root } from "hast";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import { cn } from "@/lib/utils";
+// 复用既有纯核心日期校验，确保建议链接与学习档案使用同一套有效自然日规则。
+// eslint-disable-next-line import/no-restricted-paths -- 本次批准范围直接复用纯核心日期校验
+import { validStudyDate } from "@/src/core/study-stats";
 
 // 普通聊天里的学习路径只放行这两条站内路由；不把 `/` 或其他页面整体加白。
 const STUDY_ORIGIN = "https://huoran.local";
@@ -30,12 +33,23 @@ export function allowedStudyHref(href: string | undefined): string | null {
 	const query = url.search ? url.search.slice(1) : "";
 	if (query && query.split("&").some((part) => part.length === 0)) return null;
 	const seen = new Set<string>();
+	let hasCourseId = false;
+	let hasExamDate = false;
 	for (const [key, value] of url.searchParams) {
 		if (seen.has(key)) return null;
 		seen.add(key);
 		if (url.pathname === "/courses") {
-			if (key !== "id" || !STUDY_ID.test(value)) return null;
-			continue;
+			if (key === "id") {
+				if (!STUDY_ID.test(value)) return null;
+				hasCourseId = true;
+				continue;
+			}
+			if (key === "examDate") {
+				if (!validStudyDate(value)) return null;
+				hasExamDate = true;
+				continue;
+			}
+			return null;
 		}
 		if (REVIEW_ID_KEYS.has(key)) {
 			if (!STUDY_ID.test(value)) return null;
@@ -47,6 +61,7 @@ export function allowedStudyHref(href: string | undefined): string | null {
 			return null;
 		}
 	}
+	if (url.pathname === "/courses" && hasExamDate && !hasCourseId) return null;
 	return href;
 }
 

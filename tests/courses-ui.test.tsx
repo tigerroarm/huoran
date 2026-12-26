@@ -287,12 +287,22 @@ async function backTo(href: string) {
 	});
 }
 
-async function mountWorkspace(props: { initialCourseId?: string; timeZone?: string } = {}) {
+async function mountWorkspace(props: {
+	initialCourseId?: string;
+	initialExamDate?: string | null;
+	timeZone?: string;
+} = {}) {
 	host = document.createElement("div");
 	document.body.appendChild(host);
 	root = createRoot(host);
 	await act(async () => {
-		root!.render(<CourseWorkspace timeZone={props.timeZone ?? "Asia/Shanghai"} initialCourseId={props.initialCourseId} />);
+		root!.render(
+			<CourseWorkspace
+				timeZone={props.timeZone ?? "Asia/Shanghai"}
+				initialCourseId={props.initialCourseId}
+				initialExamDate={props.initialExamDate}
+			/>,
+		);
 	});
 }
 
@@ -407,6 +417,39 @@ describe("CoursesPage server route contract", () => {
 			assert.equal(element.props.active, "/courses");
 			const child = element.props.children as React.ReactElement<{ initialCourseId?: string }>;
 			assert.equal(child.props.initialCourseId, "course-b");
+		});
+	});
+
+	test("examDate 仅与单一 id 一起透传，重复或未知参数下发显式忽略标记", async () => {
+		await withPublicDemoEnv(false, async () => {
+			const valid = await CoursesPage({
+				searchParams: Promise.resolve({ id: "course-a", examDate: "2027-01-20" }),
+			});
+			const validChild = valid.props.children as React.ReactElement<{
+				initialCourseId?: string;
+				initialExamDate?: string | null;
+			}>;
+			assert.equal(validChild.props.initialCourseId, "course-a");
+			assert.equal(validChild.props.initialExamDate, "2027-01-20");
+
+			const duplicate = await CoursesPage({
+				searchParams: Promise.resolve({
+					id: "course-a",
+					examDate: ["2027-01-20", "2027-01-21"],
+				}),
+			});
+			const duplicateChild = duplicate.props.children as React.ReactElement<{
+				initialExamDate?: string | null;
+			}>;
+			assert.equal(duplicateChild.props.initialExamDate, null);
+
+			const unknown = await CoursesPage({
+				searchParams: Promise.resolve({ id: "course-a", examDate: "2027-01-20", foo: "bar" }),
+			});
+			const unknownChild = unknown.props.children as React.ReactElement<{
+				initialExamDate?: string | null;
+			}>;
+			assert.equal(unknownChild.props.initialExamDate, null);
 		});
 	});
 
@@ -1222,6 +1265,244 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(byTestId("topic-review-topic-a1").getAttribute("href"), "/review?topic=topic-a1");
 		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
 		assert.equal(byTestId("course-item-course-a").getAttribute("aria-current"), "true");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+	});
+
+	test("到达合法考试日期建议：只预填复用编辑表单、保留原日期与确认提示，取消后刷新不重复弹出", async () => {
+		const snapshot = sampleSnapshot();
+		const commands: LearningCommand[] = [];
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			commands.push(JSON.parse(String(init?.body)) as LearningCommand);
+			return Response.json({ error: "不应自动提交" }, { status: 400 });
+		};
+		setWindowUrl("http://localhost:3000/courses?id=course-a&examDate=2027-01-20");
+		await mountWorkspace({ initialCourseId: "course-a", initialExamDate: "2027-01-20" });
+
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.ok(queryTestId("course-edit-form"));
+		assert.equal(byTestId<HTMLInputElement>("course-edit-title").value, "线性代数基础");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-goal").value, "掌握矩阵乘法与秩的核心判断");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-minutes").value, "30");
+		const examDateInput = byTestId<HTMLInputElement>("course-edit-exam-date");
+		assert.equal(examDateInput.value, "2027-01-20");
+		const notice = byTestId("course-edit-exam-suggestion");
+		assert.equal(notice.getAttribute("role"), "note");
+		assert.match(notice.textContent ?? "", /考试日期建议：2027-01-20/);
+		assert.match(notice.textContent ?? "", /原保存：2027-01-10/);
+		assert.match(notice.textContent ?? "", /核对/);
+		assert.match(notice.textContent ?? "", /不会自动写入/);
+		assert.equal(examDateInput.getAttribute("aria-describedby"), notice.getAttribute("id"));
+		assert.equal(document.activeElement, examDateInput);
+		assert.match(byTestId("course-detail-exam-date").textContent ?? "", /2027-01-10/);
+		assert.equal(commands.length, 0, "抵达建议绝不能自动 POST 写入");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+
+		await pressEscape(examDateInput);
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+		assert.equal(document.activeElement, byTestId("course-edit-toggle"));
+		assert.equal(byTestId("course-detail-exam-date").textContent, "2027-01-10（还有 14 天）");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+
+		await backTo("/courses?id=course-a");
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(byTestId("course-detail-exam-date").textContent, "2027-01-10（还有 14 天）");
+
+		// 刷新模拟：参数已清理，重新挂载不再展示旧建议。
+		await act(async () => {
+			root!.unmount();
+		});
+		root = undefined;
+		host?.remove();
+		host = undefined;
+		await mountWorkspace({ initialCourseId: "course-a" });
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+		assert.equal(byTestId("course-detail-exam-date").textContent, "2027-01-10（还有 14 天）");
+	});
+
+	test("考试日期建议需学生保存确认：失败保留草稿与原日期提示，成功后关闭且不复弹", async () => {
+		const snapshot = sampleSnapshot();
+		const received: LearningCommand[] = [];
+		let updateAttempts = 0;
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			received.push(body);
+			if (body.action !== "update") return Response.json({ error: "unexpected" }, { status: 400 });
+			updateAttempts += 1;
+			if (updateAttempts === 1) return Response.json({ error: "保存失败：磁盘只读" }, { status: 500 });
+			const target = snapshot.courses.find((course) => course.id === body.courseId)!;
+			target.title = body.title;
+			target.goal = body.goal;
+			target.examDate = body.examDate;
+			target.minutes = body.minutes;
+			return Response.json({ courseId: body.courseId });
+		};
+		setWindowUrl("http://localhost:3000/courses?id=course-a&examDate=2027-01-20");
+		await mountWorkspace({ initialCourseId: "course-a", initialExamDate: "2027-01-20" });
+		assert.equal(received.length, 0);
+
+		await setInputValue("course-edit-goal", "我正在输入的新目标");
+		await setInputValue("course-edit-minutes", "45");
+		await submitForm("course-edit-form");
+		assert.match(byTestId("course-edit-error").textContent ?? "", /磁盘只读/);
+		assert.equal(byTestId<HTMLInputElement>("course-edit-goal").value, "我正在输入的新目标");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-minutes").value, "45");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-exam-date").value, "2027-01-20");
+		assert.match(byTestId("course-edit-exam-suggestion").textContent ?? "", /原保存：2027-01-10/);
+		assert.deepEqual(received[0], {
+			action: "update",
+			courseId: "course-a",
+			title: "线性代数基础",
+			goal: "我正在输入的新目标",
+			examDate: "2027-01-20",
+			minutes: 45,
+		});
+
+		await submitForm("course-edit-form");
+		assert.equal(received.length, 2);
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+		assert.equal(byTestId("course-detail-goal").textContent, "我正在输入的新目标");
+		assert.equal(byTestId("course-detail-exam-date").textContent, "2027-01-20（还有 24 天）");
+		assert.equal(document.activeElement, byTestId("course-edit-toggle"));
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+
+		await click("course-edit-toggle");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-exam-date").value, "2027-01-20");
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+	});
+
+	test("考试日期不早于当地今天且与已保存不同即可建议；原日期未设置时提示未设置", async () => {
+		const snapshot = sampleSnapshot();
+		delete snapshot.courses[1]!.examDate;
+		globalThis.fetch = async () => Response.json(snapshot);
+		setWindowUrl("http://localhost:3000/courses?id=course-b&examDate=2026-12-27");
+		await mountWorkspace({ initialCourseId: "course-b", initialExamDate: "2026-12-27" });
+
+		assert.ok(queryTestId("course-edit-form"));
+		assert.equal(byTestId<HTMLInputElement>("course-edit-exam-date").value, "2026-12-27");
+		const notice = byTestId("course-edit-exam-suggestion");
+		assert.match(notice.textContent ?? "", /考试日期建议：2026-12-27/);
+		assert.match(notice.textContent ?? "", /原保存：未设置/);
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-b");
+	});
+
+	const rejectedSuggestions: Array<{
+		name: string;
+		courseId?: string;
+		examDate: string;
+		mutate: (snapshot: LearningSnapshot) => void;
+	}> = [
+		{ name: "日期早于当地今天", courseId: "course-a", examDate: "2026-12-26", mutate: () => {} },
+		{ name: "日期与已保存相同", courseId: "course-a", examDate: "2027-01-10", mutate: () => {} },
+		{ name: "非法自然日", courseId: "course-a", examDate: "2027-02-30", mutate: () => {} },
+		{
+			name: "已归档目标课程",
+			courseId: "course-a",
+			examDate: "2027-01-20",
+			mutate: (snapshot) => {
+				snapshot.courses.find((course) => course.id === "course-a")!.archivedAt = Date.UTC(
+					2026,
+					11,
+					20,
+					8,
+					0,
+					0,
+				);
+			},
+		},
+		{ name: "找不到目标课程", courseId: "course-missing", examDate: "2027-01-20", mutate: () => {} },
+		{ name: "缺少课程 id", courseId: undefined, examDate: "2027-01-20", mutate: () => {} },
+	];
+	for (const scenario of rejectedSuggestions) {
+		test(`无效建议不套到其他课程且清理参数：${scenario.name}`, async () => {
+			const snapshot = sampleSnapshot();
+			scenario.mutate(snapshot);
+			const commands: LearningCommand[] = [];
+			globalThis.fetch = async (_input, init) => {
+				if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+				commands.push(JSON.parse(String(init?.body)) as LearningCommand);
+				return Response.json({ error: "unexpected" }, { status: 400 });
+			};
+			const query = new URLSearchParams();
+			if (scenario.courseId) query.set("id", scenario.courseId);
+			query.set("examDate", scenario.examDate);
+			setWindowUrl(`http://localhost:3000/courses?${query.toString()}`);
+			await mountWorkspace({
+				initialCourseId: scenario.courseId,
+				initialExamDate: scenario.examDate,
+			});
+
+			assert.equal(queryTestId("course-edit-form"), null, scenario.name);
+			assert.equal(queryTestId("course-edit-exam-suggestion"), null, scenario.name);
+			assert.equal(commands.length, 0, scenario.name);
+			assert.ok(!currentHref.includes("examDate="), scenario.name);
+			if (scenario.courseId === "course-missing" || scenario.courseId === undefined) {
+				assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+			}
+		});
+	}
+
+	test("建议只属于目标课程：切课清空、切回与前进后退都不重复弹出", async () => {
+		const snapshot = sampleSnapshot();
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+		setWindowUrl("http://localhost:3000/courses?id=course-a&examDate=2027-01-20");
+		await mountWorkspace({ initialCourseId: "course-a", initialExamDate: "2027-01-20" });
+		assert.ok(queryTestId("course-edit-form"));
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+
+		await click("course-item-course-b");
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-b");
+
+		await click("course-item-course-a");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(queryTestId("course-edit-form"), null, "切回原课程不应重新弹出建议");
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+
+		await backTo("/courses?id=course-b");
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(queryTestId("course-edit-form"), null);
+		await backTo("/courses?id=course-a&examDate=2027-01-20");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(queryTestId("course-edit-form"), null, "后退回到旧地址也不重复弹出");
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
+		assert.equal((currentHref as string).includes("examDate="), false, "后退遗留的建议参数应被清理");
+	});
+
+	test("建议在用户正在编辑时到达不覆盖输入草稿，并清理地址栏参数", async () => {
+		const snapshot = sampleSnapshot();
+		globalThis.fetch = async () => Response.json(snapshot);
+		setWindowUrl("http://localhost:3000/courses?id=course-a");
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-edit-toggle");
+		await setInputValue("course-edit-goal", "用户正在输入的目标");
+		await setInputValue("course-edit-exam-date", "2027-01-15");
+
+		setWindowUrl("http://localhost:3000/courses?id=course-a&examDate=2027-01-20");
+		await act(async () => {
+			root!.render(
+				<CourseWorkspace
+					timeZone="Asia/Shanghai"
+					initialCourseId="course-a"
+					initialExamDate="2027-01-20"
+				/>,
+			);
+			await flush();
+		});
+
+		assert.ok(queryTestId("course-edit-form"));
+		assert.equal(byTestId<HTMLInputElement>("course-edit-goal").value, "用户正在输入的目标");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-exam-date").value, "2027-01-15");
+		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
 		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
 	});
 });
