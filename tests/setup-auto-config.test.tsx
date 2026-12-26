@@ -185,9 +185,7 @@ async function connect(providerTestid: string) {
 	const input = element("setup-key-input") as HTMLInputElement;
 	await typeInto(input, "fixture-key-not-real");
 	assert.equal(element("setup-key-save").hasAttribute("disabled"), false);
-	await act(async () => {
-		input.closest("form")!.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
-	});
+	await click(element("setup-key-save"));
 }
 
 afterEach(async () => {

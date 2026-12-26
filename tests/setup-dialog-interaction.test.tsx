@@ -135,6 +135,42 @@ describe("setup polish interactions", () => {
 		assert.equal(element('[data-testid="setup-demo-link"]').getAttribute("href"), "/demo");
 		assert.equal(closed, 0);
 	});
+
+	it("mobile header keeps title and badge on their own lines and key page prioritizes get key, paste, verify and start", async () => {
+		await mount();
+		const header = element('[data-testid="setup-dialog"] header');
+		assert.ok(header.className.includes("px-4") && header.className.includes("sm:px-7"), "mobile header uses compact padding, desktop keeps its rhythm");
+		const title = element('[data-testid="setup-dialog"] h2');
+		assert.equal(title.textContent?.trim(), "连接模型服务");
+		assert.ok(title.className.includes("min-w-0") && title.className.includes("text-balance"), "title never squeezes into an orphan character");
+		const titleGroup = title.parentElement as HTMLElement;
+		assert.ok(titleGroup.className.includes("flex-wrap") && titleGroup.className.includes("min-w-0"), "badge wraps as a whole before squeezing the title");
+		const badge = titleGroup.querySelector("span") as HTMLElement;
+		assert.equal(badge.textContent?.trim(), "只需 1 个密钥");
+		assert.ok(badge.className.includes("whitespace-nowrap") && badge.className.includes("shrink-0"), "badge text never breaks inside a word");
+
+		const secondary = element('[data-testid="setup-secondary-entries"]');
+		assert.ok(secondary.className.includes("grid-cols-2"), "local model and demo stay side by side on phones");
+		assert.ok([...secondary.querySelectorAll("button,a")].every((el) => el.className.includes("min-h-11")));
+		const stageHtml = element('[data-testid="setup-stage-keys"]').innerHTML;
+		assert.ok(stageHtml.indexOf('data-testid="setup-secondary-entries"') < stageHtml.indexOf('data-testid="setup-provider-grid"'), "three routes are visible before scrolling the provider list");
+		assert.ok(!stageHtml.includes("三步开始使用"), "redundant step strip is gone");
+
+		await click(element('[data-testid="setup-provider-deepseek"]'));
+		assert.ok(element('[data-testid="setup-provider-docs"]').className.includes("min-h-11"), "get-key link keeps a 44px touch target");
+		const verify = element('[data-testid="setup-key-save-verify"]');
+		assert.match(verify.textContent ?? "", /^验证并开始/);
+		assert.equal(verify.getAttribute("data-variant"), "default");
+		assert.equal(verify.getAttribute("type"), "button");
+		const saveOnly = element('[data-testid="setup-key-save"]');
+		assert.equal(saveOnly.textContent?.trim(), "仅保存并自动配置");
+		assert.equal(saveOnly.getAttribute("data-variant"), "outline");
+		assert.match(saveOnly.getAttribute("title") ?? "", /不发送测试消息/);
+		assert.ok(element('[data-testid="setup-key-verify-disclosure"]').textContent?.includes("可能消耗少量额度"));
+		assert.ok([verify, saveOnly].every((el) => el.className.includes("min-h-11")));
+		assert.equal(closed, 0);
+	});
+
 	it("provider dropdown closes on a click elsewhere inside the dialog without closing setup", async () => {
 		await mount();
 		await click(element('[data-testid="setup-key-provider"]'));

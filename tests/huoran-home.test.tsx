@@ -485,6 +485,10 @@ describe("home-state pure contracts", () => {
 		assert.equal(teach0.length, 3);
 		assert.deepEqual(pickStarterSuggestions("teach", 0), teach0, "pure output keeps SSR and first client render identical");
 		assert.ok(teach0.every((item) => STARTER_SUGGESTIONS.teach.includes(item)));
+		assert.ok(
+			STARTER_SUGGESTIONS.teach.every((item) => !item.includes("瞬时速度") && !DEMO_LESSON_TITLE.includes(item)),
+			"starter questions never duplicate the keyless demo lesson",
+		);
 		const teach1 = pickStarterSuggestions("teach", 1);
 		assert.notDeepEqual(teach1, teach0);
 		assert.ok(teach1.every((item) => STARTER_SUGGESTIONS.teach.includes(item)));
@@ -719,17 +723,42 @@ describe("HuoranHome three-state UI", () => {
 			// 简化重复品牌、说明与快捷键话术。
 			assert.doesNotMatch(main?.textContent ?? "", /本地学习工作台|Enter 开始|Shift\+Enter/);
 
-			// 首次示例提问按当前题型展示 3 条，均来自所属池。
+			// 首次示例提问按当前题型展示 3 条，均来自所属池，且不重复免密钥示范课题。
 			const suggestions = [...document.querySelectorAll('[data-testid="home-suggestion"]')];
 			assert.equal(suggestions.length, 3);
 			assert.ok(
 				suggestions.every((el) => STARTER_SUGGESTIONS.teach.includes(el.textContent?.trim() ?? "")),
 				"teach starter suggestions come from the teach pool",
 			);
+			assert.ok(
+				suggestions.every((el) => !(el.textContent ?? "").includes("瞬时速度") && el.textContent?.trim() !== DEMO_LESSON_TITLE),
+				"fixed starter questions must not repeat the demo lesson",
+			);
 
 			// 问答 / 刷题模式切换与拖图/拍照、我的资料、免费示范课与试题入口。
 			assert.ok(document.querySelector('[data-testid="home-composer-input"]'));
 			assert.equal(document.querySelector('[data-testid="home-materials-link"]')?.getAttribute("href"), "/materials");
+			// 输入框底部工具条一行排列：窄屏隐藏文字保留图标、可访问名称与悬停提示，主按钮右对齐。
+			const submit = document.querySelector('[data-testid="home-composer-submit"]');
+			const toolbar = submit?.parentElement;
+			assert.ok(toolbar?.className.includes("flex-nowrap"), "composer tools stay in one row on phones");
+			assert.ok(submit?.className.includes("ml-auto") && submit?.className.includes("shrink-0"), "primary action stays right-aligned");
+			const tools = toolbar?.firstElementChild as HTMLElement | null;
+			assert.ok(tools?.className.includes("min-w-0") && tools?.className.includes("flex-1"));
+			const imageButton = [...document.querySelectorAll('button')].find((el) => el.getAttribute("aria-label") === "拖图或拍照上传题目");
+			assert.ok(imageButton?.getAttribute("title") === "拖图或拍照上传题目");
+			assert.ok(imageButton?.className.includes("min-h-11") && imageButton?.className.includes("min-w-11"));
+			assert.ok(imageButton?.querySelector("span")?.className.includes("hidden sm:inline"));
+			const materialsLink = document.querySelector('[data-testid="home-materials-link"]');
+			assert.equal(materialsLink?.getAttribute("aria-label"), "我的资料");
+			assert.equal(materialsLink?.getAttribute("title"), "我的资料");
+			assert.ok(materialsLink?.className.includes("min-h-11") && materialsLink?.className.includes("min-w-11"));
+			assert.ok(materialsLink?.querySelector("span")?.className.includes("hidden sm:inline"));
+			const mainHtml = document.querySelector("main")?.innerHTML ?? "";
+			const composerIndex = mainHtml.indexOf('data-testid="home-composer-input"');
+			const demoIndex = mainHtml.indexOf('data-testid="home-demo-strip"');
+			const suggestionIndex = mainHtml.indexOf('data-testid="home-suggestion"');
+			assert.ok(composerIndex >= 0 && composerIndex < demoIndex && demoIndex < suggestionIndex, "keyless demo is elevated above starter questions");
 			const demoLesson = document.querySelector('[data-testid="home-demo-lesson"]');
 			const demoPractice = document.querySelector('[data-testid="home-demo-practice"]');
 			assert.equal(demoLesson?.getAttribute("href"), "/demo");
@@ -913,6 +942,9 @@ describe("HuoranHome three-state UI", () => {
 				const button = document.querySelector('[data-testid="home-voice-button"]');
 				assert.ok(button);
 				assert.equal(button.getAttribute("data-voice-mode"), "network");
+				assert.ok(button.className.includes("min-h-11") && button.className.includes("min-w-11"));
+				assert.ok(button.querySelector("span")?.className.includes("hidden sm:inline"));
+				assert.match(button.getAttribute("title") ?? "", /联网语音输入.*录音会发送到浏览器的在线语音服务/);
 				assert.equal(
 					fetchedUrls.some((u) => u.includes("/api/stt/token")),
 					false,

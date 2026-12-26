@@ -30,9 +30,11 @@
  *     the exclusive provider stage. Connecting with a strong model already
  *     saved closes setup; otherwise the pickers require only strong.
  *     Save PUTs the models section and reports onDone(models).
- *     Connection verification is explicit: it never runs on open/save,
- *     discloses the tiny test message/quota cost before the click, saves
- *     unsaved models first, and can be cancelled, retried or skipped.
+ *     First-key screen: get key → paste → “验证并开始” (primary) or
+ *     “仅保存并自动配置” (secondary, never verifies or bills). Connection
+ *     verification is explicit: it never runs on open/save, discloses the
+ *     tiny test message/quota cost before the click, saves unsaved models
+ *     first, completes setup on success, and can be cancelled, retried or skipped.
  *
  * Closable without configuring (Esc/backdrop/✕) — browsing the app stays
  * possible; the GATE is the send interception, not the dialog. The
@@ -220,7 +222,7 @@ export function SetupKeysBody({
 	onPick: (p: ProviderKeyInfo) => void;
 	onValue: (v: string) => void;
 	onSave: () => void;
-	/** 显式“保存并验证连接”：保存密钥并自动配置后继续验证已保存模型。 */
+	/** 显式“验证并开始”：保存密钥并自动配置后继续验证已保存模型，成功即完成连接。 */
 	onSaveAndVerify?: () => void;
 	/** The MenuShell anchor — wired by the wrapper (its triggerRef). */
 	menuAnchor: React.RefObject<HTMLDivElement | null>;
@@ -245,43 +247,57 @@ export function SetupKeysBody({
 	const docsUrl = provider ? providerDocsUrl(provider.id) : undefined;
 	const showGrid = !provider && !localModelsOpen;
 	return (
-		<div className="flex flex-col gap-5 px-7 py-6" data-testid="setup-stage-keys">
+		<div className="flex flex-col gap-4 px-4 py-4 sm:gap-5 sm:px-7 sm:py-6" data-testid="setup-stage-keys">
 			<div>
 				<p className="mb-1 font-ui text-xs font-medium tracking-wide text-muted-foreground">第一步 · 连接服务</p>
-				<h3 className="font-ui text-xl font-semibold text-foreground">
+				<h3 className="font-ui text-xl font-semibold text-foreground text-balance">
 					{localModelsOpen ? "连接本机模型" : provider ? `连接 ${providerLabel}` : "选择你的模型服务"}
 				</h3>
 				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">
 					{localModelsOpen
 						? "手动检测本机运行的模型服务并选中模型；文字模型即可完成提问、讲解和刷题。"
 						: provider
-							? "保存后会自动选好常用模型；纯文字服务也可立即开始提问、讲解和刷题，联网搜索已内置。"
-							: "只填一个模型服务的密钥即可，纯文字服务也能完成提问、讲解和刷题；联网搜索已内置，无需额外配置。"}
+							? "粘贴密钥后自动选好常用模型，纯文字服务也能用；联网搜索已内置。"
+							: "填一个服务的密钥即可开始，也可用本机模型或免费示范课；联网搜索已内置。"}
 				</p>
 			</div>
-			<ol aria-label="三步开始使用" className="grid grid-cols-3 gap-3 border-y border-border py-3 text-xs text-muted-foreground">
-				<li className="flex min-w-0 items-center gap-2">
-					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">1</span>
-					<span>连接一个模型服务</span>
-				</li>
-				<li className="flex min-w-0 items-center gap-2">
-					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">2</span>
-					<span>自动选好模型</span>
-				</li>
-				<li className="flex min-w-0 items-center gap-2">
-					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">3</span>
-					<span>回首页写下不会的问题</span>
-				</li>
-			</ol>
-			{showGrid && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-				{quickPicks.map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
-					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40">
-					<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
-					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerQuickLabel(p)}</span>
-					<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />
-				</button>)}
-			</div>}
 			<div className="flex flex-col gap-3">
+				{/* 免密钥示范与使用本机模型放在服务列表之前，保证手机首屏三路都可见。 */}
+				{showGrid && (
+					<div className="grid grid-cols-2 gap-2" data-testid="setup-secondary-entries">
+						<button
+							type="button"
+							data-testid="setup-local-models-entry"
+							onClick={() => onOpenLocalModels?.()}
+							className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40 sm:px-3 sm:py-2"
+						>
+							<LaptopIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+							<span className="flex min-w-0 flex-1 flex-col leading-tight">
+								<span className="truncate">本机模型</span>
+								<span className="truncate text-xs text-muted-foreground">手动检测</span>
+							</span>
+						</button>
+						<SetupDemoLink
+							testId="setup-demo-link"
+							onClick={onClose}
+							className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40 sm:px-3 sm:py-2"
+						>
+							<BookOpenIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+							<span className="flex min-w-0 flex-1 flex-col leading-tight">
+								<span className="truncate">免费示范课</span>
+								<span className="truncate text-xs text-muted-foreground">无需密钥</span>
+							</span>
+						</SetupDemoLink>
+					</div>
+				)}
+				{showGrid && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+					{quickPicks.map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
+						className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40">
+						<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
+						<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerQuickLabel(p)}</span>
+						<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />
+					</button>)}
+				</div>}
 				{showGrid && <div ref={menuAnchor} className="relative">
 					<button
 						type="button"
@@ -308,29 +324,6 @@ export function SetupKeysBody({
 						</MenuShell>
 					)}
 				</div>}
-				{showGrid && (
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="setup-secondary-entries">
-						<button
-							type="button"
-							data-testid="setup-local-models-entry"
-							onClick={() => onOpenLocalModels?.()}
-							className="flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
-						>
-							<LaptopIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-							<span className="min-w-0 flex-1 truncate">本机模型</span>
-							<span className="shrink-0 text-xs text-muted-foreground">手动检测</span>
-						</button>
-						<SetupDemoLink
-							testId="setup-demo-link"
-							onClick={onClose}
-							className="flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
-						>
-							<BookOpenIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-							<span className="min-w-0 flex-1 truncate">免费示范课</span>
-							<span className="shrink-0 text-xs text-muted-foreground">无需密钥</span>
-						</SetupDemoLink>
-					</div>
-				)}
 				{showGrid && onReturnToPickers && (
 					<div className="flex justify-end">
 						<Button type="button" variant="ghost" data-testid="setup-back-to-pickers" onClick={onReturnToPickers} className="min-h-11 sm:min-h-9">
@@ -346,8 +339,8 @@ export function SetupKeysBody({
 					/>
 				)}
 				{!localModelsOpen && provider && (isCustom ? <div className="rounded-xl border border-border bg-background p-4"><CustomEndpointSetup onSaved={onCustomSaved ?? onSave} onCancel={onBack} /></div> : (
-					<form className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4" onSubmit={(e) => { e.preventDefault(); if (value.trim() && !saving) onSave(); }}>
-						<div className="flex items-center justify-between gap-3">
+					<form className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4" onSubmit={(e) => { e.preventDefault(); if (!value.trim() || saving) return; if (onSaveAndVerify) onSaveAndVerify(); else onSave(); }}>
+						<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
 							<label htmlFor="setup-api-key" className="font-ui text-sm font-medium text-foreground">API 密钥</label>
 							{docsUrl && (
 								<a
@@ -355,43 +348,51 @@ export function SetupKeysBody({
 									target="_blank"
 									rel="noreferrer"
 									data-testid="setup-provider-docs"
-									className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+									className="inline-flex min-h-11 shrink-0 items-center text-xs font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground sm:min-h-8"
 								>
 									去 {providerLabel} 获取密钥 ↗
 								</a>
 							)}
 						</div>
-							<input
-								id="setup-api-key"
-								type="password"
-								autoComplete="off"
-								spellCheck={false}
-								value={value}
-								onChange={(e) => onValue(e.target.value)}
-								placeholder="粘贴 API 密钥…"
-								aria-label={`${providerLabel} API 密钥`}
-								data-testid="setup-key-input"
-								disabled={saving}
-								autoFocus
-								className="h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring"
-							/>
-							<p className="text-xs leading-relaxed text-muted-foreground">密钥只保存在这台设备上，不会以明文显示。</p>
-							{onSaveAndVerify && (
-								<p data-testid="setup-key-verify-disclosure" className="text-xs leading-relaxed text-muted-foreground">
-									验证连接{CONNECTION_VERIFY_DISCLOSURE}
-								</p>
-							)}
-						<div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-							<Button type="button" variant="ghost" onClick={onBack} disabled={saving} className="min-h-11 sm:min-h-9">返回选择</Button>
-							<div className="flex flex-wrap items-center justify-end gap-2">
+						<input
+							id="setup-api-key"
+							type="password"
+							autoComplete="off"
+							spellCheck={false}
+							value={value}
+							onChange={(e) => onValue(e.target.value)}
+							placeholder="粘贴 API 密钥…"
+							aria-label={`${providerLabel} API 密钥`}
+							data-testid="setup-key-input"
+							disabled={saving}
+							autoFocus
+							className="h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring"
+						/>
+						<p className="text-xs leading-relaxed text-muted-foreground">密钥只保存在这台设备上，不会以明文显示。</p>
+						{onSaveAndVerify && (
+							<p data-testid="setup-key-verify-disclosure" className="text-xs leading-relaxed text-muted-foreground">
+								验证连接{CONNECTION_VERIFY_DISCLOSURE}
+							</p>
+						)}
+						<div className="flex flex-col gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
+							<Button type="button" variant="ghost" onClick={onBack} disabled={saving} className="min-h-11 justify-start sm:min-h-9">返回选择</Button>
+							<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+								<Button
+									type="button"
+									variant={onSaveAndVerify ? "outline" : "default"}
+									disabled={saving || !value.trim()}
+									onClick={onSave}
+									data-testid="setup-key-save"
+									title={onSaveAndVerify ? "只保存密钥并自动配置模型，不发送测试消息" : undefined}
+									className="min-h-11 w-full sm:min-h-9 sm:w-auto"
+								>
+									{saving ? "保存中…" : onSaveAndVerify ? "仅保存并自动配置" : "保存并自动配置"}
+								</Button>
 								{onSaveAndVerify && (
-									<Button type="button" variant="outline" data-testid="setup-key-save-verify" disabled={saving || !value.trim()} onClick={onSaveAndVerify} className="min-h-11 sm:min-h-9">
-										保存并验证连接
+									<Button type="button" data-testid="setup-key-save-verify" disabled={saving || !value.trim()} onClick={onSaveAndVerify} className="min-h-11 w-full sm:min-h-9 sm:w-auto">
+										验证并开始<span aria-hidden>→</span>
 									</Button>
 								)}
-								<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save" className="min-h-11 sm:min-h-9">
-									{saving ? "保存中…" : "保存并自动配置"}<span aria-hidden>→</span>
-								</Button>
 							</div>
 						</div>
 					</form>
@@ -474,7 +475,10 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	const verifyAfterConnect = useRef(false);
 	const autoVerifySaved = useRef(false);
 	const autoVerifySequence = useRef(0);
-	// 显式“保存并验证连接”后保持向导打开展示结果，避免目录刷新触发“恢复已配置连接”的自动关闭。
+	// 密钥页“验证并开始”：仅本次显式验证成功后才自动完成，普通模型确认页的验证仍只作反馈。
+	const keyVerifyStart = useRef(false);
+	const pendingVerifyModels = useRef<ModelsSettings | null>(null);
+	// 显式“验证并开始”后保持向导打开直到验证返回，避免目录刷新触发“恢复已配置连接”的自动关闭。
 	const holdOpenForVerification = useRef(false);
 	const [autoVerifyRequest, setAutoVerifyRequest] = useState<number | undefined>(undefined);
 	const onDoneRef = useRef(onDone);
@@ -591,10 +595,12 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 			notifySettingsSaved("models");
 			setAutoConfiguring(false);
 			if (verifyAfterConnect.current) {
-				// 用户显式点了“保存并验证连接”：留在向导里展示真实验证结果；主按钮仍是一键保存后开始。
+				// 用户显式点了“验证并开始”：先保存自动配置，再发送一次已披露的验证；成功后直接完成连接。
 				verifyAfterConnect.current = false;
 				autoVerifySaved.current = true;
 				holdOpenForVerification.current = true;
+				keyVerifyStart.current = true;
+				pendingVerifyModels.current = models;
 				persistedModelsRef.current = modelsPayloadKey(models);
 				editedSlots.current.clear();
 				setPicked(() => {
@@ -714,6 +720,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 			|| editedSlots.current.size > 0;
 		if (!needsSave) {
 			persistedModelsRef.current = key;
+			pendingVerifyModels.current = models;
 			return true;
 		}
 		setSaving(true);
@@ -732,11 +739,24 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 		notifySettingsSaved("models");
 		setSaving(false);
 		persistedModelsRef.current = key;
+		pendingVerifyModels.current = models;
 		return true;
+	}
+
+	/** 密钥页显式验证成功后直接完成连接；普通模型确认页的验证仍只作反馈。 */
+	function completeKeyVerification() {
+		if (!keyVerifyStart.current) return;
+		const models = pendingVerifyModels.current;
+		keyVerifyStart.current = false;
+		pendingVerifyModels.current = null;
+		if (!models) return;
+		onDoneRef.current(models);
 	}
 
 	/** 验证失败后跳过验证：已保存则直接开始，否则走既有保存并开始流程；绝不清空草稿或凭据。 */
 	function skipVerificationAndStart() {
+		keyVerifyStart.current = false;
+		pendingVerifyModels.current = null;
 		const models = buildSavedModelsPayload(picked, levels, catalog?.slots);
 		if (!models) return;
 		if (persistedModelsRef.current === modelsPayloadKey(models)) {
@@ -761,6 +781,8 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 			setError(res ? `保存失败：${(await res.json().catch(() => ({}))).error ?? res.status}` : "保存失败，请检查网络连接后重试。");
 			return;
 		}
+		keyVerifyStart.current = false;
+		pendingVerifyModels.current = null;
 		notifySettingsSaved("models");
 		setSaving(false);
 		onDone(models);
@@ -807,9 +829,11 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 		frame={<div data-testid="setup-dialog"
 			className="settings-dialog-pop flex max-h-[85vh] w-[680px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()} />}>
-				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-7">
-					<h2 className="font-ui text-2xl font-semibold tracking-normal">{stage === "keys" ? "连接模型服务" : "确认模型"}</h2>
-					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "可随时调整" : "只需 1 个密钥"}</span>
+				<header className="flex min-h-15 shrink-0 items-center gap-2 border-b border-border px-4 py-2 sm:h-15 sm:gap-3 sm:px-7 sm:py-0">
+					<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-nowrap sm:gap-3">
+						<h2 className="min-w-0 font-ui text-xl font-semibold tracking-normal text-balance sm:text-2xl">{stage === "keys" ? "连接模型服务" : "确认模型"}</h2>
+						<span className="shrink-0 whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground sm:px-2.5 sm:py-1">{stage === "pickers" ? "可随时调整" : "只需 1 个密钥"}</span>
+					</div>
 					<Hint label="关闭" binding="escape" side="left">
 <button
 						type="button"
@@ -833,11 +857,11 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 				) : stage === "keys" ? (
 					<div className="min-h-0 overflow-y-auto">{keysBody}</div>
 				) : autoConfigPending ? (
-					<p data-testid="setup-auto-config" role="status" className="px-7 py-8 text-sm text-muted-foreground">
+					<p data-testid="setup-auto-config" role="status" className="px-4 py-6 text-sm text-muted-foreground sm:px-7 sm:py-8">
 						正在自动配置模型并保存…
 					</p>
 				) : (
-					<div className="flex flex-col gap-4 overflow-y-auto px-7 py-6" data-testid="setup-stage-pickers">
+					<div className="flex flex-col gap-4 overflow-y-auto px-4 py-4 sm:px-7 sm:py-6" data-testid="setup-stage-pickers">
 						<p className="text-sm leading-relaxed text-muted-foreground">
 							{pickerGuidance}
 						</p>
@@ -1033,6 +1057,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 							disabled={!canSave || saving || autoConfigPending}
 							onBeforeVerify={saveBeforeVerification}
 							onSkip={skipVerificationAndStart}
+							onVerified={completeKeyVerification}
 							onBusyChange={setVerifyingConnection}
 							verifyRequest={autoVerifyRequest}
 							onVerifyRequestHandled={() => setAutoVerifyRequest(undefined)}

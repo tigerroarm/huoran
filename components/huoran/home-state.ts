@@ -369,7 +369,7 @@ export type StarterSuggestionKind = "teach" | "course" | "practice";
 export const STARTER_SUGGESTIONS: Record<StarterSuggestionKind, readonly string[]> = {
 	// `teach` 键沿用既有示例池契约，对应首页默认的“问答”模式。
 	teach: [
-		"为什么导数表示瞬时速度？",
+		"矩阵乘法为什么没有交换律",
 		"注意力机制 QKV 在算什么",
 		"讲透拉格朗日中值定理",
 		"梯度下降为什么会收敛",

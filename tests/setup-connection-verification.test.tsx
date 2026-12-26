@@ -351,7 +351,7 @@ describe("setup wizard explicit connection verification", () => {
 		assert.equal(harness.completed(), 0);
 	});
 
-	it("key screen save-and-verify remains explicit, saves key and model first, then stays for feedback", async () => {
+	it("key screen verify-and-start stays explicit, saves key and model first, then completes once on success", async () => {
 		const verification = deferred<Response>();
 		const harness = await mount({
 			initialKeyPresent: false,
@@ -382,9 +382,53 @@ describe("setup wizard explicit connection verification", () => {
 		await act(async () => {
 			verification.resolve(Response.json({ ok: true, provider: provider.id, model: "zeta-chat", elapsedMs: 321 }));
 		});
-		await waitFor(() => document.querySelector('[data-testid="setup-verify-status"]') !== null, "key verify success");
+		await waitFor(() => harness.completed() === 1, "verify-and-start completion");
 		assert.match(element("setup-verify-status").textContent ?? "", /zeta-chat/);
 		assert.match(element("setup-verify-status").textContent ?? "", /321 ms/);
-		assert.equal(harness.completed(), 0, "explicit verification shows feedback instead of silently closing");
+		assert.equal(harness.completed(), 1, "explicit verification success completes setup without another click");
+		assert.equal(harness.writes.length, 1, "completion reuses the already saved model payload");
+	});
+
+	it("key screen save-only never verifies or incurs verification billing", async () => {
+		const harness = await mount({
+			initialKeyPresent: false,
+			models: [zeta],
+		});
+		await waitFor(() => document.querySelector('[data-testid="setup-stage-keys"]') !== null, "key stage");
+		await click(element("setup-provider-deepseek"));
+		const input = element("setup-key-input") as HTMLInputElement;
+		await typeInto(input, "fixture-key-not-real");
+		await click(element("setup-key-save"));
+		await waitFor(() => harness.completed() === 1, "save-only completion");
+		assert.equal(harness.connectionCalls(), 0, "save-only explicitly skips verification");
+		assert.equal(harness.requests.some((request) => request.path === "/api/huoran/connection"), false);
+		assert.equal(harness.writes.length, 1);
+	});
+
+	it("key screen verification failure keeps setup open and completes only after an explicit retry", async () => {
+		let attempts = 0;
+		const harness = await mount({
+			initialKeyPresent: false,
+			models: [zeta],
+			verification: async () => {
+				attempts += 1;
+				return attempts === 1
+					? Response.json({ ok: false, code: "invalid_key", error: "密钥无效" }, { status: 401 })
+					: Response.json({ ok: true, provider: provider.id, model: "zeta-chat", elapsedMs: 88 });
+			},
+		});
+		await waitFor(() => document.querySelector('[data-testid="setup-stage-keys"]') !== null, "key stage");
+		await click(element("setup-provider-deepseek"));
+		const input = element("setup-key-input") as HTMLInputElement;
+		await typeInto(input, "fixture-key-not-real");
+		await click(element("setup-key-save-verify"));
+		await waitFor(() => document.querySelector('[data-testid="setup-verify-error"]') !== null, "verify failure");
+		assert.equal(element("setup-verify-error").textContent, "密钥无效");
+		assert.equal(harness.completed(), 0, "failed verification must not complete setup");
+		assert.equal(harness.writes.length, 1);
+		await click(element("setup-verify"));
+		await waitFor(() => harness.completed() === 1, "retry success completion");
+		assert.equal(harness.connectionCalls(), 2);
+		assert.equal(harness.writes.length, 1, "retry reuses the already saved model");
 	});
 });

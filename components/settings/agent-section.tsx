@@ -200,10 +200,13 @@ type ConnectionVerificationState =
 /** 显式连接验证状态机：请求可取消、有超时、只接受最新请求的结果；失败保留所有本地草稿。 */
 export function useConnectionVerification({
 	onBeforeVerify,
+	onVerified,
 	targetKey,
 	timeoutMs = CONNECTION_VERIFY_TIMEOUT_MS,
 }: {
 	onBeforeVerify?: () => boolean | Promise<boolean>;
+	/** 仅在一次最新验证明确成功时触发；设置页不传，向导仅在显式“验证并开始”后用于完成连接。 */
+	onVerified?: (result: ConnectionVerificationSuccess) => void;
 	targetKey?: string;
 	timeoutMs?: number;
 } = {}) {
@@ -214,6 +217,8 @@ export function useConnectionVerification({
 	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const beforeVerifyRef = useRef(onBeforeVerify);
 	beforeVerifyRef.current = onBeforeVerify;
+	const onVerifiedRef = useRef(onVerified);
+	onVerifiedRef.current = onVerified;
 
 	const clearPending = useCallback(() => {
 		if (timeoutRef.current !== null) {
@@ -290,9 +295,12 @@ export function useConnectionVerification({
 			clearPending();
 			inFlightRef.current = false;
 			const result = parseConnectionVerification(response.ok, response.status, body);
-			setState(result.ok
-				? { status: "success", result }
-				: { status: "error", message: result.error, code: result.code });
+			if (result.ok) {
+				setState({ status: "success", result });
+				onVerifiedRef.current?.(result);
+			} else {
+				setState({ status: "error", message: result.error, code: result.code });
+			}
 		} catch {
 			if (requestIdRef.current !== requestId) return;
 			clearPending();
@@ -309,6 +317,7 @@ export function ConnectionVerification({
 	testIdPrefix = "connection",
 	layout = "settings",
 	onBeforeVerify,
+	onVerified,
 	onSkip,
 	targetKey,
 	disabled = false,
@@ -321,6 +330,7 @@ export function ConnectionVerification({
 	layout?: "settings" | "setup";
 	/** 向导验证未保存模型时先持久化；返回 false 表示保存失败，不应发送验证请求。 */
 	onBeforeVerify?: () => boolean | Promise<boolean>;
+	onVerified?: (result: ConnectionVerificationSuccess) => void;
 	onSkip?: () => void | Promise<void>;
 	targetKey?: string;
 	disabled?: boolean;
@@ -330,7 +340,7 @@ export function ConnectionVerification({
 	verifyRequest?: number;
 	onVerifyRequestHandled?: () => void;
 }) {
-	const { state, verifying, verify, cancel } = useConnectionVerification({ onBeforeVerify, targetKey, timeoutMs });
+	const { state, verifying, verify, cancel } = useConnectionVerification({ onBeforeVerify, onVerified, targetKey, timeoutMs });
 	useEffect(() => {
 		onBusyChange?.(verifying);
 	}, [onBusyChange, verifying]);

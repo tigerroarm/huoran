@@ -667,9 +667,9 @@ export function HuoranHome({
 				className="w-full resize-none bg-transparent px-4 py-3 font-ui text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:px-5"
 			/>
 
-			{/* 输入栏底部工具条：拖图/拍照、我的资料、可用时才显示的语音、提交按钮 */}
-			<div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
-				<div className="flex flex-wrap items-center gap-1">
+			{/* 输入栏底部工具条：手机一行放熟悉图标与可访问名称，主按钮固定在右侧。 */}
+			<div className="flex flex-nowrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
+				<div className="flex min-w-0 flex-1 items-center gap-1">
 					<input
 						ref={fileInputRef}
 						type="file"
@@ -684,21 +684,22 @@ export function HuoranHome({
 						size="sm"
 						onClick={() => fileInputRef.current?.click()}
 						aria-label="拖图或拍照上传题目"
-						className="min-h-11 px-2.5 text-[var(--text-secondary)] sm:min-h-8"
+						title="拖图或拍照上传题目"
+						className="min-h-11 min-w-11 px-2 text-[var(--text-secondary)] sm:min-h-8 sm:min-w-0 sm:px-2.5"
 					>
 						<ImagePlusIcon className="size-4" />
-						<span>拖图 / 拍照</span>
+						<span className="hidden sm:inline">拖图 / 拍照</span>
 					</Button>
 
 					<Button
 						asChild
 						variant="ghost"
 						size="sm"
-						className="min-h-11 px-2.5 text-[var(--text-secondary)] sm:min-h-8"
+						className="min-h-11 min-w-11 px-2 text-[var(--text-secondary)] sm:min-h-8 sm:min-w-0 sm:px-2.5"
 					>
-						<Link href="/materials" data-testid="home-materials-link">
+						<Link href="/materials" data-testid="home-materials-link" aria-label="我的资料" title="我的资料">
 							<FolderOpenIcon className="size-4" />
-							<span>我的资料</span>
+							<span className="hidden sm:inline">我的资料</span>
 						</Link>
 					</Button>
 
@@ -710,18 +711,24 @@ export function HuoranHome({
 							onClick={onMicClick}
 							aria-label={listening ? "停止语音输入" : voiceLabel}
 							aria-pressed={listening}
-							title={voiceCapability === "local" ? "在本机识别，录音不外发" : "录音会发送到浏览器的在线语音服务"}
+							title={
+								listening
+									? "停止语音输入"
+									: voiceCapability === "local"
+										? `${voiceLabel} · 在本机识别，录音不外发`
+										: `${voiceLabel} · 录音会发送到浏览器的在线语音服务`
+							}
 							data-testid="home-voice-button"
 							data-voice-mode={voiceCapability}
 							className={cn(
-								"min-h-11 px-2.5 sm:min-h-8",
+								"min-h-11 min-w-11 px-2 sm:min-h-8 sm:min-w-0 sm:px-2.5",
 								listening
 									? "text-[var(--accent-primary)]"
 									: "text-[var(--text-secondary)]",
 							)}
 						>
 							{listening ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-							<span>{listening ? "正在听写…" : voiceLabel}</span>
+							<span className="hidden sm:inline">{listening ? "正在听写…" : voiceLabel}</span>
 						</Button>
 					)}
 				</div>
@@ -731,7 +738,7 @@ export function HuoranHome({
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
 					disabled={busy || (!topic.trim() && images.length === 0)}
-					className="min-h-11 px-4 sm:min-h-9"
+					className="ml-auto min-h-11 shrink-0 px-4 sm:min-h-9"
 				>
 					{busy ? (
 						<Loader2Icon className="size-4 animate-spin" />
@@ -808,8 +815,38 @@ export function HuoranHome({
 							{composerBlock}
 							{composerNotices}
 
+							{/* 免费体验入口：紧跟输入框提高首屏显著性；标题直接使用真实示范课标题，/demo?step=practice 保留为次级入口 */}
+							<section
+								aria-label="免费体验示范课"
+								data-testid="home-demo-strip"
+								className="mt-4 flex flex-col gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+							>
+								<div className="min-w-0">
+									<p className="font-ui text-xs text-[var(--text-muted)]">
+										免费体验 · 约 1 分钟 · 无需密钥
+									</p>
+									<p className="mt-1 font-ui text-sm font-medium text-[var(--text-primary)] text-balance">
+										{DEMO_LESSON_TITLE}
+									</p>
+								</div>
+								<div className="flex flex-wrap items-center gap-2">
+									<Button asChild size="sm" className="min-h-11 sm:min-h-9">
+										<Link href="/demo" data-testid="home-demo-lesson">
+											<BookOpenIcon className="size-4" />
+											<span>开始示范课</span>
+										</Link>
+									</Button>
+									<Button asChild variant="ghost" size="sm" className="min-h-11 sm:min-h-9">
+										<Link href="/demo?step=practice" data-testid="home-demo-practice">
+											<ClipboardCheckIcon className="size-4" />
+											<span>直接做题</span>
+										</Link>
+									</Button>
+								</div>
+							</section>
+
 							{/* 示例提问：按题型与已有主题轮换，SSR 阶段固定为序号 0 */}
-							<div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
 								{starterSuggestions.map((suggestion) => (
 									<button
 										key={suggestion}
@@ -822,36 +859,6 @@ export function HuoranHome({
 										{suggestion}
 									</button>
 								))}
-							</div>
-						</section>
-
-						{/* 免费体验入口：标题直接使用真实示范课标题，主行动是体验课，/demo?step=practice 保留为次级入口 */}
-						<section
-							aria-label="免费体验示范课"
-							data-testid="home-demo-strip"
-							className="mt-6 flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
-						>
-							<div className="min-w-0">
-								<p className="font-ui text-xs text-[var(--text-muted)]">
-									免费体验 · 约 1 分钟 · 无需密钥
-								</p>
-								<p className="mt-1 font-ui text-sm font-medium text-[var(--text-primary)] text-balance">
-									{DEMO_LESSON_TITLE}
-								</p>
-							</div>
-							<div className="flex flex-wrap items-center gap-2">
-								<Button asChild size="sm" className="min-h-11 sm:min-h-9">
-									<Link href="/demo" data-testid="home-demo-lesson">
-										<BookOpenIcon className="size-4" />
-										<span>开始示范课</span>
-									</Link>
-								</Button>
-								<Button asChild variant="ghost" size="sm" className="min-h-11 sm:min-h-9">
-									<Link href="/demo?step=practice" data-testid="home-demo-practice">
-										<ClipboardCheckIcon className="size-4" />
-										<span>直接做题</span>
-									</Link>
-								</Button>
 							</div>
 						</section>
 
