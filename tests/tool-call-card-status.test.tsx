@@ -226,7 +226,8 @@ describe("remember_learner 流式与通用工具标题", () => {
 		assert.doesNotMatch(danglingSummary, /已保存|未保存/);
 	});
 
-	it("study_plan 与 calculate 在现有通用卡补齐中文标题并保留 trace，路由不变", async () => {
+	it("study_plan 覆盖流式新态、专用结果与失败回退，calculate 仍走通用卡路由", async () => {
+		const planInput = { minutes: 15 };
 		const planTool = studyPlanTool(() => ({
 			status: "ok",
 			readOnly: true,
@@ -238,7 +239,6 @@ describe("remember_learner 流式与通用工具标题", () => {
 			links: [],
 			note: "今天先做极限基础题。",
 		}));
-		const planInput = { minutes: 15 };
 		const planResult = await planTool.execute!("call-plan-ui", planInput);
 		const planPart = projectedOutcome("call-plan-ui", "study_plan", planInput, planResult);
 		const planHtml = renderToStaticMarkup(<ToolPartRenderer part={planPart} />);
@@ -246,10 +246,57 @@ describe("remember_learner 流式与通用工具标题", () => {
 		assert.match(planSummary, /查看学习计划/);
 		assert.doesNotMatch(planSummary, /study_plan/);
 		assert.match(planHtml, /data-testid="tool-call-card"/);
+		assert.match(planHtml, /data-tool="study_plan"/);
 		assert.match(planHtml, /<details/);
 		assert.match(planHtml, /输入/);
 		assert.match(planHtml, /输出/);
 		assert.match(planHtml, /今天先做极限基础题/);
+
+		// 真实带任务/考试建议的计划走专用结果卡：稳定入口 + 折叠 trace。
+		const linkedPlanTool = studyPlanTool(() => ({
+			status: "ok",
+			readOnly: true,
+			date: "2026-12-27",
+			dateSource: "student",
+			minutes: 15,
+			courses: [],
+			tasks: [{
+				course: "高数",
+				title: "极限基础题",
+				reason: "先复习到期题目",
+				minutes: 15,
+				stage: "巩固",
+				link: "/review?question=q1&minutes=15",
+			}],
+			links: [],
+			examSuggestion: { date: "2026-12-30", link: "/courses?id=c1&examDate=2026-12-30" },
+			note: "今天先做极限基础题。",
+		}));
+		const linkedPlanResult = await linkedPlanTool.execute!("call-plan-linked", planInput);
+		const linkedPlanPart = projectedOutcome("call-plan-linked", "study_plan", planInput, linkedPlanResult);
+		const linkedPlanHtml = renderToStaticMarkup(<ToolPartRenderer part={linkedPlanPart} />);
+		assert.match(linkedPlanHtml, /data-testid="study-plan-result"/);
+		assert.match(linkedPlanHtml, /data-testid="study-plan-task-link"/);
+		assert.match(linkedPlanHtml, /极限基础题/);
+		assert.match(linkedPlanHtml, /15 分钟/);
+		assert.match(linkedPlanHtml, /data-testid="study-plan-exam-link"/);
+		assert.match(linkedPlanHtml, /data-testid="tool-call-card"/);
+		assert.match(linkedPlanHtml, /<details/);
+		assert.match(linkedPlanHtml, /今天先做极限基础题/);
+
+		// 真实参数校验失败不生成专用计划入口，回退通用错误 trace。
+		const invalidPlanInput = { minutes: 0 };
+		const failedPlanResult = await planTool.execute!("call-plan-error", invalidPlanInput);
+		assert.equal(failedPlanResult.isError, true);
+		const failedPlanPart = projectedOutcome("call-plan-error", "study_plan", invalidPlanInput, failedPlanResult);
+		assert.equal(failedPlanPart.state, "output-error");
+		const failedPlanHtml = renderToStaticMarkup(<ToolPartRenderer part={failedPlanPart} />);
+		assert.doesNotMatch(failedPlanHtml, /study-plan-result|study-plan-task-link|study-plan-exam-link/);
+		assert.match(failedPlanHtml, /data-testid="tool-call-card"/);
+		assert.match(failedPlanHtml, /data-tool="study_plan"/);
+		assert.match(failedPlanHtml, /查看学习计划/);
+		assert.match(failedPlanHtml, /错误/);
+		assert.match(failedPlanHtml, /minutes 必须/);
 
 		const calcInput = { expression: "1 + 2" };
 		const calcResult = await calculateTool.execute!("call-calc-ui", calcInput);
@@ -260,6 +307,7 @@ describe("remember_learner 流式与通用工具标题", () => {
 		assert.match(calcSummary, /计算验算/);
 		assert.doesNotMatch(calcSummary, /calculate/);
 		assert.match(calcHtml, /data-testid="tool-call-card"/);
+		assert.match(calcHtml, /data-tool="calculate"/);
 		assert.match(calcHtml, /<details/);
 		assert.match(calcHtml, /输入/);
 		assert.match(calcHtml, /输出/);
@@ -272,12 +320,22 @@ describe("remember_learner 流式与通用工具标题", () => {
 			streamingIds: new Set(["assistant_plan_stream"]),
 		});
 		const planStreamHtml = renderToStaticMarkup(<ToolPartRenderer part={planStreamPart} />);
-		assert.match(summaryText(planStreamHtml), /查看学习计划/);
-		assert.match(planStreamHtml, /运行中/);
+		assert.match(planStreamHtml, /data-testid="live-tool-card"/);
+		assert.match(planStreamHtml, /正在查看学习计划…/);
+		assert.match(planStreamHtml, /data-testid="braille-spinner"/);
+		assert.match(planStreamHtml, /role="status"/);
+		assert.match(planStreamHtml, /aria-label="正在查看学习计划… · 实时"/);
+		assert.match(planStreamHtml, /<details/);
+		assert.match(planStreamHtml, /输入（生成中）/);
+		assert.match(planStreamHtml, /minutes/);
+		assert.doesNotMatch(planStreamHtml, /运行中/);
 
 		const calcStreamHtml = renderToStaticMarkup(
 			<LiveToolCard part={{ type: "tool-calculate", state: "input-streaming", toolCallId: "c", input: calcInput } as never} />,
 		);
+		assert.match(calcStreamHtml, /data-testid="live-tool-card"/);
+		assert.match(calcStreamHtml, /data-tool="calculate"/);
+		assert.match(calcStreamHtml, /data-testid="braille-spinner"/);
 		assert.match(calcStreamHtml, /正在计算验算…/);
 		const planLiveHtml = renderToStaticMarkup(
 			<LiveToolCard part={{ type: "tool-study_plan", state: "input-streaming", toolCallId: "c", input: planInput } as never} />,

@@ -333,6 +333,16 @@ describe("本机首课 localStorage 读取、旧历史、篡改与受限处理",
 					completedAt: null,
 				},
 			});
+			const firstRaw = storage.getItem(FIRST_LESSON_STORAGE_KEY);
+			assert.ok(firstRaw);
+			assert.deepEqual(Object.keys(JSON.parse(firstRaw) as Record<string, unknown>), [
+				"format",
+				"version",
+				"openedAt",
+				"startedAt",
+				"completedAt",
+			]);
+			assert.deepEqual(storage.writeKeys, [FIRST_LESSON_STORAGE_KEY]);
 			assert.equal(storage.getItem(DEMO_STORAGE_KEY), null);
 			assert.equal(recordFirstLessonStarted(storage, 2_000).status, "valid");
 			assert.equal(recordFirstLessonCompleted(storage, 5_000).status, "valid");
@@ -437,13 +447,24 @@ describe("私人版首页 openedAt hook：真实可见、水合与双标签保�
 				startedAt: null,
 				completedAt: null,
 			});
+			const firstRaw = storage.getItem(FIRST_LESSON_STORAGE_KEY);
+			assert.ok(firstRaw);
+			assert.deepEqual(Object.keys(JSON.parse(firstRaw) as Record<string, unknown>), [
+				"format",
+				"version",
+				"openedAt",
+				"startedAt",
+				"completedAt",
+			]);
+			assert.deepEqual(storage.writeKeys, [FIRST_LESSON_STORAGE_KEY]);
 
 			// 第二个标签页 / 后续首页挂载不能改写第一个打开时间。
 			clock.set(20_000);
 			await act(async () => {
 				root2.render(<OpenedProbe />);
 			});
-			assert.equal(recordText(storage).openedAt, 10_000);
+			assert.equal(storage.getItem(FIRST_LESSON_STORAGE_KEY), firstRaw);
+			assert.deepEqual(storage.writeKeys, [FIRST_LESSON_STORAGE_KEY]);
 			await act(async () => {
 				root2.unmount();
 			});
@@ -456,7 +477,8 @@ describe("私人版首页 openedAt hook：真实可见、水合与双标签保�
 				await act(async () => {
 					remount.render(<OpenedProbe />);
 				});
-				assert.equal(recordText(storage).openedAt, 10_000);
+				assert.equal(storage.getItem(FIRST_LESSON_STORAGE_KEY), firstRaw);
+				assert.deepEqual(storage.writeKeys, [FIRST_LESSON_STORAGE_KEY]);
 			} finally {
 				await act(async () => {
 					remount.unmount();

@@ -15,6 +15,12 @@ import {
 	type HomeComposerDraft,
 } from "../components/huoran/home-composer-draft.ts";
 import type { HomeLearningSnapshot } from "../components/huoran/home-state.ts";
+import {
+	FIRST_LESSON_FORMAT,
+	FIRST_LESSON_STORAGE_KEY,
+	FIRST_LESSON_VERSION,
+	parseFirstLessonRecord,
+} from "../components/huoran/first-lesson-record.ts";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider } from "../components/server-events.tsx";
 import { AppearanceProvider } from "../components/settings/appearance.tsx";
@@ -354,6 +360,32 @@ async function createHomeTab(options: FixtureOptions = {}) {
 }
 
 type HomeTab = Awaited<ReturnType<typeof createHomeTab>>;
+
+const FIRST_LESSON_FIELDS = ["format", "version", "openedAt", "startedAt", "completedAt"];
+
+/** 首页挂载只允许写入唯一一条本机首课计时；按精确结构白名单核对，草稿仍不得落盘。 */
+function assertOnlyFirstLessonTimerWrite(writes: readonly string[], sessionWrites: readonly string[]): string {
+	assert.deepEqual(sessionWrites, [], "sessionStorage must stay empty");
+	assert.equal(writes.length, 1, "only the one-time local first-lesson timer may be written");
+	const [timerWrite] = writes;
+	assert.ok(timerWrite, "missing first-lesson timer write");
+	assert.ok(
+		timerWrite.startsWith(`${FIRST_LESSON_STORAGE_KEY}=`),
+		"localStorage may only contain the first-lesson timer key",
+	);
+	const raw = timerWrite.slice(FIRST_LESSON_STORAGE_KEY.length + 1);
+	const json: unknown = JSON.parse(raw);
+	assert.ok(json !== null && typeof json === "object" && !Array.isArray(json));
+	assert.deepEqual(Object.keys(json as Record<string, unknown>), FIRST_LESSON_FIELDS);
+	const parsed = parseFirstLessonRecord(raw);
+	assert.ok(parsed.status === "valid", "first-lesson timer record must parse as valid");
+	assert.equal(parsed.record.format, FIRST_LESSON_FORMAT);
+	assert.equal(parsed.record.version, FIRST_LESSON_VERSION);
+	assert.ok(Number.isSafeInteger(parsed.record.openedAt) && parsed.record.openedAt > 0);
+	assert.equal(parsed.record.startedAt, null);
+	assert.equal(parsed.record.completedAt, null);
+	return timerWrite;
+}
 
 function queryTestId<T extends HTMLElement = HTMLElement>(document: Document, id: string): T | null {
 	return document.querySelector<T>(`[data-testid="${id}"]`);
@@ -708,14 +740,27 @@ describe("HuoranHome draft return across same-tab navigation", () => {
 		const first = await createHomeTab();
 		try {
 			await first.mount();
+			const timerWrite = assertOnlyFirstLessonTimerWrite(first.localWrites, first.sessionWrites);
+			await chooseMode(first, "系统课");
 			const input = queryTestId<HTMLTextAreaElement>(first.document, "home-composer-input");
 			assert.ok(input);
 			await setTextarea(first, input, "只存在当前窗口的私密问题");
 			await dropFiles(first, [makeImage("私密题图.png")]);
+			assert.equal(first.document.querySelectorAll('[data-testid="home-composer-images"] img').length, 1);
 			await dropFiles(first, [new File(["# 讲义"], "私密讲义.md", { type: "text/markdown" })]);
 			assert.equal(first.materialUploads.length, 1);
-			assert.equal(first.localWrites.length + first.sessionWrites.length, 0, "composing the draft must not persist to web storage");
+			assert.match(queryTestId(first.document, "home-material-notice")?.textContent ?? "", /已导入《私密讲义》/);
+			// 首课计时记录在草稿写入前后保持不变；草稿内容、图片、资料引用和模式都不进入 Web 存储。
+			assert.deepEqual(first.localWrites, [timerWrite], "composing the draft must not add or rewrite web storage");
+			assert.deepEqual(first.sessionWrites, [], "composing the draft must not persist to sessionStorage");
+			const persisted = [...first.localWrites, ...first.sessionWrites].join("\n");
+			assert.doesNotMatch(
+				persisted,
+				/只存在当前窗口的私密问题|私密题图|私密讲义|mat_home_1|data:image|base64|"mode"|"topic"|"images"|"importedMaterial"|course|practice/i,
+			);
+			assert.equal(persisted.includes(PNG_1X1), false);
 			await first.unmount();
+			assert.deepEqual(first.localWrites, [timerWrite], "closing must not rewrite the timer or persist the draft");
 		} finally {
 			await first.cleanup();
 		}
@@ -723,6 +768,7 @@ describe("HuoranHome draft return across same-tab navigation", () => {
 		const second = await createHomeTab();
 		try {
 			await second.mount();
+			const timerWrite = assertOnlyFirstLessonTimerWrite(second.localWrites, second.sessionWrites);
 			const restoredInput = queryTestId<HTMLTextAreaElement>(second.document, "home-composer-input");
 			assert.ok(restoredInput);
 			assert.equal(restoredInput.value, "");
@@ -730,6 +776,11 @@ describe("HuoranHome draft return across same-tab navigation", () => {
 			assert.equal(queryTestId(second.document, "home-material-notice"), null);
 			assert.equal(second.chatCreationBodies.length, 0);
 			assert.equal(second.materialUploads.length, 0);
+			assert.deepEqual(second.localWrites, [timerWrite]);
+			assert.doesNotMatch(
+				[...second.localWrites, ...second.sessionWrites].join("\n"),
+				/只存在当前窗口的私密问题|私密题图|私密讲义|mat_home_1|data:image|base64|"mode"|"topic"|"images"|"importedMaterial"|course|practice/i,
+			);
 		} finally {
 			await second.cleanup();
 		}
