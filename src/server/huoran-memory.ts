@@ -282,7 +282,16 @@ export function latestLearnerQuestion(messages: readonly unknown[]): string {
 /** 先对全部历史证据消解矛盾和同名歧义，再从主动教学中隐藏归档课程的提醒。 */
 export function activeLearningContext() {
 	const { topics, archivedCourses, times } = learningOverview();
-	const memory = reconcileLearningEvidence(readStoredLearnerMemory(), topics);
+	// 首页、讲义与对话只读消费。记忆文件损坏时仍使用答题证据，任何写入都继续严格校验原件。
+	let stored: LearnerMemory;
+	try {
+		stored = readStoredLearnerMemory();
+	} catch (error) {
+		if (!(error instanceof LearnerMemoryStorageError)) throw error;
+		console.warn("[memory] 暂时跳过无法读取的学习记忆，原文件已保留。");
+		stored = emptyLearnerMemory();
+	}
+	const memory = reconcileLearningEvidence(stored, topics);
 	if (!archivedCourses.size) return { memory, topics, times };
 	const archivedTopics = new Set(topics.filter(topic => archivedCourses.has(topic.courseId))
 		.map(topic => topic.id.normalize("NFKC").toLowerCase()));

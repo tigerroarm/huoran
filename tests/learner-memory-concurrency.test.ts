@@ -16,6 +16,8 @@ const {
 	nextLearnerMemoryTimestamp,
 } = await import("../src/core/learner-memory.ts");
 const {
+	activeLearningContext,
+	learningMemoryPrompt,
 	readLearnerMemory,
 	writeLearnerMemory,
 } = await import("../src/server/huoran-memory.ts");
@@ -437,6 +439,9 @@ describe("学习记忆并发安全：DELETE、公开站与损坏文件", () => {
 		const corrupt = "{not json";
 		fs.mkdirSync(path.dirname(MEMORY_FILE), { recursive: true });
 		fs.writeFileSync(MEMORY_FILE, corrupt);
+		assert.deepEqual(activeLearningContext().memory.entries, []);
+		assert.equal(learningMemoryPrompt("函数"), "");
+		assert.equal(fs.readFileSync(MEMORY_FILE, "utf-8"), corrupt);
 
 		const responses = [
 			await GET(),
