@@ -6,7 +6,9 @@ import {
 	emptyLearnerMemory,
 	findMemoryEntry,
 	learnerMemoryContext,
+	nextLearnerMemoryTimestamp,
 	normalizeLearnerMemory,
+	normalizeLearnerProfile,
 	removeLearnerMemoryEntry,
 	upsertMemoryEntry,
 	type LearnerMemory,
@@ -22,9 +24,90 @@ import type { LearningTopic } from "../core/learning.ts";
 
 const DIR = path.join(PATHS.data, "huoran");
 const MEMORY_FILE = path.join(DIR, "memory.json");
+const MEMORY_LOCK_FILE = path.join(DIR, "memory.json.lock");
+const MEMORY_LOCK_STALE_MS = 10_000;
+const MEMORY_LOCK_WAIT_MS = 2_000;
+const MEMORY_LOCK_SLEEP_MS = 10;
+
+/** 可读的存储错误：损坏文件保留原样，写入锁繁忙时提示稍后重试。 */
+export class LearnerMemoryStorageError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status = 500) {
+		super(message);
+		this.name = "LearnerMemoryStorageError";
+		this.status = status;
+	}
+}
 
 function ensureDir(): void {
 	fs.mkdirSync(DIR, { recursive: true });
+}
+
+/**
+ * 同一进程内同步读改写天然串行；跨进程用独占锁文件覆盖同一数据目录的并发写入。
+ * 锁临界区只包含一次文件读改写，写入完成或抛错后一定释放，陈旧锁才允许回收。
+ */
+function acquireMemoryLock(): () => void {
+	ensureDir();
+	const deadline = Date.now() + MEMORY_LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			const fd = fs.openSync(MEMORY_LOCK_FILE, "wx", 0o600);
+			try {
+				fs.writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
+			} finally {
+				fs.closeSync(fd);
+			}
+			let released = false;
+			return () => {
+				if (released) return;
+				released = true;
+				try {
+					fs.unlinkSync(MEMORY_LOCK_FILE);
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+						console.warn("[memory] 无法清理学习记忆写入锁:", error);
+					}
+				}
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+				throw new LearnerMemoryStorageError("无法锁定学习记忆文件，原文件未修改，请稍后重试。", 500);
+			}
+			try {
+				const stat = fs.lstatSync(MEMORY_LOCK_FILE);
+				if (!stat.isFile() || stat.isSymbolicLink()) {
+					throw new LearnerMemoryStorageError("学习记忆写入锁状态异常，原文件未修改，请稍后重试。", 500);
+				}
+				if (Date.now() - stat.mtimeMs > MEMORY_LOCK_STALE_MS) {
+					try {
+						fs.unlinkSync(MEMORY_LOCK_FILE);
+					} catch (unlinkError) {
+						if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+					}
+					continue;
+				}
+			} catch (statError) {
+				if (statError instanceof LearnerMemoryStorageError) throw statError;
+				if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
+				throw new LearnerMemoryStorageError("无法检查学习记忆写入锁，原文件未修改，请稍后重试。", 500);
+			}
+			if (Date.now() >= deadline) {
+				throw new LearnerMemoryStorageError("学习记忆正在被另一操作修改，请稍后重试。", 409);
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, MEMORY_LOCK_SLEEP_MS);
+		}
+	}
+}
+
+export function withLearnerMemoryLock<T>(work: () => T): T {
+	const release = acquireMemoryLock();
+	try {
+		return work();
+	} finally {
+		release();
+	}
 }
 
 export interface ReadLearnerMemoryOptions {
@@ -39,12 +122,38 @@ export interface ReadLearnerMemoryOptions {
 	includeSuperseded?: boolean;
 }
 
+function corruptMemoryError(): LearnerMemoryStorageError {
+	return new LearnerMemoryStorageError(
+		"学习记忆文件 memory.json 已损坏或格式无效，无法读取；原文件已保留，请修复或恢复备份后再试。",
+		500,
+	);
+}
+
 function readStoredLearnerMemory(): LearnerMemory {
+	let text: string;
 	try {
-		return normalizeLearnerMemory(JSON.parse(fs.readFileSync(MEMORY_FILE, "utf-8")));
-	} catch {
-		return emptyLearnerMemory();
+		text = fs.readFileSync(MEMORY_FILE, "utf-8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyLearnerMemory();
+		throw new LearnerMemoryStorageError("无法读取学习记忆文件 memory.json，原文件未修改，请检查文件权限或稍后重试。", 500);
 	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw corruptMemoryError();
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw corruptMemoryError();
+	const root = parsed as Record<string, unknown>;
+	// 结构损坏同样拒绝猜测成空记忆，避免下一次写入把原文件静默覆盖掉。
+	if (root.entries !== undefined && !Array.isArray(root.entries)) throw corruptMemoryError();
+	if (
+		root.profile !== undefined
+		&& (!root.profile || typeof root.profile !== "object" || Array.isArray(root.profile))
+	) {
+		throw corruptMemoryError();
+	}
+	return normalizeLearnerMemory(parsed);
 }
 
 /** 给任意记忆快照附加服务端派生视图（标记 + 基于结构化知识点的 conceptId 补全）。 */
@@ -90,40 +199,58 @@ export function rememberLearnerFact(input: {
 	confirmedByLearner?: boolean;
 	evidence?: LearnerMemoryEvidence;
 }): LearnerMemoryEntry {
-	// 读取视图会为“标题精确匹配结构化知识点”的旧记忆补上 conceptId，
-	// 模型复用该 conceptId 更新（即使换了标题）时才能归并到同一条记录。
-	const current = readLearnerMemory();
-	const next = upsertMemoryEntry(current, {
-		kind: input.kind,
-		conceptId: input.conceptId,
-		title: input.title,
-		detail: input.detail,
-		confidence: input.confidence ?? 0.7,
-		sourceChatId: input.sourceChatId,
-		tags: input.tags,
-		source: input.source,
-		confirmedByLearner: input.confirmedByLearner,
-		evidence: input.evidence,
+	return withLearnerMemoryLock(() => {
+		// 读取视图会为“标题精确匹配结构化知识点”的旧记忆补上 conceptId，
+		// 模型复用该 conceptId 更新（即使换了标题）时才能归并到同一条记录。
+		const raw = readLearnerMemory({ raw: true });
+		const current = viewLearnerMemory(raw);
+		const now = nextLearnerMemoryTimestamp(raw);
+		const next = upsertMemoryEntry(current, {
+			kind: input.kind,
+			conceptId: input.conceptId,
+			title: input.title,
+			detail: input.detail,
+			confidence: input.confidence ?? 0.7,
+			sourceChatId: input.sourceChatId,
+			tags: input.tags,
+			source: input.source,
+			confirmedByLearner: input.confirmedByLearner,
+			evidence: input.evidence,
+		}, now);
+		const view = viewLearnerMemory(writeLearnerMemory(next));
+		return findMemoryEntry(view, { conceptId: input.conceptId, title: input.title }) ?? view.entries[0]!;
 	});
-	const view = viewLearnerMemory(writeLearnerMemory(next));
-	return findMemoryEntry(view, { conceptId: input.conceptId, title: input.title }) ?? view.entries[0]!;
 }
 
 export function updateMemoryProfile(profile: LearnerProfile): LearnerMemory {
-	const memory = readLearnerMemory({ raw: true });
-	const saved = writeLearnerMemory({ ...memory, profile: { ...memory.profile, ...profile }, updatedAt: new Date().toISOString() });
-	return viewLearnerMemory(saved);
+	return withLearnerMemoryLock(() => {
+		const memory = readLearnerMemory({ raw: true });
+		const saved = writeLearnerMemory({
+			...memory,
+			profile: normalizeLearnerProfile({ ...memory.profile, ...profile }),
+			updatedAt: nextLearnerMemoryTimestamp(memory),
+		});
+		return viewLearnerMemory(saved);
+	});
 }
 
 export function deleteLearnerMemoryEntry(id: string): LearnerMemory {
-	const memory = readLearnerMemory({ raw: true });
-	const saved = writeLearnerMemory(removeLearnerMemoryEntry(memory, id));
-	return viewLearnerMemory(saved);
+	return withLearnerMemoryLock(() => {
+		const memory = readLearnerMemory({ raw: true });
+		if (!memory.entries.some((entry) => entry.id === id)) return viewLearnerMemory(memory);
+		const saved = writeLearnerMemory(removeLearnerMemoryEntry(memory, id, nextLearnerMemoryTimestamp(memory)));
+		return viewLearnerMemory(saved);
+	});
 }
 
 /** 清空全部记忆（含 history 与画像），不保留可恢复副本。 */
 export function clearLearnerMemory(): LearnerMemory {
-	return viewLearnerMemory(writeLearnerMemory(emptyLearnerMemory()));
+	return withLearnerMemoryLock(() => {
+		// 清空同样先校验现有文件，损坏的 memory.json 不能被空记忆静默覆盖。
+		const memory = readLearnerMemory({ raw: true });
+		const saved = writeLearnerMemory(emptyLearnerMemory(nextLearnerMemoryTimestamp(memory)));
+		return viewLearnerMemory(saved);
+	});
 }
 
 /** 从当前对话的消息里取最后一条学习者文本，用作记忆召回的当前问题。 */

@@ -173,6 +173,53 @@ function validDate(value: unknown): string | undefined {
 	return value;
 }
 
+/** 归一化档案字段：只保留受支持的非空文本，未知字段与空值不落盘。 */
+export function normalizeLearnerProfile(raw: unknown): LearnerProfile {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const profileRaw = raw as Record<string, unknown>;
+	const profile: LearnerProfile = {
+		name: text(profileRaw.name, 40),
+		stage: text(profileRaw.stage, 40),
+		region: text(profileRaw.region, 60),
+		examGoal: text(profileRaw.examGoal, 120),
+	};
+	return Object.fromEntries(Object.entries(profile).filter(([, value]) => value !== undefined)) as LearnerProfile;
+}
+
+function timestampMs(value: unknown): number | undefined {
+	if (typeof value !== "string") return undefined;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) ? ms : undefined;
+}
+
+/**
+ * 服务端负责生成写入时间：严格晚于当前快照里的任意时间戳，
+ * 保证同一毫秒内的连续写入也会得到不同且递增的快照值。
+ */
+export function nextLearnerMemoryTimestamp(
+	memory: Pick<LearnerMemory, "updatedAt" | "entries">,
+	nowMs = Date.now(),
+): string {
+	let latest = timestampMs(memory.updatedAt);
+	const consider = (value: unknown) => {
+		const ms = timestampMs(value);
+		if (ms === undefined) return;
+		if (latest === undefined || ms > latest) latest = ms;
+	};
+	for (const entry of memory.entries) {
+		consider(entry.createdAt);
+		consider(entry.updatedAt);
+		for (const revision of entry.history ?? []) {
+			consider(revision.createdAt);
+			consider(revision.updatedAt);
+			consider(revision.replacedAt);
+		}
+	}
+	const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+	const next = latest === undefined ? now : Math.max(now, latest + 1);
+	return new Date(next).toISOString();
+}
+
 function normalizeTags(value: unknown): string[] | undefined {
 	if (!Array.isArray(value)) return undefined;
 	const tags = value
@@ -608,14 +655,7 @@ export function normalizeLearnerMemory(raw: unknown): LearnerMemory {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyLearnerMemory();
 	const root = raw as Record<string, unknown>;
 	const now = new Date().toISOString();
-	const profileRaw = root.profile && typeof root.profile === "object" && !Array.isArray(root.profile)
-		? root.profile as Record<string, unknown> : {};
-	const profile: LearnerProfile = {
-		name: text(profileRaw.name, 40),
-		stage: text(profileRaw.stage, 40),
-		region: text(profileRaw.region, 60),
-		examGoal: text(profileRaw.examGoal, 120),
-	};
+	const profile = normalizeLearnerProfile(root.profile);
 	const normalized = Array.isArray(root.entries)
 		? root.entries
 			.map((entry) => normalizeEntry(entry, now))
@@ -639,7 +679,7 @@ export function normalizeLearnerMemory(raw: unknown): LearnerMemory {
 	return {
 		version: MEMORY_VERSION,
 		updatedAt: validDate(root.updatedAt) ?? now,
-		profile: Object.fromEntries(Object.entries(profile).filter(([, value]) => value !== undefined)) as LearnerProfile,
+		profile,
 		entries,
 	};
 }
