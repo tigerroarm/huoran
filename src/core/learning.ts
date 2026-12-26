@@ -101,6 +101,8 @@ export interface GradedAttempt {
 	errorPattern?: string;
 }
 
+export type LearningMistakeSection = "solution" | "history";
+
 export interface LearningMistake {
 	question: PracticeQuestion;
 	attempt: GradedAttempt;
@@ -180,7 +182,8 @@ export type LearningCommand =
 	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string; expectedQuestionCount?: number }
 	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
 	| { action: "exam-refresh"; examId: string }
-	| { action: "exam-get"; examId: string };
+	| { action: "exam-get"; examId: string; openReport?: true }
+	| { action: "view-mistake"; questionId: string; section: LearningMistakeSection };
 
 export interface LearningResult {
 	courseId?: string;
@@ -194,4 +197,6 @@ export interface LearningResult {
 	exam?: LearningExam;
 	/** 继续内置课程只返回课程编号与当前状态，不回传课程内容或作答记录。 */
 	courseState?: CourseContinueState;
+	/** 只确认服务端已记录查看证据，不向客户端返回强度或时间。 */
+	viewed?: boolean;
 }

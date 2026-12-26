@@ -30,6 +30,20 @@ export type SubmittedExamSummary = {
 	correct: number;
 };
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
+export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number };
+
+type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
+
+/** 只读取已发生且仍在 24h 窗口内的查看证据；solution 始终强于 hint，过期后不保留。 */
+function activeQuestionView(row: QuestionViewRow | undefined, now: number, windowMs: number): QuestionViewEvidence | undefined {
+	if (!row) return undefined;
+	const since = now - windowMs;
+	const active = (at: unknown): at is number =>
+		typeof at === "number" && Number.isFinite(at) && at <= now && at > since;
+	if (active(row.solution_at)) return { assistance: "solution", at: row.solution_at };
+	if (active(row.hint_at)) return { assistance: "hint", at: row.hint_at };
+	return undefined;
+}
 
 const EXAM_SCHEMA = `
 CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), submitted_at INTEGER, body TEXT NOT NULL);
@@ -60,7 +74,8 @@ CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mast
 ${EXAM_SCHEMA}
 ${SUMMARY_INDEX}
 CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
-PRAGMA user_version=4;
+CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY, hint_at INTEGER, solution_at INTEGER);
+PRAGMA user_version=5;
 COMMIT;
 `;
 
@@ -80,10 +95,10 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
-			if (readOnly && version !== 4) throw new Error("请先在课程页打开并升级学习档案。");
-			// v1 到 v4 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
-			if (version === 0 || version === 1 || version === 2 || version === 3) this.#db.exec(SCHEMA);
-			else if (version !== 4) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			if (readOnly && version !== 5) throw new Error("请先在课程页打开并升级学习档案。");
+			// v1 到 v5 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
+			if (version === 0 || version === 1 || version === 2 || version === 3 || version === 4) this.#db.exec(SCHEMA);
+			else if (version !== 5) throw new Error("学习档案来自较新的版本，请先升级豁然。");
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -125,6 +140,33 @@ export class LearningLedger {
 		if ((this.#storedBody("SELECT body FROM planning_policy WHERE id=1") ?? "{}") !== body) this.#changed = true;
 		this.#db.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
 			.run(body);
+	}
+	/** 独立记录错题本/考试报告的查看证据；不创建会话、作答、排期或触发学习变化通知。 */
+	recordQuestionView(questionId: string, kind: "hint" | "solution", at: number) {
+		const column = kind === "solution" ? "solution_at" : "hint_at";
+		// 同一题分别保留两种强度的最近时间；写入 hint 永不覆盖已有的 solution_at。
+		this.#db.prepare(`INSERT INTO question_views(question_id, ${column}) VALUES (?, ?)
+			ON CONFLICT(question_id) DO UPDATE SET ${column} = CASE
+				WHEN question_views.${column} IS NULL OR excluded.${column} > question_views.${column}
+				THEN excluded.${column} ELSE question_views.${column} END`)
+			.run(questionId, at);
+	}
+	/** 判题时按题目主键做 O(1) 查询，避免批量加载整张查看表。 */
+	recentQuestionView(questionId: string, now: number, windowMs: number): QuestionViewEvidence | undefined {
+		const row = this.#db.prepare("SELECT hint_at, solution_at FROM question_views WHERE question_id=?")
+			.get(questionId) as QuestionViewRow | undefined;
+		return activeQuestionView(row, now, windowMs);
+	}
+	/** 只读排课投影：过滤未来与过期记录，每题仅返回窗口内最强的一条查看证据。 */
+	recentQuestionViews(now: number, windowMs: number): Map<string, QuestionViewEvidence> {
+		const rows = this.#db.prepare("SELECT question_id, hint_at, solution_at FROM question_views")
+			.all() as Array<{ question_id: unknown } & QuestionViewRow>;
+		const views = new Map<string, QuestionViewEvidence>();
+		for (const row of rows) {
+			const view = activeQuestionView(row, now, windowMs);
+			if (view) views.set(String(row.question_id), view);
+		}
+		return views;
 	}
 	courses() { return this.#read<LearningCourse>("SELECT body FROM courses ORDER BY rowid DESC"); }
 	course(id: string) { return this.#read<LearningCourse>("SELECT body FROM courses WHERE id=?", id)[0]; }

@@ -78,6 +78,11 @@ export interface LearningExamSubmitOptions extends LearningRequestOptions {
 	expectedQuestionCount?: number;
 }
 
+export interface LearningExamGetOptions extends LearningRequestOptions {
+	/** 仅明确打开已交卷报告时记录看答案证据；未交卷恢复保持无副作用。 */
+	openReport?: true;
+}
+
 export interface LearningClientOptions extends LearningRequestOptions {
 	/**
 	 * 省略时使用同源相对路径；显式地址只允许 localhost/127.0.0.1/[::1]
@@ -406,8 +411,18 @@ export class LearningClient {
 		return this.send({ action: "exam-refresh", examId }, options);
 	}
 
-	getExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
-		return this.send({ action: "exam-get", examId }, options);
+	getExam(examId: string, options: LearningExamGetOptions = {}): Promise<LearningResult> {
+		const { openReport, ...requestOptions } = options;
+		return this.send({
+			action: "exam-get",
+			examId,
+			...(openReport === true ? { openReport: true as const } : {}),
+		}, requestOptions);
+	}
+
+	/** 记录错题本解法或历史查看；是否记 hint/solution 与时间完全由服务端判定。 */
+	viewMistake(questionId: string, section: "solution" | "history", options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "view-mistake", questionId, section }, options);
 	}
 
 	/** 导出可分享课程包，对应 GET /api/huoran/learning/pack?courseId=...。 */

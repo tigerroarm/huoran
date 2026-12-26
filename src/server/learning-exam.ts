@@ -90,8 +90,13 @@ export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput, now:
 	return examResult(updated);
 }
 
-export function getExam(store: LearningLedger, examId: string): LearningResult {
-	return examResult(reconcileExam(store, required(store.exam(examId), "找不到这场模拟考试。")));
+export function getExam(store: LearningLedger, examId: string, now: number, openReport = false): LearningResult {
+	const exam = reconcileExam(store, required(store.exam(examId), "找不到这场模拟考试。"));
+	// 仅在明确打开已交卷报告时为该卷实际作答题记录看答案证据；默认查询、未交卷卷面与未答题均不写。
+	if (openReport && exam.submittedAt !== undefined) {
+		for (const answer of exam.answers) store.recordQuestionView(answer.questionId, "solution", now);
+	}
+	return examResult(exam);
 }
 
 /**

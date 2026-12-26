@@ -38,7 +38,8 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning, expectedQuestionCount }),
 	z.strictObject({ action: z.literal("exam-submit"), examId: id, expectedQuestionCount }),
 	z.strictObject({ action: z.literal("exam-refresh"), examId: id }),
-	z.strictObject({ action: z.literal("exam-get"), examId: id }),
+	z.strictObject({ action: z.literal("exam-get"), examId: id, openReport: z.literal(true).optional() }),
+	z.strictObject({ action: z.literal("view-mistake"), questionId: id, section: z.enum(["solution", "history"]) }),
 ]);
 const quizRequest = z.discriminatedUnion("source", [
 	z.strictObject({ source: z.literal("handbook"), handbookId: id, chapterId: id, blockId: id, choice: choice.nullable(), reasoning }),

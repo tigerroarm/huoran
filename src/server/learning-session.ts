@@ -38,6 +38,9 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 	if (locked?.lockedAt !== undefined && locked.lockedAt <= now && now - locked.lockedAt < DAY_MS) {
 		assistance = strongestAssistance(assistance, "repeat");
 	}
+	// 错题本解法/历史与已交卷报告查看记录在独立表中；24h 内按当刻真实证据继承，过期后可独立。
+	const viewed = store.recentQuestionView(question.id, now, DAY_MS);
+	if (viewed) assistance = strongestAssistance(assistance, viewed.assistance);
 	// 交卷报告会揭示已作答题目的答案，重做窗口从真实提交时间起算；未作答或未提交的题不参与。
 	if (courseId && assistance === "none") {
 		const revealedAt = store.latestExamRevealAt(courseId, question.id, now, DAY_MS);
@@ -231,6 +234,27 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 	}
 	store.saveTopic(next);
 	return attempt;
+}
+
+/** 错题本只在服务端确认曾答错后记录查看：展开解法记 solution；历史含答对记 solution，
+ * 仅含可排除的错误选项及错因时记 hint；不创建会话、不产生作答，也不发进度通知。 */
+export function viewMistake(store: LearningLedger,
+	input: Extract<LearningCommand, { action: "view-mistake" }>, now: number): LearningResult {
+	const question = required(store.question(input.questionId), "这道题不存在。");
+	const history = store.attempts(question.topicId)
+		.filter(attempt => attempt.questionId === question.id && attempt.at <= now);
+	if (!history.some(attempt => !attempt.correct)) {
+		throw new LearningError("只有服务端确认曾经答错的题才能查看错题复盘。", 409);
+	}
+	if (input.section === "solution") {
+		store.recordQuestionView(question.id, "solution", now);
+	} else if (history.some(attempt => attempt.correct)) {
+		store.recordQuestionView(question.id, "solution", now);
+	} else if (history.some(attempt => !attempt.correct && attempt.choice !== attempt.answer
+		&& typeof attempt.error === "string" && attempt.error.trim().length > 0)) {
+		store.recordQuestionView(question.id, "hint", now);
+	}
+	return { viewed: true };
 }
 
 export function actOnSession(store: LearningLedger,

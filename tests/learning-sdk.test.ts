@@ -465,3 +465,24 @@ describe("策略与计划导出", () => {
 		assert.equal(customPlan[0]?.minutes, 10);
 	});
 });
+
+describe("错题与报告查看封装", () => {
+	it("view-mistake 与 exam-get openReport 走同一 POST 契约且默认查询不附加字段", async () => {
+		const bodies: LearningCommand[] = [];
+		const fetchImpl: typeof fetch = async (_input, init) => {
+			bodies.push(JSON.parse(String(init?.body)) as LearningCommand);
+			return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+		};
+		const client = createLearningClient({ fetch: fetchImpl });
+		assert.deepEqual(await client.viewMistake(" q1 ", "history"), {});
+		assert.deepEqual(await client.viewMistake("q1", "solution"), {});
+		assert.deepEqual(await client.getExam("e1", { openReport: true }), {});
+		assert.deepEqual(await client.getExam("e1"), {});
+		assert.deepEqual(bodies, [
+			{ action: "view-mistake", questionId: " q1 ", section: "history" },
+			{ action: "view-mistake", questionId: "q1", section: "solution" },
+			{ action: "exam-get", examId: "e1", openReport: true },
+			{ action: "exam-get", examId: "e1" },
+		]);
+	});
+});

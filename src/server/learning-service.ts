@@ -9,7 +9,7 @@ import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, empty
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
 import { getExam, refreshExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
-import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice } from "./learning-session.ts";
+import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice, viewMistake } from "./learning-session.ts";
 import type { StoredQuestion } from "../store/learning.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
 
@@ -86,7 +86,8 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		case "exam-save": return saveExamAnswer(store, input, now);
 		case "exam-refresh": return refreshExam(store, input.examId, now);
 		case "exam-submit": return submitExam(store, input.examId, now, input.expectedQuestionCount);
-		case "exam-get": return getExam(store, input.examId);
+		case "exam-get": return getExam(store, input.examId, now, input.openReport === true);
+		case "view-mistake": return viewMistake(store, input, now);
 		case "reference": {
 			const existing = store.attempt(input.sessionId);
 			if (existing) throw new LearningError("这次作答已提交，请重新开始练习。", 409, "session_closed");

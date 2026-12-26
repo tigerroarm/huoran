@@ -99,7 +99,7 @@ function createLearningDb(dataDir: string, options: { version?: number; attempts
 	const db = new DatabaseSync(file);
 	try {
 		if (options.noSchema) return file;
-		const version = options.version ?? 4;
+		const version = options.version ?? 5;
 		db.exec(`PRAGMA user_version=${version};
 			CREATE TABLE courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 			CREATE TABLE topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL, body TEXT NOT NULL, schedule TEXT);
@@ -294,7 +294,7 @@ describe("学习效果指标口径", () => {
 		createChatsDir(data);
 		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
 		assert.equal(report.sources.learning.status, "ok");
-		assert.equal(report.sources.learning.schemaVersion, 4);
+		assert.equal(report.sources.learning.schemaVersion, 5);
 		assert.equal(report.sources.learning.attemptsRead, 11);
 		assert.equal(report.metrics.firstMasteriesLast7Days.count, 1);
 		assert.equal(report.metrics.firstMasteriesLast7Days.status, "ok");
@@ -322,15 +322,26 @@ describe("学习效果指标口径", () => {
 		assert.equal(oldReport.sources.learning.schemaVersion, 1);
 		assert.equal(oldReport.metrics.firstMasteriesLast7Days.count, 1);
 
+		const legacyV4 = tempDir();
+		createLearningDb(legacyV4, {
+			version: 4,
+			attempts: [{ id: "v4", topicId: "topic-v4", at: INSIDE_DEC27, mastered: true }],
+		});
+		createChatsDir(legacyV4);
+		const legacyV4Report = okJson(["--data", legacyV4, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(legacyV4Report.sources.learning.status, "ok");
+		assert.equal(legacyV4Report.sources.learning.schemaVersion, 4);
+		assert.equal(legacyV4Report.metrics.firstMasteriesLast7Days.count, 1);
+
 		const future = tempDir();
 		createLearningDb(future, {
-			version: 5,
+			version: 6,
 			attempts: [{ id: "future1", topicId: "topic-future", at: INSIDE_DEC27, mastered: true }],
 		});
 		createChatsDir(future);
 		const futureReport = okJson(["--data", future, "--time-zone", TZ, "--as-of", AS_OF]);
 		assert.equal(futureReport.sources.learning.status, "unsupported-version");
-		assert.equal(futureReport.sources.learning.schemaVersion, 5);
+		assert.equal(futureReport.sources.learning.schemaVersion, 6);
 		assert.equal(futureReport.metrics.firstMasteriesLast7Days.count, null);
 		assert.equal(futureReport.metrics.delayedReview.allTime.total, null);
 		assert.equal(futureReport.metrics.d7Return.flag, null);
