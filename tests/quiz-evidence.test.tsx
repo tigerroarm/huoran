@@ -19,6 +19,7 @@ import {
 	extractChatIdFromPathname,
 	isGradedAttempt,
 	resolveOfflineOptionIndex,
+	resolveQuizRetryAction,
 	resolveRealChatId,
 	submitQuizEvidence,
 } from "../components/huoran/quiz-evidence.ts";
@@ -218,6 +219,63 @@ describe("quiz-evidence pure helpers", () => {
 		assert.equal(PRACTICE_ENTRY_HREF, "/chat/new?mode=practice");
 		assert.equal(buildReviewQuestionHref("q_1"), "/review?question=q_1");
 		assert.equal(buildReviewQuestionHref("q/1 题"), "/review?question=q%2F1%20%E9%A2%98");
+	});
+
+	it("resolves exactly one retry surface, keeping conflict errors and recovery together", () => {
+		const conflictWithError = resolveQuizRetryAction({
+			attempt: null,
+			conflictQuestionId: "q_1",
+			selectedIndex: 1,
+			ungraded: false,
+			submitError: "这道题此前已提交过，请到复习页重做原题。",
+		});
+		assert.deepEqual(conflictWithError, {
+			surface: "alert",
+			kind: "review",
+			questionId: "q_1",
+			href: "/review?question=q_1",
+		});
+		// 错误清除后同一冲突仍只有一个原题重练入口，只是回到操作区。
+		assert.deepEqual(
+			resolveQuizRetryAction({
+				attempt: null,
+				conflictQuestionId: "q_1",
+				selectedIndex: 1,
+				ungraded: false,
+				submitError: null,
+			}),
+			{ surface: "actions", kind: "review", questionId: "q_1", href: "/review?question=q_1" },
+		);
+		assert.deepEqual(
+			resolveQuizRetryAction({
+				attempt: makeAttempt(),
+				conflictQuestionId: null,
+				selectedIndex: 1,
+				ungraded: false,
+				submitError: null,
+			}),
+			{ surface: "actions", kind: "review", questionId: "q_1", href: "/review?question=q_1" },
+		);
+		assert.deepEqual(
+			resolveQuizRetryAction({
+				attempt: null,
+				conflictQuestionId: null,
+				selectedIndex: null,
+				ungraded: true,
+				submitError: null,
+			}),
+			{ surface: "actions", kind: "local" },
+		);
+		assert.equal(
+			resolveQuizRetryAction({
+				attempt: null,
+				conflictQuestionId: null,
+				selectedIndex: null,
+				ungraded: false,
+				submitError: null,
+			}),
+			null,
+		);
 	});
 
 	it("validates handbook and chat targets and strips answer fields from payloads", () => {
@@ -514,10 +572,23 @@ describe("HandbookReader quiz evidence integration", () => {
 			assert.equal(calls.at(-1)?.choice, 2);
 			const alert = dom.rootEl.querySelector('[role="alert"]');
 			assert.match(alert?.textContent ?? "", /此前已提交过/);
-			assert.ok(alert?.querySelector(`a[href="${encodedHref}"]`));
+			const conflictLinks = [...dom.rootEl.querySelectorAll(`a[href="${encodedHref}"]`)];
+			assert.equal(conflictLinks.length, 1);
+			assert.ok(alert?.contains(conflictLinks[0]!));
+			assert.match(conflictLinks[0]!.textContent ?? "", /去复习页重做原题/);
+			assert.equal([...dom.rootEl.querySelectorAll("a")].some((link) => /重做本题/.test(link.textContent ?? "")), false);
 			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
 			assert.doesNotMatch(dom.rootEl.textContent ?? "", /旧成绩解析不应冒充新结果|回答有误|已作为独立作答/);
-			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), encodedHref);
+
+			// 已知冲突后再次点击提交必须被锁定；改选也不应把错误文案与恢复入口拆开。
+			const conflictCallCount = calls.length;
+			const lockedSubmit = findButton(dom.rootEl, /提交作答/);
+			assert.equal(lockedSubmit.disabled, true);
+			await click(lockedSubmit);
+			assert.equal(calls.length, conflictCallCount);
+			await click(findButton(dom.rootEl, /割线长度/));
+			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已提交过/);
+			assert.equal(dom.rootEl.querySelectorAll(`a[href="${encodedHref}"]`).length, 1);
 
 			// 409 之后第一次查看解析：choice:null 仅回 viewed:true，错误消失且不卡死。
 			await click(findButton(dom.rootEl, /查看解析/));
@@ -526,6 +597,14 @@ describe("HandbookReader quiz evidence integration", () => {
 			assert.match(dom.rootEl.querySelector('[data-testid="quiz-viewed-notice"]')?.textContent ?? "", /已记录查看解析/);
 			assert.ok(dom.rootEl.querySelector('[data-testid="quiz-explanation-panel"]'));
 			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
+			const actionReviewLinks = [...dom.rootEl.querySelectorAll(`a[href="${encodedHref}"]`)];
+			assert.equal(actionReviewLinks.length, 1);
+			assert.match(actionReviewLinks[0]!.textContent ?? "", /重做本题/);
+			const stillLockedSubmit = findButton(dom.rootEl, /提交作答/);
+			assert.equal(stillLockedSubmit.disabled, true);
+			const callsAfterViewed = calls.length;
+			await click(stillLockedSubmit);
+			assert.equal(calls.length, callsAfterViewed);
 		} finally {
 			await dom.cleanup();
 		}
@@ -763,15 +842,13 @@ describe("StudyUiCard quiz evidence integration", () => {
 		}
 	});
 
-	it("deduplicates same-choice submission and never displays a mismatched old attempt as the new result", async () => {
+	it("deduplicates same-choice submission, locks 409 resubmission, and never displays a mismatched old attempt as the new result", async () => {
 		const oldAttempt = makeAttempt({ id: "att_chat_old", questionId: "q_chat_1", choice: 0, answer: 1, correct: false, explanation: "旧成绩解析不应显示" });
-		let mode: "contract" | "mismatch" = "contract";
 		const calls: Array<Record<string, unknown>> = [];
 		const dom = await mountInDom({
 			fetchImpl: async (_input, init) => {
 				const body = JSON.parse(String(init?.body ?? "{}"));
 				calls.push(body);
-				if (mode === "mismatch") return Response.json({ attempt: oldAttempt });
 				if (body.choice === oldAttempt.choice) return Response.json({ attempt: oldAttempt });
 				return Response.json({ error: "这道题此前已提交过，请到复习页重做原题。", questionId: oldAttempt.questionId }, { status: 409 });
 			},
@@ -796,23 +873,69 @@ describe("StudyUiCard quiz evidence integration", () => {
 			assert.equal(dom.rootEl.querySelector('[role="alert"]'), null);
 			assert.ok(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'));
 
-			// 改选另一项：真实 409 不展示旧成绩，保留原题重练链接。
+			// 改选另一项：真实 409 不展示旧成绩；唯一重练链接在警告里，提交被锁定。
 			await click(findButton(dom.rootEl, /切线斜率/));
 			await click(findButton(dom.rootEl, /提交作答/));
 			assert.equal(calls.at(-1)?.choice, 1);
-			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已提交过/);
+			const alert = dom.rootEl.querySelector('[role="alert"]');
+			assert.match(alert?.textContent ?? "", /此前已提交过/);
 			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
-			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), "/review?question=q_chat_1");
+			const conflictLinks = [...dom.rootEl.querySelectorAll('a[href="/review?question=q_chat_1"]')];
+			assert.equal(conflictLinks.length, 1);
+			assert.ok(alert?.contains(conflictLinks[0]!));
+			assert.match(conflictLinks[0]!.textContent ?? "", /去复习页重做原题/);
+			assert.equal([...dom.rootEl.querySelectorAll("a")].some((link) => /重做本题/.test(link.textContent ?? "")), false);
 
-			// 旧后端/异常响应返回错配旧记录时，也绝不把旧成绩当成新结果展示。
-			mode = "mismatch";
-			await click(findButton(dom.rootEl, /提交作答/));
-			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已按其他选项提交过/);
-			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
-			assert.doesNotMatch(dom.rootEl.textContent ?? "", /旧成绩解析不应显示|回答有误|已作为独立作答/);
-			assert.ok(dom.rootEl.querySelector('a[href="/review?question=q_chat_1"]'));
+			// 已知冲突后再次点击提交不能重复撞 409，改选也不能把错误与恢复入口拆散。
+			const conflictCallCount = calls.length;
+			const lockedSubmit = findButton(dom.rootEl, /提交作答/);
+			assert.equal(lockedSubmit.disabled, true);
+			await click(lockedSubmit);
+			assert.equal(calls.length, conflictCallCount);
+			assert.equal(calls.at(-1)?.choice, 1);
+			await click(findButton(dom.rootEl, /面积/));
+			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已提交过/);
+			assert.equal(dom.rootEl.querySelectorAll('a[href="/review?question=q_chat_1"]').length, 1);
+			assert.equal(findButton(dom.rootEl, /提交作答/).disabled, true);
 		} finally {
 			await dom.cleanup();
+		}
+
+		// 旧后端/异常响应返回错配旧记录时，也绝不把旧成绩当成新结果展示。
+		const mismatchCalls: Array<Record<string, unknown>> = [];
+		const mismatchDom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				mismatchCalls.push(body);
+				return Response.json({ attempt: oldAttempt });
+			},
+		});
+		try {
+			await mismatchDom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_mismatch_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart()} />
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(mismatchDom.rootEl, /切线斜率/));
+			await click(findButton(mismatchDom.rootEl, /提交作答/));
+			assert.equal(mismatchCalls.length, 1);
+			assert.equal(mismatchCalls[0]?.choice, 1);
+			const alert = mismatchDom.rootEl.querySelector('[role="alert"]');
+			assert.match(alert?.textContent ?? "", /此前已按其他选项提交过/);
+			assert.equal(mismatchDom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+			assert.doesNotMatch(mismatchDom.rootEl.textContent ?? "", /旧成绩解析不应显示|回答有误|已作为独立作答/);
+			const mismatchLinks = [...mismatchDom.rootEl.querySelectorAll('a[href="/review?question=q_chat_1"]')];
+			assert.equal(mismatchLinks.length, 1);
+			assert.ok(alert?.contains(mismatchLinks[0]!));
+			assert.equal([...mismatchDom.rootEl.querySelectorAll("a")].some((link) => /重做本题/.test(link.textContent ?? "")), false);
+			const lockedSubmit = findButton(mismatchDom.rootEl, /提交作答/);
+			assert.equal(lockedSubmit.disabled, true);
+			await click(lockedSubmit);
+			assert.equal(mismatchCalls.length, 1);
+		} finally {
+			await mismatchDom.cleanup();
 		}
 	});
 

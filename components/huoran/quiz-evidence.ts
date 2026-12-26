@@ -338,6 +338,42 @@ export function formatOptionLabel(index: number, customLabel?: string): string {
 	return cleaned || String.fromCharCode(65 + index);
 }
 
+export type QuizRetryAction =
+	| { surface: "actions"; kind: "review"; questionId: string; href: string }
+	| { surface: "actions"; kind: "local" }
+	| { surface: "alert"; kind: "review"; questionId: string; href: string };
+
+/**
+ * 同一时刻只给出一个重练入口：
+ * 409/错配且带错误文案时放在警告内（文案与恢复操作同处），错误清除后回到操作区；
+ * 正常判分或未入档的本地重做仍走操作区。
+ */
+export function resolveQuizRetryAction(input: {
+	attempt: GradedAttempt | null;
+	conflictQuestionId: string | null;
+	selectedIndex: number | null;
+	ungraded: boolean;
+	submitError: string | null;
+}): QuizRetryAction | null {
+	if (input.attempt) {
+		const questionId = input.attempt.questionId;
+		return { surface: "actions", kind: "review", questionId, href: buildReviewQuestionHref(questionId) };
+	}
+	if (input.conflictQuestionId) {
+		const questionId = input.conflictQuestionId;
+		return {
+			surface: input.submitError ? "alert" : "actions",
+			kind: "review",
+			questionId,
+			href: buildReviewQuestionHref(questionId),
+		};
+	}
+	if (input.selectedIndex !== null || input.ungraded) {
+		return { surface: "actions", kind: "local" };
+	}
+	return null;
+}
+
 export interface QuizEvidenceController {
 	selectedIndex: number | null;
 	reasoning: string;
@@ -348,6 +384,10 @@ export interface QuizEvidenceController {
 	attemptFeedback: AttemptFeedback | null;
 	/** 服务端确认本题已有提交记录（409 或返回错配旧记录）时的原题 ID，用于复习页重练。 */
 	conflictQuestionId: string | null;
+	/** 已知冲突后锁定提交，避免再次撞 409。 */
+	conflictLocked: boolean;
+	/** 当前唯一的原题重练/本地重做入口，见 resolveQuizRetryAction。 */
+	retryAction: QuizRetryAction | null;
 	viewedSolution: boolean;
 	viewedRecorded: boolean;
 	ungraded: boolean;
@@ -390,6 +430,7 @@ export function useQuizEvidenceController(params: {
 	const requestSeqRef = useRef(0);
 	const abortRef = useRef<AbortController | null>(null);
 	const viewedSolutionRef = useRef(false);
+	const conflictQuestionIdRef = useRef<string | null>(null);
 	const contextKeyRef = useRef(contextKey);
 
 	// 当上下文切换（换讲义/重写章节/换会话/换题块）或卸载时，立即取消在途请求并清锁复位。
@@ -410,6 +451,7 @@ export function useQuizEvidenceController(params: {
 			setViewedSolution(false);
 			setViewedRecorded(false);
 			setUngraded(false);
+			conflictQuestionIdRef.current = null;
 			setConflictQuestionId(null);
 			setSubmitError(null);
 			setExplanationOpen(false);
@@ -427,7 +469,8 @@ export function useQuizEvidenceController(params: {
 		if (inFlightRef.current) return;
 		if (!Number.isInteger(index) || index < 0 || index >= optionCount) return;
 		setSelectedIndex(index);
-		setSubmitError(null);
+		// 已知冲突时保留错误文案与恢复入口，避免改选把冲突提示清掉。
+		if (conflictQuestionIdRef.current === null) setSubmitError(null);
 		// 若改选其他选项准备重新提交，清空上次判分卡片但绝不清除 viewedSolution 标记，
 		// 保证已看过答案/解析后的重试永远不会被标为“独立答对”。
 		setAttempt((prev) => (prev && prev.choice !== index ? null : prev));
@@ -442,6 +485,8 @@ export function useQuizEvidenceController(params: {
 	const submitAnswer = useCallback(async () => {
 		if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= optionCount) return;
 		if (inFlightRef.current) return;
+		// 服务端已确认本题有不同选项的既有提交，任何重复提交都必然再次 409。
+		if (conflictQuestionIdRef.current !== null) return;
 
 		if (!target) {
 			// 无真实会话/讲义上下文时绝不伪造请求，保留本地离线核对且诚实标明未记入证据。
@@ -475,6 +520,7 @@ export function useQuizEvidenceController(params: {
 					setAttempt(null);
 					setAttemptViewedBeforeSubmit(false);
 					setUngraded(false);
+					conflictQuestionIdRef.current = outcome.attempt.questionId;
 					setConflictQuestionId(outcome.attempt.questionId);
 					setSubmitError("这道题此前已按其他选项提交过，请到复习页重做原题。");
 					return;
@@ -484,6 +530,7 @@ export function useQuizEvidenceController(params: {
 				setAttempt(outcome.attempt);
 				setAttemptViewedBeforeSubmit(hadViewedBefore);
 				setUngraded(false);
+				conflictQuestionIdRef.current = null;
 				setConflictQuestionId(null);
 				setSubmitError(null);
 				setExplanationOpen(true);
@@ -493,6 +540,7 @@ export function useQuizEvidenceController(params: {
 				setAttempt(null);
 				setAttemptViewedBeforeSubmit(false);
 				setUngraded(false);
+				conflictQuestionIdRef.current = outcome.questionId;
 				setConflictQuestionId(outcome.questionId);
 				setSubmitError(outcome.error);
 				return;
@@ -565,6 +613,7 @@ export function useQuizEvidenceController(params: {
 				return;
 			}
 			if (outcome.status === "conflict") {
+				conflictQuestionIdRef.current = outcome.questionId;
 				setConflictQuestionId(outcome.questionId);
 				setSubmitError(outcome.error);
 				setExplanationOpen(true);
@@ -601,6 +650,14 @@ export function useQuizEvidenceController(params: {
 	const attemptFeedback = attempt
 		? classifyAttemptFeedback(attempt, { viewedSolutionBeforeSubmit: attemptViewedBeforeSubmit })
 		: null;
+	const conflictLocked = conflictQuestionId !== null;
+	const retryAction = resolveQuizRetryAction({
+		attempt,
+		conflictQuestionId,
+		selectedIndex,
+		ungraded,
+		submitError,
+	});
 
 	return {
 		selectedIndex,
@@ -611,6 +668,8 @@ export function useQuizEvidenceController(params: {
 		attempt,
 		attemptFeedback,
 		conflictQuestionId,
+		conflictLocked,
+		retryAction,
 		viewedSolution,
 		viewedRecorded,
 		ungraded,

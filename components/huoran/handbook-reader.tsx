@@ -28,7 +28,6 @@ import {
 	MISTAKES_ENTRY_HREF,
 	PRACTICE_ENTRY_HREF,
 	buildHandbookQuizTarget,
-	buildReviewQuestionHref,
 	formatOptionLabel,
 	resolveOfflineOptionIndex,
 	useQuizEvidenceController,
@@ -779,6 +778,8 @@ function HandbookQuizBlock({
 		? (quiz.attempt.explanation || block.explanation)
 		: block.explanation;
 	const hasAnyReference = Boolean(resolvedAnswerText || resolvedExplanation);
+	const actionRetry = quiz.retryAction?.surface === "actions" ? quiz.retryAction : null;
+	const alertRetry = quiz.retryAction?.surface === "alert" ? quiz.retryAction : null;
 
 	return (
 		<div
@@ -920,7 +921,7 @@ function HandbookQuizBlock({
 						type="button"
 						size="sm"
 						className="min-h-11 sm:min-h-9"
-						disabled={quiz.selectedIndex === null || quiz.busy}
+						disabled={quiz.selectedIndex === null || quiz.busy || quiz.conflictLocked}
 						onClick={() => void quiz.submitAnswer()}
 					>
 						{quiz.submitting && <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />}
@@ -950,43 +951,33 @@ function HandbookQuizBlock({
 								? "查看解析"
 								: "先看解析"}
 				</Button>
-				{quiz.attempt ? (
-					<Button
-						asChild
-						variant="ghost"
-						size="sm"
-						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-					>
-						<Link href={buildReviewQuestionHref(quiz.attempt.questionId)}>
+				{actionRetry && (
+					actionRetry.kind === "review" ? (
+						<Button
+							asChild
+							variant="ghost"
+							size="sm"
+							className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+						>
+							<Link href={actionRetry.href}>
+								<RotateCcwIcon className="size-4" aria-hidden="true" />
+								重做本题
+							</Link>
+						</Button>
+					) : (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+							disabled={quiz.busy}
+							onClick={quiz.retry}
+						>
 							<RotateCcwIcon className="size-4" aria-hidden="true" />
 							重做本题
-						</Link>
-					</Button>
-				) : quiz.conflictQuestionId ? (
-					<Button
-						asChild
-						variant="ghost"
-						size="sm"
-						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-					>
-						<Link href={buildReviewQuestionHref(quiz.conflictQuestionId)}>
-							<RotateCcwIcon className="size-4" aria-hidden="true" />
-							重做本题
-						</Link>
-					</Button>
-				) : (quiz.selectedIndex !== null || quiz.ungraded) ? (
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-						disabled={quiz.busy}
-						onClick={quiz.retry}
-					>
-						<RotateCcwIcon className="size-4" aria-hidden="true" />
-						重做本题
-					</Button>
-				) : null}
+						</Button>
+					)
+				)}
 			</div>
 
 			{quiz.submitError && (
@@ -997,9 +988,9 @@ function HandbookQuizBlock({
 					<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
 					<div className="min-w-0 space-y-2">
 						<p>{quiz.submitError}</p>
-						{quiz.conflictQuestionId && (
+						{alertRetry && (
 							<Link
-								href={buildReviewQuestionHref(quiz.conflictQuestionId)}
+								href={alertRetry.href}
 								className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] sm:min-h-8"
 							>
 								<RotateCcwIcon className="size-3.5" aria-hidden="true" />
