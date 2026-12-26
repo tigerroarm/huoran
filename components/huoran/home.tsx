@@ -50,9 +50,9 @@ import {
 	detectLocalTimeZone,
 	detectSpeechSupport,
 	examSimulationHref,
-	isLearningSnapshot,
 	mapSpeechErrorMessage,
 	parseDashboardRefreshPayload,
+	parseHomeLearningSnapshot,
 	pickStarterSuggestions,
 	reviewTopicHref,
 	snapshotNeedsExamScope,
@@ -145,7 +145,8 @@ export function HuoranHome({
 		setProfileName(initialProfileName);
 	}, [initialDashboard, initialProfileName]);
 
-	// 拉取真实学习快照：支持学习者本地 IANA 时区、可选时间预算，以及考试态的 courseId 范围。
+	// 拉取首页精简学习快照（view=home）：支持本地 IANA 时区、时间预算与考试态 courseId 范围，
+	// 兼容旧版全量响应但归一化丢弃题库/错题明细。
 	const fetchLearningSnapshot = useCallback(async (
 		minutes: number | null,
 		preserveExisting: boolean,
@@ -184,7 +185,8 @@ export function HuoranHome({
 			}
 			const data: unknown = await res.json();
 			if (controller.signal.aborted) return;
-			if (!isLearningSnapshot(data)) {
+			const snapshot = parseHomeLearningSnapshot(data);
+			if (!snapshot) {
 				if (preserveExisting) {
 					setPlanRefreshError(courseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
 					if (courseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
@@ -193,8 +195,8 @@ export function HuoranHome({
 				}
 				return;
 			}
-			setLearning({ status: "ready", snapshot: data });
-			setSelectedMinutes(data.minutes);
+			setLearning({ status: "ready", snapshot });
+			setSelectedMinutes(snapshot.minutes);
 			setScopeError(null);
 		} catch (err) {
 			if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;

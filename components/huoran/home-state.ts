@@ -13,9 +13,20 @@ import {
 
 export type HomeViewMode = "first" | "returning" | "exam";
 
+/**
+ * 首页精简快照契约（与核心待导出的 HomeLearningSnapshot 同形）：
+ * 不含题库、思路、历史、答案等明细，只保留课程/知识点/计划/统计与按课程未解错题数。
+ */
+export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistakes"> & {
+	openErrorsByCourse: Record<string, number>;
+};
+
+/** 兼容旧版全量快照；首页读取后统一归一化为精简结构再进入状态。 */
+export type HomeSnapshot = HomeLearningSnapshot | LearningSnapshot;
+
 export type LearningFetchState =
 	| { status: "loading" }
-	| { status: "ready"; snapshot: LearningSnapshot }
+	| { status: "ready"; snapshot: HomeSnapshot }
 	| { status: "error"; message: string };
 
 export interface ActiveExamSummary {
@@ -110,15 +121,10 @@ export function computeExamCountdown(
 	return Math.round((examMs - todayMs) / DAY_MS);
 }
 
-/** 运行时校验 LearningSnapshot 关键结构，防止接口异常或非预期响应误渲染。 */
-export function isLearningSnapshot(raw: unknown): raw is LearningSnapshot {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-	const obj = raw as Record<string, unknown>;
+function hasValidSnapshotBase(obj: Record<string, unknown>): boolean {
 	if (
 		!Array.isArray(obj.courses)
 		|| !Array.isArray(obj.topics)
-		|| !Array.isArray(obj.questions)
-		|| !Array.isArray(obj.mistakes)
 		|| !Array.isArray(obj.plan)
 	) {
 		return false;
@@ -136,6 +142,103 @@ export function isLearningSnapshot(raw: unknown): raw is LearningSnapshot {
 		&& typeof stats.delayedCorrect === "number"
 		&& typeof stats.delayedTotal === "number"
 	);
+}
+
+function isOpenErrorsByCourse(raw: unknown): raw is Record<string, number> {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	return Object.values(raw as Record<string, unknown>).every(
+		(value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
+	);
+}
+
+/** 运行时校验旧版全量 LearningSnapshot，保留对旧坏数据的拒绝能力。 */
+export function isLearningSnapshot(raw: unknown): raw is LearningSnapshot {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	const obj = raw as Record<string, unknown>;
+	if (!Array.isArray(obj.questions) || !Array.isArray(obj.mistakes)) return false;
+	return hasValidSnapshotBase(obj);
+}
+
+/** 校验首页精简快照：需要完整统计字段与合法的按课程未解错题映射，不要求题库/错题明细。 */
+export function isHomeLearningSnapshot(raw: unknown): raw is HomeLearningSnapshot {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	const obj = raw as Record<string, unknown>;
+	if (!hasValidSnapshotBase(obj)) return false;
+	return isOpenErrorsByCourse(obj.openErrorsByCourse);
+}
+
+/** 旧版全量快照按知识点所属课程统计未解错题，不把题库或历史带入首页。 */
+function deriveOpenErrorsByCourse(
+	snapshot: Pick<LearningSnapshot, "courses" | "topics" | "mistakes">,
+): Record<string, number> {
+	const topicCourse = new Map(snapshot.topics.map((topic) => [topic.id, topic.courseId]));
+	const counts: Record<string, number> = {};
+	for (const course of snapshot.courses) counts[course.id] = 0;
+	for (const mistake of snapshot.mistakes) {
+		if (mistake.resolvedAt) continue;
+		const courseId = topicCourse.get(mistake.question.topicId);
+		if (!courseId) continue;
+		counts[courseId] = (counts[courseId] ?? 0) + 1;
+	}
+	return counts;
+}
+
+function pickHomeSnapshot(snapshot: HomeLearningSnapshot): HomeLearningSnapshot {
+	return {
+		courses: snapshot.courses,
+		topics: snapshot.topics,
+		plan: snapshot.plan,
+		minutes: snapshot.minutes,
+		date: snapshot.date,
+		stats: snapshot.stats,
+		openErrorsByCourse: { ...snapshot.openErrorsByCourse },
+	};
+}
+
+/**
+ * 解析首页学习快照：优先接受精简接口响应；为旧版服务端全量响应保留兼容，
+ * 归一化后只保留首页字段，不伪造完整题库。
+ */
+export function parseHomeLearningSnapshot(raw: unknown): HomeLearningSnapshot | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const obj = raw as Record<string, unknown>;
+	if ("openErrorsByCourse" in obj) {
+		return isHomeLearningSnapshot(raw) ? pickHomeSnapshot(raw) : null;
+	}
+	if (!isLearningSnapshot(raw)) return null;
+	return {
+		courses: raw.courses,
+		topics: raw.topics,
+		plan: raw.plan,
+		minutes: raw.minutes,
+		date: raw.date,
+		stats: raw.stats,
+		openErrorsByCourse: deriveOpenErrorsByCourse(raw),
+	};
+}
+
+function hasHomeOpenErrorsMap(snapshot: HomeSnapshot): snapshot is HomeLearningSnapshot {
+	return "openErrorsByCourse" in snapshot
+		&& Boolean(snapshot.openErrorsByCourse)
+		&& typeof snapshot.openErrorsByCourse === "object"
+		&& !Array.isArray(snapshot.openErrorsByCourse);
+}
+
+/** 读取某课程未解错题数：精简快照用 openErrorsByCourse，旧版全量快照按同一口径推导。 */
+function openErrorsForCourse(snapshot: HomeSnapshot, courseId: string): number {
+	if (hasHomeOpenErrorsMap(snapshot)) {
+		const count = snapshot.openErrorsByCourse[courseId];
+		return typeof count === "number" && Number.isFinite(count) ? count : 0;
+	}
+	if ("mistakes" in snapshot && Array.isArray(snapshot.mistakes)) {
+		const topicIds = new Set(
+			snapshot.topics.filter((topic) => topic.courseId === courseId).map((topic) => topic.id),
+		);
+		return snapshot.mistakes.filter(
+			(mistake) => !mistake.resolvedAt && topicIds.has(mistake.question.topicId),
+		).length;
+	}
+	return 0;
 }
 
 /** 校验本地时区刷新接口 GET /api/huoran/dashboard?timeZone=... 返回值。 */
@@ -172,15 +275,15 @@ export function buildLearningApiUrl(
 	minutes?: number | null,
 	courseId?: string | null,
 ): string {
-	const params = new URLSearchParams();
+	// 首页固定请求精简视图，避免把题库、思路、历史与答案送回浏览器。
+	const params = new URLSearchParams({ view: "home" });
 	if (timeZone && timeZone.trim()) params.set("timeZone", timeZone.trim());
 	if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) {
 		params.set("minutes", String(Math.round(minutes)));
 	}
 	// 考试态只读取当前考试课程快照，避免统计、任务与错题串课。
 	if (courseId && courseId.trim()) params.set("courseId", courseId.trim());
-	const qs = params.toString();
-	return qs ? `/api/huoran/learning?${qs}` : "/api/huoran/learning";
+	return `/api/huoran/learning?${params.toString()}`;
 }
 
 /** 由真实学习快照与看板近 7 日活跃推导首页统计；加载或报错时返回 null，不伪造零值。 */
@@ -203,7 +306,7 @@ export function deriveHomeStats(
 
 /** 考试态快照若仍包含其他课程，需按当前考试课程重新拉取后再展示统计。 */
 export function snapshotNeedsExamScope(
-	snapshot: LearningSnapshot,
+	snapshot: HomeSnapshot,
 	activeExam: ActiveExamSummary | null,
 ): boolean {
 	if (!activeExam) return false;
@@ -230,7 +333,7 @@ export function examSimulationHref(courseId: string): string {
  * 过期考试不进入考试倒计时状态，避免出现负天数误导。
  */
 export function selectActiveExam(
-	snapshot: LearningSnapshot,
+	snapshot: HomeSnapshot,
 	nowMs: number = Date.now(),
 ): ActiveExamSummary | null {
 	const today = parseCalendarDateUtcMs(snapshot.date) !== null
@@ -247,15 +350,11 @@ export function selectActiveExam(
 	candidates.sort((a, b) => a.daysLeft - b.daysLeft || a.course.createdAt - b.course.createdAt);
 	const picked = candidates[0]!;
 	const courseTopics = snapshot.topics.filter((t) => t.courseId === picked.course.id);
-	const topicIdSet = new Set(courseTopics.map((t) => t.id));
 	const totalTopics = courseTopics.length;
 	const masteredTopics = courseTopics.filter((t) => t.stage === "mastered").length;
 	const progressPct = totalTopics > 0 ? Math.round((masteredTopics / totalTopics) * 100) : null;
 	const dueCount = courseTopics.filter(
 		(t) => (typeof t.dueAt === "number" && t.dueAt <= nowMs) || t.activeErrors > 0,
-	).length;
-	const courseOpenErrors = snapshot.mistakes.filter(
-		(m) => !m.resolvedAt && topicIdSet.has(m.question.topicId),
 	).length;
 	return {
 		course: picked.course,
@@ -264,14 +363,14 @@ export function selectActiveExam(
 		masteredTopics,
 		progressPct,
 		dueCount,
-		// 只统计本课程知识点下的未解错题；绝不回落到全局 stats.openErrors，否则会串用其他课的错题数。
-		openErrors: courseOpenErrors,
+		// 只取本课程独立的未解错题计数；绝不回落到全局 stats.openErrors，否则会串用其他课的错题数。
+		openErrors: openErrorsForCourse(snapshot, picked.course.id),
 	};
 }
 
 /** 选出到期或仍有未解错题的知识点，按待纠错优先、到期最早排序。 */
 export function selectDueTopics(
-	snapshot: LearningSnapshot,
+	snapshot: HomeSnapshot,
 	nowMs: number = Date.now(),
 ): LearningTopic[] {
 	return snapshot.topics
@@ -322,19 +421,21 @@ export function deriveHomeView(
 	const examTopicIds = activeExam
 		? new Set(snapshot.topics.filter((t) => t.courseId === activeExam.course.id).map((t) => t.id))
 		: null;
-	const unresolvedMistakes = snapshot.mistakes.filter(
-		(m) => !m.resolvedAt && (!examTopicIds || examTopicIds.has(m.question.topicId)),
-	).length;
-	const openMistakeCount = examTopicIds
-		? unresolvedMistakes
-		: Math.max(snapshot.stats.openErrors, unresolvedMistakes);
+	// 错题口径：考试态用本课程独立计数 openErrorsByCourse[courseId]，非考试态用 stats.openErrors。
+	const openMistakeCount = activeExam ? activeExam.openErrors : snapshot.stats.openErrors;
+	const hasCourseOpenErrors = hasHomeOpenErrorsMap(snapshot)
+		&& Object.values(snapshot.openErrorsByCourse).some((count) => count > 0);
+	const hasLegacyMistakes = "mistakes" in snapshot
+		&& Array.isArray(snapshot.mistakes)
+		&& snapshot.mistakes.length > 0;
 	const hasLearningActivity = snapshot.courses.length > 0
 		|| snapshot.topics.length > 0
 		|| snapshot.plan.length > 0
-		|| snapshot.mistakes.length > 0
 		|| snapshot.stats.due > 0
 		|| snapshot.stats.openErrors > 0
-		|| snapshot.stats.masteredWeek > 0;
+		|| snapshot.stats.masteredWeek > 0
+		|| hasCourseOpenErrors
+		|| hasLegacyMistakes;
 
 	const dueTopics = selectDueTopics(snapshot, nowMs)
 		.filter((t) => !examTopicIds || examTopicIds.has(t.id));
