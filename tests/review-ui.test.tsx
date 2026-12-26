@@ -491,6 +491,7 @@ describe("review-model 纯逻辑契约", () => {
 		assert.deepEqual(queue.map((item) => item.question?.id), ["q/2 题", "q2"]);
 		assert.equal(queue[0]?.reason, "先订正第二题");
 		assert.equal(queue[0]?.kind, "repair");
+		assert.equal(TASK_KIND_LABEL[queue[0]!.kind], "订正错题");
 		assert.equal(queue[0]?.minutes, 4);
 		assert.ok(!queue.some((item) => item.question?.id === "q1"), "不得回到知识点第一题重复刷");
 	});
@@ -516,16 +517,74 @@ describe("review-model 纯逻辑契约", () => {
 		assert.deepEqual(allCourses.map((item) => item.question?.id), ["q3", "q1"]);
 	});
 
-	it("旧链接 /review?topic= 与 /review?question= 保留原语义", () => {
+	it("旧链接 /review?topic= 与 /review?question= 保留原题优先，单题不再误标订正错题", () => {
 		const snapshot = makeRichSnapshot();
 		const topicQueue = buildReviewQueue(snapshot, { mode: "review", topicId: "t1" });
 		assert.deepEqual(topicQueue.map((item) => item.question?.id), ["q1"]);
 		const redoQueue = buildReviewQueue(snapshot, { mode: "review", questionId: "q1" });
 		assert.deepEqual(redoQueue.map((item) => item.question?.id), ["q1", "q2"]);
-		assert.equal(redoQueue[0]?.kind, "repair");
+		assert.equal(redoQueue[0]?.kind, "single");
+		assert.equal(TASK_KIND_LABEL[redoQueue[0]!.kind], "单题练习");
+		assert.notEqual(TASK_KIND_LABEL[redoQueue[0]!.kind], "订正错题");
 		assert.match(redoQueue[0]?.reason ?? "", /先自己试一次/);
 		// 反例：绝不把内部入口或掌握记录术语暴露给学生。
 		assert.doesNotMatch(redoQueue[0]?.reason ?? "", /定向练习入口|掌握记录/);
+	});
+
+	it("空白新题缺少后端计划任务证明时保持中性，已有任务与课程过滤仍保留计划信息", () => {
+		const fresh: PracticeQuestion = {
+			id: "q-fresh",
+			topicId: "t4",
+			prompt: "刚生成的空白新题",
+			options: ["A", "B"],
+			source: "generated",
+			hasHint: false,
+		};
+		const snapshot: LearningSnapshot = {
+			...makeRichSnapshot([fresh]),
+			plan: [
+				{ topicId: "t1", title: "可导与连续", kind: "repair", reason: "上次错题待修复", minutes: 4, questionId: "q1" },
+				{ topicId: "t3", title: "线性无关", kind: "review", reason: "c2 任务", minutes: 4, questionId: "q3" },
+			],
+		};
+
+		const standalone = buildReviewQueue(snapshot, { mode: "review", questionId: "q-fresh" });
+		assert.deepEqual(standalone.map((item) => item.question?.id), ["q-fresh", "q1", "q3"], "原题优先且后续计划不丢");
+		assert.equal(standalone[0]?.kind, "single");
+		assert.equal(TASK_KIND_LABEL[standalone[0]!.kind], "单题练习");
+		assert.equal(standalone[0]?.minutes, 2);
+		assert.equal(standalone[0]?.reason, "先自己试一次，提交后会保存这次作答。");
+		assert.equal(standalone[0]?.topicTitle, "罗尔中值定理");
+
+		// 即使带 topic+question，后端计划里没有匹配任务也不得冒充订正错题。
+		const unmatchedTopicQuestion = buildReviewQueue(snapshot, {
+			mode: "review",
+			topicId: "t4",
+			questionId: "q-fresh",
+		});
+		assert.equal(unmatchedTopicQuestion[0]?.kind, "single");
+		assert.equal(TASK_KIND_LABEL[unmatchedTopicQuestion[0]!.kind], "单题练习");
+
+		// 反例：计划中明确的 repair 任务仍保留原任务标签、原因与时长。
+		const matched = buildReviewQueue(snapshot, {
+			mode: "review",
+			topicId: "t1",
+			questionId: "q1",
+		});
+		assert.equal(matched[0]?.kind, "repair");
+		assert.equal(TASK_KIND_LABEL[matched[0]!.kind], "订正错题");
+		assert.equal(matched[0]?.reason, "上次错题待修复");
+		assert.equal(matched[0]?.minutes, 4);
+
+		// 课程筛选只保留本课程后续计划，焦点新题仍保持首项与中性标签。
+		const filtered = buildReviewQueue(snapshot, {
+			mode: "review",
+			courseId: "c2",
+			questionId: "q-fresh",
+		});
+		assert.deepEqual(filtered.map((item) => item.question?.id), ["q-fresh", "q3"]);
+		assert.equal(filtered[0]?.kind, "single");
+		assert.equal(filtered[1]?.kind, "review");
 	});
 
 	it("模拟考试队列严格按服务器 exam.questionIds 过滤并保序，缺失题不补位", () => {
@@ -568,6 +627,7 @@ describe("review-model 纯逻辑契约", () => {
 		assert.equal(TASK_KIND_LABEL.learn, "开始学习");
 		assert.equal(TASK_KIND_LABEL.redo, "重做错题");
 		assert.equal(TASK_KIND_LABEL.review, "复习");
+		assert.equal(TASK_KIND_LABEL.single, "单题练习");
 		// 反例：学生可见的任务标签不再保留内部术语。
 		assert.doesNotMatch(
 			Object.values(TASK_KIND_LABEL).join(" "),
@@ -890,7 +950,12 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /第二题/);
 		assert.doesNotMatch(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
 		assert.equal(document.querySelector('[data-testid="minutes-25"]')?.getAttribute("aria-pressed"), "true");
-		assert.match(document.querySelector("aside h2")?.textContent ?? "", /今日安排 · 约 25 分钟/);
+		assert.match(document.querySelector("aside h2")?.textContent ?? "", /本轮练习 · 约 6 分钟/);
+		assert.doesNotMatch(document.querySelector("aside h2")?.textContent ?? "", /今日安排|25 分钟/);
+		assert.match(document.querySelector('[data-testid="review-queue-list"]')?.textContent ?? "", /订正错题/);
+		assert.match(document.querySelector('[data-testid="review-queue-list"]')?.textContent ?? "", /6 分钟/);
+		assert.match(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /先订正后端选中的第二题/);
+		assert.doesNotMatch(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /单题练习/);
 
 		await click('[data-testid="practice-option-0"]');
 		await click('[data-testid="practice-submit-btn"]');
@@ -963,7 +1028,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /现场生成/);
 	});
 
-	it("独立旧链接 /review?question= 仍以指定原题开头并保持默认 10 分钟", async () => {
+	it("独立旧链接 /review?question= 原题优先、中性标记并保持默认 10 分钟预算", async () => {
 		const getUrls: string[] = [];
 		const fetchMock: typeof fetch = async (input, init) => {
 			if (!init?.method || init.method === "GET") {
@@ -977,6 +1042,52 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
 		assert.equal(document.querySelector('[data-testid="minutes-10"]')?.getAttribute("aria-pressed"), "true");
 		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 2);
+		assert.match(document.querySelector('[data-testid="review-queue-list"]')?.textContent ?? "", /单题练习/);
+		assert.doesNotMatch(document.querySelector('[data-testid="review-queue-list"]')?.textContent ?? "", /订正错题/);
+		assert.match(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /单题练习/);
+		assert.doesNotMatch(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /订正错题/);
+	});
+
+	it("全新单题在课程过滤后仅剩一题时显示本轮实际时长，并保留默认 10 分钟预算", async () => {
+		const base = makeRichSnapshot();
+		const fresh: PracticeQuestion = {
+			id: "q-fresh",
+			topicId: "t2",
+			prompt: "从未作答的全新题",
+			options: ["A", "B"],
+			source: "generated",
+			hasHint: false,
+		};
+		const snapshot: LearningSnapshot = {
+			...base,
+			questions: [fresh, ...base.questions],
+			plan: [
+				{ topicId: "t3", title: "线性无关", kind: "repair", reason: "另一门课的订正任务", minutes: 4, questionId: "q3" },
+			],
+		};
+		const getUrls: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getUrls.push(String(input));
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace initialQuery={{ question: "q-fresh", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.equal(new URL(getUrls[0]!, "http://localhost").searchParams.get("minutes"), "10");
+		assert.equal(new URL(getUrls[0]!, "http://localhost").searchParams.get("courseId"), "c1");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /从未作答的全新题/);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 1, "过滤掉另一门课计划后仅剩指定新题");
+		const queueList = document.querySelector('[data-testid="review-queue-list"]');
+		assert.match(queueList?.textContent ?? "", /单题练习/);
+		assert.doesNotMatch(queueList?.textContent ?? "", /订正错题/);
+		assert.match(queueList?.textContent ?? "", /2 分钟/);
+		assert.equal(document.querySelector("aside h2")?.textContent?.trim(), "本轮练习 · 约 2 分钟");
+		assert.equal(document.querySelector('[data-testid="minutes-10"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /单题练习/);
+		assert.doesNotMatch(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /订正错题/);
 	});
 
 	it("无题知识点点击生成（先 generate 再刷新再 start），且生成失败时忠实报错", async () => {

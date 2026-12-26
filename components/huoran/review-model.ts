@@ -30,7 +30,7 @@ export interface ReviewQueueItem {
 	courseId?: string;
 	courseTitle?: string;
 	stageLabel?: string;
-	kind: StudyTask["kind"] | "exam" | "redo";
+	kind: StudyTask["kind"] | "exam" | "redo" | "single";
 	reason: string;
 	minutes: number;
 	/** 若该知识点暂无现成题目，则为 undefined，界面引导先 generate 再 start。 */
@@ -84,6 +84,7 @@ export const TASK_KIND_LABEL: Record<ReviewQueueItem["kind"], string> = {
 	check: "抽查复习",
 	exam: "模拟考试",
 	redo: "重做错题",
+	single: "单题练习",
 };
 
 export const ASSISTANCE_LABEL: Record<GradedAttempt["assistance"], string> = {
@@ -252,7 +253,8 @@ export function buildReviewQueue(
 		let focusedTaskIndex = -1;
 		if (focused) {
 			// 首页计划任务同时携带 topic + question 时沿用任务本身的原因与时长；
-			// 独立 /review?question= 仍保持“原题重做”的既有队列语义。
+			// 独立 /review?question= 或缺少匹配计划任务时使用中性「单题练习」，
+			// 不得把从未作答的新题误标为「订正错题」。
 			if (options.topicId) {
 				focusedTaskIndex = snapshot.plan.findIndex(
 					(task) => task.topicId === options.topicId && task.questionId === focused.id,
@@ -264,8 +266,8 @@ export function buildReviewQueue(
 			items.push(
 				makeQueueItem(`question:${focused.id}`, topic, course, {
 					topicId: focused.topicId,
-					fallbackTitle: focusedTask?.title ?? "指定练习题",
-					kind: focusedTask?.kind ?? "repair",
+					fallbackTitle: focusedTask?.title ?? "做这道题",
+					kind: focusedTask?.kind ?? "single",
 					reason: focusedTask?.reason || "先自己试一次，提交后会保存这次作答。",
 					minutes: focusedTask?.minutes ?? 2,
 					question: focused,

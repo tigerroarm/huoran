@@ -728,6 +728,12 @@ export function ReviewWorkspace({
 		) ?? null
 		: null;
 	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
+	// 单题队列按该题实际时长呈现，避免与顶部时间预算（如 10 分钟）并排时看似矛盾。
+	const queueHeading = isRedo
+		? "重做错题"
+		: queue.length === 1
+			? `本轮练习 · 约 ${queue[0]!.minutes} 分钟`
+			: `今日安排 · 约 ${snapshot.minutes} 分钟`;
 
 	return (
 		<div className="space-y-3 md:space-y-4">
@@ -1075,7 +1081,7 @@ export function ReviewWorkspace({
 					<section>
 						<div className="flex items-center justify-between gap-2">
 							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
-								{isRedo ? "重做错题" : `今日安排 · 约 ${snapshot.minutes} 分钟`}
+								{queueHeading}
 							</h2>
 							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
 								{completedRecords.length}/{queue.length}
