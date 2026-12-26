@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import React, { act } from "react";
@@ -14,8 +15,9 @@ import type { HandbookRecord, LearnerMemory, LearnerMemoryEntry } from "../src/c
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "huoran-memory-view-ui-"));
 process.env.LH_DATA_DIR = DATA_DIR;
 const { LearningLedger } = await import("../src/store/learning.ts");
-const { writeLearnerMemory } = await import("../src/server/index.ts");
+const { writeHandbook, writeLearnerMemory } = await import("../src/server/index.ts");
 const { default: MemoryPage } = await import("../app/memory/page.tsx");
+const { default: HandbookPage } = await import("../app/handbooks/[id]/page.tsx");
 
 const AT = Date.parse("2026-12-27T04:00:00.000Z");
 
@@ -955,8 +957,56 @@ describe("HandbookReader 侧栏：过期结论不当作当前记忆", () => {
 	});
 });
 
-describe("学习记忆页头计数", () => {
-	it("被练习推翻的此前薄弱记录不计入当前卡点数量", async () => {
+const MEMORY_FILE = path.join(DATA_DIR, "huoran", "memory.json");
+
+function assertRedirectToDemo(error: unknown): boolean {
+	assert.ok(error instanceof Error, `预期抛出重定向 Error，实际为: ${String(error)}`);
+	const digest = (error as Error & { digest?: string }).digest;
+	assert.equal(error.message, "NEXT_REDIRECT");
+	assert.equal(digest, "NEXT_REDIRECT;replace;/demo;307;");
+	return true;
+}
+
+function assertNotFound(error: unknown): boolean {
+	assert.ok(error instanceof Error, `预期抛出 notFound Error，实际为: ${String(error)}`);
+	const digest = (error as Error & { digest?: string }).digest;
+	assert.match(String(digest ?? error.message), /NEXT_HTTP_ERROR_FALLBACK;404|NEXT_NOT_FOUND/);
+	return true;
+}
+
+async function withPublicDemoFlag<T>(value: string | undefined, run: () => Promise<T> | T): Promise<T> {
+	const prev = process.env.LH_PUBLIC_DEMO;
+	if (value === undefined) delete process.env.LH_PUBLIC_DEMO;
+	else process.env.LH_PUBLIC_DEMO = value;
+	try {
+		return await run();
+	} finally {
+		if (prev === undefined) delete process.env.LH_PUBLIC_DEMO;
+		else process.env.LH_PUBLIC_DEMO = prev;
+	}
+}
+
+/** 仅在检查 learning.sqlite 时注入非记忆存储异常，用来验证页面绝不吞掉非 LearnerMemoryStorageError。 */
+async function withNonMemoryExistsError<T>(message: string, run: () => Promise<T> | T): Promise<T> {
+	const origExistsSync = fs.existsSync;
+	Reflect.set(fs, "existsSync", (target: fs.PathLike) => {
+		const targetPath = typeof target === "string" ? target : target instanceof URL ? target.pathname : String(target);
+		if (targetPath.endsWith("learning.sqlite")) {
+			throw new Error(message);
+		}
+		return origExistsSync.call(fs, target);
+	});
+	syncBuiltinESMExports();
+	try {
+		return await run();
+	} finally {
+		Reflect.set(fs, "existsSync", origExistsSync);
+		syncBuiltinESMExports();
+	}
+}
+
+describe("学习记忆页正常路径与损坏文件回退", () => {
+	it("正常路径使用稳定无计数页头，由 MemoryBoard 动态统计当前卡点且不计入被练习推翻的此前记录", async () => {
 		fs.mkdirSync(path.join(DATA_DIR, "huoran"), { recursive: true });
 		const ledger = new LearningLedger(path.join(DATA_DIR, "huoran", "learning.sqlite"));
 		try {
@@ -992,9 +1042,190 @@ describe("学习记忆页头计数", () => {
 			}),
 		]));
 
-		const pageEl = MemoryPage() as React.ReactElement<{ children: React.ReactNode }>;
-		const headerEl = React.Children.toArray(pageEl.props.children)[0] as React.ReactElement<{ description: string }>;
-		assert.match(headerEl.props.description, /现在有 1 个卡点被记着/);
-		assert.doesNotMatch(headerEl.props.description, /2 个卡点/);
+		const pageEl = MemoryPage() as React.ReactElement<{ active: string; children: React.ReactNode }>;
+		assert.equal(pageEl.props.active, "/memory");
+		const [headerEl, boardEl] = React.Children.toArray(pageEl.props.children) as [
+			React.ReactElement<{ kicker: string; title: string; description: string }>,
+			React.ReactElement<{ initial: LearnerMemory }>,
+		];
+		assert.equal(headerEl.props.kicker, "学习档案");
+		assert.equal(headerEl.props.title, "学习记忆");
+		// 页头不得重复输出服务端静态计数、技术术语或自夸文案。
+		assert.doesNotMatch(
+			`${headerEl.props.title}${headerEl.props.description}`,
+			/现在有 \d+ 个卡点|个卡点被记着|\d+ 个卡点|它记住了你哪里卡住|从头再讲一遍|慢慢长出来|memory\.json|JSON/,
+		);
+		assert.equal(boardEl.props.initial.entries.length, 2);
+
+		const dom = await mountInDom();
+		await dom.render(<>{pageEl.props.children}</>);
+		const text = dom.rootEl.textContent ?? "";
+		assert.equal(dom.rootEl.querySelector('[data-testid="memory-storage-error"]'), null);
+		assert.match(text, /卡点与易错\s*1/);
+		assert.doesNotMatch(text, /卡点与易错\s*2/);
+		assert.match(text, /当前显示 1 \/ 1 条当前记忆，另有 1 条此前记录。/);
+		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-entry"]').length, 1);
+		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-previous-record"]').length, 1);
+	});
+
+	it("损坏的 memory.json（语法损坏与结构损坏）显示简洁恢复提示、不渲染空白记忆或可写入口、不泄露路径/栈/原文且保留原文件", async () => {
+		fs.mkdirSync(path.dirname(MEMORY_FILE), { recursive: true });
+		const corruptCases = [
+			"{corrupt-secret-token-9981 /Users/private/secret.json",
+			JSON.stringify({ version: 1, entries: "broken", rawLeak: "corrupt-struct-token-4421" }),
+		];
+
+		for (const corrupt of corruptCases) {
+			fs.writeFileSync(MEMORY_FILE, corrupt, "utf-8");
+
+			const pageEl = MemoryPage() as React.ReactElement<{ active: string; children: React.ReactNode }>;
+			assert.equal(pageEl.props.active, "/memory");
+
+			const dom = await mountInDom();
+			await dom.render(<>{pageEl.props.children}</>);
+
+			const alertBox = dom.rootEl.querySelector('[data-testid="memory-storage-error"]');
+			assert.ok(alertBox, "应展示损坏恢复提示区");
+			assert.equal(alertBox.getAttribute("role"), "alert");
+
+			const text = dom.rootEl.textContent ?? "";
+			assert.match(text, /暂时无法读取学习记忆/);
+			assert.match(text, /原文件已保留/);
+			assert.match(text, /备份恢复/);
+
+			// 重新加载与返回首页入口齐全，并保留移动端 44px 触控高度（min-h-11）。
+			const reloadLink = alertBox.querySelector('a[href="/memory"]');
+			const homeLink = alertBox.querySelector('a[href="/"]');
+			assert.ok(reloadLink, "应提供重新加载链接");
+			assert.ok(homeLink, "应提供返回首页链接");
+			assert.match(reloadLink.textContent ?? "", /重新加载/);
+			assert.match(homeLink.textContent ?? "", /返回首页/);
+			assert.match(reloadLink.getAttribute("class") ?? "", /\bmin-h-11\b/);
+			assert.match(homeLink.getAttribute("class") ?? "", /\bmin-h-11\b/);
+
+			// 反例：绝不展示空白记忆、空档案表单、手动添加或清空等会诱发误写的功能。
+			assert.equal(dom.rootEl.querySelectorAll("input, textarea").length, 0);
+			assert.doesNotMatch(text, /还没有记忆|保存档案|手动添加|清空全部记忆|筛选记忆/);
+
+			// 反例：绝不暴露本机路径、文件名、异常栈或损坏文件原始内容。
+			assert.ok(!text.includes(DATA_DIR), "不得暴露本地数据目录路径");
+			assert.ok(!text.includes("memory.json"), "不得暴露本地存储文件名");
+			assert.ok(!text.includes("corrupt-secret-token-9981"), "不得暴露损坏文件原始内容");
+			assert.ok(!text.includes("corrupt-struct-token-4421"), "不得暴露结构损坏文件原始内容");
+			assert.ok(!text.includes("/Users/private/secret.json"), "不得暴露损坏内容中的路径");
+			assert.doesNotMatch(text, /LearnerMemoryStorageError|Error:|at readStoredLearnerMemory/);
+
+			// 磁盘上的损坏文件保持原样不被覆盖。
+			assert.equal(fs.readFileSync(MEMORY_FILE, "utf-8"), corrupt);
+		}
+	});
+
+	it("非记忆存储异常照常上抛，公开站模式下即便 memory.json 损坏也先重定向 /demo", async () => {
+		writeLearnerMemory(makeMemory([]));
+		await withNonMemoryExistsError("unexpected-memory-page-boom", () => {
+			assert.throws(() => MemoryPage(), /unexpected-memory-page-boom/);
+		});
+
+		const corrupt = "{public-demo-corrupt-memory";
+		fs.writeFileSync(MEMORY_FILE, corrupt, "utf-8");
+		await withPublicDemoFlag("1", () => {
+			assert.throws(() => MemoryPage(), assertRedirectToDemo);
+		});
+		assert.equal(fs.readFileSync(MEMORY_FILE, "utf-8"), corrupt);
+	});
+});
+
+describe("讲义页损坏记忆只读回退与正常路径", () => {
+	const HANDBOOK_ID = "hb_fallback01";
+
+	function seedHandbook(): HandbookRecord {
+		const record: HandbookRecord = {
+			...makeHandbook(),
+			id: HANDBOOK_ID,
+			title: "讲义损坏记忆回退测试",
+		};
+		writeHandbook(record);
+		return record;
+	}
+
+	it("记忆文件正常时照常透传读取到的记忆给 HandbookReader", async () => {
+		seedHandbook();
+		writeLearnerMemory(makeMemory([
+			makeEntry({
+				id: "mem_hb_ok",
+				kind: "weakness",
+				title: "导数定义易混点",
+				detail: "容易把平均变化率当瞬时变化率",
+			}),
+		]));
+
+		const pageEl = (await HandbookPage({
+			params: Promise.resolve({ id: HANDBOOK_ID }),
+		})) as React.ReactElement<{ active: string; children: React.ReactElement<{ initial: HandbookRecord; memory: LearnerMemory }> }>;
+		assert.equal(pageEl.props.active, "/handbooks");
+		assert.equal(pageEl.props.children.props.initial.id, HANDBOOK_ID);
+		assert.equal(pageEl.props.children.props.memory.entries.length, 1);
+		assert.equal(pageEl.props.children.props.memory.entries[0]?.id, "mem_hb_ok");
+
+		const dom = await mountInDom();
+		await dom.render(<>{pageEl.props.children}</>);
+		const text = dom.rootEl.textContent ?? "";
+		assert.match(text, /讲义损坏记忆回退测试/);
+		assert.match(text, /导数定义易混点/);
+		assert.match(text, /1 个当前卡点 · 1 条当前记忆/);
+	});
+
+	it("记忆文件损坏时照常展示讲义并传空的只读 memory，绝不写入或覆盖原文件", async () => {
+		seedHandbook();
+		fs.mkdirSync(path.dirname(MEMORY_FILE), { recursive: true });
+
+		for (const corrupt of ["{broken-handbook-memory-raw", JSON.stringify({ version: 1, profile: "invalid" })]) {
+			fs.writeFileSync(MEMORY_FILE, corrupt, "utf-8");
+
+			const pageEl = (await HandbookPage({
+				params: Promise.resolve({ id: HANDBOOK_ID }),
+			})) as React.ReactElement<{ active: string; children: React.ReactElement<{ initial: HandbookRecord; memory: LearnerMemory }> }>;
+			assert.equal(pageEl.props.active, "/handbooks");
+			assert.equal(pageEl.props.children.props.initial.id, HANDBOOK_ID);
+			assert.deepEqual(pageEl.props.children.props.memory.entries, []);
+			assert.deepEqual(pageEl.props.children.props.memory.profile, {});
+
+			const dom = await mountInDom();
+			await dom.render(<>{pageEl.props.children}</>);
+			const text = dom.rootEl.textContent ?? "";
+			assert.match(text, /讲义损坏记忆回退测试/);
+			assert.match(text, /平均变化率取极限就是导数/);
+			assert.match(text, /0 个当前卡点 · 0 条当前记忆/);
+			assert.ok(!text.includes("broken-handbook-memory-raw"), "不得泄露损坏记忆原文");
+
+			assert.equal(fs.readFileSync(MEMORY_FILE, "utf-8"), corrupt);
+		}
+	});
+
+	it("反例：讲义不存在仍 404，非记忆异常不吞，公开站模式下先重定向 /demo", async () => {
+		seedHandbook();
+		const corrupt = "{broken-handbook-negative-case";
+		fs.writeFileSync(MEMORY_FILE, corrupt, "utf-8");
+
+		await assert.rejects(
+			() => HandbookPage({ params: Promise.resolve({ id: "hb_missing999" }) }),
+			assertNotFound,
+		);
+
+		await withPublicDemoFlag("1", async () => {
+			await assert.rejects(
+				() => HandbookPage({ params: Promise.resolve({ id: HANDBOOK_ID }) }),
+				assertRedirectToDemo,
+			);
+		});
+		assert.equal(fs.readFileSync(MEMORY_FILE, "utf-8"), corrupt);
+
+		writeLearnerMemory(makeMemory([]));
+		await withNonMemoryExistsError("unexpected-handbook-boom", async () => {
+			await assert.rejects(
+				() => HandbookPage({ params: Promise.resolve({ id: HANDBOOK_ID }) }),
+				/unexpected-handbook-boom/,
+			);
+		});
 	});
 });

@@ -448,15 +448,30 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 				},
 			);
 
-			// 5. 学习记忆（同时自证私有模式下确实读取了 memory.json）
+			// 5. 学习记忆（同时自证私有模式下确实读取了 memory.json，页头稳定无陈旧计数并把真实记忆传给 MemoryBoard）
 			const memoryRun = await trackPrivateDataReads(() => memoryPageMod.default());
 			assert.equal(memoryRun.error, undefined);
 			assert.ok(memoryRun.reads.length > 0, "私有模式下 MemoryPage 应实际读取学习记忆文件");
 			const memoryEl = memoryRun.result;
 			assert.ok(React.isValidElement(memoryEl));
 			const memoryChildren = React.Children.toArray((memoryEl.props as { children: React.ReactNode }).children);
-			const memoryHeaderEl = memoryChildren[0] as React.ReactElement<{ description: string }>;
-			assert.match(memoryHeaderEl.props.description, /现在有 1 个卡点被记着/);
+			const memoryHeaderEl = memoryChildren[0] as React.ReactElement<{
+				kicker: string;
+				title: string;
+				description: string;
+			}>;
+			assert.equal(memoryHeaderEl.props.kicker, "学习档案");
+			assert.equal(memoryHeaderEl.props.title, "学习记忆");
+			assert.doesNotMatch(
+				`${memoryHeaderEl.props.title}${memoryHeaderEl.props.description}`,
+				/现在有 \d+ 个卡点|个卡点被记着|它记住了你哪里卡住|从头再讲一遍|慢慢长出来|memory\.json|JSON/,
+			);
+			const memoryBoardEl = memoryChildren[1] as React.ReactElement<{
+				initial: { profile: { name?: string }; entries: Array<{ id: string }> };
+			}>;
+			assert.equal(memoryBoardEl.props.initial.profile.name, "测试学习者");
+			assert.equal(memoryBoardEl.props.initial.entries.length, 1);
+			assert.equal(memoryBoardEl.props.initial.entries[0]?.id, "mem_1");
 
 			// 6. 新建会话（mode 参数解析）
 			const practiceEl = (await newChatPageMod.default({
