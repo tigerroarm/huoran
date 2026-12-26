@@ -374,6 +374,34 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 		assert.equal(calls.length, 2, "切换资料不得自动发起大纲请求");
 	});
 
+	it("待核对资料弹窗不发起大纲或创建课程请求，并提示先完成文字核对", async () => {
+		let calls = 0;
+		installFetch((url, init) => {
+			if (url.startsWith("/api/huoran/materials/outline") || url === "/api/huoran/learning") {
+				calls += 1;
+				return init?.method === "POST" ? Response.json({ error: "should not run" }, { status: 400 }) : undefined;
+			}
+			return undefined;
+		});
+		const pendingMaterial: MaterialItem = {
+			...CALC_MATERIAL,
+			kind: "image",
+			revision: "rev_course_pending",
+			needsReview: true,
+		};
+		await renderDialog({ material: pendingMaterial });
+		assert.ok(document.querySelector('[data-testid="course-review-pending"]'));
+		assert.match(document.querySelector('[data-testid="course-review-pending"]')!.textContent!, /核对/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-outline-local-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-outline-model-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-submit-btn"]')!.disabled, true);
+		for (const testId of ["course-outline-local-btn", "course-outline-model-btn", "course-submit-btn"]) {
+			await clickTestId(testId);
+		}
+		await flush(20);
+		assert.equal(calls, 0);
+	});
+
 	it("应用大纲后提交课程仍保持 sourceId 与 topics:string[] 契约，不额外发送 line", async () => {
 		const learningBodies: Array<Record<string, unknown>> = [];
 		const createdIds: string[] = [];

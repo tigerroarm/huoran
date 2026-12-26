@@ -157,6 +157,7 @@ export function MaterialCourseDialog({
 	}, []);
 
 	if (!material) return null;
+	const reviewPending = material.needsReview === true;
 
 	const selectedTopics = topics
 		.filter((item) => item.selected)
@@ -173,7 +174,13 @@ export function MaterialCourseDialog({
 	};
 
 	const requestOutline = async (mode: OutlineMode) => {
-		if (outlineAbortRef.current || submitting) return;
+		if (outlineAbortRef.current || submitting || reviewPending) {
+			if (reviewPending) {
+				setOutlineError("请先核对并确认这份资料的文字，再整理课程大纲。");
+				setOutlineNotice(null);
+			}
+			return;
+		}
 		const cleanGoal = goal.trim();
 		if (mode === "model" && !cleanGoal) {
 			setOutlineError("请先填写学习目标，再按目标提取知识点。");
@@ -277,6 +284,10 @@ export function MaterialCourseDialog({
 
 	const handleSubmit = async () => {
 		if (submitting) return;
+		if (reviewPending) {
+			setError("请先核对并确认这份资料的文字，再创建课程。");
+			return;
+		}
 		const cleanTitle = title.trim();
 		const cleanGoal = goal.trim();
 		const parsedMinutes = Number(minutes);
@@ -373,6 +384,15 @@ export function MaterialCourseDialog({
 			</div>
 
 			<div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+				{reviewPending && (
+					<p
+						role="status"
+						data-testid="course-review-pending"
+						className="rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2.5 text-sm text-[var(--semantic-stuck)]"
+					>
+						这份资料的识别文字尚未核对确认，请先关闭弹窗核对文字，再生成课程。
+					</p>
+				)}
 				<div className="grid gap-4 sm:grid-cols-2">
 					<label className="block space-y-1.5 sm:col-span-2">
 						<span className="block text-sm font-medium text-[var(--text-primary)]">课程名称</span>
@@ -459,7 +479,7 @@ export function MaterialCourseDialog({
 									variant="outline"
 									size="sm"
 									data-testid="course-outline-local-btn"
-									disabled={outlineBusy !== null || submitting}
+									disabled={outlineBusy !== null || submitting || reviewPending}
 									onClick={() => void requestOutline("local")}
 									className="min-h-11 sm:min-h-8"
 								>
@@ -476,7 +496,7 @@ export function MaterialCourseDialog({
 									size="sm"
 									data-testid="course-outline-model-btn"
 									aria-describedby={outlineHintId}
-									disabled={outlineBusy !== null || submitting}
+									disabled={outlineBusy !== null || submitting || reviewPending}
 									onClick={() => void requestOutline("model")}
 									className="min-h-11 sm:min-h-8"
 								>
@@ -757,7 +777,7 @@ export function MaterialCourseDialog({
 					<Button
 						type="button"
 						data-testid="course-submit-btn"
-						disabled={submitting}
+						disabled={submitting || reviewPending}
 						onClick={() => void handleSubmit()}
 						className="min-h-11 sm:min-h-9"
 					>

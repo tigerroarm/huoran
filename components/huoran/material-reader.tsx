@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	AlertCircleIcon,
 	AlertTriangleIcon,
 	BookOpenIcon,
 	CheckIcon,
@@ -14,6 +15,7 @@ import {
 	ListTreeIcon,
 	Loader2Icon,
 	MessageSquareTextIcon,
+	PencilLineIcon,
 	QuoteIcon,
 	RefreshCwIcon,
 	Trash2Icon,
@@ -32,15 +34,28 @@ import {
 	findPageForLine,
 	findSectionForLine,
 	formatMaterialSize,
+	isMaterialTextReviewable,
 	MATERIAL_KIND_LABELS,
 	parseMaterialDocument,
+	parseMaterialReviewNotice,
+	requiresMaterialReview,
 	resolveMaterialKind,
+	stripMaterialReviewNotice,
+	type MaterialDetailResponse,
 	type MaterialItem,
 	type MaterialSection,
 	type MaterialTextSelection,
 } from "./material-types";
 
-const REVIEW_NOTICE_LINE_RE = /^>?\s*待核对[：:]\s*(.*)$/;
+interface MaterialReviewDraft {
+	baseRevision: string;
+	text: string;
+	saving: boolean;
+	loadingLatest: boolean;
+	error: string | null;
+	conflict: boolean;
+	notice: string | null;
+}
 
 /**
  * 资料原文阅读与定位区：
@@ -63,6 +78,7 @@ export function MaterialReader({
 	onAskChat,
 	onOpenCourseDialog,
 	onDeleteMaterial,
+	onMaterialUpdated,
 }: {
 	material: MaterialItem;
 	text: string;
@@ -78,22 +94,246 @@ export function MaterialReader({
 	onAskChat: (mode: "explain" | "practice") => void;
 	onOpenCourseDialog: () => void;
 	onDeleteMaterial: () => Promise<void>;
+	onMaterialUpdated: (material: MaterialItem, text: string) => void;
 }) {
 	const parsed = useMemo(
 		() => parseMaterialDocument(text, material.sections),
 		[text, material.sections],
 	);
 	const materialKind = resolveMaterialKind(material);
-	// 本机 OCR / whisper.cpp 提取的正文以“> 待核对：”开头，单独标出提醒核对。
-	const reviewNotice = useMemo(() => {
-		for (const line of parsed.lines) {
-			const trimmed = line.trim();
-			if (!trimmed) continue;
-			const match = REVIEW_NOTICE_LINE_RE.exec(trimmed);
-			return match ? { detail: (match[1] ?? "").trim() } : null;
+	const reviewPending = requiresMaterialReview(material);
+	const reviewable = isMaterialTextReviewable(material);
+	// 待核对状态只认服务端 needsReview；首行提示文字只用于展示与编辑时剔除，不参与状态推断。
+	const reviewNoticeDetail = useMemo(() => {
+		if (!reviewPending) return null;
+		return parseMaterialReviewNotice(parsed.lines[0] ?? "");
+	}, [reviewPending, parsed.lines]);
+
+	const [reviewDrafts, setReviewDrafts] = useState<Record<string, MaterialReviewDraft>>({});
+	const reviewDraftsRef = useRef(reviewDrafts);
+	reviewDraftsRef.current = reviewDrafts;
+	const saveSeqRef = useRef<Record<string, number>>({});
+	const reloadSeqRef = useRef<Record<string, number>>({});
+	const reviewTextareaRef = useRef<HTMLTextAreaElement>(null);
+	const reviewTriggerRef = useRef<HTMLButtonElement>(null);
+	const currentMaterialIdRef = useRef(material.id);
+	currentMaterialIdRef.current = material.id;
+	const activeReviewDraft = reviewDrafts[material.id] ?? null;
+	const editingReview = activeReviewDraft !== null;
+
+	const commitReviewDrafts = useCallback((next: Record<string, MaterialReviewDraft>) => {
+		reviewDraftsRef.current = next;
+		setReviewDrafts(next);
+	}, []);
+
+	const updateReviewDraft = useCallback(
+		(id: string, updater: (draft: MaterialReviewDraft) => MaterialReviewDraft) => {
+			const current = reviewDraftsRef.current[id];
+			if (!current) return;
+			commitReviewDrafts({ ...reviewDraftsRef.current, [id]: updater(current) });
+		},
+		[commitReviewDrafts],
+	);
+
+	// 切换资料时改稿仍按资料 id 留在各自槽位；重新进入编辑态时把焦点交回文本框。
+	useEffect(() => {
+		if (!editingReview) return;
+		const input = reviewTextareaRef.current;
+		if (input && typeof input.focus === "function") input.focus();
+	}, [material.id, editingReview]);
+
+	const startReviewEdit = () => {
+		if (loading) return;
+		const id = material.id;
+		if (reviewDraftsRef.current[id]) return;
+		commitReviewDrafts({
+			...reviewDraftsRef.current,
+			[id]: {
+				baseRevision: material.revision ?? "",
+				text: stripMaterialReviewNotice(text),
+				saving: false,
+				loadingLatest: false,
+				error: null,
+				conflict: false,
+				notice: null,
+			},
+		});
+		onSelectionChange(null);
+	};
+
+	const cancelReviewEdit = () => {
+		const draft = reviewDraftsRef.current[material.id];
+		if (!draft || draft.saving || draft.loadingLatest) return;
+		saveSeqRef.current[material.id] = (saveSeqRef.current[material.id] ?? 0) + 1;
+		reloadSeqRef.current[material.id] = (reloadSeqRef.current[material.id] ?? 0) + 1;
+		const next = { ...reviewDraftsRef.current };
+		delete next[material.id];
+		commitReviewDrafts(next);
+		if (typeof window !== "undefined") {
+			window.setTimeout(() => reviewTriggerRef.current?.focus(), 0);
 		}
-		return null;
-	}, [parsed.lines]);
+	};
+
+	const updateReviewText = (value: string) => {
+		const draft = reviewDraftsRef.current[material.id];
+		if (!draft || draft.saving || draft.loadingLatest) return;
+		updateReviewDraft(material.id, (current) => ({
+			...current,
+			text: value,
+			error: current.conflict ? current.error : null,
+			notice: null,
+		}));
+	};
+
+	const confirmReviewText = async () => {
+		const draft = reviewDraftsRef.current[material.id];
+		if (!draft || draft.saving || draft.loadingLatest) return;
+		const materialId = material.id;
+		if (!draft.baseRevision) {
+			updateReviewDraft(materialId, (current) => ({
+				...current,
+				error: "缺少资料版本信息，无法确认；请重新读取最新内容后再试。",
+				conflict: false,
+				notice: null,
+			}));
+			return;
+		}
+		const seq = (saveSeqRef.current[materialId] ?? 0) + 1;
+		saveSeqRef.current[materialId] = seq;
+		const submittedText = draft.text;
+		updateReviewDraft(materialId, (current) => ({
+			...current,
+			saving: true,
+			error: null,
+			conflict: false,
+			notice: null,
+		}));
+		try {
+			const response = await fetch("/api/huoran/materials", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ id: materialId, revision: draft.baseRevision, text: submittedText }),
+			});
+			if (saveSeqRef.current[materialId] !== seq) return;
+			const data = (await response.json().catch(() => null)) as
+				| (Partial<MaterialDetailResponse> & { error?: unknown })
+				| null;
+			if (saveSeqRef.current[materialId] !== seq) return;
+			if (response.status === 409) {
+				updateReviewDraft(materialId, (current) => ({
+					...current,
+					saving: false,
+					conflict: true,
+					error: "另一个窗口已更新这份资料，当前改稿已保留；请先读取最新版本，再确认是否替换。",
+					notice: null,
+				}));
+				return;
+			}
+			if (!response.ok) {
+				const serverMessage = data && typeof data.error === "string" ? data.error.trim() : "";
+				updateReviewDraft(materialId, (current) => ({
+					...current,
+					saving: false,
+					error: serverMessage ? `${serverMessage}（改稿已保留）` : "保存失败，改稿已保留，请重试。",
+				}));
+				return;
+			}
+			if (
+				!data
+				|| !data.material
+				|| data.material.id !== materialId
+				|| typeof data.text !== "string"
+			) {
+				updateReviewDraft(materialId, (current) => ({
+					...current,
+					saving: false,
+					error: "保存结果异常，改稿已保留，请重试。",
+				}));
+				return;
+			}
+			const confirmedMaterial: MaterialItem = {
+				...data.material,
+				needsReview: false,
+				...(data.material.revision === undefined && draft.baseRevision
+					? { revision: draft.baseRevision }
+					: {}),
+			};
+			const next = { ...reviewDraftsRef.current };
+			delete next[materialId];
+			commitReviewDrafts(next);
+			onMaterialUpdated(confirmedMaterial, data.text);
+			if (currentMaterialIdRef.current === materialId && typeof window !== "undefined") {
+				window.setTimeout(() => reviewTriggerRef.current?.focus(), 0);
+			}
+		} catch {
+			if (saveSeqRef.current[materialId] !== seq) return;
+			updateReviewDraft(materialId, (current) => ({
+				...current,
+				saving: false,
+				error: "网络异常，改稿已保留，请重试。",
+			}));
+		}
+	};
+
+	const reloadLatestReviewText = async () => {
+		const draft = reviewDraftsRef.current[material.id];
+		if (!draft || draft.saving || draft.loadingLatest) return;
+		const materialId = material.id;
+		const seq = (reloadSeqRef.current[materialId] ?? 0) + 1;
+		reloadSeqRef.current[materialId] = seq;
+		updateReviewDraft(materialId, (current) => ({
+			...current,
+			loadingLatest: true,
+			error: null,
+			notice: null,
+		}));
+		try {
+			const response = await fetch(`/api/huoran/materials?id=${encodeURIComponent(materialId)}`);
+			if (reloadSeqRef.current[materialId] !== seq) return;
+			const data = (await response.json().catch(() => null)) as
+				| (Partial<MaterialDetailResponse> & { error?: unknown })
+				| null;
+			if (reloadSeqRef.current[materialId] !== seq) return;
+			if (
+				!response.ok
+				|| !data
+				|| !data.material
+				|| data.material.id !== materialId
+				|| typeof data.text !== "string"
+			) {
+				const serverMessage = data && typeof data.error === "string" ? data.error.trim() : "";
+				updateReviewDraft(materialId, (current) => ({
+					...current,
+					loadingLatest: false,
+					conflict: true,
+					error: serverMessage
+						? `读取最新内容失败：${serverMessage}；改稿已保留。`
+						: "读取最新内容失败，改稿已保留，请重试。",
+					notice: null,
+				}));
+				return;
+			}
+			const latestMaterial = data.material;
+			updateReviewDraft(materialId, (current) => ({
+				...current,
+				baseRevision: typeof latestMaterial.revision === "string" ? latestMaterial.revision : "",
+				loadingLatest: false,
+				conflict: false,
+				error: null,
+				notice: "已读取最新版本，你的改稿仍保留；再次点击“确认无误”将用改稿替换。",
+			}));
+			onMaterialUpdated(latestMaterial, data.text);
+		} catch {
+			if (reloadSeqRef.current[materialId] !== seq) return;
+			updateReviewDraft(materialId, (current) => ({
+				...current,
+				loadingLatest: false,
+				conflict: true,
+				error: "网络异常，未能读取最新内容，改稿已保留。",
+				notice: null,
+			}));
+		}
+	};
 
 	// 窗口锚点独立受控，既响应外部 /materials?id=&line= 定位，也支持翻屏浏览长文。
 	const [windowAnchor, setWindowAnchor] = useState<number>(highlightedLine ?? 1);
@@ -290,7 +530,7 @@ export function MaterialReader({
 									<span className="lh-tabular font-mono">{parsed.pages.length} 页</span>
 								</>
 							)}
-							{reviewNotice && (
+							{reviewPending && (
 								<span
 									data-testid="material-review-badge"
 									className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-stuck-bg)] px-1.5 py-0.5 font-medium text-[var(--semantic-stuck)]"
@@ -314,6 +554,7 @@ export function MaterialReader({
 							variant="default"
 							size="sm"
 							data-testid="material-create-course-btn"
+							disabled={reviewPending || editingReview}
 							onClick={onOpenCourseDialog}
 							className="min-h-11 sm:min-h-8"
 						>
@@ -326,7 +567,7 @@ export function MaterialReader({
 							variant="outline"
 							size="sm"
 							data-testid="material-explain-btn"
-							disabled={chatBusy || loading}
+							disabled={chatBusy || loading || reviewPending || editingReview}
 							onClick={() => onAskChat("explain")}
 							className="min-h-11 sm:min-h-8"
 						>
@@ -339,13 +580,29 @@ export function MaterialReader({
 							variant="outline"
 							size="sm"
 							data-testid="material-practice-btn"
-							disabled={chatBusy || loading}
+							disabled={chatBusy || loading || reviewPending || editingReview}
 							onClick={() => onAskChat("practice")}
 							className="min-h-11 sm:min-h-8"
 						>
 							<BookOpenIcon className="size-4" />
 							出题
 						</Button>
+
+						{reviewable && !reviewPending && !editingReview && (
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								ref={reviewTriggerRef}
+								data-testid="material-review-edit-btn"
+								disabled={loading}
+								onClick={startReviewEdit}
+								className="min-h-11 sm:min-h-8"
+							>
+								<PencilLineIcon className="size-4" />
+								修改文字
+							</Button>
+						)}
 
 						<Button
 							variant="outline"
@@ -379,6 +636,37 @@ export function MaterialReader({
 						/>
 					</div>
 				</div>
+
+				{reviewPending && !editingReview && (
+					<div
+						data-testid="material-review-banner"
+						className="mt-4 flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] p-3 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<div className="flex min-w-0 items-start gap-2">
+							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" />
+							<div className="min-w-0">
+								<p className="text-sm font-medium text-[var(--semantic-stuck)]">识别文字待核对</p>
+								<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+									{materialKind === "image" ? "请对照原图检查识别结果；" : "请结合原视频检查转写结果；"}
+									确认无误后才能用于讲解、出题和生成课程。
+								</p>
+							</div>
+						</div>
+						<Button
+							type="button"
+							variant="default"
+							size="sm"
+							ref={reviewTriggerRef}
+							data-testid="material-review-start-btn"
+							disabled={loading}
+							onClick={startReviewEdit}
+							className="min-h-11 shrink-0 sm:min-h-8"
+						>
+							<PencilLineIcon className="size-4" />
+							核对文字
+						</Button>
+					</div>
+				)}
 
 				{/* 定位控制条：按页 / 按行 / 目录开关 / 复制引用链接 */}
 				<div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-4">
@@ -493,7 +781,7 @@ export function MaterialReader({
 								variant="default"
 								size="sm"
 								data-testid="material-selection-explain-btn"
-								disabled={chatBusy}
+								disabled={chatBusy || reviewPending || editingReview}
 								onClick={() => onAskChat("explain")}
 								className="min-h-11 sm:min-h-8"
 							>
@@ -504,7 +792,7 @@ export function MaterialReader({
 								variant="outline"
 								size="sm"
 								data-testid="material-selection-practice-btn"
-								disabled={chatBusy}
+								disabled={chatBusy || reviewPending || editingReview}
 								onClick={() => onAskChat("practice")}
 								className="min-h-11 sm:min-h-8"
 							>
@@ -582,7 +870,13 @@ export function MaterialReader({
 			{/* 原文阅读主面板 */}
 			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
-					<span>划选原文即可讲解或出题，也可点右侧“选用”。</span>
+					<span>
+						{activeReviewDraft
+							? "核对并编辑识别文字，确认后更新正文。"
+							: reviewPending
+								? "识别文字可先阅读；核对确认后再讲解、出题或生成课程。"
+								: "划选原文即可讲解或出题，也可点右侧“选用”。"}
+					</span>
 					{lineWindow.windowed && (
 						<span data-testid="material-window-status" className="lh-tabular font-mono text-[var(--text-secondary)]">
 							第 {lineWindow.startLine}–{lineWindow.endLine} 行 · 共 {parsed.totalLines} 行
@@ -605,6 +899,108 @@ export function MaterialReader({
 						<div className="h-4 w-3/4 rounded bg-[var(--bg-elevated)]" />
 						<div className="h-4 w-full rounded bg-[var(--bg-elevated)]" />
 						<div className="h-4 w-5/6 rounded bg-[var(--bg-elevated)]" />
+					</div>
+				) : activeReviewDraft ? (
+					<div data-testid="material-review-editor" className="p-4 sm:p-5">
+						<h3 className="text-sm font-medium text-[var(--text-primary)]">核对并编辑识别文字</h3>
+						<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">
+							{reviewPending
+								? materialKind === "image"
+									? "对照原图修改识别结果；确认无误后会更新正文并保留原件。"
+									: "结合原视频修改转写结果；确认无误后会更新正文并保留原件。"
+								: "可继续修改已确认的文字；确认后更新正文并保留原件。"}
+						</p>
+						<textarea
+							ref={reviewTextareaRef}
+							rows={12}
+							aria-label="编辑识别文字"
+							data-testid="material-review-textarea"
+							value={activeReviewDraft.text}
+							disabled={activeReviewDraft.saving || activeReviewDraft.loadingLatest}
+							onChange={(event) => updateReviewText(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key === "Escape" && !activeReviewDraft.saving && !activeReviewDraft.loadingLatest) {
+									event.preventDefault();
+									event.stopPropagation();
+									cancelReviewEdit();
+								}
+							}}
+							className="mt-3 min-h-40 max-h-[55dvh] w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2.5 font-prose text-sm leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-primary)] disabled:opacity-60"
+						/>
+
+						{activeReviewDraft.loadingLatest && (
+							<p role="status" className="mt-2 text-xs text-[var(--text-muted)]">
+								正在读取最新版本…
+							</p>
+						)}
+
+						{activeReviewDraft.error && (
+							<div
+								role="alert"
+								data-testid="material-review-error"
+								data-conflict={activeReviewDraft.conflict ? "true" : undefined}
+								className="mt-3 flex flex-col gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3 py-2.5 text-sm text-[var(--semantic-stuck)] sm:flex-row sm:items-center sm:justify-between"
+							>
+								<p className="flex min-w-0 items-start gap-2 break-words">
+									<AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+									<span>{activeReviewDraft.error}</span>
+								</p>
+								{activeReviewDraft.conflict && (
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										data-testid="material-review-reload-btn"
+										disabled={activeReviewDraft.saving || activeReviewDraft.loadingLatest}
+										onClick={() => void reloadLatestReviewText()}
+										className="min-h-11 shrink-0 sm:min-h-8"
+									>
+										{activeReviewDraft.loadingLatest
+											? <Loader2Icon className="size-4 animate-spin" />
+											: <RefreshCwIcon className="size-4" />}
+										读取最新版本
+									</Button>
+								)}
+							</div>
+						)}
+
+						{activeReviewDraft.notice && (
+							<p
+								role="status"
+								data-testid="material-review-status"
+								className="mt-2 text-xs text-[var(--text-muted)]"
+							>
+								{activeReviewDraft.notice}
+							</p>
+						)}
+
+						<div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="material-review-cancel-btn"
+								disabled={activeReviewDraft.saving || activeReviewDraft.loadingLatest}
+								onClick={cancelReviewEdit}
+								className="min-h-11 sm:min-h-8"
+							>
+								取消
+							</Button>
+							<Button
+								type="button"
+								variant="default"
+								size="sm"
+								data-testid="material-review-confirm-btn"
+								disabled={activeReviewDraft.saving || activeReviewDraft.loadingLatest}
+								onClick={() => void confirmReviewText()}
+								className="min-h-11 sm:min-h-8"
+							>
+								{activeReviewDraft.saving
+									? <Loader2Icon className="size-4 animate-spin" />
+									: <CheckIcon className="size-4" />}
+								{activeReviewDraft.saving ? "正在确认…" : "确认无误"}
+							</Button>
+						</div>
 					</div>
 				) : error ? (
 					<div data-testid="material-reader-error" className="flex flex-col items-start gap-3 p-6">
@@ -677,8 +1073,8 @@ export function MaterialReader({
 										</div>
 									);
 								}
-								const review = REVIEW_NOTICE_LINE_RE.exec(content.trim());
-								if (review) {
+								const reviewDetail = reviewPending && lineNo === 1 ? reviewNoticeDetail : null;
+								if (reviewDetail !== null) {
 									return (
 										<div
 											key={lineNo}
@@ -705,7 +1101,7 @@ export function MaterialReader({
 												<AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
 												<p className="min-w-0 flex-1 break-words">
 													<span className="font-medium">待核对：</span>
-													{(review[1] ?? "").trim()}
+													{reviewDetail}
 												</p>
 											</div>
 										</div>

@@ -653,10 +653,34 @@ export function MaterialWorkspace({
 		[cancelPendingDetail, syncUrl],
 	);
 
+	// 核对确认成功后只更新对应资料；若用户已切换到别份资料，只刷新清单，绝不覆盖当前正文。
+	const handleMaterialUpdated = useCallback(
+		(updatedMaterial: MaterialItem, updatedText: string) => {
+			const active = activeMaterialRef.current;
+			const kindHint = materialsRef.current.find((item) => item.id === updatedMaterial.id)?.kind
+				?? (active?.id === updatedMaterial.id ? active.kind : undefined);
+			const saved = withMaterialKind(updatedMaterial, kindHint);
+			materialsRef.current = materialsRef.current.map((item) => (item.id === saved.id ? saved : item));
+			setMaterials((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+			if (!active || active.id !== saved.id) return;
+			// 同一资料确认识别文字后，作废先前发起且可能迟到的原文读取，避免旧响应覆盖新正文。
+			if (pendingDetailIdRef.current === saved.id) cancelPendingDetail();
+			commitActiveMaterial(saved);
+			activeTextRef.current = updatedText;
+			setActiveText(updatedText);
+			setSelection(null);
+			setDetailError(null);
+			setFailedLoad(null);
+			setChatError(null);
+		},
+		[cancelPendingDetail, commitActiveMaterial],
+	);
+
 	// 复用现有聊天入口（SessionStarter -> POST /api/chats + stashOpeningPrompt -> /chat/<id>）
 	const startMaterialChat = async (
 		mode: "explain" | "practice",
 		customQuote?: {
+			materialId?: string;
 			materialTitle: string;
 			selection?: MaterialTextSelection | null;
 			fallbackExcerpt?: string;
@@ -666,6 +690,15 @@ export function MaterialWorkspace({
 		},
 	) => {
 		if (chatBusy) return;
+		const guardMaterial = customQuote
+			? (customQuote.materialId
+				? materialsRef.current.find((item) => item.id === customQuote.materialId)
+				: undefined)
+			: activeMaterialRef.current;
+		if (guardMaterial?.needsReview === true) {
+			setChatError("请先核对并确认这份资料的文字，再向模型讲解或出题。");
+			return;
+		}
 		const configured = modelSetupOverride ? modelSetupOverride.configured : modelSetup.configured;
 		const zeroKeys = modelSetupOverride ? modelSetupOverride.zeroKeys : modelSetup.zeroKeys;
 		const strong = modelSetup.catalog?.slots.strong?.model;
@@ -684,7 +717,8 @@ export function MaterialWorkspace({
 
 		let promptPayload: { prompt: string; truncated: boolean };
 		if (customQuote) {
-			promptPayload = buildMaterialChatPrompt({ mode, ...customQuote });
+			const { materialId: _materialId, ...quote } = customQuote;
+			promptPayload = buildMaterialChatPrompt({ mode, ...quote });
 		} else {
 			const parsed = parseMaterialDocument(activeText, targetMaterial!.sections);
 			const anchorLine = selection?.lineStart ?? highlightedLine ?? pendingPage ?? 1;
@@ -765,6 +799,14 @@ export function MaterialWorkspace({
 			title: found?.title ?? (active?.id === target.materialId ? active.title : undefined),
 		});
 	};
+
+	const openCourseDialog = useCallback(() => {
+		if (activeMaterialRef.current?.needsReview === true) {
+			setChatError("请先核对并确认这份资料的文字，再生成课程。");
+			return;
+		}
+		setCourseDialogOpen(true);
+	}, []);
 
 	const filteredMaterials = useMemo(() => {
 		const needle = filterText.trim().toLowerCase();
@@ -1089,6 +1131,7 @@ export function MaterialWorkspace({
 											const snippet = summary;
 											const anchorLabel = target ? formatMaterialSearchAnchor(target) : "";
 											const chatQuote = {
+												...(typeof hit.sourceId === "string" ? { materialId: hit.sourceId } : {}),
 												materialTitle: hit.title,
 												selection: snippet
 													? {
@@ -1244,8 +1287,9 @@ export function MaterialWorkspace({
 								onJumpToLine={handleJumpToLine}
 								onSelectionChange={setSelection}
 								onAskChat={(mode) => void startMaterialChat(mode)}
-								onOpenCourseDialog={() => setCourseDialogOpen(true)}
+								onOpenCourseDialog={openCourseDialog}
 								onDeleteMaterial={handleDeleteActive}
+								onMaterialUpdated={handleMaterialUpdated}
 							/>
 						</>
 					) : detailLoading || listLoading ? (

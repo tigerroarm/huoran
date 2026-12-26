@@ -82,12 +82,16 @@ const {
 	detectMaterialKind,
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
+	isMaterialTextReviewable,
 	isSupportedMaterialFile,
 	MAX_PROMPT_QUOTE_CHARS,
+	parseMaterialReviewNotice,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	requiresMaterialReview,
 	resolveMaterialKind,
 	resolveMaterialSearchLocation,
+	stripMaterialReviewNotice,
 	withMaterialKind,
 	withMaterialKindHint,
 } = await import("../components/huoran/material-types.ts");
@@ -185,6 +189,12 @@ async function clickTestId(testId: string) {
 	assert.ok(el, `应存在 data-testid="${testId}"`);
 	await act(async () => {
 		el.click();
+	});
+}
+
+async function flush(ms = 15) {
+	await act(async () => {
+		await new Promise((resolve) => setTimeout(resolve, ms));
 	});
 }
 
@@ -406,6 +416,35 @@ describe("material-types 纯逻辑契约", () => {
 		assert.equal(propositionSummary.source, "知识图谱");
 		assert.equal(propositionSummary.summary, "按权重聚合上下文信息。");
 	});
+
+	it("核对状态只认 needsReview，编辑正文时剥离首行服务端提示且不误删正文", () => {
+		const noticeText = "> 待核对：以下内容由本机 Tesseract OCR 自动识别。\n\n# 极限\n导数表示瞬时变化率。";
+		assert.equal(parseMaterialReviewNotice("> 待核对：OCR 提示"), "OCR 提示");
+		assert.equal(parseMaterialReviewNotice("# 标题"), null);
+		assert.equal(stripMaterialReviewNotice(noticeText), "# 极限\n导数表示瞬时变化率。");
+		assert.equal(stripMaterialReviewNotice("> 待核对：仅提示"), "");
+		assert.equal(
+			stripMaterialReviewNotice("> 待核对：提示\r\n\r\n正文\r\n第二行"),
+			"正文\r\n第二行",
+		);
+		// 反例：提示出现在非首行或普通正文时保持原样。
+		assert.equal(
+			stripMaterialReviewNotice("普通正文\n> 待核对：不是首行"),
+			"普通正文\n> 待核对：不是首行",
+		);
+		assert.equal(stripMaterialReviewNotice("普通正文"), "普通正文");
+
+		assert.equal(requiresMaterialReview({ needsReview: true }), true);
+		assert.equal(requiresMaterialReview({ needsReview: false }), false);
+		assert.equal(requiresMaterialReview({}), false, "正文带提示但字段未标记时不得猜成待核对");
+
+		assert.equal(isMaterialTextReviewable({ title: "板书", kind: "image", needsReview: true }), true);
+		assert.equal(isMaterialTextReviewable({ title: "板书", kind: "image", needsReview: false }), true);
+		assert.equal(isMaterialTextReviewable({ title: "板书", kind: "image" }), false);
+		assert.equal(isMaterialTextReviewable({ title: "板书", kind: "image", revision: "rev_1" }), true);
+		assert.equal(isMaterialTextReviewable({ title: "旧视频", kind: "video", needsReview: false }), true);
+		assert.equal(isMaterialTextReviewable({ title: "讲义.pdf", kind: "pdf", needsReview: true }), false);
+	});
 });
 
 describe("MaterialWorkspace 端到端交互与边界测试", () => {
@@ -590,6 +629,9 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 			title: "板书",
 			size: 512,
 			sections: [{ title: "极限", line: 3 }],
+			kind: "image",
+			revision: "rev_board_1",
+			needsReview: true,
 		};
 		globalThis.fetch = makeDefaultFetch({
 			materials: [],
@@ -661,12 +703,577 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 
 		// OCR 正文首行标为“待核对”，阅读区与列表展示图片类型，正文仍可读。
 		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent ?? "", /待核对/);
+		assert.match(document.querySelector('[data-testid="material-review-banner"]')!.textContent ?? "", /核对文字/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, true);
 		assert.match(document.querySelector('[data-testid="material-review-notice"]')!.textContent ?? "", /待核对/);
 		assert.match(document.querySelector('[data-testid="material-review-notice"]')!.textContent ?? "", /Tesseract OCR/);
 		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent ?? "", /导数表示瞬时变化率/);
 		assert.ok(document.querySelector('[data-testid="material-item-mat_board"] [data-material-kind="image"]'));
 		assert.ok(document.querySelector('[data-testid="material-reader"] [data-material-kind="image"]'));
 		assert.deepEqual(modelCalls, [], "上传和阅读不得私自调用模型或聊天接口");
+	});
+
+	it("待核对图片可阅读但拦截模型与课程，核对编辑剥离提示、单次 PATCH 确认后解锁并可再次修改", async () => {
+		const boardBase: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_board_1",
+			needsReview: true,
+		};
+		const notice = "> 待核对：以下内容由本机 Tesseract OCR 自动识别，可能存在错字、缺字或公式误读。";
+		const body = "# 极限\n导数表示瞬时变化率。";
+		let serverMaterial = boardBase;
+		let serverText = `${notice}\n\n${body}`;
+		const patchBodies: Array<Record<string, unknown>> = [];
+		const patchContentTypes: Array<string | null> = [];
+		const modelCalls: string[] = [];
+		const navigated: string[] = [];
+		let patchCount = 0;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [boardBase],
+			texts: { mat_board: serverText },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					patchCount += 1;
+					patchContentTypes.push(new Headers(init?.headers).get("content-type"));
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					const savedText = String(payload.text ?? "");
+					serverMaterial = {
+						...boardBase,
+						revision: `rev_board_${patchCount + 1}`,
+						needsReview: false,
+						sections: [{ title: "极限", line: 1 }],
+					};
+					serverText = savedText;
+					return Response.json({ material: serverMaterial, text: savedText });
+				}
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					return Response.json({ material: serverMaterial, text: serverText });
+				}
+				if (url === "/api/chats" && method === "POST") {
+					const payload = JSON.parse(String(init?.body ?? "{}")) as { title: string };
+					modelCalls.push(payload.title);
+					return Response.json({ id: `chat_review_${modelCalls.length}`, title: payload.title });
+				}
+				if (url === "/api/huoran/learning" || url.startsWith("/api/huoran/materials/outline")) {
+					modelCalls.push(url);
+					return Response.json({ error: "待核对资料不应请求模型" }, { status: 400 });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				navigate={(href) => navigated.push(href)}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "板书");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数表示瞬时变化率/);
+		assert.match(document.querySelector('[data-testid="material-review-notice"]')!.textContent!, /Tesseract OCR/);
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent!, /待核对/);
+		assert.match(document.querySelector('[data-testid="material-review-banner"]')!.textContent!, /核对文字/);
+		assert.equal(
+			document.querySelector<HTMLAnchorElement>('[data-testid="material-download-link"]')!.getAttribute("href"),
+			"/api/huoran/materials?id=mat_board&original=1",
+		);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-create-course-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-practice-btn"]')!.disabled, true);
+
+		await act(async () => {
+			document.querySelector<HTMLButtonElement>('[data-testid="material-create-course-btn"]')!.click();
+			document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.click();
+			document.querySelector<HTMLButtonElement>('[data-testid="material-practice-btn"]')!.click();
+		});
+		await flush(10);
+		assert.equal(modelCalls.length, 0);
+
+		// 选中原文可查看，但出题/讲解按钮在核对前保持禁用且不发请求。
+		await clickTestId("material-pick-line-4");
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-selection-explain-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-selection-practice-btn"]')!.disabled, true);
+		await act(async () => {
+			document.querySelector<HTMLButtonElement>('[data-testid="material-selection-explain-btn"]')!.click();
+			document.querySelector<HTMLButtonElement>('[data-testid="material-selection-practice-btn"]')!.click();
+		});
+		await flush(10);
+		assert.equal(modelCalls.length, 0);
+		await clickTestId("material-selection-clear-btn");
+
+		// 打开核对编辑区：不把服务端待核对提示写回；取消不发 PATCH。
+		await clickTestId("material-review-start-btn");
+		assert.equal(document.querySelector('[data-testid="material-lines-container"]'), null);
+		const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+		await setInputValue(editor, "临时修改");
+		await clickTestId("material-review-cancel-btn");
+		await flush(10);
+		assert.equal(patchBodies.length, 0);
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数表示瞬时变化率/);
+
+		// 再次打开后直接确认：发送的是去掉了首行提示与分隔空行的正文。
+		await clickTestId("material-review-start-btn");
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+
+		assert.equal(patchBodies.length, 1);
+		assert.equal(patchContentTypes[0], "application/json");
+		assert.deepEqual(Object.keys(patchBodies[0]!).sort(), ["id", "revision", "text"]);
+		assert.deepEqual(patchBodies[0], { id: "mat_board", revision: "rev_board_1", text: body });
+		assert.equal(patchBodies[0]!.text, body);
+		assert.equal(String(patchBodies[0]!.text).includes("待核对"), false);
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数表示瞬时变化率/);
+		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.equal(
+			document.querySelector<HTMLAnchorElement>('[data-testid="material-download-link"]')!.getAttribute("href"),
+			"/api/huoran/materials?id=mat_board&original=1",
+		);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'));
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-create-course-btn"]')!.disabled, false);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+
+		// 确认后原本的行定位仍可用。
+		const lineInput = document.querySelector<HTMLInputElement>('[data-testid="material-line-input"]')!;
+		await setInputValue(lineInput, "2");
+		await submitFormOf(lineInput);
+		assert.equal(document.querySelector('[data-line="2"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat_board&line=2");
+
+		// 解除拦截后讲解使用已确认正文，不包含待核对提示。
+		await clickTestId("material-explain-btn");
+		await flush(20);
+		assert.equal(modelCalls.length, 1);
+		assert.match(modelCalls[0]!, /导数表示瞬时变化率/);
+		assert.equal(modelCalls[0]!.includes("待核对"), false);
+		assert.ok(navigated[0]?.startsWith("/chat/chat_review_"));
+
+		// 已核对后仍可再次修改，PATCH 使用服务端返回的新 revision。
+		await clickTestId("material-review-edit-btn");
+		const reedit = document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+		const secondText = "# 极限\n导数表示瞬时变化率（再次修改）。";
+		await setInputValue(reedit, secondText);
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], { id: "mat_board", revision: "rev_board_2", text: secondText });
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /再次修改/);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'));
+	});
+
+	it("PATCH 409 提示另一个窗口已更新并保留改稿，显式读取最新版后仍需再次确认才覆盖", async () => {
+		const board: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_board_1",
+			needsReview: true,
+		};
+		const notice = "> 待核对：以下内容由本机 Tesseract OCR 自动识别。";
+		let serverMaterial = board;
+		let serverText = `${notice}\n\n旧正文`;
+		const patchBodies: Array<Record<string, unknown>> = [];
+		let detailGets = 0;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [board],
+			texts: { mat_board: serverText },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					detailGets += 1;
+					return Response.json({ material: serverMaterial, text: serverText });
+				}
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					if (patchBodies.length === 1) {
+						serverMaterial = {
+							...board,
+							revision: "rev_board_9",
+							needsReview: false,
+							sections: [{ title: "最新版", line: 1 }],
+						};
+						serverText = "另一个窗口确认后的最新正文";
+						return Response.json({ error: "revision mismatch" }, { status: 409 });
+					}
+					const savedText = String(payload.text ?? "");
+					serverMaterial = {
+						...board,
+						revision: "rev_board_10",
+						needsReview: false,
+						sections: [{ title: "最新版", line: 1 }],
+					};
+					serverText = savedText;
+					return Response.json({ material: serverMaterial, text: savedText });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const initialDetailGets = detailGets;
+		await clickTestId("material-review-start-btn");
+		const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+		await setInputValue(editor, "我的改稿必须保留");
+		await clickTestId("material-review-confirm-btn");
+		await flush(20);
+
+		assert.equal(patchBodies.length, 1);
+		assert.deepEqual(patchBodies[0], { id: "mat_board", revision: "rev_board_1", text: "我的改稿必须保留" });
+		const errorBox = document.querySelector('[data-testid="material-review-error"]')!;
+		assert.match(errorBox.textContent!, /另一个窗口已更新/);
+		assert.match(errorBox.textContent!, /改稿已保留/);
+		assert.equal(errorBox.getAttribute("data-conflict"), "true");
+		assert.equal(document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value, "我的改稿必须保留");
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent!, /待核对/);
+		await flush(20);
+		assert.equal(patchBodies.length, 1, "409 不得自动重试或静默覆盖");
+
+		// 显式读取最新版只更新基线与 revision，仍保留改稿，等待学生再次确认。
+		await clickTestId("material-review-reload-btn");
+		await flush(20);
+		assert.ok(detailGets > initialDetailGets);
+		assert.equal(document.querySelector('[data-testid="material-review-error"]'), null);
+		assert.match(document.querySelector('[data-testid="material-review-status"]')!.textContent!, /改稿仍保留/);
+		assert.equal(document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value, "我的改稿必须保留");
+		assert.ok(document.querySelector('[data-testid="material-review-editor"]'));
+		assert.equal(patchBodies.length, 1);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], { id: "mat_board", revision: "rev_board_9", text: "我的改稿必须保留" });
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /我的改稿必须保留/);
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'));
+	});
+
+	it("核对保存失败或网络异常保留改稿且不覆盖正文，重试成功后才解除拦截", async () => {
+		const board: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_board_err",
+			needsReview: true,
+		};
+		const notice = "> 待核对：以下内容由本机 Tesseract OCR 自动识别。";
+		const patchBodies: Array<Record<string, unknown>> = [];
+		let attempt = 0;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [board],
+			texts: { mat_board: `${notice}\n\n原始正文` },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					attempt += 1;
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					if (attempt === 1) {
+						return Response.json({ error: "保存暂时不可用" }, { status: 500 });
+					}
+					if (attempt === 2) {
+						throw new Error("network down");
+					}
+					const savedText = String(payload.text ?? "");
+					return Response.json({
+						material: { ...board, revision: "rev_board_ok", needsReview: false },
+						text: savedText,
+					});
+				}
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					return Response.json({ material: board, text: `${notice}\n\n原始正文` });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		await clickTestId("material-review-start-btn");
+		await setInputValue(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!,
+			"错误后保留的改稿",
+		);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(20);
+		assert.match(document.querySelector('[data-testid="material-review-error"]')!.textContent!, /保存暂时不可用/);
+		assert.match(document.querySelector('[data-testid="material-review-error"]')!.textContent!, /改稿已保留/);
+		assert.equal(document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value, "错误后保留的改稿");
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent!, /待核对/);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(20);
+		assert.match(document.querySelector('[data-testid="material-review-error"]')!.textContent!, /网络异常/);
+		assert.equal(document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value, "错误后保留的改稿");
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], patchBodies[0]);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 3);
+		assert.deepEqual(patchBodies[2], { id: "mat_board", revision: "rev_board_err", text: "错误后保留的改稿" });
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /错误后保留的改稿/);
+		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+	});
+
+	it("切换资料时各草稿按资料隔离保留，迟到的核对成功响应不覆盖当前阅读", async () => {
+		const board: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_board_a1",
+			needsReview: true,
+		};
+		const calc = SAMPLE_MATERIALS[0]!;
+		const notice = "> 待核对：以下内容由本机 Tesseract OCR 自动识别。";
+		let serverBoard = board;
+		let serverBoardText = `${notice}\n\n板书正文`;
+		const patchBodies: Array<Record<string, unknown>> = [];
+		let resolvePatch!: (response: Response) => void;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [board, calc],
+			texts: { "mat-calc": CALC_TEXT, mat_board: serverBoardText },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					return Response.json({ material: serverBoard, text: serverBoardText });
+				}
+				if (url.startsWith("/api/huoran/materials?id=mat-calc")) {
+					return Response.json({ material: calc, text: CALC_TEXT });
+				}
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					patchBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+					return new Promise<Response>((resolve) => {
+						resolvePatch = resolve;
+					});
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "板书");
+		await clickTestId("material-review-start-btn");
+		await setInputValue(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!,
+			"A 的未保存改稿",
+		);
+
+		await clickTestId("material-item-mat-calc");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, calc.title);
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+
+		await clickTestId("material-item-mat_board");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "板书");
+		assert.ok(document.querySelector('[data-testid="material-review-editor"]'));
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(5);
+		assert.equal(patchBodies.length, 1);
+		assert.deepEqual(
+			patchBodies[0],
+			{ id: "mat_board", revision: "rev_board_a1", text: "A 的未保存改稿" },
+			"切回后应保留该资料自己的未保存改稿",
+		);
+
+		// 保存请求未返回时切到另一份资料，迟到响应不得覆盖当前阅读。
+		await clickTestId("material-item-mat-calc");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, calc.title);
+		serverBoard = { ...board, revision: "rev_board_a2", needsReview: false };
+		serverBoardText = "A 已确认的新正文";
+		await act(async () => {
+			resolvePatch(Response.json({ material: serverBoard, text: serverBoardText }));
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, calc.title);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+		assert.equal(document.querySelector('[data-testid="material-lines-container"]')!.textContent!.includes("A 已确认的新正文"), false);
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+
+		await clickTestId("material-item-mat_board");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "板书");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /A 已确认的新正文/);
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'));
+	});
+
+	it("只按 needsReview 字段判定待核对：已核对图片不因残留提示被拦截，待核对视频无提示行仍可核对", async () => {
+		const reviewedImage: MaterialItem = {
+			id: "mat_reviewed",
+			title: "已核对板书",
+			size: 512,
+			sections: [{ title: "已核对", line: 1 }],
+			kind: "image",
+			revision: "rev_img_2",
+			needsReview: false,
+		};
+		globalThis.fetch = makeDefaultFetch({
+			materials: [reviewedImage],
+			texts: { mat_reviewed: "> 待核对：旧提示\n\n# 已核对\n正文" },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-notice"]'), null, "不得根据正文语句猜测待核对");
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-create-course-btn"]')!.disabled, false);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'));
+		await clickTestId("material-review-edit-btn");
+		assert.ok(document.querySelector('[data-testid="material-review-textarea"]'));
+		await clickTestId("material-review-cancel-btn");
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		const pendingVideo: MaterialItem = {
+			id: "mat_pending_video",
+			title: "语音转写",
+			size: 2048,
+			sections: [{ title: "老师讲解", line: 1 }],
+			kind: "video",
+			revision: "rev_v_1",
+			needsReview: true,
+		};
+		const videoText = "[00:00:01,000 --> 00:00:02,000]\n老师讲解\n\n[00:00:03,000 --> 00:00:04,000]\n导数";
+		globalThis.fetch = makeDefaultFetch({
+			materials: [pendingVideo],
+			texts: { mat_pending_video: videoText },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent!, /待核对/);
+		assert.match(document.querySelector('[data-testid="material-review-banner"]')!.textContent!, /核对文字/);
+		assert.equal(document.querySelector('[data-testid="material-review-notice"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /老师讲解/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, true);
+		await clickTestId("material-review-start-btn");
+		assert.ok(document.querySelector('[data-testid="material-review-textarea"]'));
+		await clickTestId("material-review-cancel-btn");
+	});
+
+	it("检索命中若指向待核对资料，讲解与出题仍被拦截且不发起聊天请求", async () => {
+		const pending: MaterialItem = {
+			id: "mat_pending_search",
+			title: "待核对板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_pending_1",
+			needsReview: true,
+		};
+		const chatBodies: string[] = [];
+		globalThis.fetch = makeDefaultFetch({
+			materials: [pending],
+			texts: { mat_pending_search: "> 待核对：OCR\n\n极限与导数" },
+			onRequest: async (url, init) => {
+				if (url.startsWith("/api/huoran/knowledge")) {
+					return Response.json({
+						query: "极限",
+						results: [
+							{
+								id: "mat_pending_search#s0",
+								title: "待核对板书 · 极限",
+								statement: "极限与导数",
+								excerpt: "极限与导数",
+								citation: "待核对板书.md (L2)",
+								score: 10,
+								kind: "资料",
+								sourceId: "mat_pending_search",
+								lineStart: 2,
+								lineEnd: 2,
+							},
+						],
+					});
+				}
+				if (url === "/api/chats" && init?.method === "POST") {
+					chatBodies.push(String(init.body));
+					return Response.json({ id: "chat_should_not", title: "x" });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		await clickTestId("material-tab-search");
+		const searchInput = document.querySelector<HTMLInputElement>('[data-testid="material-search-input"]')!;
+		await setInputValue(searchInput, "极限");
+		await submitFormOf(searchInput);
+		await flush(20);
+		const result = document.querySelector('[data-testid="material-search-hit-0"]')!.closest("li")!;
+		const explainBtn = [...result.querySelectorAll<HTMLButtonElement>("button")]
+			.find((button) => button.textContent?.trim() === "讲解");
+		const practiceBtn = [...result.querySelectorAll<HTMLButtonElement>("button")]
+			.find((button) => button.textContent?.trim() === "出题");
+		assert.ok(explainBtn);
+		assert.ok(practiceBtn);
+		await act(async () => {
+			explainBtn.click();
+			practiceBtn.click();
+		});
+		await flush(20);
+		assert.equal(chatBodies.length, 0);
+		assert.match(document.querySelector('[data-testid="material-chat-error"]')!.textContent!, /核对/);
 	});
 
 	it("拖放接受图片与视频，旧资料缺少 kind 时兼容推断，视频字幕提取不误标待核对", async () => {
@@ -677,6 +1284,8 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 			size: 2048,
 			sections: [{ title: "函数极限", line: 2 }],
 			kind: "video",
+			revision: "rev_video_1",
+			needsReview: false,
 		};
 		const legacyMaterial: MaterialItem = {
 			id: "mat_legacy",
@@ -715,6 +1324,8 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "课堂录像");
 		assert.ok(document.querySelector('[data-testid="material-reader"] [data-material-kind="video"]'));
 		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null, "视频内嵌字幕提取不标待核对");
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'), "已核对视频仍可再次修改文字");
 		// 旧资料无 kind：按标题后缀兼容推断为 PDF，不报错。
 		assert.ok(document.querySelector('[data-testid="material-item-mat_legacy"] [data-material-kind="pdf"]'));
 

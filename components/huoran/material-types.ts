@@ -34,6 +34,10 @@ export interface MaterialItem {
 	size: number;
 	/** 服务端返回的资料类型；旧接口响应未携带时由标题后缀推断。 */
 	kind?: MaterialKind;
+	/** 服务端乐观锁版本号：确认核对文字时随 PATCH 回传，冲突时不静默覆盖。 */
+	revision?: string;
+	/** 仅由服务端字段判断是否需要人工核对，不根据正文语句猜测。 */
+	needsReview?: boolean;
 }
 
 export interface MaterialListResponse {
@@ -227,6 +231,44 @@ export function withMaterialKindHint(material: MaterialItem, nameHint?: string):
 export function resolveMaterialKind(item: Pick<MaterialItem, "title" | "kind">): MaterialKind | "unknown" {
 	if (isMaterialKind(item.kind)) return item.kind;
 	return detectMaterialKind(item.title) ?? "unknown";
+}
+
+/** 是否处于服务端标记的待核对状态；只认显式字段，不扫描正文语句。 */
+export function requiresMaterialReview(material: Pick<MaterialItem, "needsReview">): boolean {
+	return material.needsReview === true;
+}
+
+/** 图片/视频识别结果可进入人工核对编辑；已核对后仍可再次修改。 */
+export function isMaterialTextReviewable(
+	material: Pick<MaterialItem, "title" | "kind" | "needsReview" | "revision">,
+): boolean {
+	const kind = resolveMaterialKind(material);
+	if (kind !== "image" && kind !== "video") return false;
+	// 待核对状态只由 needsReview 判定；带 revision 的图片/视频（含后端省略 false 的已核对记录）仍可再次修改。
+	return material.needsReview === true
+		|| material.needsReview === false
+		|| typeof material.revision === "string";
+}
+
+/** 首行 `> 待核对：...` 是服务端识别提示，不是用户正文。 */
+export function parseMaterialReviewNotice(line: string): string | null {
+	const match = /^>\s*待核对[：:]\s*(.*)$/.exec(line.trim());
+	return match ? (match[1] ?? "").trim() : null;
+}
+
+/**
+ * 进入编辑时去掉服务端首行待核对提示及其后插入的一个空行，
+ * 保证确认时不会把提示写回正文；非首行保留原样。
+ */
+export function stripMaterialReviewNotice(text: string): string {
+	const lineEnd = text.indexOf("\n");
+	const firstLine = lineEnd === -1 ? text : text.slice(0, lineEnd);
+	if (!/^>\s*待核对[：:]/.test(firstLine.trim())) return text;
+	if (lineEnd === -1) return "";
+	let rest = text.slice(lineEnd + 1);
+	if (rest.startsWith("\r\n")) rest = rest.slice(2);
+	else if (rest.startsWith("\n")) rest = rest.slice(1);
+	return rest;
 }
 
 export function formatMaterialSize(bytes: number): string {
