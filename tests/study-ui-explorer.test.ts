@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { STUDY_UI_BLOCK_TYPES, normalizeStudyUi } from "../src/core/study-ui.ts";
+import { STUDY_UI_BLOCK_TYPES, STUDY_UI_EXPLORER_PRESETS, normalizeStudyUi } from "../src/core/study-ui.ts";
 
 describe("study_ui explorer block", () => {
 	it("registers explorer inside STUDY_UI_BLOCK_TYPES", () => {
@@ -99,5 +99,29 @@ describe("study_ui explorer block", () => {
 		assert.equal(spec.blocks[3]?.max, 512);
 		assert.equal(spec.blocks[4]?.preset, "flux-induction");
 		assert.equal(spec.blocks[5]?.preset, "quadratic-parabola");
+	});
+
+	it("enables binary-search only from the exact structured preset value", () => {
+		assert.ok(STUDY_UI_EXPLORER_PRESETS.includes("binary-search"));
+		const spec = normalizeStudyUi({
+			title: "二分查找",
+			blocks: [
+				{ type: "explorer", preset: "binary-search", title: "查找目标 56", caption: "每次排除一半区间。" },
+				{ type: "explorer", preset: "二分查找" },
+				{ type: "explorer", preset: "binary search" },
+				{ type: "explorer", title: "二分查找演示", caption: "binary-search 关键词不应触发预设" },
+			],
+		});
+		assert.equal(spec.blocks[0]?.type, "explorer");
+		assert.equal(spec.blocks[0]?.preset, "binary-search");
+		assert.equal(spec.blocks[0]?.min, 0);
+		assert.equal(spec.blocks[0]?.max, 7);
+		assert.equal(spec.blocks[0]?.step, 1);
+		assert.equal(spec.blocks[0]?.initial, 0);
+		assert.equal(spec.blocks[0]?.caption, "每次排除一半区间。");
+		// 反例：中文、空格别名以及标题/说明里的关键词都不能猜测启用该预设。
+		assert.equal(spec.blocks[1]?.preset, "secant-tangent");
+		assert.equal(spec.blocks[2]?.preset, "secant-tangent");
+		assert.equal(spec.blocks[3]?.preset, "secant-tangent");
 	});
 });

@@ -32,6 +32,7 @@ export const STUDY_UI_EXPLORER_PRESETS = [
 	"flux-induction",
 	"attention-weights",
 	"quadratic-parabola",
+	"binary-search",
 ] as const;
 
 export type StudyUiExplorerPreset = (typeof STUDY_UI_EXPLORER_PRESETS)[number];
@@ -170,6 +171,8 @@ function finiteNumber(value: unknown): number | undefined {
 
 function normalizeExplorerPreset(value: unknown): StudyUiExplorerPreset {
 	const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+	// 二分查找只认结构化 preset 精确值，不能靠正文关键词猜测，避免把普通讲解误换成该演示。
+	if (raw === "binary-search") return "binary-search";
 	if (raw === "flux-induction" || /flux|faraday|lenz|感应|磁通|楞次/.test(raw)) {
 		return "flux-induction";
 	}
@@ -230,6 +233,8 @@ function explorerDefaults(preset: StudyUiExplorerPreset): { min: number; max: nu
 			return { min: 1, max: 512, step: 1, initial: 64 };
 		case "quadratic-parabola":
 			return { min: -3, max: 3, step: 0.25, initial: 1 };
+		case "binary-search":
+			return { min: 0, max: 7, step: 1, initial: 0 };
 		default:
 			return { min: 0.05, max: 1.5, step: 0.05, initial: 0.6 };
 	}

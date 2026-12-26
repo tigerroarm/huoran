@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { PauseIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
+import { BinarySearchExplorer } from "@/components/artifacts/binary-search-explorer";
 import { cn } from "@/lib/utils";
 
 function ExplorerCaption({ text }: { text: string }) {
@@ -40,6 +41,8 @@ function prefersReducedMotion(): boolean {
  */
 export function ExplorerWidget({ block }: { block: StudyUiBlock }) {
 	switch (block.preset) {
+		case "binary-search":
+			return <BinarySearchExplorer block={block} />;
 		case "flux-induction":
 			return <FluxInductionExplorer block={block} />;
 		case "attention-weights":
