@@ -55,14 +55,14 @@ export function coachingErrorText(error: unknown, fallback: string): string {
 /** 统一校验过大输入，避免在客户端解析异常大的 JSON。 */
 export function assertCoachingJsonSize(raw: string): void {
 	if (new TextEncoder().encode(raw).byteLength > MAX_COACHING_JSON_BYTES) {
-		throw new Error("JSON 内容过大（上限 256 KB），已拒绝读取。");
+		throw new Error("内容过大（上限 256 KB），请缩小后重试。");
 	}
 }
 
 /** 读取本地 JSON 文件前先检查大小，文件只停留在浏览器内存中。 */
 export async function readCoachingJsonFile(file: File): Promise<string> {
 	if (file.size > MAX_COACHING_JSON_BYTES) {
-		throw new Error("JSON 文件过大（上限 256 KB），已拒绝读取。");
+		throw new Error("文件过大（上限 256 KB），请选择更小的文件。");
 	}
 	const text = await file.text();
 	assertCoachingJsonSize(text);
@@ -70,21 +70,32 @@ export async function readCoachingJsonFile(file: File): Promise<string> {
 }
 
 export function parseCoachingJsonText(raw: string): unknown {
-	if (!raw.trim()) throw new Error("请先选择 JSON 文件或粘贴内容。");
+	if (!raw.trim()) throw new Error("请先选择文件或粘贴内容。");
 	assertCoachingJsonSize(raw);
 	try {
 		return JSON.parse(raw) as unknown;
 	} catch {
-		throw new Error("JSON 格式有误，请检查括号与引号后重试。");
+		throw new Error("内容格式有误，请确认复制完整后重试。");
 	}
 }
 
+// 校验器会返回字段路径；界面只展示面向师生的说明，完整错误留在核心模块测试中。
 export function parseReportJson(raw: string): CourseReport {
-	return parseCourseReport(parseCoachingJsonText(raw));
+	const value = parseCoachingJsonText(raw);
+	try {
+		return parseCourseReport(value);
+	} catch {
+		throw new Error("这不是有效的学习报告，请确认选择了学生导出的报告文件。");
+	}
 }
 
 export function parseFeedbackJson(raw: string): CourseFeedback {
-	return parseCourseFeedback(parseCoachingJsonText(raw));
+	const value = parseCoachingJsonText(raw);
+	try {
+		return parseCourseFeedback(value);
+	} catch {
+		throw new Error("这不是有效的反馈内容，请确认选择了老师发来的反馈文件。");
+	}
 }
 
 /** 验证 GET/POST 的共享响应结构，并拒绝混入其它课程反馈的响应。 */
@@ -96,7 +107,12 @@ export function parseCoachingPayload(
 		throw new Error("学习报告响应格式无效。");
 	}
 	const record = value as Record<string, unknown>;
-	const report = parseCourseReport(record.report);
+	let report: CourseReport;
+	try {
+		report = parseCourseReport(record.report);
+	} catch {
+		throw new Error("学习报告格式无效。");
+	}
 	if (expectedCourseRef && report.courseRef !== expectedCourseRef) {
 		throw new Error("学习报告与当前课程不匹配。");
 	}
@@ -104,7 +120,12 @@ export function parseCoachingPayload(
 		throw new Error("反馈列表格式无效。");
 	}
 	const feedback = record.feedback.map((item) => {
-		const parsed = parseCourseFeedback(item);
+		let parsed: CourseFeedback;
+		try {
+			parsed = parseCourseFeedback(item);
+		} catch {
+			throw new Error("反馈内容格式无效。");
+		}
 		if (parsed.courseRef !== report.courseRef) {
 			throw new Error("反馈与当前课程不匹配，已拒绝读取。");
 		}
@@ -118,7 +139,7 @@ export function resolveCoachingTopicTitle(
 	topicRef: string,
 ): string {
 	const topic = topics.find((item) => item.ref === topicRef);
-	return topic ? topic.title : `知识点（${topicRef}）`;
+	return topic ? topic.title : "其他知识点";
 }
 
 export function formatCoachingTimestamp(ms: number): string {
@@ -389,7 +410,11 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			} catch (error) {
 				if (!mountedRef.current || requestId !== loadSeqRef.current) return;
 				setPhase("error");
-				setLoadError(`学习报告格式无效：${coachingErrorText(error, "无法解析返回内容。")}`);
+				setLoadError(
+					error instanceof SyntaxError
+						? "学习报告格式无效，请稍后重试。"
+						: coachingErrorText(error, "无法解析返回内容。"),
+				);
 				return;
 			}
 			if (!mountedRef.current || requestId !== loadSeqRef.current) return;
@@ -435,7 +460,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 		if (!report) throw new Error("当前还没有可用的学习报告。");
 		const parsed = parseFeedbackJson(raw);
 		if (parsed.courseRef !== report.courseRef) {
-			throw new Error("这份反馈属于另一门课程，已阻止保存到当前课程。");
+			throw new Error("这份反馈属于另一门课程，无法保存到当前课程。");
 		}
 		if (parsed.comments.length === 0) {
 			throw new Error("这份反馈没有可保存的建议。");
@@ -451,7 +476,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			setPreview(previewFeedbackFromText(importDraft));
 		} catch (error) {
 			setPreview(null);
-			setImportError(coachingErrorText(error, "无法读取反馈 JSON，请检查内容。"));
+			setImportError(coachingErrorText(error, "无法读取反馈内容，请检查后重试。"));
 		}
 	};
 
@@ -467,14 +492,14 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 		try {
 			const text = await readCoachingJsonFile(file);
 			if (!mountedRef.current || seq !== importSeqRef.current) return;
-			setImportDraft(text);
+			setImportDraft("");
 			setImportFileName(file.name);
 			const next = previewFeedbackFromText(text);
 			if (!mountedRef.current || seq !== importSeqRef.current) return;
 			setPreview(next);
 		} catch (error) {
 			if (mountedRef.current && seq === importSeqRef.current) {
-				setImportError(coachingErrorText(error, "读取反馈文件失败，请确认文件为有效的反馈 JSON。"));
+				setImportError(coachingErrorText(error, "读取反馈文件失败，请确认选择了老师发来的反馈文件。"));
 			}
 		} finally {
 			if (mountedRef.current && seq === importSeqRef.current) setImportBusy(false);
@@ -494,7 +519,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			return;
 		}
 		if (validated.courseRef !== currentReport.courseRef) {
-			const message = "这份反馈属于另一门课程，已阻止保存到当前课程。";
+			const message = "这份反馈属于另一门课程，无法保存到当前课程。";
 			if (action === "save") setImportError(message);
 			else setActionError(message);
 			return;
@@ -543,9 +568,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 				setImportFileName(null);
 				setImportError(null);
 				setImportOpen(false);
-				setFeedbackStatus(
-					`已保存反馈到当前课程（共 ${next.feedback.length} 条记录）。不会自动发送给 AI。`,
-				);
+				setFeedbackStatus(`已保存反馈到当前课程（共 ${next.feedback.length} 条）。`);
 			} else {
 				setFeedbackStatus("已从当前课程移除该条反馈。");
 			}
@@ -572,7 +595,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 	const handleDownloadReport = () => {
 		if (!report) return;
 		downloadCoachingJson(reportFilename(report.courseRef), report);
-		setReportStatus("已下载学习报告 JSON。文件无身份签名，是否分享由你决定。");
+		setReportStatus("已下载学习报告。");
 	};
 
 	return (
@@ -612,7 +635,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 								学习报告
 							</h3>
 							<p className="mt-1 text-sm leading-relaxed text-[var(--text-secondary)]">
-								无需模型或密钥；先预览当前课程的聚合进度，再决定是否下载或导入老师反馈。
+								查看当前课程的掌握进度，下载学习报告或导入老师反馈。
 							</p>
 						</div>
 						<Button
@@ -663,8 +686,8 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 										<h4 className="break-words text-base font-semibold text-[var(--text-primary)]">
 											{report.title}
 										</h4>
-										<p className="lh-tabular mt-1 break-words font-mono text-xs text-[var(--text-muted)]">
-											生成于 {formatCoachingTimestamp(report.generatedAt)} · huoran.report v{report.version} · 课程引用 {report.courseRef}
+										<p className="lh-tabular mt-1 break-words text-xs text-[var(--text-muted)]">
+											生成于 {formatCoachingTimestamp(report.generatedAt)}
 										</p>
 									</div>
 									<Button
@@ -674,7 +697,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 										className="min-h-11 sm:min-h-9"
 									>
 										<DownloadIcon aria-hidden="true" className="size-4" />
-										<span>下载报告 JSON</span>
+										<span>下载学习报告</span>
 									</Button>
 								</div>
 
@@ -684,7 +707,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 								>
 									<InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" />
 									<p className="min-w-0">
-										分享字段仅含：报告标识与版本、课程引用、课程名称、生成时间，以及各知识点的引用、名称、学习阶段、作答次数、独立答对次数与未解决错题数。不含姓名、账号、题目原文、作答明细或对话记录；文件无身份签名，下载后由你决定交给谁。
+										报告只包含课程名称、生成时间和各知识点的学习阶段、作答次数、独立答对数与未解决错题数；不含姓名、账号、题目原文、作答明细或对话记录。文件无身份签名，下载后由你决定交给谁。
 									</p>
 								</div>
 
@@ -731,7 +754,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 																{LEARNING_STAGE_LABEL[topic.stage]}
 															</span>
 														</div>
-														<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
+														<span className="lh-tabular shrink-0 text-xs text-[var(--text-muted)]">
 															作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 未解决错题 {topic.activeErrors}
 														</span>
 													</li>
@@ -749,7 +772,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 											已保存的反馈（{feedback.length}）
 										</h4>
 										<p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-											反馈只保存在当前课程的个人实例；不会自动发送给 AI。
+											反馈只保存在当前课程，不会自动外发。
 										</p>
 									</div>
 									<Button
@@ -769,7 +792,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 										className="min-h-11 sm:min-h-9"
 									>
 										<UploadIcon aria-hidden="true" className="size-4" />
-										<span>导入反馈 JSON</span>
+										<span>导入老师反馈</span>
 									</Button>
 								</div>
 
@@ -792,15 +815,15 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 										data-testid="course-feedback-import-form"
 										className="mt-3 space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5"
 									>
-										<p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-											选择本地反馈 JSON 后先核对明细；只有点击确认保存才会写入当前课程的个人实例，不会自动发给 AI。
+										<p className={preview ? "hidden" : "text-xs leading-relaxed text-[var(--text-secondary)]"}>
+											选择老师发来的反馈文件，或粘贴反馈内容，核对后确认保存。
 										</p>
-										<div className="flex flex-wrap items-center gap-2">
+										<div className={preview ? "hidden" : "flex flex-wrap items-center gap-2"}>
 											<input
 												ref={fileInputRef}
 												type="file"
 												accept=".json,application/json"
-												aria-label="选择反馈 JSON 文件"
+												aria-label="选择反馈文件"
 												data-testid="course-feedback-import-file"
 												className="sr-only"
 												onChange={(event) => void handleFeedbackFileChange(event)}
@@ -818,7 +841,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 												) : (
 													<FileUpIcon aria-hidden="true" className="size-4" />
 												)}
-												<span>{importBusy ? "读取中…" : "选择 JSON 文件"}</span>
+												<span>{importBusy ? "读取中…" : "选择反馈文件"}</span>
 											</Button>
 											{importFileName && (
 												<span className="min-w-0 truncate font-mono text-xs text-[var(--text-secondary)]">
@@ -826,12 +849,12 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 												</span>
 											)}
 										</div>
-										<div className="space-y-1.5">
+										<div className={preview ? "hidden" : "space-y-1.5"}>
 											<label
 												htmlFor={`${panelId}-feedback-json`}
 												className="block text-sm font-medium text-[var(--text-primary)]"
 											>
-												反馈 JSON 内容
+												反馈内容
 											</label>
 											<Textarea
 												id={`${panelId}-feedback-json`}
@@ -846,7 +869,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 													setFeedbackStatus(null);
 													setPreview(null);
 												}}
-												placeholder='{"kind":"huoran.feedback","version":1,...}'
+												placeholder="粘贴反馈内容…"
 												className="min-h-28 font-mono text-xs"
 											/>
 										</div>
@@ -863,14 +886,14 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 										{preview ? (
 											<div
 												data-testid="course-feedback-preview"
-												className="space-y-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3.5"
+												className="space-y-3"
 											>
 												<div>
 													<h5 className="text-sm font-semibold text-[var(--text-primary)]">
-														确认以下反馈明细
+														确认反馈内容
 													</h5>
-													<p className="lh-tabular mt-1 break-words font-mono text-xs text-[var(--text-muted)]">
-														生成于 {formatCoachingTimestamp(preview.createdAt)} · 课程引用 {preview.courseRef}
+													<p className="lh-tabular mt-1 break-words text-xs text-[var(--text-muted)]">
+														生成于 {formatCoachingTimestamp(preview.createdAt)}{importFileName ? ` · 已载入：${importFileName}` : ""}
 													</p>
 												</div>
 												<ul className="space-y-2">
@@ -931,7 +954,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 													{importBusy && (
 														<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
 													)}
-													<span>{importBusy ? "读取中…" : "校验并预览"}</span>
+													<span>{importBusy ? "读取中…" : "预览反馈"}</span>
 												</Button>
 											</div>
 										)}
@@ -952,7 +975,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 								<div data-testid="course-feedback-list" className="mt-3">
 									{feedback.length === 0 ? (
 										<p className="text-sm text-[var(--text-secondary)]">
-											还没有保存的反馈。导入反馈 JSON 并确认后，会显示在这里。
+											还没有保存的反馈。
 										</p>
 									) : (
 										<div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
@@ -963,7 +986,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 													className="space-y-2 px-3.5 py-3"
 												>
 													<div className="flex flex-wrap items-start justify-between gap-2">
-														<p className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+														<p className="lh-tabular text-xs text-[var(--text-muted)]">
 															{formatCoachingTimestamp(item.createdAt)}
 														</p>
 														<InlineRemoveConfirm

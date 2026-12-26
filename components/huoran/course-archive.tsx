@@ -167,7 +167,8 @@ export function ArchivedCourseList({
 								)}
 							</button>
 
-							<div className="mt-1 flex flex-wrap items-center gap-1.5 px-1.5 pb-1">
+							{!active && (
+								<div className="mt-1 flex flex-wrap items-center gap-1.5 px-1.5 pb-1">
 								<Button
 									type="button"
 									variant="outline"
@@ -194,9 +195,10 @@ export function ArchivedCourseList({
 										<span>导出</span>
 									</a>
 								</Button>
-							</div>
+								</div>
+							)}
 
-							{error && (
+							{!active && error && (
 								<div
 									role="alert"
 									data-testid={`course-restore-error-${course.id}`}

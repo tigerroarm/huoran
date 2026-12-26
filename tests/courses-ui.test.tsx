@@ -845,10 +845,9 @@ describe("CourseWorkspace UI interactions", () => {
 			byTestId("course-export-pack").getAttribute("href"),
 			"/api/huoran/learning/pack?courseId=course-b",
 		);
-		assert.equal(
-			byTestId("course-archived-export-course-b").getAttribute("href"),
-			"/api/huoran/learning/pack?courseId=course-b",
-		);
+		assert.equal(queryTestId("course-archived-export-course-b"), null);
+		assert.equal(queryTestId("course-archived-restore-course-b"), null);
+		assert.ok(queryTestId("course-detail-restore"));
 		assert.equal(byTestId("topic-review-topic-b2").tagName, "BUTTON");
 		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), null);
 		assert.equal(byTestId<HTMLButtonElement>("topic-review-topic-b2").disabled, true);
@@ -906,6 +905,16 @@ describe("CourseWorkspace UI interactions", () => {
 			byTestId("course-archived-export-course-b").getAttribute("href"),
 			"/api/huoran/learning/pack?courseId=course-b",
 		);
+		assert.ok(queryTestId("course-archived-restore-course-b"));
+
+		// 未选中的归档项仍可从列表直接恢复，错误就地提示。
+		await click("course-archived-restore-course-b");
+		assert.match(
+			byTestId("course-restore-error-course-b").textContent ?? "",
+			/网络连接失败，课程尚未恢复/,
+		);
+		assert.equal(queryTestId("course-detail-restore-error"), null);
+		assert.equal(gets, 1);
 
 		await click("course-archived-item-course-b");
 		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
@@ -914,26 +923,22 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(queryTestId("course-exam-link"), null);
 		assert.equal(byTestId("topic-review-topic-b2").tagName, "BUTTON");
 		assert.equal(byTestId<HTMLButtonElement>("topic-review-topic-b2").disabled, true);
-
-		// 网络失败：保留归档行与错误，可重试。
-		await click("course-archived-restore-course-b");
-		assert.match(
-			byTestId("course-restore-error-course-b").textContent ?? "",
-			/网络连接失败，课程尚未恢复/,
-		);
+		assert.equal(queryTestId("course-archived-restore-course-b"), null);
+		assert.equal(queryTestId("course-archived-export-course-b"), null);
+		assert.ok(queryTestId("course-detail-restore"));
 		assert.match(
 			byTestId("course-detail-restore-error").textContent ?? "",
 			/网络连接失败，课程尚未恢复/,
 		);
+
+		// 选中项只在详情操作；服务端失败保留详情错误。
+		await click("course-detail-restore");
+		assert.match(byTestId("course-detail-restore-error").textContent ?? "", /恢复写入失败/);
+		assert.equal(queryTestId("course-restore-error-course-b"), null);
 		assert.ok(queryTestId("course-archived-list"));
 		assert.equal(gets, 1);
 
-		// 服务端失败：保留服务端错误。
-		await click("course-archived-restore-course-b");
-		assert.match(byTestId("course-restore-error-course-b").textContent ?? "", /恢复写入失败/);
-		assert.equal(gets, 1);
-
-		await click("course-archived-restore-course-b");
+		await click("course-detail-restore");
 		assert.equal(posts.length, 3);
 		assert.equal(gets, 2);
 		assert.equal(queryTestId("course-archived-list"), null);
@@ -948,6 +953,73 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(byTestId<HTMLButtonElement>("topic-generate-topic-b3").disabled, false);
 		assert.match(byTestId("course-status-banner").textContent ?? "", /已恢复课程「微积分 · 导数基础」/);
 		assert.equal(document.activeElement, byTestId("course-item-course-b"));
+	});
+
+	test("归档列表保留未选中项的快捷操作，选中项只在详情操作一次", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.courses.push({
+			id: "course-c",
+			title: "概率论",
+			goal: "掌握条件概率",
+			minutes: 20,
+			createdAt: Date.UTC(2026, 11, 10),
+			archivedAt: Date.UTC(2026, 11, 21, 8, 0, 0),
+		});
+		snapshot.courses.find((course) => course.id === "course-b")!.archivedAt = Date.UTC(
+			2026,
+			11,
+			20,
+			4,
+			0,
+			0,
+		);
+		const posts: LearningCommand[] = [];
+		let gets = 0;
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") {
+				gets += 1;
+				return Response.json(snapshot);
+			}
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			posts.push(body);
+			assert.deepEqual(body, { action: "archive", courseId: "course-c", archived: false });
+			delete snapshot.courses.find((course) => course.id === "course-c")!.archivedAt;
+			return Response.json({ courseId: "course-c" });
+		};
+
+		await mountWorkspace();
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(
+			byTestId("course-archived-export-course-b").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+		assert.equal(
+			byTestId("course-archived-export-course-c").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-c",
+		);
+		assert.ok(queryTestId("course-archived-restore-course-b"));
+		assert.ok(queryTestId("course-archived-restore-course-c"));
+
+		await click("course-archived-item-course-b");
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(queryTestId("course-archived-restore-course-b"), null);
+		assert.equal(queryTestId("course-archived-export-course-b"), null);
+		assert.ok(queryTestId("course-archived-restore-course-c"));
+		assert.ok(queryTestId("course-archived-export-course-c"));
+		assert.ok(queryTestId("course-detail-restore"));
+		assert.equal(
+			byTestId("course-export-pack").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+
+		await click("course-archived-restore-course-c");
+		assert.equal(posts.length, 1);
+		assert.equal(gets, 2);
+		assert.equal(queryTestId("course-archived-item-course-c"), null);
+		assert.equal(byTestId("course-item-course-c").getAttribute("aria-current"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(queryTestId("course-archived-restore-course-b"), null);
+		assert.equal(document.activeElement, byTestId("course-item-course-c"));
 	});
 
 	test("在学课程全部归档时仍保留恢复入口，恢复后重新出现在学列表", async () => {
@@ -976,6 +1048,8 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
 		assert.ok(queryTestId("course-archived-notice"));
 		assert.ok(queryTestId("course-detail-restore"));
+		assert.equal(queryTestId("course-archived-restore-course-b"), null);
+		assert.equal(queryTestId("course-archived-export-course-b"), null);
 		assert.match(document.body.textContent ?? "", /在学课程已全部归档（1 门）/);
 		assert.equal(queryTestId("course-exam-link"), null);
 

@@ -59,26 +59,28 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 		}
 	}, [activeRef]);
 
-	const parseReportDraft = (text: string) => {
+	const parseReportDraft = (text: string): boolean => {
 		try {
 			const parsed = parseReportJson(text);
-			if (!mountedRef.current) return;
+			if (!mountedRef.current) return false;
 			setReport(parsed);
 			setTopicDrafts(new Map());
 			setActiveRef(null);
 			setReportError(null);
 			setFeedbackError(null);
 			setStatusMessage(null);
+			return true;
 		} catch (error) {
-			if (!mountedRef.current) return;
+			if (!mountedRef.current) return false;
 			setReport(null);
 			setTopicDrafts(new Map());
 			setActiveRef(null);
 			setFeedbackError(null);
 			setStatusMessage(null);
 			setReportError(
-				coachingErrorText(error, "无法读取学习报告，请确认内容是有效的报告 JSON。"),
+				coachingErrorText(error, "无法读取学习报告，请确认选择了学生导出的报告文件。"),
 			);
+			return false;
 		}
 	};
 
@@ -93,13 +95,13 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 		try {
 			const text = await readCoachingJsonFile(file);
 			if (!mountedRef.current) return;
-			setDraft(text);
+			setDraft("");
 			setFileName(file.name);
 			parseReportDraft(text);
 		} catch (error) {
 			if (mountedRef.current) {
 				setReportError(
-					coachingErrorText(error, "读取报告文件失败，请确认文件为有效的 JSON。"),
+					coachingErrorText(error, "读取报告文件失败，请确认文件完整后重试。"),
 				);
 			}
 		} finally {
@@ -109,7 +111,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 
 	const handleReadDraft = () => {
 		if (fileBusy) return;
-		parseReportDraft(draft);
+		if (parseReportDraft(draft)) setDraft("");
 	};
 
 	const toggleTopic = (ref: string) => {
@@ -158,7 +160,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 		}
 		downloadCoachingJson(feedbackFilename(feedback.courseRef), feedback);
 		setStatusMessage(
-			`已生成反馈 JSON（${feedback.comments.length} 条建议）。文件只在本机，可交给学生导入。`,
+			`已生成反馈文件（${feedback.comments.length} 条建议）。文件只在本机，发给学生导入即可。`,
 		);
 	};
 
@@ -184,7 +186,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 						批阅报告
 					</h2>
 					<p className="mt-1 text-sm leading-relaxed text-[var(--text-secondary)]">
-						在本机读取学生导出的报告，按需给知识点写一条建议并下载反馈 JSON。报告与文件不会上传，无需模型或密钥。
+						读取学生发来的学习报告，给需要提醒的知识点写建议，再下载反馈文件发给学生。报告只在本机处理，不会上传。
 					</p>
 				</div>
 				<Button
@@ -206,7 +208,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 						ref={fileInputRef}
 						type="file"
 						accept=".json,application/json"
-						aria-label="选择学习报告 JSON 文件"
+						aria-label="选择学习报告文件"
 						data-testid="course-coach-teacher-file"
 						className="sr-only"
 						onChange={(event) => void handleFileChange(event)}
@@ -224,7 +226,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 						) : (
 							<FileUpIcon aria-hidden="true" className="size-4" />
 						)}
-						<span>{fileBusy ? "读取中…" : "选择报告 JSON"}</span>
+						<span>{fileBusy ? "读取中…" : "选择报告文件"}</span>
 					</Button>
 					{fileName && (
 						<span className="min-w-0 truncate font-mono text-xs text-[var(--text-secondary)]">
@@ -238,7 +240,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 						htmlFor={`${baseId}-report-json`}
 						className="block text-sm font-medium text-[var(--text-primary)]"
 					>
-						学习报告 JSON 内容
+						学习报告内容
 					</label>
 					<Textarea
 						id={`${baseId}-report-json`}
@@ -256,7 +258,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 							setFeedbackError(null);
 							setStatusMessage(null);
 						}}
-						placeholder='{"kind":"huoran.report","version":1,...}'
+						placeholder="粘贴学习报告内容…"
 						className="min-h-24 font-mono text-xs"
 					/>
 				</div>
@@ -298,12 +300,12 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 						<h3 className="break-words text-base font-semibold text-[var(--text-primary)]">
 							{report.title}
 						</h3>
-						<p className="lh-tabular mt-1 break-words font-mono text-xs text-[var(--text-muted)]">
-							生成于 {formatCoachingTimestamp(report.generatedAt)} · 课程引用 {report.courseRef}
+						<p className="lh-tabular mt-1 break-words text-xs text-[var(--text-muted)]">
+							生成于 {formatCoachingTimestamp(report.generatedAt)}
 						</p>
 						<p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-							只点开需要反馈的知识点填写一条建议（1–1000 字），不必填写所有主题。已填写{" "}
-							<span className="lh-tabular font-mono text-[var(--text-primary)]">
+							选择需要提醒的知识点写一条建议（1–1000 字），不必每个都写；已填写{" "}
+							<span className="lh-tabular font-medium text-[var(--text-primary)]">
 								{filledCount}/{report.topics.length}
 							</span>{" "}
 							个知识点。
@@ -348,7 +350,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 														</span>
 													)}
 												</div>
-												<p className="lh-tabular mt-1 font-mono text-xs text-[var(--text-muted)]">
+												<p className="lh-tabular mt-1 text-xs text-[var(--text-muted)]">
 													作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 未解决错题 {topic.activeErrors}
 												</p>
 											</div>
@@ -377,7 +379,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 													htmlFor={inputId}
 													className="block text-xs font-medium text-[var(--text-secondary)]"
 												>
-													给「{topic.title}」的一条建议（1–1000 字，每个知识点最多一条）
+													给「{topic.title}」的建议（1–1000 字）
 												</label>
 												<Textarea
 													ref={editorRef}
@@ -454,7 +456,7 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 							className="min-h-11 sm:min-h-9"
 						>
 							<DownloadIcon aria-hidden="true" className="size-4" />
-							<span>下载反馈 JSON</span>
+							<span>下载反馈文件</span>
 						</Button>
 					</div>
 				</div>

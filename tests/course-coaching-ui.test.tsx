@@ -366,9 +366,27 @@ describe("course coaching helpers", () => {
 			() => parseCoachingJsonText("x".repeat(MAX_COACHING_JSON_BYTES + 1)),
 			/过大/,
 		);
-		assert.throws(() => parseCoachingJsonText("{bad"), /JSON 格式有误/);
+		assert.throws(() => parseCoachingJsonText("{bad"), /格式有误/);
 		assert.equal(reportFilename("calc/1"), "huoran-report-calc-1.json");
 		assert.equal(feedbackFilename("calc/1"), "huoran-feedback-calc-1.json");
+
+		let schemaMessage = "";
+		try {
+			coachHelpers.parseReportJson(JSON.stringify({ kind: "huoran.report", version: 1 }));
+		} catch (error) {
+			schemaMessage = error instanceof Error ? error.message : "";
+		}
+		assert.match(schemaMessage, /学习报告/);
+		assert.doesNotMatch(schemaMessage, /courseRef|topicRef|huoran\.report/);
+		schemaMessage = "";
+		try {
+			coachHelpers.parseFeedbackJson(JSON.stringify({ kind: "huoran.feedback", version: 1 }));
+		} catch (error) {
+			schemaMessage = error instanceof Error ? error.message : "";
+		}
+		assert.match(schemaMessage, /反馈内容/);
+		assert.doesNotMatch(schemaMessage, /courseRef|topicRef|huoran\.feedback/);
+		assert.equal(coachHelpers.resolveCoachingTopicTitle([], "topic-secret-ref"), "其他知识点");
 
 		const feedback = buildTeacherFeedback({
 			report: sampleReport(),
@@ -433,8 +451,11 @@ describe("StudentCourseCoach", () => {
 		assert.match(previewText, /稳定掌握/);
 		assert.match(previewText, /独立答对 4/);
 		assert.match(previewText, /未解决错题 1/);
+		assert.doesNotMatch(previewText, /huoran\.report|课程引用|course-b|topic-b1|topic-b2/);
 		const sharingNote = byTestId("course-report-sharing-note").textContent ?? "";
-		assert.match(sharingNote, /课程引用/);
+		assert.match(sharingNote, /报告只包含课程名称/);
+		assert.match(sharingNote, /学习阶段/);
+		assert.doesNotMatch(sharingNote, /课程引用|courseRef|topicRef|huoran\.report/);
 		assert.match(sharingNote, /不含姓名、账号、题目原文、作答明细或对话记录/);
 		assert.match(sharingNote, /无身份签名/);
 		assert.match(sharingNote, /下载后由你决定交给谁/);
@@ -445,7 +466,7 @@ describe("StudentCourseCoach", () => {
 		assert.equal(downloads[0]!.href, "blob:coach-1");
 		assert.match(revokedUrls.at(-1) ?? "", /^blob:coach-1$/);
 		assert.deepEqual(JSON.parse(await downloads[0]!.blob.text()), report);
-		assert.match(byTestId("course-report-status").textContent ?? "", /已下载学习报告 JSON/);
+		assert.match(byTestId("course-report-status").textContent ?? "", /已下载学习报告/);
 		assert.equal(requests.filter((item) => item.url.includes("/coaching")).length, 1);
 
 		await pressEscape(byTestId("course-coach-panel"));
@@ -498,7 +519,9 @@ describe("StudentCourseCoach", () => {
 		await click("course-report-toggle");
 		assert.match(byTestId("course-report-error").textContent ?? "", /报告服务暂不可用/);
 		await click("course-report-retry");
-		assert.match(byTestId("course-report-error").textContent ?? "", /学习报告格式无效/);
+		const invalidReportText = byTestId("course-report-error").textContent ?? "";
+		assert.match(invalidReportText, /学习报告格式无效/);
+		assert.doesNotMatch(invalidReportText, /courseRef|topicRef|huoran\.report/);
 		await click("course-report-retry");
 		assert.match(byTestId("course-report-error").textContent ?? "", /反馈与当前课程不匹配/);
 		await click("course-report-retry");
@@ -557,6 +580,12 @@ describe("StudentCourseCoach", () => {
 		assert.ok(queryTestId("course-feedback-preview"));
 		assert.match(byTestId("course-feedback-import-form").textContent ?? "", /已载入：teacher-feedback\.json/);
 		assert.match(byTestId("course-feedback-preview").textContent ?? "", /文件里的第一条建议/);
+		assert.match(byTestId("course-feedback-preview").textContent ?? "", /生成于/);
+		assert.doesNotMatch(
+			byTestId("course-feedback-preview").textContent ?? "",
+			/course-b|topic-b1|topic-b2|courseRef|topicRef|huoran\.feedback|课程引用/,
+		);
+		assert.equal(byTestId<HTMLTextAreaElement>("course-feedback-import-textarea").value, "");
 		assert.equal(posts.length, 0);
 
 		await click("course-feedback-cancel-preview");
@@ -565,7 +594,7 @@ describe("StudentCourseCoach", () => {
 
 		await setInputValue("course-feedback-import-textarea", "{bad json");
 		await click("course-feedback-parse");
-		assert.match(byTestId("course-feedback-import-error").textContent ?? "", /JSON 格式有误/);
+		assert.match(byTestId("course-feedback-import-error").textContent ?? "", /格式有误/);
 		assert.equal(posts.length, 0);
 
 		await setInputValue(
@@ -584,6 +613,7 @@ describe("StudentCourseCoach", () => {
 		assert.equal(preview.querySelector("img, script, a"), null);
 		assert.ok((preview.textContent ?? "").includes(savedFeedback.comments[0]!.text));
 		assert.match(preview.textContent ?? "", /导数的几何意义/);
+		assert.doesNotMatch(preview.textContent ?? "", /course-b|topic-b1|topic-b2|courseRef|topicRef|huoran\.feedback|课程引用/);
 		assert.equal(posts.length, 0);
 		assert.equal(getCount, 1);
 
@@ -597,7 +627,8 @@ describe("StudentCourseCoach", () => {
 		assert.equal(sentFeedback.courseRef, "course-b");
 		assert.deepEqual(sentFeedback.comments, savedFeedback.comments);
 		assert.equal(queryTestId("course-feedback-import-form"), null);
-		assert.match(byTestId("course-feedback-status").textContent ?? "", /已保存反馈到当前课程/);
+		assert.match(byTestId("course-feedback-status").textContent ?? "", /已保存反馈到当前课程（共 1 条）/);
+		assert.doesNotMatch(byTestId("course-feedback-status").textContent ?? "", /AI|个人实例/);
 		const item = byTestId("course-feedback-item-0");
 		assert.match(item.textContent ?? "", /先复习切线/);
 		assert.equal(item.querySelector("img, script, a"), null);
@@ -769,7 +800,7 @@ describe("TeacherCourseCoach", () => {
 
 		await setInputValue("course-coach-teacher-textarea", "{bad");
 		await click("course-coach-teacher-read");
-		assert.match(byTestId("course-coach-teacher-error").textContent ?? "", /JSON 格式有误/);
+		assert.match(byTestId("course-coach-teacher-error").textContent ?? "", /格式有误/);
 		assert.equal(queryTestId("course-coach-teacher-report"), null);
 
 		await setInputValue(
@@ -777,7 +808,9 @@ describe("TeacherCourseCoach", () => {
 			JSON.stringify({ kind: "huoran.report", version: 1 }),
 		);
 		await click("course-coach-teacher-read");
-		assert.match(byTestId("course-coach-teacher-error").textContent ?? "", /courseRef|报告/);
+		const invalidTeacherError = byTestId("course-coach-teacher-error").textContent ?? "";
+		assert.match(invalidTeacherError, /学习报告/);
+		assert.doesNotMatch(invalidTeacherError, /courseRef|topicRef|huoran\.report/);
 		assert.equal(queryTestId("course-coach-teacher-report"), null);
 
 		await selectFile(
@@ -789,6 +822,12 @@ describe("TeacherCourseCoach", () => {
 		assert.ok((reportPanel.textContent ?? "").includes("<img src=x onerror=1>"));
 		assert.ok((reportPanel.textContent ?? "").includes("<script>alert(1)</script>"));
 		assert.equal(reportPanel.querySelector("img, script, a"), null);
+		assert.doesNotMatch(
+			reportPanel.textContent ?? "",
+			/course-b|topic-b1|topic-b2|courseRef|topicRef|huoran\.report|课程引用/,
+		);
+		assert.doesNotMatch(panel.textContent ?? "", /无需模型|密钥|个人实例|huoran\.report|courseRef|topicRef/);
+		assert.equal(byTestId<HTMLTextAreaElement>("course-coach-teacher-textarea").value, "");
 		assert.equal(panel.querySelector('[data-testid^="course-coach-teacher-topic-input-"]'), null);
 		assert.equal(requests.length, 1);
 
@@ -824,7 +863,7 @@ describe("TeacherCourseCoach", () => {
 		assert.equal(typeof feedback.createdAt, "number");
 		assert.ok(feedback.createdAt > 0);
 		assert.deepEqual(feedback.comments, [{ topicRef: "topic-b1", text: "先复习切线定义" }]);
-		assert.match(byTestId("course-coach-teacher-status").textContent ?? "", /已生成反馈 JSON/);
+		assert.match(byTestId("course-coach-teacher-status").textContent ?? "", /已生成反馈文件（1 条建议）/);
 		assert.equal(requests.length, 1);
 
 		await pressEscape(byTestId("course-coach-teacher-panel"));

@@ -320,12 +320,10 @@ export function CourseWorkspace({
 				setEditingCourseId(null);
 				setEditDraft(null);
 				setEditError(null);
-				setStatusMessage(
-					`已归档课程「${course.title}」，学习记录已保留并从计划隐藏；可在已归档课程中恢复。`,
-				);
+				setStatusMessage(`已归档课程「${course.title}」。`);
 			} else {
 				pendingFocusCourseIdRef.current = course.id;
-				setStatusMessage(`已恢复课程「${course.title}」，已重新加入学习计划，可继续练习。`);
+				setStatusMessage(`已恢复课程「${course.title}」，已重新加入学习计划。`);
 			}
 		} catch {
 			setArchiveErrors((prev) => ({
