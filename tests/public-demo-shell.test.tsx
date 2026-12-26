@@ -22,12 +22,18 @@ import {
 	PUBLIC_DEMO_DESKTOP_RELEASE_URL,
 	PUBLIC_DEMO_SELF_HOST_URL,
 	PUBLIC_DEMO_THEME_STORAGE_KEY,
-	publicDemoThemeBoot,
-} from "../components/huoran/public-demo-boot.tsx";
+	type PublicDemoThemeBoots,
+} from "../components/huoran/public-demo-contract.ts";
+import { publicDemoThemeBoot } from "../components/huoran/public-demo-boot.tsx";
 import { PublicDemoShell } from "../components/huoran/public-demo-shell.tsx";
 
 const TMP_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "lh-public-demo-"));
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
+
+const PUBLIC_DEMO_THEME_BOOTS: PublicDemoThemeBoots = {
+	light: publicDemoThemeBoot("light"),
+	dark: publicDemoThemeBoot("dark"),
+};
 
 function installDomEnv(options?: { storedTheme?: string | null; throwOnStorage?: boolean }) {
 	const dom = parseHTML("<!doctype html><html lang='zh-CN' class='light'><body><div id='root'></div></body></html>");
@@ -140,6 +146,10 @@ describe("公开示范课纯内存主题启动与受控导航判定", () => {
 			assert.equal(dark.theme.mode, "dark");
 			assert.equal(dark.vars["--background"], "#111215");
 			assert.equal(dark.vars["--foreground"], "#f1f0ec");
+
+			// 下传给客户端壳的两组主题数据必须可完整序列化，不携带函数、类或磁盘句柄。
+			const boots = { light, dark };
+			assert.deepEqual(JSON.parse(JSON.stringify(boots)), boots);
 		} finally {
 			if (prevDir === undefined) delete process.env.LH_DATA_DIR;
 			else process.env.LH_DATA_DIR = prevDir;
@@ -175,7 +185,7 @@ describe("公开示范课纯内存主题启动与受控导航判定", () => {
 describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
 	it("清楚展示公开示范课、本机数据、不收密钥说明与桌面版/自托管链接", () => {
 		const html = renderToStaticMarkup(
-			<PublicDemoShell>
+			<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 				<article>
 					<h1>导数与瞬时速度示范课</h1>
 					<Link href="/">返回首页</Link>
@@ -220,7 +230,7 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 		try {
 			await act(async () => {
 				root.render(
-					<PublicDemoShell>
+					<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 						<div>示范课正文</div>
 					</PublicDemoShell>,
 				);
@@ -268,7 +278,7 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 		try {
 			await act(async () => {
 				root.render(
-					<PublicDemoShell>
+					<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 						<div>示范课正文</div>
 					</PublicDemoShell>,
 				);
@@ -287,7 +297,7 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 		try {
 			await act(async () => {
 				blockedRoot.render(
-					<PublicDemoShell>
+					<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 						<div>示范课正文</div>
 					</PublicDemoShell>,
 				);
@@ -301,6 +311,56 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 		} finally {
 			await act(async () => blockedRoot.unmount());
 			blockedEnv.restore();
+		}
+	});
+
+	it("使用服务端下传的浅/深两组主题变量切换，不依赖客户端重新计算", async () => {
+		const env = installDomEnv();
+		const suppliedBoots: PublicDemoThemeBoots = {
+			light: {
+				theme: { ...PUBLIC_DEMO_THEME_BOOTS.light.theme, mode: "light" },
+				vars: { ...PUBLIC_DEMO_THEME_BOOTS.light.vars, "--background": "#010203" },
+			},
+			dark: {
+				theme: { ...PUBLIC_DEMO_THEME_BOOTS.dark.theme, mode: "dark" },
+				vars: { ...PUBLIC_DEMO_THEME_BOOTS.dark.vars, "--background": "#040506" },
+			},
+		};
+		const { createRoot } = await import("react-dom/client");
+		const root = createRoot(document.getElementById("root")!);
+		try {
+			await act(async () => {
+				root.render(
+					<PublicDemoShell themeBoots={suppliedBoots}>
+						<div>示范课正文</div>
+					</PublicDemoShell>,
+				);
+			});
+			const darkBtn = document.querySelector<HTMLButtonElement>('button[aria-label="切换至深色模式"]')!;
+			const lightBtn = document.querySelector<HTMLButtonElement>('button[aria-label="切换至浅色模式"]')!;
+			await act(async () => {
+				darkBtn.click();
+			});
+			assert.equal(document.documentElement.classList.contains("dark"), true);
+			assert.equal(document.documentElement.style.getPropertyValue("--background"), "#040506");
+			assert.equal(
+				document.documentElement.style.getPropertyValue("--foreground"),
+				PUBLIC_DEMO_THEME_BOOTS.dark.vars["--foreground"],
+			);
+			await act(async () => {
+				lightBtn.click();
+			});
+			assert.equal(document.documentElement.classList.contains("light"), true);
+			assert.equal(document.documentElement.style.getPropertyValue("--background"), "#010203");
+			assert.equal(
+				document.documentElement.style.getPropertyValue("--foreground"),
+				PUBLIC_DEMO_THEME_BOOTS.light.vars["--foreground"],
+			);
+			assert.equal(env.fetchCalls.length, 0);
+			assert.equal(env.eventSourceCalls, 0);
+		} finally {
+			await act(async () => root.unmount());
+			env.restore();
 		}
 	});
 
@@ -318,7 +378,7 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 		try {
 			await act(async () => {
 				root.render(
-					<PublicDemoShell>
+					<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 						<div data-testid="mock-demo-lesson">
 							<Link id="link-home" href="/" onClick={trackChildClick("/")}>返回首页</Link>
 							<Link id="link-private" href="/settings" onClick={trackChildClick("/settings")}>模型设置</Link>
@@ -430,9 +490,25 @@ describe("公开/私有打包与隔离边界约束", () => {
 		assert.ok(publicBranchStart > 0, "app/layout.tsx 必须包含公开示范模式隔离分支");
 		assert.ok(privateThemeBoot > publicBranchStart, "公开分支必须在 readThemeBoot() 之前返回");
 
+		assert.match(
+			source,
+			/import\s*\{\s*publicDemoThemeBoot\s*\}\s*from\s*["']@\/components\/huoran\/public-demo-boot["']/,
+		);
+
 		const publicBranch = source.slice(publicBranchStart, privateThemeBoot);
-		assert.match(publicBranch, /publicDemoThemeBoot/);
-		assert.match(publicBranch, /<PublicDemoShell>\{children\}<\/PublicDemoShell>/);
+		assert.match(publicBranch, /publicDemoThemeBoot\("light"\)/);
+		assert.match(publicBranch, /publicDemoThemeBoot\("dark"\)/);
+		assert.match(
+			publicBranch,
+			/const themeBoots = \{\s*light: publicDemoThemeBoot\("light"\),\s*dark: publicDemoThemeBoot\("dark"\),\s*\};/,
+		);
+		assert.match(publicBranch, /const \{ theme, vars \} = themeBoots\.light;/);
+		assert.match(publicBranch, /className=\{`\$\{theme\.mode\} \$\{fontClasses\}`\}/);
+		assert.match(publicBranch, /style=\{vars as React\.CSSProperties\}/);
+		assert.match(
+			publicBranch,
+			/<PublicDemoShell themeBoots=\{themeBoots\}>\{children\}<\/PublicDemoShell>/,
+		);
 		assert.match(publicBranch, /fontClasses/);
 		assert.equal(publicBranch.includes("_private/private-workspace-layout"), false);
 
@@ -489,6 +565,66 @@ describe("公开/私有打包与隔离边界约束", () => {
 			privateBranch,
 			/<PrivateWorkspaceLayout appearance=\{appearance\} theme=\{theme\}>\s*\{children\}\s*<\/PrivateWorkspaceLayout>/,
 		);
+	});
+
+	it("公开示范课客户端模块只消费轻量纯契约，服务端主题启动仅由根布局导入", () => {
+		const contract = read("components/huoran/public-demo-contract.ts");
+		assert.doesNotMatch(contract, /^\s*["']use client["']/m);
+		assert.match(contract, /export const PUBLIC_DEMO_LIGHT_THEME_ID = "ivory";/);
+		assert.match(contract, /export const PUBLIC_DEMO_DARK_THEME_ID = "default";/);
+		assert.match(contract, /export const PUBLIC_DEMO_THEME_STORAGE_KEY = "huoran:public-demo-theme";/);
+		assert.match(contract, /export interface PublicDemoThemeBoots/);
+		assert.match(contract, /export function classifyPublicDemoNavigation/);
+		assert.doesNotMatch(contract, /publicDemoThemeBoot/);
+		assert.doesNotMatch(contract, /#[0-9a-fA-F]{3,8}\b/, "轻量契约不得拷贝硬编码主题色值");
+		assert.doesNotMatch(contract, /@\/src\/core\//, "轻量契约不得深层引用 src/core 子模块");
+		for (const line of contract.split("\n")) {
+			if (line.includes("@/src/core")) {
+				assert.match(line, /^\s*import\s+type\b/, "轻量契约仅允许类型级 core 导入");
+			}
+		}
+
+		for (const relPath of [
+			"components/huoran/public-demo-shell.tsx",
+			"components/huoran/public-demo-theme.tsx",
+		] as const) {
+			const src = read(relPath);
+			assert.match(src, /^\s*["']use client["']/m, `${relPath} 应保持客户端边界`);
+			assert.doesNotMatch(src, /@\/src\/core(?:\/|["'])/, `${relPath} 不得运行时导入 core 通配入口`);
+			assert.doesNotMatch(src, /from\s*["']\.\/public-demo-boot["']/, `${relPath} 不得导入服务端主题启动模块`);
+			assert.match(src, /from\s*["']\.\/public-demo-contract["']/, `${relPath} 必须消费轻量纯契约`);
+		}
+		const preload = read("components/huoran/public-demo-preload.ts");
+		assert.doesNotMatch(preload, /@\/src\/core(?:\/|["'])/, "公开预加载模块不得运行时导入 core 通配入口");
+		assert.match(
+			preload,
+			/import\s+type\s+\{[^}]*ThemeMode[^}]*\}\s*from\s*["']\.\/public-demo-contract["']/,
+		);
+
+		const boot = read("components/huoran/public-demo-boot.tsx");
+		assert.doesNotMatch(boot, /^\s*["']use client["']/m, "publicDemoThemeBoot 必须保持服务端模块");
+		assert.match(boot, /import\s*\{\s*resolveTheme,\s*themeVars\s*\}\s*from\s*["']@\/src\/core["']/);
+		assert.doesNotMatch(boot, /#[0-9a-fA-F]{3,8}\b/, "服务端启动模块不得拷贝硬编码主题色值");
+		assert.doesNotMatch(boot, /@\/src\/core\//, "服务端启动模块不得深层引用 src/core 子模块");
+		assert.doesNotMatch(boot, /from\s+["']@\/src\/server["']|from\s+["']node:fs["']/);
+
+		const bootImporters: string[] = [];
+		const walk = (dir: string) => {
+			for (const entry of fs.readdirSync(path.resolve(root, dir), { withFileTypes: true })) {
+				const relative = path.join(dir, entry.name);
+				if (entry.isDirectory()) {
+					walk(relative);
+				} else if (/\.[tj]sx?$/.test(entry.name) && relative !== "components/huoran/public-demo-boot.tsx") {
+					const src = read(relative);
+					if (/from\s*["'](?:@\/components\/huoran\/|\.\/)?public-demo-boot["']/.test(src)) {
+						bootImporters.push(relative);
+					}
+				}
+			}
+		};
+		walk("app");
+		walk("components");
+		assert.deepEqual(bootImporters.sort(), ["app/layout.tsx"]);
 	});
 
 	it("PrivateWorkspaceLayout 服务端包装聚合全部旧 Provider，并由 Client Component 的 next/dynamic 独立分块且保留 SSR", () => {

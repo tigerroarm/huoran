@@ -93,7 +93,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// 公开示范模式严格隔离：跳过 readThemeBoot() 与一切个人上下文 Provider、
 	// 插件、侧栏、更新横幅和 SSE /api，仅复用既有主题 token 与 Noto/Geist 字体。
 	if (isPublicDemo()) {
-		const { theme, vars } = publicDemoThemeBoot("light");
+		// 公开首屏仅按内置主题动态生成浅/深两组 CSS vars：服务端渲染浅色首帧，
+		// 同时把两组可序列化数据传给客户端壳，供主题按钮零运行时 core 依赖切换。
+		const themeBoots = {
+			light: publicDemoThemeBoot("light"),
+			dark: publicDemoThemeBoot("dark"),
+		};
+		const { theme, vars } = themeBoots.light;
 		return (
 			<html
 				lang="zh-CN"
@@ -107,7 +113,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 						data-public-demo-preload="true"
 						dangerouslySetInnerHTML={{ __html: PUBLIC_DEMO_PRELOAD_SCRIPT }}
 					/>
-					<PublicDemoShell>{children}</PublicDemoShell>
+					<PublicDemoShell themeBoots={themeBoots}>{children}</PublicDemoShell>
 				</body>
 			</html>
 		);

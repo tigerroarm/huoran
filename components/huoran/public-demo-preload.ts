@@ -1,4 +1,4 @@
-import type { ThemeMode } from "@/src/core";
+import type { ThemeMode } from "./public-demo-contract";
 import type { DemoStep } from "./demo-lesson-state";
 
 /**

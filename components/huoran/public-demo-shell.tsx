@@ -15,7 +15,8 @@ import {
 	classifyPublicDemoNavigation,
 	PUBLIC_DEMO_DESKTOP_RELEASE_URL,
 	PUBLIC_DEMO_SELF_HOST_URL,
-} from "./public-demo-boot";
+	type PublicDemoThemeBoots,
+} from "./public-demo-contract";
 import { PublicDemoThemeToggle } from "./public-demo-theme";
 import { stopPublicDemoPreload } from "./public-demo-preload";
 
@@ -43,7 +44,13 @@ const BLOCKED_PRIVATE_NOTICE: NavigationNotice = {
  * - 对 children（如独立实现的 DemoLesson）中的「返回首页」及私有路径提供受控导航处理；
  * - 兼顾桌面宽屏与 390px 手机端阅读，所有交互控件满足移动端 44px 触控目标与键盘焦点规范。
  */
-export function PublicDemoShell({ children }: { children: ReactNode }) {
+export function PublicDemoShell({
+	children,
+	themeBoots,
+}: {
+	children: ReactNode;
+	themeBoots: PublicDemoThemeBoots;
+}) {
 	const mainRef = useRef<HTMLElement>(null);
 	const [notice, setNotice] = useState<NavigationNotice | null>(null);
 
@@ -173,7 +180,7 @@ export function PublicDemoShell({ children }: { children: ReactNode }) {
 
 					{/* 单一主题切换实例与下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
 					<div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-						<PublicDemoThemeToggle />
+						<PublicDemoThemeToggle themeBoots={themeBoots} />
 						<nav aria-label="公开示范课操作" className="flex items-center gap-1.5 sm:gap-2">
 							<Button
 								asChild

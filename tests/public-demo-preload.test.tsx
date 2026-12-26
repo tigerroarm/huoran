@@ -17,7 +17,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { PublicDemoShell } from "../components/huoran/public-demo-shell.tsx";
 import { DemoLesson } from "../components/huoran/demo-lesson.tsx";
-import { PUBLIC_DEMO_THEME_STORAGE_KEY } from "../components/huoran/public-demo-boot.tsx";
+import { PUBLIC_DEMO_THEME_STORAGE_KEY, type PublicDemoThemeBoots } from "../components/huoran/public-demo-contract.ts";
+import { publicDemoThemeBoot } from "../components/huoran/public-demo-boot.tsx";
 import {
 	PUBLIC_DEMO_PRELOAD_GLOBAL,
 	PUBLIC_DEMO_PRELOAD_PREDICTION_ATTR,
@@ -143,9 +144,14 @@ function runPreloadScript(windowObj: unknown, documentObj: unknown): void {
 	new Function("window", "document", PUBLIC_DEMO_PRELOAD_SCRIPT)(windowObj, documentObj);
 }
 
+const PUBLIC_DEMO_THEME_BOOTS: PublicDemoThemeBoots = {
+	light: publicDemoThemeBoot("light"),
+	dark: publicDemoThemeBoot("dark"),
+};
+
 function publicMarkup(initialStep: "predict" | "explore" | "practice" | "summary"): string {
 	return renderToStaticMarkup(
-		<PublicDemoShell>
+		<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 			<DemoLesson initialStep={initialStep} showHeader={false} homeHref={null} coursesHref={null} />
 		</PublicDemoShell>,
 	);
@@ -167,7 +173,7 @@ async function mountPublicDemo(
 	const root = createRoot(host);
 	await act(async () => {
 		root.render(
-			<PublicDemoShell>
+			<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 				<DemoLesson initialStep={initialStep} showHeader={false} homeHref={null} coursesHref={null} />
 			</PublicDemoShell>,
 		);
@@ -212,11 +218,14 @@ describe("公开示范课静态预加载脚本契约", () => {
 		const publicBranch = layoutSource.slice(publicStart, privateStart);
 		const privateBranch = layoutSource.slice(privateStart);
 		const scriptIndex = publicBranch.indexOf("PUBLIC_DEMO_PRELOAD_SCRIPT");
-		const shellIndex = publicBranch.indexOf("<PublicDemoShell>");
+		const shellIndex = publicBranch.indexOf("<PublicDemoShell");
 		assert.ok(scriptIndex > 0, "公开分支必须输出静态预加载脚本");
 		assert.ok(shellIndex > scriptIndex, "预加载脚本必须在公开壳之前输出");
 		assert.match(publicBranch, /dangerouslySetInnerHTML=\{\{ __html: PUBLIC_DEMO_PRELOAD_SCRIPT \}\}/);
-		assert.match(publicBranch, /<PublicDemoShell>\{children\}<\/PublicDemoShell>/);
+		assert.match(
+			publicBranch,
+			/<PublicDemoShell themeBoots=\{themeBoots\}>\{children\}<\/PublicDemoShell>/,
+		);
 		assert.equal(privateBranch.includes("PUBLIC_DEMO_PRELOAD_SCRIPT"), false, "私人分支不得注入公开预加载脚本");
 	});
 });
