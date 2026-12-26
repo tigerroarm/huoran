@@ -29,6 +29,7 @@ import {
 } from "@/src/core";
 import {
 	formatShortDate,
+	isQuestionPaused,
 	stageTone,
 	topicNextStepLabel,
 	topicReviewHref,
@@ -87,10 +88,13 @@ export function CourseTopicList({
 		[allTopics],
 	);
 
-	const questionCountByTopic = useMemo(() => {
-		const counts = new Map<string, number>();
+	const questionCountsByTopic = useMemo(() => {
+		const counts = new Map<string, { active: number; paused: number }>();
 		for (const question of questions) {
-			counts.set(question.topicId, (counts.get(question.topicId) ?? 0) + 1);
+			const current = counts.get(question.topicId) ?? { active: 0, paused: 0 };
+			if (isQuestionPaused(question)) current.paused += 1;
+			else current.active += 1;
+			counts.set(question.topicId, current);
 		}
 		return counts;
 	}, [questions]);
@@ -116,10 +120,16 @@ export function CourseTopicList({
 		return topics;
 	}, [filter, topics, nowMs]);
 
-	const totalQuestions = useMemo(
-		() => topics.reduce((sum, topic) => sum + (questionCountByTopic.get(topic.id) ?? 0), 0),
-		[topics, questionCountByTopic],
-	);
+	const { totalQuestions, totalPausedQuestions } = useMemo(() => {
+		let active = 0;
+		let paused = 0;
+		for (const topic of topics) {
+			const counts = questionCountsByTopic.get(topic.id);
+			active += counts?.active ?? 0;
+			paused += counts?.paused ?? 0;
+		}
+		return { totalQuestions: active, totalPausedQuestions: paused };
+	}, [topics, questionCountsByTopic]);
 
 	const jumpToPrerequisite = (prereq: LearningTopic) => {
 		// 若当前筛选隐藏了前置知识点，先切回“全部”确保目标行可定位聚焦。
@@ -134,9 +144,20 @@ export function CourseTopicList({
 					<h3 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
 						知识点
 					</h3>
-					<p className="lh-tabular mt-1 text-sm text-[var(--text-secondary)]">
+					<p
+						data-testid="course-topic-summary"
+						className="lh-tabular mt-1 text-sm text-[var(--text-secondary)]"
+					>
 						<span className="font-mono">{topics.length}</span> 个知识点 ·{" "}
 						<span className="font-mono">{totalQuestions}</span> 道练习题
+						{totalPausedQuestions > 0 && (
+							<>
+								{" · "}
+								<span data-testid="course-topic-paused-count">
+									已暂停 <span className="font-mono">{totalPausedQuestions}</span> 道
+								</span>
+							</>
+						)}
 					</p>
 				</div>
 
@@ -213,7 +234,9 @@ export function CourseTopicList({
 					className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shadow-[var(--shadow-card)]"
 				>
 					{visibleTopics.map((topic, index) => {
-						const questionCount = questionCountByTopic.get(topic.id) ?? 0;
+						const topicQuestionCounts = questionCountsByTopic.get(topic.id);
+						const questionCount = topicQuestionCounts?.active ?? 0;
+						const pausedQuestionCount = topicQuestionCounts?.paused ?? 0;
 						const reviewAt = scheduledReviewAt(topic);
 						const due = isLearningReviewDue(topic, nowMs);
 						const tone = stageTone(topic.stage);
@@ -303,6 +326,14 @@ export function CourseTopicList({
 											<span>已答 {topic.attempts} 次</span>
 											<span>· 独立答对 {topic.independentCorrect} 次</span>
 											<span>· {questionCount} 道题</span>
+											{pausedQuestionCount > 0 && (
+												<span
+													data-testid={`topic-paused-${topic.id}`}
+													className="text-[var(--text-secondary)]"
+												>
+													· 已暂停 {pausedQuestionCount} 道
+												</span>
+											)}
 											{dueDate && !due && <span>· 下次复习 {dueDate}</span>}
 											{masteredDate && <span>· 掌握于 {masteredDate}</span>}
 										</div>
@@ -437,7 +468,7 @@ export function CourseTopicList({
 													<span>{generating ? "正在生成题目…" : "按需生成题目"}</span>
 												</Button>
 												<span className="text-xs text-[var(--text-muted)]">
-													暂无题目
+													{pausedQuestionCount > 0 ? "暂无可用题目" : "暂无题目"}
 												</span>
 											</>
 										)}

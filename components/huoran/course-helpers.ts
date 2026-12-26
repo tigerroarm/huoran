@@ -39,6 +39,44 @@ export interface CourseSummary {
 	daysUntilExam: number | null;
 }
 
+/** pausedAt 是服务器时间戳：0 也代表已暂停，只有 undefined 才可用于练习。 */
+export function isQuestionPaused(question: Pick<PracticeQuestion, "pausedAt">): boolean {
+	return question.pausedAt !== undefined;
+}
+
+export interface CoursePracticeTopicGroup {
+	topic: LearningTopic;
+	questions: PracticeQuestion[];
+	activeCount: number;
+	pausedCount: number;
+}
+
+/** 管理区按知识点顺序保留全部题目（含已暂停题），题面与恢复入口都可见。 */
+export function groupCoursePracticeQuestions(
+	topics: readonly LearningTopic[],
+	questions: readonly PracticeQuestion[],
+): CoursePracticeTopicGroup[] {
+	const byTopic = new Map<string, PracticeQuestion[]>();
+	for (const question of questions) {
+		const list = byTopic.get(question.topicId);
+		if (list) list.push(question);
+		else byTopic.set(question.topicId, [question]);
+	}
+	const groups: CoursePracticeTopicGroup[] = [];
+	for (const topic of topics) {
+		const topicQuestions = byTopic.get(topic.id);
+		if (!topicQuestions || topicQuestions.length === 0) continue;
+		const pausedCount = topicQuestions.filter((question) => isQuestionPaused(question)).length;
+		groups.push({
+			topic,
+			questions: topicQuestions,
+			activeCount: topicQuestions.length - pausedCount,
+			pausedCount,
+		});
+	}
+	return groups;
+}
+
 /** 按行拆出知识点标题：去除空白行，保留学习者输入的原始顺序与文字。 */
 export function parseTopicsInput(raw: string): string[] {
 	return raw
@@ -165,11 +203,20 @@ export function summarizeCourse(
 	const masteredCount = courseTopics.filter((topic) => topic.stage === "mastered").length;
 	const dueCount = courseTopics.filter((topic) => isLearningReviewDue(topic, nowMs)).length;
 	const topicErrors = courseTopics.reduce((sum, topic) => sum + topic.activeErrors, 0);
-	const unresolvedMistakes = mistakes.filter(
+	const unresolved = mistakes.filter(
 		(mistake) => !mistake.resolvedAt && topicIds.has(mistake.question.topicId),
+	);
+	const unresolvedMistakes = unresolved.filter(
+		(mistake) => !isQuestionPaused(mistake.question),
 	).length;
-	const openErrorCount = Math.max(topicErrors, unresolvedMistakes);
-	const questionCount = questions.filter((question) => topicIds.has(question.topicId)).length;
+	// 后端已从 topic.activeErrors 排除暂停题；兼容尚未回填的投影时再扣除暂停错题。
+	const pausedUnresolvedMistakes = unresolved.length - unresolvedMistakes;
+	const openErrorCount = Math.max(
+		Math.max(0, topicErrors - pausedUnresolvedMistakes),
+		unresolvedMistakes,
+	);
+	const courseQuestions = questions.filter((question) => topicIds.has(question.topicId));
+	const questionCount = courseQuestions.filter((question) => !isQuestionPaused(question)).length;
 	const daysUntilExam = course.examDate ? diffCalendarDays(todayDate, course.examDate) : null;
 
 	return {
