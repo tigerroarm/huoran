@@ -17,7 +17,7 @@ export const metadata = {
  *
  * 关键约束：
  * - 公开示范模式下必须先于 `searchParams` 解析与本地设置读取重定向到 `/demo`；
- * - Next.js 16 的 `searchParams` 为 Promise，需 `await` 解析 `?id=&line=&page=&q=` 实现引用直达。
+ * - Next.js 16 的 `searchParams` 为 Promise，需 `await` 解析 `?id=&line=&page=&revision=&q=` 实现引用直达。
  */
 export default async function MaterialsPage({
 	searchParams,
@@ -26,6 +26,7 @@ export default async function MaterialsPage({
 		id?: string | string[];
 		line?: string | string[];
 		page?: string | string[];
+		revision?: string | string[];
 		q?: string | string[];
 	}>;
 }) {

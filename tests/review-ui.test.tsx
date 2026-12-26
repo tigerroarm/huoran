@@ -816,6 +816,64 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际序列: ${trace.join(" -> ")}`);
 	});
 
+	it("普通练习仅凭可信 materialRef 显示看原文链接并保留原纯文本出处，旧题无链接", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.questions[0]!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		Object.assign(snapshot.questions[1]!, {
+			materialRef: { id: "mat-calc", line: 9 },
+		});
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+
+		const card = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]')!;
+		const link = document.querySelector<HTMLAnchorElement>('[data-testid="practice-material-link-q1"]');
+		assert.ok(link, "可信 materialRef 应渲染看原文入口");
+		assert.equal(link.tagName, "A");
+		assert.match(link.textContent ?? "", /看原文/);
+		assert.equal(link.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.match(card.textContent ?? "", /出处：微积分第 2 章/, "原纯文本出处必须保留");
+
+		// 反例：缺少 revision 的结构化字段不生成链接，也不从 citation 猜链接。
+		await act(async () => {
+			root?.unmount();
+		});
+		host?.remove();
+		root = undefined;
+		host = undefined;
+		await mount(
+			<ReviewWorkspace initialQuery={{ question: "q2" }} fetchImpl={fetchMock} />,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-material-link-q2"]'), null);
+		assert.equal(document.querySelector<HTMLElement>('[data-testid="review-practice-card"] a[href^="/materials"]'), null);
+	});
+
+	it("未交卷模拟考试绝不因 materialRef 引入看原文入口，保持锁题防泄题", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.questions[0]!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		const exam = makeExam();
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") return Response.json({ exam });
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		const card = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]')!;
+		assert.ok(card);
+		assert.equal(document.querySelector('[data-testid^="practice-material-link-"]'), null);
+		assert.equal(card.querySelector('a[href^="/materials"]'), null);
+		assert.ok(!card.textContent!.includes("看原文"));
+	});
+
 	it("模拟考试按服务端试卷逐题保存并锁定，全程不泄露答案，交卷后才公布真实解析与错题复做", async () => {
 		const snapshot = makeRichSnapshot();
 		const commands: TestLearningCommand[] = [];

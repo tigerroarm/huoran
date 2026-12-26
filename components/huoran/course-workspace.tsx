@@ -61,6 +61,7 @@ import { CourseTopicList } from "./course-topic-list";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
+import { buildMaterialUrl } from "./material-types";
 
 type OpenPanel = "none" | "create" | "import";
 
@@ -1099,7 +1100,8 @@ export function CourseWorkspace({
 										<FolderOpenIcon aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
 										<span>此课程关联了本机学习资料，可在</span>
 										<Link
-											href="/materials"
+											href={buildMaterialUrl({ id: selectedCourse.sourceId })}
+											data-testid="course-source-material-link"
 											className="font-medium text-[var(--accent-primary)] underline-offset-4 hover:underline"
 										>
 											资料库

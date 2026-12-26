@@ -23,16 +23,20 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
 	buildMaterialUrl,
+	collectTopicAnchors,
 	deriveInitialCourseTopics,
 	type MaterialCourseCreateRequest,
 	type MaterialCourseCreateResponse,
 	type MaterialItem,
+	type MaterialTopicAnchor,
 } from "./material-types";
 
 interface EditableTopic {
 	key: string;
 	title: string;
 	selected: boolean;
+	/** 仅在采纳本机/模型大纲后记录；用户改名后不再与标题匹配，提交时自动忽略。 */
+	anchor?: MaterialTopicAnchor;
 }
 
 type OutlineMode = "local" | "model";
@@ -57,9 +61,18 @@ interface OutlineRequest {
 }
 
 let topicSeq = 0;
-function makeTopic(title: string, selected = true): EditableTopic {
+function makeTopic(title: string, selected = true, anchor?: MaterialTopicAnchor): EditableTopic {
 	topicSeq += 1;
-	return { key: `topic-${topicSeq}`, title, selected };
+	return {
+		key: `topic-${topicSeq}`,
+		title,
+		selected,
+		...(anchor ? { anchor: { ...anchor } } : {}),
+	};
+}
+
+function cloneTopics(rows: readonly EditableTopic[]): EditableTopic[] {
+	return rows.map((row) => ({ ...row, ...(row.anchor ? { anchor: { ...row.anchor } } : {}) }));
 }
 
 /** 严格校验大纲响应；缺字段或非法锚点视为失败，避免把残缺结果误显示为全书覆盖。 */
@@ -248,15 +261,16 @@ export function MaterialCourseDialog({
 
 	const applyOutline = () => {
 		if (!outlineResult || outlineResult.topics.length === 0 || submitting || outlineBusy) return;
-		setOutlineRestore(topics.map((item) => ({ ...item })));
-		setTopics(outlineResult.topics.map((item) => makeTopic(item.title, true)));
+		setOutlineRestore(cloneTopics(topics));
+		setTopics(outlineResult.topics.map((item) =>
+			makeTopic(item.title, true, { title: item.title, line: item.line })));
 		setOutlineError(null);
 		setOutlineNotice("已应用大纲章节，原有章节可随时恢复。");
 	};
 
 	const restoreOutlineTopics = () => {
 		if (!outlineRestore || submitting) return;
-		setTopics(outlineRestore.map((item) => ({ ...item })));
+		setTopics(cloneTopics(outlineRestore));
 		setOutlineRestore(null);
 		setOutlineError(null);
 		setOutlineNotice("已恢复应用前的章节。");
@@ -312,6 +326,7 @@ export function MaterialCourseDialog({
 		setSubmitting(true);
 		setError(null);
 
+		const topicAnchors = collectTopicAnchors(topics);
 		const payload: MaterialCourseCreateRequest = {
 			action: "create",
 			course: {
@@ -321,6 +336,7 @@ export function MaterialCourseDialog({
 				minutes: Math.round(parsedMinutes),
 				sourceId: material.id,
 				topics: selectedTopics,
+				...(material.id && topicAnchors.length > 0 ? { topicAnchors } : {}),
 			},
 		};
 

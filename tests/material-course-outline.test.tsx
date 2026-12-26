@@ -402,7 +402,7 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 		assert.equal(calls, 0);
 	});
 
-	it("应用大纲后提交课程仍保持 sourceId 与 topics:string[] 契约，不额外发送 line", async () => {
+	it("应用大纲后提交课程保持 topics:string[] 并附带未改名的 topicAnchors 标题与行号", async () => {
 		const learningBodies: Array<Record<string, unknown>> = [];
 		const createdIds: string[] = [];
 		installFetch((url, init) => {
@@ -440,11 +440,81 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 				minutes: 45,
 				sourceId: "mat-calc",
 				topics: ["导数与切线", "拉格朗日中值定理", "柯西中值定理"],
+				topicAnchors: [
+					{ title: "导数与切线", line: 2 },
+					{ title: "拉格朗日中值定理", line: 6 },
+					{ title: "柯西中值定理", line: 10 },
+				],
 			},
 		});
-		const course = learningBodies[0]!.course as { topics: unknown[] };
+		const course = learningBodies[0]!.course as { topics: unknown[]; topicAnchors: Array<{ title: string; line: number }> };
 		assert.ok(course.topics.every((topic) => typeof topic === "string"));
-		assert.equal(JSON.stringify(learningBodies[0]).includes("line"), false);
+		assert.ok(course.topicAnchors.every((anchor) => typeof anchor.title === "string" && Number.isSafeInteger(anchor.line)));
 		assert.deepEqual(createdIds, ["course_calc_outline_01"]);
+	});
+
+	it("采纳大纲后排序、改名、取消勾选或出现同名歧义时，只提交仍未改名且无歧义的选中锚点", async () => {
+		const learningBodies: Array<Record<string, unknown>> = [];
+		installFetch((url, init) => {
+			if (url === "/api/huoran/materials/outline") return Response.json(LOCAL_OUTLINE);
+			if (url === "/api/huoran/learning" && init?.method === "POST") {
+				learningBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				return Response.json({ courseId: `course_anchor_${learningBodies.length}` });
+			}
+			return undefined;
+		});
+
+		await renderDialog({ material: CALC_MATERIAL });
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		await clickTestId("course-outline-apply-btn");
+
+		// 将第三个章节上移，最终顺序变为 [导数与切线, 柯西中值定理, 拉格朗日中值定理]。
+		const moveUp = document.querySelector<HTMLButtonElement>('button[aria-label="上移章节 3"]');
+		assert.ok(moveUp);
+		await act(async () => {
+			moveUp.click();
+		});
+		assert.deepEqual(topicInputs().map((input) => input.value), ["导数与切线", "柯西中值定理", "拉格朗日中值定理"]);
+
+		// 改名第三个章节并新增一节；两者不得获得旧提纲行号。
+		await setValue(topicInputs()[2]!, "拉格朗日中值定理（改名）");
+		await setValue(document.querySelector<HTMLInputElement>('[data-testid="course-new-topic-input"]')!, "补充章节");
+		await clickTestId("course-add-topic-btn");
+		await clickTestId("course-submit-btn");
+		await flush();
+
+		assert.equal(learningBodies.length, 1);
+		assert.deepEqual((learningBodies[0]!.course as { topics: unknown }).topics, [
+			"导数与切线",
+			"柯西中值定理",
+			"拉格朗日中值定理（改名）",
+			"补充章节",
+		]);
+		assert.deepEqual((learningBodies[0]!.course as { topicAnchors: unknown }).topicAnchors, [
+			{ title: "导数与切线", line: 2 },
+			{ title: "柯西中值定理", line: 10 },
+		], "排序后的锚点顺序跟随当前章节顺序，改名与新增不猜测行号");
+
+		// 重新打开弹窗，验证反例：取消勾选与同名重复标题都会排除有歧义的锚点。
+		await renderDialog({ material: CALC_MATERIAL });
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		await clickTestId("course-outline-apply-btn");
+		await clickTestId("course-topic-toggle-1");
+		await setValue(document.querySelector<HTMLInputElement>('[data-testid="course-new-topic-input"]')!, "导数与切线");
+		await clickTestId("course-add-topic-btn");
+		await clickTestId("course-submit-btn");
+		await flush();
+
+		assert.equal(learningBodies.length, 2);
+		assert.deepEqual((learningBodies[1]!.course as { topics: unknown }).topics, [
+			"导数与切线",
+			"柯西中值定理",
+			"导数与切线",
+		]);
+		assert.deepEqual((learningBodies[1]!.course as { topicAnchors: unknown }).topicAnchors, [
+			{ title: "柯西中值定理", line: 10 },
+		], "重复同名标题有歧义，取消勾选的章节不提交");
 	});
 });

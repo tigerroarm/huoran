@@ -12,6 +12,7 @@ import {
 } from "react";
 import {
 	AlertCircleIcon,
+	AlertTriangleIcon,
 	BookOpenIcon,
 	CameraIcon,
 	FolderOpenIcon,
@@ -41,6 +42,7 @@ import {
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
 	isMaterialKind,
+	isMaterialRevisionTrusted,
 	isSupportedMaterialFile,
 	MATERIAL_ACCEPT_ATTR,
 	MATERIAL_CAPTURE_ACCEPT_ATTR,
@@ -131,10 +133,12 @@ export function MaterialWorkspace({
 		id: string | null;
 		line: number | null;
 		page: number | null;
+		revision: string | null;
 	}>({
 		id: initialLocation?.id ?? null,
 		line: initialLocation?.line ?? null,
 		page: initialLocation?.line ? null : (initialLocation?.page ?? null),
+		revision: initialLocation?.revision ?? null,
 	});
 
 	const [materials, setMaterials] = useState<MaterialItem[]>([]);
@@ -151,6 +155,14 @@ export function MaterialWorkspace({
 	const [failedLoad, setFailedLoad] = useState<{
 		id: string;
 		title?: string;
+		line: number | null;
+		page: number | null;
+		revision: string | null;
+	} | null>(null);
+	const [revisionNotice, setRevisionNotice] = useState<{
+		id: string;
+		requestedRevision: string;
+		currentRevision: string | null;
 		line: number | null;
 		page: number | null;
 	} | null>(null);
@@ -212,21 +224,39 @@ export function MaterialWorkspace({
 		}
 	}, []);
 
-	const buildUrlForLocation = useCallback((location: { id: string | null; line?: number | null; page?: number | null }) => {
+	const buildUrlForLocation = useCallback((location: {
+		id: string | null;
+		line?: number | null;
+		page?: number | null;
+		revision?: string | null;
+	}) => {
 		if (!location.id) return "/materials";
 		return buildMaterialUrl({
 			id: location.id,
 			...(location.line ? { line: location.line } : {}),
 			...(location.line ? {} : location.page ? { page: location.page } : {}),
+			...(location.revision ? { revision: location.revision } : {}),
 		});
 	}, []);
 
-	// 同步浏览器地址栏为规范的引用定位链接 `/materials?id=...&line=...`，便于复制与刷新还原。
-	const syncUrl = useCallback((id: string | null, line?: number | null, page?: number | null) => {
+	// 同步浏览器地址栏为规范的引用定位链接；仍匹配当前校对版本的 revision 在跳行时保留。
+	const syncUrl = useCallback((
+		id: string | null,
+		line?: number | null,
+		page?: number | null,
+		revision?: string | null,
+	) => {
+		const existingRevision = id && urlLocationRef.current.id === id ? urlLocationRef.current.revision : null;
+		const active = activeMaterialRef.current;
+		const trustedExisting = existingRevision && active?.id === id && active.revision === existingRevision
+			? existingRevision
+			: null;
+		const nextRevision = revision === undefined ? trustedExisting : revision;
 		const nextLocation = {
 			id,
 			line: line ?? null,
 			page: line ? null : (page ?? null),
+			revision: nextRevision ?? null,
 		};
 		urlLocationRef.current = nextLocation;
 		if (typeof window === "undefined" || !window.history?.replaceState) return;
@@ -248,6 +278,7 @@ export function MaterialWorkspace({
 			opts?: {
 				line?: number | null;
 				page?: number | null;
+				revision?: string | null;
 				sync?: boolean;
 				fromHistory?: boolean;
 				restoreUrl?: string;
@@ -265,6 +296,9 @@ export function MaterialWorkspace({
 			setChatError(null);
 			const nextLine = opts?.line ?? null;
 			const nextPage = nextLine ? null : (opts?.page ?? null);
+			const requestedRevision = typeof opts?.revision === "string" && opts.revision.trim()
+				? opts.revision.trim()
+				: null;
 			const targetTitle = opts?.title
 				?? materialsRef.current.find((item) => item.id === id)?.title
 				?? (activeMaterialRef.current?.id === id ? activeMaterialRef.current.title : undefined);
@@ -275,17 +309,27 @@ export function MaterialWorkspace({
 				if (reqId !== detailReqRef.current) return;
 				if (!response.ok || !data.material) {
 					pendingDetailIdRef.current = null;
-					const message = data.error ?? "没能读取这份资料，请稍后重试。";
+					const reason = typeof data.error === "string" ? data.error.trim() : "";
+					const message = response.status === 404
+						? `无法打开原文：${(reason || "没有找到这份资料").replace(/[。.!！]+$/u, "")}。这份资料可能已被删除，未自动显示其他资料。`
+						: reason || "没能读取这份资料，请稍后重试。";
 					setDetailError(message);
-					setFailedLoad({ id, line: nextLine, page: nextPage, ...(targetTitle ? { title: targetTitle } : {}) });
+					setFailedLoad({
+						id,
+						line: nextLine,
+						page: nextPage,
+						revision: requestedRevision,
+						...(targetTitle ? { title: targetTitle } : {}),
+					});
 					setDetailLoading(false);
 					if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 					return;
 				}
 				const saved = withMaterialKind(data.material, kindHint);
 				const text = typeof data.text === "string" ? data.text : "";
-				let resolvedLine = nextLine;
-				let resolvedPage = nextPage;
+				const revisionMismatch = !isMaterialRevisionTrusted(saved, requestedRevision);
+				let resolvedLine = revisionMismatch ? null : nextLine;
+				let resolvedPage = revisionMismatch ? null : nextPage;
 
 				// 原文成功返回后才提交正文、高亮与地址栏，失败时保留上一份资料与定位。
 				setMaterials((prev) => {
@@ -297,9 +341,20 @@ export function MaterialWorkspace({
 				setActiveText(text);
 				setSelection(null);
 				setChatError(null);
+				setRevisionNotice(
+					revisionMismatch && requestedRevision
+						? {
+								id: saved.id,
+								requestedRevision,
+								currentRevision: typeof saved.revision === "string" ? saved.revision : null,
+								line: nextLine,
+								page: nextPage,
+							}
+						: null,
+				);
 
-				// 只给了页码时，原文就绪后自动定位到该页首行。
-				if (resolvedLine === null && resolvedPage !== null) {
+				// 只给了页码时，原文就绪后自动定位到该页首行；旧版本的定位一律不信任。
+				if (!revisionMismatch && resolvedLine === null && resolvedPage !== null) {
 					const parsed = parseMaterialDocument(text, saved.sections);
 					const anchor = parsed.pages.find((p) => p.page === resolvedPage);
 					if (anchor) {
@@ -316,19 +371,26 @@ export function MaterialWorkspace({
 				pendingDetailIdRef.current = null;
 
 				if (opts?.sync !== false) {
-					syncUrl(saved.id, resolvedLine, resolvedPage);
+					syncUrl(saved.id, resolvedLine, resolvedPage, revisionMismatch ? null : undefined);
 				} else if (opts?.fromHistory) {
 					urlLocationRef.current = {
 						id: saved.id,
-						line: resolvedLine,
-						page: resolvedLine ? null : resolvedPage,
+						line: revisionMismatch ? nextLine : resolvedLine,
+						page: revisionMismatch ? nextPage : (resolvedLine ? null : resolvedPage),
+						revision: requestedRevision,
 					};
 				}
 			} catch {
 				if (reqId !== detailReqRef.current) return;
 				pendingDetailIdRef.current = null;
 				setDetailError("网络异常，暂时无法读取资料。");
-				setFailedLoad({ id, line: nextLine, page: nextPage, ...(targetTitle ? { title: targetTitle } : {}) });
+				setFailedLoad({
+					id,
+					line: nextLine,
+					page: nextPage,
+					revision: requestedRevision,
+					...(targetTitle ? { title: targetTitle } : {}),
+				});
 				setDetailLoading(false);
 				if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 			}
@@ -423,6 +485,7 @@ export function MaterialWorkspace({
 			void loadMaterialDetail(initId, {
 				line: initialLocation?.line ?? null,
 				page: initialLocation?.page ?? null,
+				revision: initialLocation?.revision ?? null,
 				sync: false,
 			});
 		}
@@ -440,6 +503,7 @@ export function MaterialWorkspace({
 				id: params.get("id"),
 				line: params.get("line"),
 				page: params.get("page"),
+				revision: params.get("revision"),
 				q: params.get("q"),
 			});
 			const currentId = activeMaterialRef.current?.id ?? selectedIdRef.current;
@@ -449,6 +513,7 @@ export function MaterialWorkspace({
 				void loadMaterialDetail(parsed.id, {
 					line: parsed.line ?? null,
 					page: parsed.page ?? null,
+					revision: parsed.revision ?? null,
 					sync: false,
 					fromHistory: true,
 					restoreUrl,
@@ -456,13 +521,40 @@ export function MaterialWorkspace({
 				return;
 			}
 			if (parsed.id && parsed.id === currentId) {
-				if (activeMaterialRef.current) cancelPendingDetail();
+				const active = activeMaterialRef.current;
+				if (active) cancelPendingDetail();
+				const revisionMismatch = Boolean(
+					parsed.revision && active && active.revision !== parsed.revision,
+				);
+				if (revisionMismatch && parsed.revision) {
+					setRevisionNotice({
+						id: parsed.id,
+						requestedRevision: parsed.revision,
+						currentRevision: typeof active?.revision === "string" ? active.revision : null,
+						line: parsed.line ?? null,
+						page: parsed.page ?? null,
+					});
+					setHighlightedLine(null);
+					setPendingPage(null);
+					urlLocationRef.current = {
+						id: parsed.id,
+						line: parsed.line ?? null,
+						page: parsed.line ? null : (parsed.page ?? null),
+						revision: parsed.revision,
+					};
+					return;
+				}
+				setRevisionNotice(null);
 				if (parsed.line) {
 					setHighlightedLine(parsed.line);
 					setPendingPage(null);
-					urlLocationRef.current = { id: parsed.id, line: parsed.line, page: null };
+					urlLocationRef.current = {
+						id: parsed.id,
+						line: parsed.line,
+						page: null,
+						revision: parsed.revision ?? null,
+					};
 				} else if (parsed.page) {
-					const active = activeMaterialRef.current;
 					const parsedDoc = active && activeTextRef.current
 						? parseMaterialDocument(activeTextRef.current, active.sections)
 						: null;
@@ -473,15 +565,30 @@ export function MaterialWorkspace({
 							: anchor.startLine;
 						setHighlightedLine(lineNo);
 						setPendingPage(null);
-						urlLocationRef.current = { id: parsed.id, line: lineNo, page: null };
+						urlLocationRef.current = {
+							id: parsed.id,
+							line: lineNo,
+							page: null,
+							revision: parsed.revision ?? null,
+						};
 					} else {
 						setPendingPage(parsed.page);
-						urlLocationRef.current = { id: parsed.id, line: null, page: parsed.page };
+						urlLocationRef.current = {
+							id: parsed.id,
+							line: null,
+							page: parsed.page,
+							revision: parsed.revision ?? null,
+						};
 					}
 				} else {
 					setHighlightedLine(null);
 					setPendingPage(null);
-					urlLocationRef.current = { id: parsed.id, line: null, page: null };
+					urlLocationRef.current = {
+						id: parsed.id,
+						line: null,
+						page: null,
+						revision: parsed.revision ?? null,
+					};
 				}
 			}
 		};
@@ -556,20 +663,22 @@ export function MaterialWorkspace({
 				commitSelectedId(uploaded.material.id);
 				setActiveText(uploaded.text);
 				setSelection(null);
+				setRevisionNotice(null);
 				setChatError(null);
 				setHighlightedLine(null);
 				setPendingPage(null);
-				syncUrl(uploaded.material.id, null);
+				syncUrl(uploaded.material.id, null, null, null);
 			} else {
 				// 上传已成功，先把新资料作为当前资料展示并加载正文；正文失败时仍保留该资料与一致地址。
 				commitActiveMaterial(uploaded.material);
 				commitSelectedId(uploaded.material.id);
 				setActiveText("");
 				setSelection(null);
+				setRevisionNotice(null);
 				setChatError(null);
 				setHighlightedLine(null);
 				setPendingPage(null);
-				syncUrl(uploaded.material.id, null);
+				syncUrl(uploaded.material.id, null, null, null);
 				void loadMaterialDetail(uploaded.material.id, {
 					title: uploaded.material.title,
 					sync: false,
@@ -618,6 +727,7 @@ export function MaterialWorkspace({
 			if (selectionIntentRef.current !== intentAtStart && pendingDetailIdRef.current === null && activeMaterialRef.current === null) return;
 			cancelPendingDetail();
 			setSelection(null);
+			setRevisionNotice(null);
 			setHighlightedLine(null);
 			setPendingPage(null);
 			if (remaining.length > 0) {
@@ -626,14 +736,14 @@ export function MaterialWorkspace({
 				commitSelectedId(next.id);
 				activeTextRef.current = "";
 				setActiveText("");
-				syncUrl(next.id, null);
+				syncUrl(next.id, null, null, null);
 				void loadMaterialDetail(next.id, { sync: false, title: next.title });
 			} else {
 				commitSelectedId(null);
 				commitActiveMaterial(null);
 				activeTextRef.current = "";
 				setActiveText("");
-				syncUrl(null, null);
+				syncUrl(null, null, null, null);
 			}
 		} catch {
 			setDetailError("网络异常，未能删除这份资料。");
@@ -646,6 +756,7 @@ export function MaterialWorkspace({
 			if (!id) return;
 			selectionIntentRef.current += 1;
 			cancelPendingDetail();
+			setRevisionNotice(null);
 			setHighlightedLine(line);
 			setPendingPage(null);
 			syncUrl(id, line, null);
@@ -669,6 +780,7 @@ export function MaterialWorkspace({
 			activeTextRef.current = updatedText;
 			setActiveText(updatedText);
 			setSelection(null);
+			setRevisionNotice(null);
 			setDetailError(null);
 			setFailedLoad(null);
 			setChatError(null);
@@ -771,6 +883,7 @@ export function MaterialWorkspace({
 		if (active?.id === target.materialId) {
 			if (line !== null) {
 				cancelPendingDetail();
+				setRevisionNotice(null);
 				setHighlightedLine(line);
 				setPendingPage(null);
 				syncUrl(active.id, line, null);
@@ -784,6 +897,7 @@ export function MaterialWorkspace({
 						? Math.min(parsed.totalLines, anchor.startLine + 1)
 						: anchor.startLine;
 					cancelPendingDetail();
+					setRevisionNotice(null);
 					setHighlightedLine(lineNo);
 					setPendingPage(null);
 					syncUrl(active.id, lineNo, null);
@@ -1237,6 +1351,18 @@ export function MaterialWorkspace({
 				<div className="min-w-0">
 					{currentMaterial ? (
 						<>
+							{revisionNotice && revisionNotice.id === currentMaterial.id && (
+								<div
+									role="status"
+									data-testid="material-revision-notice"
+									className="mb-4 flex items-start gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--semantic-stuck)]"
+								>
+									<AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+									<p className="min-w-0 break-words leading-relaxed">
+										这份资料的校对文字已更新，与链接记录的旧版本不一致；旧行号或页码可能已变化，已停止高亮旧定位，请按当前正文重新定位。
+									</p>
+								</div>
+							)}
 							{detailError && (
 								<div
 									data-testid="material-reader-error"
@@ -1257,6 +1383,7 @@ export function MaterialWorkspace({
 												void loadMaterialDetail(failedLoad.id, {
 													line: failedLoad.line,
 													page: failedLoad.page,
+													revision: failedLoad.revision,
 													sync: true,
 													title: failedLoad.title,
 												})
@@ -1320,11 +1447,13 @@ export function MaterialWorkspace({
 											id: selectedId!,
 											line: highlightedLine,
 											page: pendingPage,
+											revision: null,
 											title: undefined,
 										};
 										void loadMaterialDetail(retry.id, {
 											line: retry.line,
 											page: retry.page,
+											revision: retry.revision,
 											sync: true,
 											title: retry.title,
 										});

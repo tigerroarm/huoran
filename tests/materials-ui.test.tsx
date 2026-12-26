@@ -74,20 +74,25 @@ const { InteractionLayersProvider } = await import("../components/interaction-la
 const { readOpeningPrompt } = await import("../components/opening-prompt.ts");
 const {
 	buildMaterialChatPrompt,
+	buildMaterialRefUrl,
 	buildMaterialUrl,
 	buildOriginalDownloadUrl,
+	collectTopicAnchors,
 	computeLineWindow,
 	describeKnowledgeSearchHit,
 	deriveInitialCourseTopics,
 	detectMaterialKind,
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
+	isMaterialRevisionTrusted,
 	isMaterialTextReviewable,
 	isSupportedMaterialFile,
 	MAX_PROMPT_QUOTE_CHARS,
+	parseMaterialRef,
 	parseMaterialReviewNotice,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	readMaterialRef,
 	requiresMaterialReview,
 	resolveMaterialKind,
 	resolveMaterialSearchLocation,
@@ -358,6 +363,57 @@ describe("material-types 纯逻辑契约", () => {
 		assert.match(built.prompt, /第 2 页/);
 		assert.match(built.prompt, /第 10–15 行/);
 		assert.ok(built.prompt.length < MAX_PROMPT_QUOTE_CHARS + 260);
+	});
+
+	it("结构化 materialRef 仅从完整字段生成带 revision 的原文链接，无字段旧数据与非法结构不猜 citation", () => {
+		assert.equal(
+			buildMaterialUrl({ id: "mat calc", line: 6, page: 2, revision: "rev_2" }),
+			"/materials?id=mat+calc&line=6&page=2&revision=rev_2",
+		);
+		assert.deepEqual(
+			parseMaterialLocationParams({ id: "mat-calc", line: "6", page: "2", revision: "rev_2", q: "极限" }),
+			{ id: "mat-calc", line: 6, page: 2, revision: "rev_2", q: "极限" },
+		);
+		const legacyLocation = parseMaterialLocationParams({ id: "mat-calc", line: "3" });
+		assert.deepEqual(legacyLocation, { id: "mat-calc", line: 3, page: undefined, q: undefined });
+		assert.equal("revision" in legacyLocation, false, "无 revision 的旧地址保持原形状");
+
+		const validRef = parseMaterialRef({ id: "mat-calc", line: 6, page: 2, revision: "rev_2" });
+		assert.deepEqual(validRef, { id: "mat-calc", line: 6, page: 2, revision: "rev_2" });
+		assert.equal(buildMaterialRefUrl(validRef!), "/materials?id=mat-calc&line=6&page=2&revision=rev_2");
+		assert.deepEqual(readMaterialRef({ id: "q1", materialRef: validRef }), validRef);
+
+		// 反例：无 materialRef、仅 citation、缺 revision/行号、非法 page 均不得推断出链接。
+		assert.equal(readMaterialRef({ id: "q1", citation: "高等数学 · 导数讲义.pdf 第 2 页 L6" }), null);
+		assert.equal(readMaterialRef({ id: "q2" }), null);
+		assert.equal(readMaterialRef({ materialRef: { id: "mat-calc", line: 6 } }), null);
+		assert.equal(readMaterialRef({ materialRef: { id: "", line: 6, revision: "rev_2" } }), null);
+		assert.equal(readMaterialRef({ materialRef: { id: "mat-calc", line: 0, revision: "rev_2" } }), null);
+		assert.equal(readMaterialRef({ materialRef: { id: "mat-calc", line: 6, page: 0, revision: "rev_2" } }), null);
+		assert.equal(readMaterialRef({ materialRef: { id: "mat-calc", line: 6, revision: " " } }), null);
+
+		assert.equal(isMaterialRevisionTrusted({ revision: "rev_2" }, "rev_2"), true);
+		assert.equal(isMaterialRevisionTrusted({ revision: "rev_3" }, "rev_2"), false);
+		assert.equal(isMaterialRevisionTrusted({}, "rev_2"), false, "缺少校对 revision 时不得相信旧行定位");
+		assert.equal(isMaterialRevisionTrusted({}, undefined), true, "旧的无版本地址照常定位");
+
+		assert.deepEqual(
+			collectTopicAnchors([
+				{ title: "导数", selected: true, anchor: { title: "导数", line: 2 } },
+				{ title: "改名", selected: true, anchor: { title: "中值定理", line: 6 } },
+				{ title: "柯西", selected: false, anchor: { title: "柯西", line: 10 } },
+				{ title: "导数", selected: true, anchor: { title: "导数", line: 2 } },
+			]),
+			[],
+			"改名、未勾选和同名歧义都不提交锚点",
+		);
+		assert.deepEqual(
+			collectTopicAnchors([
+				{ title: "柯西", selected: true, anchor: { title: "柯西", line: 10 } },
+				{ title: "导数", selected: true, anchor: { title: "导数", line: 2 } },
+			]),
+			[{ title: "柯西", line: 10 }, { title: "导数", line: 2 }],
+		);
 	});
 
 	it("全库检索只把当前资料清单内带有效行/页锚点的命中视为可定位，并给出真实来源与摘要", () => {
@@ -2120,6 +2176,95 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		}
 	});
 
+	it("按地址 revision 匹配时高亮原文并保留版本跳行；同一资料返回旧版本地址时不误高亮旧行", async () => {
+		const material: MaterialItem = { ...SAMPLE_MATERIALS[0]!, revision: "rev_calc_2" };
+		globalThis.fetch = makeDefaultFetch({
+			materials: [material],
+			texts: { "mat-calc": CALC_TEXT },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_2" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+
+		const lineInput = document.querySelector<HTMLInputElement>('[data-testid="material-line-input"]')!;
+		await setInputValue(lineInput, "4");
+		await submitFormOf(lineInput);
+		assert.equal(document.querySelector('[data-line="4"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=4&revision=rev_calc_2");
+
+		const previousSearch = dom.window.location.search;
+		try {
+			dom.window.location.search = "?id=mat-calc&line=6&revision=rev_calc_1";
+			await act(async () => {
+				dom.window.dispatchEvent(new dom.window.Event("popstate"));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.ok(document.querySelector('[data-testid="material-revision-notice"]'), "返回旧版本地址应提示版本变化");
+			assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0, "不得高亮旧版本行号");
+			assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /拉格朗日中值定理/);
+		} finally {
+			dom.window.location.search = previousSearch;
+		}
+	});
+
+	it("直达旧 revision 的地址时清楚说明资料已更新，不高亮旧行且仍展示当前正确原文", async () => {
+		const material: MaterialItem = { ...SAMPLE_MATERIALS[0]!, revision: "rev_calc_new" };
+		globalThis.fetch = makeDefaultFetch({
+			materials: [material],
+			texts: { "mat-calc": CALC_TEXT },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_old" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const notice = document.querySelector<HTMLElement>('[data-testid="material-revision-notice"]');
+		assert.ok(notice, "校对版本已变时必须清楚提示");
+		assert.match(notice.textContent ?? "", /已更新/);
+		assert.match(notice.textContent ?? "", /旧版本/);
+		assert.match(notice.textContent ?? "", /停止高亮/);
+		assert.notEqual(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0, "不得按旧行号高亮当前正文");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+		assert.equal(replacedUrls.length, 0, "首次直达定位不得擅自改写带旧 revision 的地址");
+	});
+
+	it("直达已删除资料时给出友好反馈且不擅自展示清单里的其他原文", async () => {
+		const detailRequests: string[] = [];
+		globalThis.fetch = makeDefaultFetch({
+			materials: SAMPLE_MATERIALS,
+			onRequest: async (url) => {
+				if (url.startsWith("/api/huoran/materials?id=")) detailRequests.push(url);
+				return undefined;
+			},
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat_deleted", line: 2, revision: "rev_deleted_1" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const initialError = document.querySelector<HTMLElement>('[data-testid="material-initial-error"]');
+		assert.ok(initialError, "被删除的直达资料应显示友好错误");
+		assert.match(initialError.textContent ?? "", /无法打开原文/);
+		assert.match(initialError.textContent ?? "", /可能已被删除/);
+		assert.match(initialError.textContent ?? "", /未自动显示其他资料/);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-lines-container"]'), null);
+		assert.ok(document.querySelector('[data-testid="material-item-mat-calc"]'), "资料库清单仍展示其他资料但不自动打开");
+		assert.deepEqual(detailRequests, ["/api/huoran/materials?id=mat_deleted"]);
+		assert.equal(replacedUrls.length, 0);
+	});
+
 	it("app/materials/page.tsx 向 HuoranPageShell 传入 active=/materials 并透传 URL 定位参数，公开模式重定向 /demo", async () => {
 		const saved = {
 			LH_PUBLIC_DEMO: process.env.LH_PUBLIC_DEMO,
@@ -2133,18 +2278,24 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 			delete process.env.VERCEL_ENV;
 
 			const element = await MaterialsPage({
-				searchParams: Promise.resolve({ id: "mat-calc", line: "6", q: "中值定理" }),
+				searchParams: Promise.resolve({
+					id: "mat-calc",
+					line: "6",
+					revision: "rev_calc_2",
+					q: "中值定理",
+				}),
 			});
 			assert.equal((element.props as { active?: string }).active, "/materials");
 			const children = React.Children.toArray((element.props as { children?: React.ReactNode }).children);
 			const workspaceEl = children.find(
 				(child) => React.isValidElement(child) && "initialLocation" in (child.props as Record<string, unknown>),
-			) as React.ReactElement<{ initialLocation?: { id?: string; line?: number; q?: string } }> | undefined;
+			) as React.ReactElement<{ initialLocation?: { id?: string; line?: number; revision?: string; q?: string } }> | undefined;
 			assert.ok(workspaceEl, "页面应渲染 MaterialWorkspacePageClient");
 			assert.deepEqual(workspaceEl.props.initialLocation, {
 				id: "mat-calc",
 				line: 6,
 				page: undefined,
+				revision: "rev_calc_2",
 				q: "中值定理",
 			});
 

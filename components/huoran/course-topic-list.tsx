@@ -31,6 +31,8 @@ import {
 	stageTone,
 	topicReviewHref,
 } from "./course-helpers";
+import { MaterialSourceLink } from "./material-source-link";
+import { readMaterialRef } from "./material-types";
 
 type TopicFilter = "all" | "attention" | "mastered";
 
@@ -223,6 +225,7 @@ export function CourseTopicList({
 							(item) => item.topic && item.topic.stage !== "mastered",
 						).length;
 						const urgent = topic.activeErrors > 0 || due;
+						const materialRef = readMaterialRef(topic);
 						const reviewLabel =
 							topic.activeErrors > 0 ? "修复错题" : due ? "复习到期" : "进入练习";
 
@@ -277,6 +280,12 @@ export function CourseTopicList({
 													<AlertTriangleIcon aria-hidden="true" className="size-3" />
 													<span>错题 {topic.activeErrors}</span>
 												</span>
+											)}
+											{materialRef && (
+												<MaterialSourceLink
+													materialRef={materialRef}
+													testId={`topic-material-link-${topic.id}`}
+												/>
 											)}
 										</div>
 

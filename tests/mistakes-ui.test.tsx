@@ -424,6 +424,36 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		assert.match(historyPanel.textContent ?? "", /可逆等价于满秩/);
 	});
 
+	it("错题卡仅凭可信 materialRef 显示看原文链接并保留原纯文本出处，旧数据不猜 citation", async () => {
+		const snapshot = makeMistakeSnapshot();
+		Object.assign(snapshot.mistakes[0]!.question, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		Object.assign(snapshot.mistakes[1]!.question, {
+			citation: "线性代数第 2 章",
+			materialRef: { id: "mat-la", line: 2 },
+		});
+		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		const link = document.querySelector<HTMLAnchorElement>('[data-testid="mistake-material-link-mq1"]');
+		assert.ok(link, "错题应提供可点击的看原文入口");
+		assert.equal(link.tagName, "A");
+		assert.match(link.textContent ?? "", /看原文/);
+		assert.equal(link.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.notEqual(link.getAttribute("tabindex"), "-1", "原文入口必须可键盘聚焦");
+		assert.match(
+			document.querySelector('[data-testid="mistake-card-mq1"]')!.textContent ?? "",
+			/出处：高等数学第 1 章/,
+			"原纯文本出处必须保留",
+		);
+
+		assert.equal(document.querySelector('[data-testid="mistake-material-link-mq2"]'), null);
+		const card2Text = document.querySelector('[data-testid="mistake-card-mq2"]')!.textContent ?? "";
+		assert.match(card2Text, /出处：线性代数第 2 章/);
+		assert.ok(!card2Text.includes("看原文"), "缺 revision 或仅 citation 不得生成链接");
+	});
+
 	it("手机布局下错题列表先于筛选栏，关键操作保留 44px 触控高度", async () => {
 		const fetchMock: typeof fetch = async () => Response.json(makeMistakeSnapshot());
 		await mount(<MistakeBook fetchImpl={fetchMock} />);

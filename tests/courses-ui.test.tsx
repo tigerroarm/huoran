@@ -527,8 +527,41 @@ describe("CourseWorkspace UI interactions", () => {
 		await click("course-item-course-a");
 		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
 		assert.equal(byTestId("course-link-atlas").getAttribute("href"), "/atlas?course=course-a");
+		assert.equal(byTestId("course-source-material-link").getAttribute("href"), "/materials?id=src-linear");
 		assert.equal(pushedUrls.at(-1), "/courses?id=course-a");
 		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+	});
+
+	test("知识点仅凭可信 materialRef 显示看原文链接，旧数据或仅有 citation 不猜测链接", async () => {
+		const snapshot = sampleSnapshot();
+		Object.assign(snapshot.topics[0]!, {
+			materialRef: { id: "mat-linear", line: 12, page: 3, revision: "rev_lin_2" },
+			citation: "线性代数讲义第 3 页",
+		});
+		Object.assign(snapshot.topics[1]!, {
+			citation: "微积分讲义第 2 章",
+			materialRef: { id: "mat-missing-rev", line: 4 },
+		});
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+
+		const sourceLink = byTestId("topic-material-link-topic-a1");
+		assert.equal(sourceLink.tagName, "A", "看原文必须是可键盘聚焦的原生链接");
+		assert.match(sourceLink.textContent ?? "", /看原文/);
+		assert.equal(
+			sourceLink.getAttribute("href"),
+			"/materials?id=mat-linear&line=12&page=3&revision=rev_lin_2",
+		);
+		assert.equal(
+			byTestId("course-source-material-link").getAttribute("href"),
+			"/materials?id=src-linear",
+			"课程详情关联资料链接直接打开对应 id",
+		);
+
+		await click("course-item-course-b");
+		assert.equal(queryTestId("topic-material-link-topic-b1"), null, "缺少 revision 或仅 citation 不得生成链接");
+		assert.ok(!byTestId("course-topic-row-topic-b1").textContent!.includes("看原文"));
 	});
 
 	test("无题知识点按需生成：失败时展示错误反例，重试成功后立即出现 /review?topic= 入口", async () => {

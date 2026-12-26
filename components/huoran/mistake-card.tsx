@@ -19,6 +19,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
+import { MaterialSourceLink } from "./material-source-link";
+import { readMaterialRef } from "./material-types";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
@@ -98,6 +100,7 @@ export function MistakeCard({
 	const myChoiceText = question.options[attempt.choice] ?? "";
 	const correctLetter = formatOptionLetter(attempt.answer);
 	const correctText = question.options[attempt.answer] ?? "";
+	const materialRef = readMaterialRef(question);
 
 	return (
 		<article
@@ -175,11 +178,21 @@ export function MistakeCard({
 				>
 					{question.prompt}
 				</p>
-				{question.citation && (
-					<p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-						<BookOpenIcon className="size-3.5 shrink-0" />
-						<span>出处：{question.citation}</span>
-					</p>
+				{(question.citation || materialRef) && (
+					<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+						{question.citation && (
+							<p className="inline-flex min-w-0 items-start gap-1.5">
+								<BookOpenIcon className="mt-0.5 size-3.5 shrink-0" />
+								<span className="break-words">出处：{question.citation}</span>
+							</p>
+						)}
+						{materialRef && (
+							<MaterialSourceLink
+								materialRef={materialRef}
+								testId={`mistake-material-link-${question.id}`}
+							/>
+						)}
+					</div>
 				)}
 
 				<ul className="mt-3 space-y-1.5" aria-label="原题选项">

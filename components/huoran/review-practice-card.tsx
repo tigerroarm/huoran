@@ -19,6 +19,8 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
+import { MaterialSourceLink } from "./material-source-link";
+import { readMaterialRef } from "./material-types";
 import { sendLearningCommand } from "./review-api";
 import {
 	ASSISTANCE_LABEL,
@@ -229,6 +231,8 @@ export function ReviewPracticeCard({
 					? "repeat"
 					: "none";
 	const nextButtonText = continueLabel ?? (hasNext ? "继续下一题" : "查看本轮小结");
+	// 未交卷模拟考试绝不添加原文入口，防止借出处提前核对答案。
+	const materialRef = examMode ? null : readMaterialRef(question);
 
 	return (
 		<article
@@ -282,11 +286,21 @@ export function ReviewPracticeCard({
 			<div className="lh-prose mt-4 text-base text-[var(--text-primary)]" data-testid="practice-prompt">
 				{question.prompt}
 			</div>
-			{question.citation && (
-				<p className="mt-2 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-					<BookOpenIcon className="size-3.5 shrink-0" />
-					<span>出处：{question.citation}</span>
-				</p>
+			{(question.citation || materialRef) && (
+				<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+					{question.citation && (
+						<p className="inline-flex min-w-0 items-start gap-1.5">
+							<BookOpenIcon className="mt-0.5 size-3.5 shrink-0" />
+							<span className="break-words">出处：{question.citation}</span>
+						</p>
+					)}
+					{materialRef && (
+						<MaterialSourceLink
+							materialRef={materialRef}
+							testId={`practice-material-link-${question.id}`}
+						/>
+					)}
+				</div>
 			)}
 
 			{/* 启动作答会话状态提示 */}

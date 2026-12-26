@@ -459,7 +459,13 @@ export function MaterialReader({
 	};
 
 	const handleCopyCitationLink = async () => {
-		const relative = buildMaterialUrl({ id: material.id, line: activeLine });
+		const relative = buildMaterialUrl({
+			id: material.id,
+			line: activeLine,
+			...(typeof material.revision === "string" && material.revision.trim()
+				? { revision: material.revision }
+				: {}),
+		});
 		const fullUrl = typeof window !== "undefined" && window.location?.origin
 			? `${window.location.origin}${relative}`
 			: relative;

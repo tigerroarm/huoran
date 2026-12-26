@@ -59,6 +59,11 @@ export interface KnowledgeSearchResponse {
 	results: KbSearchResult[];
 }
 
+export interface MaterialTopicAnchor {
+	title: string;
+	line: number;
+}
+
 export interface MaterialCourseCreateRequest {
 	action: "create";
 	course: {
@@ -68,6 +73,7 @@ export interface MaterialCourseCreateRequest {
 		minutes: number;
 		sourceId: string;
 		topics: string[];
+		topicAnchors?: MaterialTopicAnchor[];
 	};
 }
 
@@ -109,7 +115,16 @@ export interface MaterialLocationParams {
 	id?: string;
 	line?: number;
 	page?: number;
+	revision?: string;
 	q?: string;
+}
+
+/** 后端课程/题目附带的真实原文锚点；仅有结构完整且版本明确的字段才可用于直达原文。 */
+export interface MaterialReference {
+	id: string;
+	line: number;
+	page?: number;
+	revision: string;
 }
 
 /** 本机 Tesseract OCR 支持的板书图片格式。 */
@@ -443,11 +458,89 @@ export function buildMaterialChatPrompt(input: {
 	};
 }
 
-/** 严格解析 `/materials?id=&line=&page=&q=` 查询参数，屏蔽非法值。 */
+function isNonEmptyTrimmedString(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+/** 严格校验结构化 materialRef；缺少版本或行号时拒绝推断，绝不从 citation 猜链接。 */
+export function parseMaterialRef(value: unknown): MaterialReference | null {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	const raw = value as Record<string, unknown>;
+	if (!isNonEmptyTrimmedString(raw.id) || !isPositiveInteger(raw.line) || !isNonEmptyTrimmedString(raw.revision)) {
+		return null;
+	}
+	if (raw.page !== undefined && !isPositiveInteger(raw.page)) return null;
+	const id = raw.id.trim();
+	const revision = raw.revision.trim();
+	if (!id || !revision) return null;
+	return {
+		id,
+		line: raw.line,
+		...(raw.page !== undefined ? { page: raw.page } : {}),
+		revision,
+	};
+}
+
+/** 读取对象自身携带的 materialRef 字段并通过结构校验。 */
+export function readMaterialRef(source: unknown): MaterialReference | null {
+	if (!source || typeof source !== "object" || Array.isArray(source)) return null;
+	return parseMaterialRef((source as { materialRef?: unknown }).materialRef);
+}
+
+/** 校对 revision 与请求版本一致时才信任地址里的行/页定位。 */
+export function isMaterialRevisionTrusted(
+	material: Pick<MaterialItem, "revision">,
+	requestedRevision: string | null | undefined,
+): boolean {
+	if (!requestedRevision) return true;
+	return typeof material.revision === "string" && material.revision === requestedRevision;
+}
+
+export interface TopicAnchorCandidate {
+	title: string;
+	selected: boolean;
+	anchor?: MaterialTopicAnchor | null;
+}
+
+/**
+ * 只收集仍与采纳大纲时标题一致、已勾选且无同名歧义的知识点锚点。
+ * 改名、取消勾选、新增或重复标题都不得猜一个行号提交给后端。
+ */
+export function collectTopicAnchors(rows: readonly TopicAnchorCandidate[]): MaterialTopicAnchor[] {
+	const selectedTitleCounts = new Map<string, number>();
+	for (const row of rows) {
+		if (!row.selected) continue;
+		const title = row.title.trim();
+		if (!title) continue;
+		selectedTitleCounts.set(title, (selectedTitleCounts.get(title) ?? 0) + 1);
+	}
+	const anchors: MaterialTopicAnchor[] = [];
+	const emitted = new Set<string>();
+	for (const row of rows) {
+		if (!row.selected) continue;
+		const title = row.title.trim();
+		const anchor = row.anchor;
+		if (!title || !anchor || !isPositiveInteger(anchor.line)) continue;
+		const anchorTitle = typeof anchor.title === "string" ? anchor.title.trim() : "";
+		if (!anchorTitle || title !== anchorTitle) continue;
+		if ((selectedTitleCounts.get(title) ?? 0) !== 1) continue;
+		if (emitted.has(title)) continue;
+		emitted.add(title);
+		anchors.push({ title, line: anchor.line });
+	}
+	return anchors;
+}
+
+/** 严格解析 `/materials?id=&line=&page=&revision=&q=` 查询参数，屏蔽非法值。 */
 export function parseMaterialLocationParams(raw: {
 	id?: string | string[] | null;
 	line?: string | string[] | null;
 	page?: string | string[] | null;
+	revision?: string | string[] | null;
 	q?: string | string[] | null;
 }): MaterialLocationParams {
 	const pick = (v: string | string[] | null | undefined): string | undefined => {
@@ -461,15 +554,22 @@ export function parseMaterialLocationParams(raw: {
 		const n = Number(v);
 		return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
 	};
+	const revision = pick(raw.revision);
 	return {
 		id: pick(raw.id),
 		line: parsePositiveInt(pick(raw.line)),
 		page: parsePositiveInt(pick(raw.page)),
+		...(revision ? { revision } : {}),
 		q: pick(raw.q),
 	};
 }
 
-export function buildMaterialUrl(params: { id?: string; line?: number; page?: number }): string {
+export function buildMaterialUrl(params: {
+	id?: string;
+	line?: number;
+	page?: number;
+	revision?: string;
+}): string {
 	const search = new URLSearchParams();
 	if (params.id) search.set("id", params.id);
 	if (typeof params.line === "number" && Number.isInteger(params.line) && params.line >= 1) {
@@ -478,8 +578,16 @@ export function buildMaterialUrl(params: { id?: string; line?: number; page?: nu
 	if (typeof params.page === "number" && Number.isInteger(params.page) && params.page >= 1) {
 		search.set("page", String(params.page));
 	}
+	if (typeof params.revision === "string" && params.revision.trim()) {
+		search.set("revision", params.revision.trim());
+	}
 	const qs = search.toString();
 	return qs ? `/materials?${qs}` : "/materials";
+}
+
+/** 结构化原文引用的唯一链接构造入口（含校对 revision）。 */
+export function buildMaterialRefUrl(materialRef: MaterialReference): string {
+	return buildMaterialUrl(materialRef);
 }
 
 export function buildOriginalDownloadUrl(materialId: string): string {
