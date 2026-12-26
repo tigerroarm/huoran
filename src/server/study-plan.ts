@@ -14,6 +14,8 @@ import { homeLearningSnapshot } from "./learning-snapshot.ts";
 export interface StudyPlanOptions {
 	now?: number;
 	timeZone?: string;
+	/** 浏览器提供的 IANA 时区，仅用于当次聊天查询估算学生当地今天。 */
+	browserTimeZone?: string;
 }
 
 const MAX_TASKS = 5;
@@ -23,6 +25,9 @@ const MAX_COURSE_TEXT = 80;
 const MAX_GOAL_TEXT = 120;
 const MAX_TASK_TEXT = 100;
 const MAX_REASON_TEXT = 120;
+const MAX_TIME_ZONE_LENGTH = 80;
+const MAX_EXAM_DAYS = 365;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const READ_ONLY_NOTE =
 	"只读查询：不能创建或修改课程、考试日期、学习计划或作答记录。";
@@ -35,6 +40,82 @@ function normalizeDate(value: string | undefined): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const trimmed = value.trim();
 	return trimmed && validStudyDate(trimmed) ? trimmed : undefined;
+}
+
+/** 浏览器时区只接受长度受限、可被 Intl 识别且非偏移量的 IANA 名称。 */
+export function normalizeBrowserTimeZone(value: string | null | undefined): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > MAX_TIME_ZONE_LENGTH || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+	try {
+		const resolved = new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).resolvedOptions().timeZone;
+		return resolved && !/^[+-]/.test(resolved) ? resolved : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function calendarDayMs(date: string): number | undefined {
+	if (!validStudyDate(date)) return undefined;
+	const [year, month, day] = date.split("-").map(Number);
+	const ms = Date.UTC(year!, month! - 1, day!);
+	return Number.isFinite(ms) ? ms : undefined;
+}
+
+function addCalendarDays(date: string, days: number): string | undefined {
+	const base = calendarDayMs(date);
+	if (base === undefined || !Number.isInteger(days)) return undefined;
+	const result = new Date(base + days * DAY_MS).toISOString().slice(0, 10);
+	return validStudyDate(result) ? result : undefined;
+}
+
+/** 周一到周日：1..7；纯 UTC 日历计算避免 DST 改变自然日。 */
+function calendarWeekday(date: string): number | undefined {
+	const ms = calendarDayMs(date);
+	if (ms === undefined) return undefined;
+	const weekday = new Date(ms).getUTCDay();
+	return weekday === 0 ? 7 : weekday;
+}
+
+type ExamDateRequest =
+	| { kind: "absolute"; date: string }
+	| { kind: "week"; week: 0 | 1; weekday: number }
+	| { kind: "days"; days: number };
+
+function parseExamDateRequest(input: StudyPlanQuery): ExamDateRequest | undefined {
+	const hasDate = input.examDate !== undefined;
+	const hasWeek = input.examWeek !== undefined || input.examWeekday !== undefined;
+	const hasDays = input.examInDays !== undefined;
+	if (!hasDate && !hasWeek && !hasDays) return undefined;
+	if (hasDate) {
+		if (hasWeek || hasDays || typeof input.examDate !== "string") return undefined;
+		const date = normalizeDate(input.examDate);
+		return date ? { kind: "absolute", date } : undefined;
+	}
+	if (hasWeek && hasDays) return undefined;
+	if (hasWeek) {
+		if (input.examWeek !== 0 && input.examWeek !== 1) return undefined;
+		if (typeof input.examWeekday !== "number" || !Number.isInteger(input.examWeekday) || input.examWeekday < 1 || input.examWeekday > 7) return undefined;
+		return { kind: "week", week: input.examWeek, weekday: input.examWeekday };
+	}
+	if (hasDays) {
+		if (typeof input.examInDays !== "number" || !Number.isInteger(input.examInDays) || input.examInDays < 0 || input.examInDays > MAX_EXAM_DAYS) return undefined;
+		return { kind: "days", days: input.examInDays };
+	}
+	return undefined;
+}
+
+function resolveExamDate(request: ExamDateRequest, today: string): { date: string; relative: boolean } | undefined {
+	if (request.kind === "absolute") return { date: request.date, relative: false };
+	if (request.kind === "days") {
+		const date = addCalendarDays(today, request.days);
+		return date ? { date, relative: true } : undefined;
+	}
+	const weekday = calendarWeekday(today);
+	if (weekday === undefined) return undefined;
+	const offset = (request.week === 1 ? 7 : 0) + request.weekday - weekday;
+	const date = addCalendarDays(today, offset);
+	return date ? { date, relative: true } : undefined;
 }
 
 function cleanText(value: unknown, maxLength: number): string {
@@ -86,10 +167,10 @@ function courseSummary(course: LearningCourse): StudyPlanCourse {
 	};
 }
 
-function dateNote(date: string, studentProvided: boolean): string {
-	return studentProvided
-		? `日期按学生明确提供的本地日期 ${date} 计算。`
-		: `服务端按自身时区估计今天为 ${date}。无需向学生转述。若日期影响备考顺序且有歧义，请核对学生的当地日期。`;
+function dateNote(date: string, source: StudyPlanResult["dateSource"]): string {
+	if (source === "student") return `日期按学生明确提供的本地日期 ${date} 计算。`;
+	if (source === "browser") return `日期按浏览器时区推算学生当地今天为 ${date}。`;
+	return `服务端按自身时区估计今天为 ${date}。无需向学生转述。若日期影响备考顺序且有歧义，请核对学生的当地日期。`;
 }
 
 function resolvedMinutes(value: unknown): number {
@@ -100,12 +181,15 @@ function resolvedMinutes(value: unknown): number {
 export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions = {}): StudyPlanResult {
 	const now = options.now ?? Date.now();
 	const timeZone = options.timeZone;
+	const browserTimeZone = normalizeBrowserTimeZone(options.browserTimeZone);
 	const requestedCourse = typeof input.course === "string" ? input.course.trim() : undefined;
 	const studentDate = normalizeDate(input.date);
 	const requestedMinutes = resolvedMinutes(input.minutes);
 	const estimatedDate = createDayKeyer(timeZone)(now);
-	const baseDate = studentDate ?? estimatedDate;
-	const dateSource: StudyPlanResult["dateSource"] = studentDate ? "student" : "server_estimate";
+	const browserDate = browserTimeZone ? createDayKeyer(browserTimeZone)(now) : "";
+	const validBrowserDate = browserDate && validStudyDate(browserDate) ? browserDate : undefined;
+	const baseDate = studentDate ?? validBrowserDate ?? estimatedDate;
+	const dateSource: StudyPlanResult["dateSource"] = studentDate ? "student" : validBrowserDate ? "browser" : "server_estimate";
 
 	const emptyResult = (status: StudyPlanResult["status"], note: string, extra: Partial<StudyPlanResult> = {}): StudyPlanResult => ({
 		status,
@@ -116,7 +200,7 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 		courses: [],
 		tasks: [],
 		links: [],
-		note: `${dateNote(baseDate, Boolean(studentDate))}${note}`,
+		note: `${dateNote(baseDate, dateSource)}${note}`,
 		...extra,
 	});
 
@@ -168,14 +252,16 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 			}
 
 			const matched = resolution.kind === "matched" ? resolution.course : undefined;
+			const snapshotTimeZone = browserTimeZone ?? timeZone;
+			const planningDate = studentDate ?? validBrowserDate;
 			const snapshot = homeLearningSnapshot(store!, {
 				now,
-				planningDate: studentDate,
-				...(timeZone ? { timeZone } : {}),
+				...(planningDate ? { planningDate } : {}),
+				...(snapshotTimeZone ? { timeZone: snapshotTimeZone } : {}),
 				...(input.minutes !== undefined ? { minutes: requestedMinutes } : {}),
 				...(matched ? { courseId: matched.id } : {}),
 			});
-			const effectiveDate = studentDate ?? snapshot.date;
+			const effectiveDate = planningDate ?? snapshot.date;
 			const plan = snapshot.plan;
 
 			const topicById = new Map(snapshot.topics.map((topic) => [topic.id, topic]));
@@ -212,6 +298,26 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 			const examNote = missingExamDate
 				? "有课程尚未设置考试日。仅在学生明确要求备考时，提示学生打开对应课程的 link 编辑日期，不能替学生修改学习档案。"
 				: "";
+			const examRequest = parseExamDateRequest(input);
+			const examCourse = matched ?? (resolution.kind === "omitted" && activeCourses.length === 1 ? activeCourses[0] : undefined);
+			let examSuggestion: StudyPlanResult["examSuggestion"];
+			let examSuggestionNote = "";
+			if (examRequest && examCourse) {
+				const resolved = resolveExamDate(examRequest, effectiveDate);
+				if (resolved && resolved.date >= effectiveDate && resolved.date !== normalizeDate(examCourse.examDate)) {
+					examSuggestion = {
+						date: resolved.date,
+						link: `/courses?id=${encodeURIComponent(examCourse.id)}&examDate=${resolved.date}`,
+					};
+					const relativeEstimateCaveat = resolved.relative && dateSource === "server_estimate"
+						? "相对日期目前只按服务端估算的今天推算，必须明确提醒学生先核对当地日期。"
+						: "";
+					examSuggestionNote =
+						"examSuggestion 只是待学生核对保存的考试日期建议，不代表已经安排或已保存；不能修改实际课程或覆盖原记录，原计划任务链接与时长保持不变。" +
+						"请引导学生打开 examSuggestion.link 核对并自行保存。" +
+						relativeEstimateCaveat;
+				}
+			}
 			const truncated = plan.length > MAX_TASKS;
 			const truncatedNote = truncated ? `今天的完整安排超过 ${MAX_TASKS} 项，这里只展示前 ${tasks.length} 项，不要补写未返回的任务。` : "";
 			const status: StudyPlanResult["status"] = tasks.length > 0 ? "ok" : "no_plan";
@@ -238,8 +344,9 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 				courses,
 				tasks,
 				links,
+				...(examSuggestion ? { examSuggestion } : {}),
 				...(truncated ? { truncated: true as const } : {}),
-				note: `${dateNote(effectiveDate, Boolean(studentDate))}${GOAL_NOTE}${examNote}${noPlanNote}${truncatedNote}${READ_ONLY_NOTE}${MASTERY_NOTE}`,
+				note: `${dateNote(effectiveDate, dateSource)}${GOAL_NOTE}${examNote}${examSuggestionNote}${noPlanNote}${truncatedNote}${READ_ONLY_NOTE}${MASTERY_NOTE}`,
 			};
 		}, true);
 	} catch {

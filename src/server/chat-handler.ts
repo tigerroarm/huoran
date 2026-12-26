@@ -79,7 +79,7 @@ import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
 import { latestLearnerQuestion, learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
 import { searchKnowledge } from "./huoran-knowledge.ts";
-import { studyPlan } from "./study-plan.ts";
+import { normalizeBrowserTimeZone, studyPlan } from "./study-plan.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -214,6 +214,7 @@ export async function handleChatRequest(
 	}
 	const chatId = typeof body.chatId === "string" ? body.chatId : "";
 	if (!chatId) return Response.json({ error: "Unknown chat" }, { status: 404 });
+	const browserTimeZone = normalizeBrowserTimeZone(req.headers.get("x-huoran-time-zone"));
 	let input: TurnInput;
 	try {
 		input = parseChatInput(body.input);
@@ -223,7 +224,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext);
+	return handleChatInput(chatId, input, buildAgent, sideContext, browserTimeZone);
 }
 
 /**
@@ -236,6 +237,7 @@ export async function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	browserTimeZone?: string,
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -495,6 +497,11 @@ export async function handleChatInput(
 			throw err;
 		}
 	}
+
+	// 浏览器时区只用于当次聊天的 study_plan 日期估算，不写入会话或全局状态。
+	const requestBrowserTimeZone = normalizeBrowserTimeZone(browserTimeZone);
+	const queryStudyPlan = (query: Parameters<typeof studyPlan>[0]) =>
+		studyPlan(query, requestBrowserTimeZone ? { browserTimeZone: requestBrowserTimeZone } : undefined);
 
 	// The input's native appends (pure; the honest 400 for an answer with no
 	// pending question call). Computed BEFORE beginTurn so a refused input
@@ -793,7 +800,7 @@ export async function handleChatInput(
 						searchAvailable,
 						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
-						studyPlan: (input) => studyPlan(input),
+						studyPlan: queryStudyPlan,
 					},
 					agentOpts,
 				)
@@ -811,7 +818,7 @@ export async function handleChatInput(
 						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
 						searchKnowledge: (query) => searchKnowledge(query),
 						// 直接答疑读取真实学习档案排计划；普通 probe 不注入。
-						...(agentOpts.direct ? { studyPlan: (input) => studyPlan(input) } : {}),
+						...(agentOpts.direct ? { studyPlan: queryStudyPlan } : {}),
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.

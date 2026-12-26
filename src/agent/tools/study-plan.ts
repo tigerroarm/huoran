@@ -12,6 +12,14 @@ export interface StudyPlanQuery {
 	course?: string;
 	/** 仅当学生明确说出自己当地今天的 YYYY-MM-DD 日期时传入。 */
 	date?: string;
+	/** 学生明确要求备考并说出绝对考试日期 YYYY-MM-DD；与相对日期字段互斥。 */
+	examDate?: string;
+	/** 相对考试日期：0 本周、1 下周，必须与 examWeekday 同时传入。 */
+	examWeek?: 0 | 1;
+	/** 相对考试日期的星期：1 周一..7 周日，必须与 examWeek 同时传入。 */
+	examWeekday?: number;
+	/** 相对考试日期：今天后的若干天，0..365；与其他考试日期字段互斥。 */
+	examInDays?: number;
 }
 
 export interface StudyPlanChoice {
@@ -52,12 +60,17 @@ export interface StudyPlanResult {
 	status: StudyPlanStatus;
 	readOnly: true;
 	date: string;
-	dateSource: "student" | "server_estimate";
+	dateSource: "student" | "browser" | "server_estimate";
 	minutes: number;
 	courses: StudyPlanCourse[];
 	tasks: StudyPlanTask[];
 	links: StudyPlanLink[];
 	choices?: StudyPlanChoice[];
+	/** 满足条件时额外返回的考试日期建议；只读，不改动实际课程记录。 */
+	examSuggestion?: {
+		date: string;
+		link: string;
+	};
 	truncated?: true;
 	note: string;
 }
@@ -77,11 +90,37 @@ const schema = Type.Object({
 	date: Type.Optional(Type.String({
 		description: "仅当学生明确说出自己当地今天的日期时传 YYYY-MM-DD；不要猜测或把服务端日期当学生本地日期。",
 	})),
+	examDate: Type.Optional(Type.String({
+		description: "仅当学生明确要求备考并说出考试日期时传有效绝对日期 YYYY-MM-DD；不能与相对日期字段同时传。",
+	})),
+	examWeek: Type.Optional(Type.Integer({
+		minimum: 0,
+		maximum: 1,
+		description: "仅当学生明确要求备考并用“本周/下周”说考试日期时传：0 本周、1 下周；必须与 examWeekday 同时传，且不能与 examDate 或 examInDays 同时传。",
+	})),
+	examWeekday: Type.Optional(Type.Integer({
+		minimum: 1,
+		maximum: 7,
+		description: "上述相对考试日期的星期：1 周一..7 周日；必须与 examWeek 同时传。",
+	})),
+	examInDays: Type.Optional(Type.Integer({
+		minimum: 0,
+		maximum: 365,
+		description: "仅当学生明确要求备考并说考试在若干天后时传 0..365 的整数；不能与 examDate、examWeek 或 examWeekday 同时传。",
+	})),
 });
 
 function inputProblems(input: unknown): string[] {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return ["参数必须是对象。"];
-	const raw = input as { minutes?: unknown; course?: unknown; date?: unknown };
+	const raw = input as {
+		minutes?: unknown;
+		course?: unknown;
+		date?: unknown;
+		examDate?: unknown;
+		examWeek?: unknown;
+		examWeekday?: unknown;
+		examInDays?: unknown;
+	};
 	const problems: string[] = [];
 	if (raw.minutes !== undefined) {
 		if (
@@ -103,6 +142,49 @@ function inputProblems(input: unknown): string[] {
 			problems.push("date 必须是有效的本地日期 YYYY-MM-DD，且只用于学生明确说出的日期。");
 		}
 	}
+	const hasExamDate = raw.examDate !== undefined;
+	const hasExamWeek = raw.examWeek !== undefined;
+	const hasExamWeekday = raw.examWeekday !== undefined;
+	const hasExamInDays = raw.examInDays !== undefined;
+	if (hasExamDate) {
+		if (typeof raw.examDate !== "string" || !validStudyDate(raw.examDate.trim())) {
+			problems.push("examDate 必须是有效的绝对日期 YYYY-MM-DD。");
+		}
+		if (hasExamWeek || hasExamWeekday || hasExamInDays) {
+			problems.push("examDate 与相对考试日期字段互斥，只能选择一种表达。");
+		}
+	}
+	if (hasExamInDays && (hasExamWeek || hasExamWeekday)) {
+		problems.push("examInDays 与 examWeek/examWeekday 互斥，只能选择一种相对日期。");
+	}
+	if (hasExamWeek || hasExamWeekday) {
+		if (!hasExamWeek || !hasExamWeekday) {
+			problems.push("examWeek 与 examWeekday 必须同时提供。");
+		}
+		if (hasExamWeek && (
+			typeof raw.examWeek !== "number" ||
+			!Number.isInteger(raw.examWeek) ||
+			(raw.examWeek !== 0 && raw.examWeek !== 1)
+		)) {
+			problems.push("examWeek 只能是 0（本周）或 1（下周）。");
+		}
+		if (hasExamWeekday && (
+			typeof raw.examWeekday !== "number" ||
+			!Number.isInteger(raw.examWeekday) ||
+			raw.examWeekday < 1 ||
+			raw.examWeekday > 7
+		)) {
+			problems.push("examWeekday 必须是 1 到 7 的整数（周一到周日）。");
+		}
+	}
+	if (hasExamInDays && (
+		typeof raw.examInDays !== "number" ||
+		!Number.isInteger(raw.examInDays) ||
+		raw.examInDays < 0 ||
+		raw.examInDays > 365
+	)) {
+		problems.push("examInDays 必须是 0 到 365 之间的整数。");
+	}
 	return problems;
 }
 
@@ -116,7 +198,7 @@ export function studyPlanTool(studyPlan: StudyPlan): AgentTool<typeof schema> {
 			"- minutes：学生明确说出的可用总分钟数（整数 1..480）；没提就不传。\n" +
 			"- course：学生明确指出的课程精确标题或唯一明确匹配的标题片段；不确定、同名或可能多门匹配时不要猜，可先不传或问清。\n" +
 			"- date：仅当学生明确说出自己当地今天的日期时传 YYYY-MM-DD。日期有歧义且会影响安排时，请学生核对具体日期，不要猜。\n" +
-			"- 只读，不能改变学习档案。仅当学生在备考且未设置考试日，给出编辑课程的链接。\n" +
+			"- 只读，不能改变学习档案。仅当学生明确要求备考并给出明确的考试日期时，传 examDate（YYYY-MM-DD）或互斥的相对日期字段（本周/下周：examWeek 0|1 + examWeekday 1..7，周一到周日；若干天后：examInDays 0..365），不要从模糊话语猜日期。仅在匹配唯一在学课程、日期非过去且不同于现有日期时返回 examSuggestion；称其为建议，使用其 link 引导学生核对保存，不能声称已安排、修改课程或覆盖原记录，保留原计划任务链接与时长。相对日期只按服务端估算时务必提醒学生核对当地日期。\n" +
 			"- 开头直接给出 [练习名称](返回的 link) 和所需分钟，再用一两句话解释原因。不要复述元数据、系统说明或内部编号，链接文字必须对学生有意义。原样使用 link，不能编造或改写路径。只查到多门候选时让学生选择。\n" +
 			"- 计划只依据已记录证据；展示、复述或照抄本计划不能当作验证掌握，不得据此宣称学生已经掌握，掌握仍以学习档案中的独立作答与延迟复习记录为准。",
 		parameters: schema,
@@ -129,6 +211,10 @@ export function studyPlanTool(studyPlan: StudyPlan): AgentTool<typeof schema> {
 			if (course) query.course = course;
 			const date = typeof input.date === "string" ? input.date.trim() : "";
 			if (date) query.date = date;
+			if (input.examDate !== undefined) query.examDate = input.examDate.trim();
+			if (input.examWeek !== undefined) query.examWeek = input.examWeek === 0 ? 0 : 1;
+			if (input.examWeekday !== undefined) query.examWeekday = input.examWeekday;
+			if (input.examInDays !== undefined) query.examInDays = input.examInDays;
 			return toToolResult(studyPlan(query));
 		},
 	};

@@ -16,7 +16,7 @@ process.env.LH_IGNORE_ENV_KEYS = "1";
 delete process.env.LH_PUBLIC_DEMO;
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const { studyPlan } = await import("../src/server/study-plan.ts");
+const { normalizeBrowserTimeZone, studyPlan } = await import("../src/server/study-plan.ts");
 const { studyPlanTool } = await import("../src/agent/tools/study-plan.ts");
 const { LearningLedger, learningFile } = await import("../src/store/learning.ts");
 const { runLocalCommand } = await import("../src/server/learning-service.ts");
@@ -375,5 +375,228 @@ test("study_plan 参数校验：minutes 1..480 整数、date 有效本地日期�
 	for (const valid of [{ minutes: 1 }, { minutes: 480 }, { date: "2026-12-28" }]) {
 		const result = await tool.execute!("valid", valid as never);
 		assert.notEqual(result.isError, true, JSON.stringify(valid));
+	}
+});
+
+test("浏览器时区头值只接受长度受限且有效的 IANA 名称", () => {
+	assert.equal(normalizeBrowserTimeZone("Asia/Shanghai"), "Asia/Shanghai");
+	assert.equal(normalizeBrowserTimeZone("  asia/shanghai  "), "Asia/Shanghai");
+	assert.equal(normalizeBrowserTimeZone("UTC"), "UTC");
+	assert.equal(normalizeBrowserTimeZone("+08:00"), undefined);
+	assert.equal(normalizeBrowserTimeZone("Invalid/Zone"), undefined);
+	assert.equal(normalizeBrowserTimeZone(`${"A".repeat(78)}/B`), undefined);
+	assert.equal(normalizeBrowserTimeZone(""), undefined);
+	assert.equal(normalizeBrowserTimeZone(undefined), undefined);
+});
+
+test("study_plan 考试日期参数校验：绝对与相对日期互斥且范围受限", async () => {
+	for (const invalid of [
+		{ examDate: "2026-02-30" },
+		{ examDate: "2026-1-1" },
+		{ examDate: 20261231 },
+		{ examDate: "" },
+		{ examWeek: 0 },
+		{ examWeekday: 1 },
+		{ examWeek: 2, examWeekday: 1 },
+		{ examWeek: 0, examWeekday: 0 },
+		{ examWeek: 0, examWeekday: 8 },
+		{ examWeek: 0, examWeekday: 1.5 },
+		{ examInDays: -1 },
+		{ examInDays: 366 },
+		{ examInDays: 1.5 },
+		{ examInDays: "3" },
+		{ examDate: "2027-01-01", examInDays: 1 },
+		{ examDate: "2027-01-01", examWeek: 0, examWeekday: 1 },
+		{ examWeek: 0, examWeekday: 1, examInDays: 2 },
+		{ examWeek: 0, examInDays: 2 },
+		{ examWeekday: 1, examInDays: 2 },
+	]) {
+		const result = await tool.execute!("invalid-exam", invalid as never);
+		assert.equal(result.isError, true, JSON.stringify(invalid));
+	}
+	for (const valid of [
+		{ examDate: "2027-01-01" },
+		{ examInDays: 0 },
+		{ examInDays: 365 },
+		{ examWeek: 0, examWeekday: 1 },
+		{ examWeek: 1, examWeekday: 7 },
+	]) {
+		const result = await tool.execute!("valid-exam", valid as never);
+		assert.notEqual(result.isError, true, JSON.stringify(valid));
+	}
+});
+
+test("考试日期建议：唯一活跃课程、非过去且不同于现有值时才返回，且只读并保留原计划", () => {
+	let mathId = "";
+	seed((_store, run) => {
+		mathId = run({ action: "import", pack: coursePack("高数", [
+			{ title: "极限", prompts: ["极限题"] },
+		], "冲刺目标") }).courseId!;
+		run({ action: "import", pack: coursePack("英语", [
+			{ title: "阅读", prompts: ["阅读题"] },
+		]) });
+	});
+	const now = Date.parse("2026-12-31T16:00:00.000Z");
+	const options = { now, browserTimeZone: "Asia/Shanghai" };
+	const baseline = studyPlan({ course: "高数", minutes: 10 }, options);
+	assert.equal(baseline.dateSource, "browser");
+	assert.equal(baseline.date, "2027-01-01");
+	assert.equal(baseline.examSuggestion, undefined);
+
+	const file = learningFile();
+	const before = readFileSync(file);
+	const suggested = studyPlan({ course: "高数", minutes: 10, examDate: "2027-01-15" }, options);
+	assert.deepEqual(suggested.examSuggestion, {
+		date: "2027-01-15",
+		link: `/courses?id=${mathId}&examDate=2027-01-15`,
+	});
+	assert.notEqual(suggested.examSuggestion!.link, baseline.courses[0]!.link);
+	assert.match(suggested.examSuggestion!.link, /^\/courses\?id=[^&]+&examDate=2027-01-15$/);
+	assert.deepEqual(suggested.tasks, baseline.tasks, "建议不得改动原计划任务链接或时长");
+	assert.equal(suggested.minutes, baseline.minutes);
+	assert.deepEqual(suggested.courses, baseline.courses, "实际课程考试日仍保持原值");
+	assert.equal(suggested.courses.find((course) => course.title === "高数")?.examDate, null);
+	assert.match(suggested.note, /建议/);
+	assert.match(suggested.note, /examSuggestion\.link/);
+	assert.match(suggested.note, /不能修改实际课程/);
+	assert.match(suggested.note, /原计划任务链接与时长保持不变/);
+	assert.equal(suggested.readOnly, true);
+	assert.deepEqual(readFileSync(file), before, "考试日期建议不得写入学习档案");
+
+	const past = studyPlan({ course: "高数", examDate: "2026-12-31" }, options);
+	assert.equal(past.examSuggestion, undefined, "过去日期不能生成建议");
+	const pastWeek = studyPlan({ course: "高数", examWeek: 0, examWeekday: 1 }, options);
+	assert.equal(pastWeek.examSuggestion, undefined, "本周已过去的周一不能生成建议");
+});
+
+test("已有考试日：相同值不重复建议，不同值只返回建议且不覆盖原记录", () => {
+	let courseId = "";
+	seed((_store, run) => {
+		courseId = run({ action: "import", pack: coursePack("高数", [
+			{ title: "极限", prompts: ["极限题"] },
+		], "冲刺目标") }).courseId!;
+		run({ action: "update", courseId, title: "高数", goal: "冲刺目标", examDate: "2027-01-10", minutes: 25 });
+	});
+	const now = Date.parse("2026-12-31T16:00:00.000Z");
+	const options = { now, browserTimeZone: "Asia/Shanghai" };
+	const same = studyPlan({ course: "高数", examDate: "2027-01-10" }, options);
+	assert.equal(same.examSuggestion, undefined);
+	assert.equal(same.courses[0]?.examDate, "2027-01-10");
+
+	const file = learningFile();
+	const before = readFileSync(file);
+	const changed = studyPlan({ course: "高数", examDate: "2027-01-15" }, options);
+	assert.deepEqual(changed.examSuggestion, {
+		date: "2027-01-15",
+		link: `/courses?id=${courseId}&examDate=2027-01-15`,
+	});
+	assert.equal(changed.courses[0]?.examDate, "2027-01-10", "建议不能覆盖实际课程记录");
+	assert.deepEqual(readFileSync(file), before);
+
+	const implicitUnique = studyPlan({ examDate: "2027-01-15" }, options);
+	assert.deepEqual(implicitUnique.examSuggestion, changed.examSuggestion, "唯一活跃课程也视为匹配唯一课程");
+});
+
+test("歧义、缺失或无课程时不给考试日期建议", () => {
+	const now = Date.parse("2026-12-31T16:00:00.000Z");
+	const options = { now, browserTimeZone: "Asia/Shanghai" };
+	removeLearningFiles();
+	const none = studyPlan({ course: "高数", examDate: "2027-01-15" }, options);
+	assert.equal(none.status, "no_courses");
+	assert.equal(none.examSuggestion, undefined);
+	assert.equal(existsSync(learningFile()), false, "无课程时仍不得创建档案");
+
+	seed((_store, run) => {
+		for (let index = 0; index < 2; index += 1) {
+			run({ action: "import", pack: coursePack("同名课程", [
+				{ title: `同名知识点${index}`, prompts: [`同名题${index}`] },
+			]) });
+		}
+		run({ action: "import", pack: coursePack("唯一课程", [
+			{ title: "唯一知识点", prompts: ["唯一题"] },
+		]) });
+	});
+	const ambiguous = studyPlan({ course: "同名课程", examDate: "2027-01-15" }, options);
+	assert.equal(ambiguous.status, "ambiguous_course");
+	assert.equal(ambiguous.examSuggestion, undefined);
+	const missing = studyPlan({ course: "不存在课程", examDate: "2027-01-15" }, options);
+	assert.equal(missing.status, "course_not_found");
+	assert.equal(missing.examSuggestion, undefined);
+	const omittedMultiple = studyPlan({ examDate: "2027-01-15" }, options);
+	assert.equal(omittedMultiple.examSuggestion, undefined, "未指定课程且有多门在学课程时不能猜课程");
+});
+
+test("相对考试日期按当地日历跨时区、跨年计算，学生日期优先，服务端估算保留核对提示", () => {
+	let courseId = "";
+	seed((_store, run) => {
+		courseId = run({ action: "import", pack: coursePack("高数", [
+			{ title: "极限", prompts: ["极限题"] },
+		], "冲刺目标") }).courseId!;
+	});
+	const now = Date.parse("2026-12-31T20:00:00.000Z");
+	const shanghai = { now, browserTimeZone: "Asia/Shanghai" };
+	const losAngeles = { now, browserTimeZone: "America/Los_Angeles" };
+
+	const shanghaiToday = studyPlan({ course: "高数", examInDays: 0 }, shanghai);
+	assert.equal(shanghaiToday.dateSource, "browser");
+	assert.equal(shanghaiToday.date, "2027-01-01");
+	assert.deepEqual(shanghaiToday.examSuggestion, {
+		date: "2027-01-01",
+		link: `/courses?id=${courseId}&examDate=2027-01-01`,
+	});
+
+	const laToday = studyPlan({ course: "高数", examInDays: 0 }, losAngeles);
+	assert.equal(laToday.dateSource, "browser");
+	assert.equal(laToday.date, "2026-12-31");
+	assert.deepEqual(laToday.examSuggestion, {
+		date: "2026-12-31",
+		link: `/courses?id=${courseId}&examDate=2026-12-31`,
+	});
+
+	const studentFirst = studyPlan({ course: "高数", date: "2026-12-30", examInDays: 2 }, shanghai);
+	assert.equal(studentFirst.dateSource, "student");
+	assert.equal(studentFirst.date, "2026-12-30");
+	assert.deepEqual(studentFirst.examSuggestion, {
+		date: "2027-01-01",
+		link: `/courses?id=${courseId}&examDate=2027-01-01`,
+	});
+
+	const nextWeekMonday = studyPlan({ course: "高数", examWeek: 1, examWeekday: 1 }, shanghai);
+	assert.deepEqual(nextWeekMonday.examSuggestion, {
+		date: "2027-01-04",
+		link: `/courses?id=${courseId}&examDate=2027-01-04`,
+	}, "下周周一跨年计算");
+	const thisWeekSunday = studyPlan({ course: "高数", examWeek: 0, examWeekday: 7 }, shanghai);
+	assert.equal(thisWeekSunday.examSuggestion?.date, "2027-01-03");
+
+	const serverEstimate = studyPlan({ course: "高数", examInDays: 0 }, { now, timeZone: "America/Los_Angeles" });
+	assert.equal(serverEstimate.dateSource, "server_estimate");
+	assert.equal(serverEstimate.date, "2026-12-31");
+	assert.equal(serverEstimate.examSuggestion?.date, "2026-12-31");
+	assert.match(serverEstimate.note, /相对日期/);
+	assert.match(serverEstimate.note, /核对当地日期/);
+
+	const invalidBrowser = studyPlan({ course: "高数", examInDays: 0 }, { now, timeZone: "America/Los_Angeles", browserTimeZone: "+08:00" });
+	assert.equal(invalidBrowser.dateSource, "server_estimate");
+	assert.equal(invalidBrowser.date, "2026-12-31");
+});
+
+test("study_plan 工具返回真实考试建议链接并保留原任务字段", async () => {
+	let courseId = "";
+	seed((_store, run) => {
+		courseId = run({ action: "import", pack: coursePack("高数", [
+			{ title: "极限", prompts: ["极限题"] },
+		], "冲刺目标") }).courseId!;
+	});
+	const result = await executeJson({ course: "高数", examDate: "2099-01-05" });
+	assert.equal(result.status, "ok");
+	assert.deepEqual(result.examSuggestion, {
+		date: "2099-01-05",
+		link: `/courses?id=${courseId}&examDate=2099-01-05`,
+	});
+	assert.match(result.note, /examSuggestion\.link/);
+	for (const task of result.tasks) {
+		assert.ok(task.link === `/courses?id=${courseId}` || task.link.startsWith("/review?question="));
+		assert.ok(task.minutes >= 1);
 	}
 });
