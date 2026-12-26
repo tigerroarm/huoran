@@ -1955,7 +1955,9 @@ export async function runScenario({
 			}
 			ctx.memoryPrecondition = { ok: true, mode: memoryPlan.mode, existingCount: memoryPlan.existingCount };
 		}
-		const created = await client.requestJson("/api/chats", { method: "POST", body: { title: `评测：${selected.title}` }, timeoutMs });
+		const created = await client.requestJson("/api/chats", {
+			method: "POST", body: { title: `评测：${selected.title}`, ...(directActive && { direct: true }) }, timeoutMs,
+		});
 		if (!created.ok || typeof created.body?.id !== "string") throw new Error(`创建会话失败：${httpFailureDetail(created)}`);
 		chatId = created.body.id;
 		reportContext.chatId = chatId;

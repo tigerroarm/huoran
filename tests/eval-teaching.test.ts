@@ -789,6 +789,8 @@ describe("评测运行（纯数据假产品接口）", () => {
 		});
 		assert.equal(report.status, "ok", JSON.stringify(report.checks));
 		assert.equal(report.scenario.direct, true);
+		const creation = fake.state.requests.find((r: Json) => r.method === "POST" && r.path === "/api/chats");
+		assert.equal(creation?.body.direct, true);
 		const checks = checksById(report);
 		for (const id of ["direct_visible_text", "direct_first_visible_feedback", "direct_extra_diagnostics", "direct_interaction_turns"]) {
 			assert.equal(checks.get(id)?.ok, true, `${id} should pass`);

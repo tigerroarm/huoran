@@ -692,6 +692,7 @@ export async function handleChatInput(
 	});
 	let pendingSideBudgetError: Error | undefined;
 	const agentOpts: AgentBuildOptions = {
+		direct: record.direct === true && record.kind !== "practice" && !teaching,
 		pluginContributions,
 		engine,
 		callPurpose,

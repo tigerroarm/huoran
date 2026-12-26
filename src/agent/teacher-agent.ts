@@ -92,13 +92,21 @@ export const CONVERSATION_TOOL_NAMES = Object.freeze([
  *  tests/prompt-overrides.test.ts). Overrides are a static-file read
  *  through config paths, not request state — the store import carries no
  *  chat/job machinery. */
-export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>): string {
+const directSegments = new Set([
+	"shared/10-voice.md", "shared/15-accuracy.md", "shared/18-huoran-cn.md",
+	"shared/35-side-conversations.md", "shared/40-formatting.md",
+]);
+
+export function composeInstructions(kind: AgentKind, switches?: Record<string, boolean>, direct = false): string {
 	const segments = effectivePromptSegments(kind, switches ?? {});
-	return segments
+	const body = segments
+		.filter((s) => !direct || directSegments.has(s.path))
 		.map((s) => (s.enabled ? s.overrideText! : s.sourceText))
 		.map((t) => t.trim())
 		.filter(Boolean)
 		.join("\n\n---\n\n");
+	if (!direct) return body;
+	return body + "\n\n## 直接答疑\n学生选择了问答。马上回答当前问题，接着他给出的步骤往下讲。缺少关键信息时只用一句话问清。不要启动入学诊断、制订课程计划或追加测验。学生主动要题时可用图文讲解里的自测题。";
 }
 
 // The switch-free source composition, cached per kind on first use. With
@@ -122,6 +130,8 @@ export type StepUsageCollector = (usage: Usage) => void;
 
 /** Per-request construction options (the handler wires all of these). */
 export interface AgentBuildOptions {
+	/** 明确从问答入口进入，沿用同一会话的消息、模型、图解和学习记忆。 */
+	direct?: boolean;
 	/** Model + stream function — tests inject a scripted faux engine. */
 	engine?: PiEngine;
 	callPurpose?: { background: boolean };
@@ -332,8 +342,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const stopper = makeQuestionStopper(kind);
 	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
-	const composedPrompt = opts.promptSwitches
-		? composeInstructions(kind, opts.promptSwitches)
+	const direct = kind === "prober" && opts.direct === true;
+	const composedPrompt = opts.promptSwitches || direct
+		? composeInstructions(kind, opts.promptSwitches, direct)
 		: defaultInstructions(kind);
 	const promptWithMemory = opts.extraSystemContext?.trim()
 		? `${composedPrompt}\n\n---\n\n${opts.extraSystemContext.trim()}`
@@ -352,7 +363,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
 		? opts.pluginContributions({ chatId: opts.chatId, agent: kind }, [...CONVERSATION_TOOL_NAMES, ...builtinTools.map(tool => tool.name)])
 		: undefined;
-	const questionLedger = contributions?.questionTypes?.length && opts.chatId
+	const questionLedger = !direct && contributions?.questionTypes?.length && opts.chatId
 		? new PluginQuestionLedger(contributions.questionTypes, opts.chatId, nodeExists) : undefined;
 	const problemTools = kind === "practice" && practice && opts.chatId
 		? pluginProblemTools(contributions?.problemTypes ?? [], opts.chatId, practice.gate, practice.graphNodes) : [];
@@ -460,7 +471,12 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
  * handler keys teacher construction on.
  */
 export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOptions = {}) {
-	return baseAgentOptions("prober", opts, Object.values(createProberTools(ctx, opts.toolToggles)));
+	const tools = createProberTools(ctx, opts.toolToggles);
+	// 问答只查用户导入的资料，避免单题被切换到诊断流程或扩大到本机文件搜索。
+	const available = opts.direct
+		? [tools.study_ui, tools.remember_learner, tools.search_knowledge, tools.research].filter(tool => tool !== undefined)
+		: Object.values(tools);
+	return baseAgentOptions("prober", opts, available);
 }
 
 /**
