@@ -168,6 +168,22 @@ describe("LearningClient 读取接口", () => {
 		assert.match(planFetch.calls[0]?.url ?? "", /[?&]view=home([&]|$)/);
 	});
 
+	it("复习只请求当前课题面，课程清单仅有编号和名称，拒绝带答案或历史的旧响应", async () => {
+		const question = { id: "q1", topicId: "t1", prompt: "1+1=?", source: "course", hasHint: false, options: ["2", "3"] };
+		const review = { courses: [], topics: [], questions: [question], plan, minutes: 15, date: "2026-01-01", stats,
+			courseOptions: [{ id: "c/1", title: "数学" }, { id: "c2", title: "英语" }] };
+		const { calls, fetchImpl } = makeJsonFetch(review);
+		const client = createLearningClient({ fetch: fetchImpl });
+		assert.deepEqual(await client.getReviewSnapshot({ courseId: "c/1", minutes: 15 }), review);
+		assert.equal(calls[0]?.url, "/api/huoran/learning?view=review&minutes=15&courseId=c%2F1");
+		assert.equal(calls[0]?.init?.cache, "no-store");
+		for (const payload of [snapshot, { ...review, mistakes: [] }, { ...review, questions: [{ ...question, answer: 0 }] },
+			{ ...review, courseOptions: [{ id: "c1", title: "数学", goal: "个人目标" }] }]) {
+			await assert.rejects(client.getReviewSnapshot({ fetch: makeJsonFetch(payload).fetchImpl }),
+				(error) => error instanceof LearningClientError && error.status === 502);
+		}
+	});
+
 	it("允许显式本机开发服务地址，拒绝外部、带凭据或带路径的地址", async () => {
 		const { calls, fetchImpl } = makeJsonFetch(snapshot);
 		const client = createLearningClient({ baseUrl: "http://127.0.0.1:4310/", fetch: fetchImpl });

@@ -18,6 +18,8 @@ console.log(today.stats);
 
 `GET /api/huoran/learning?view=home` 返回课程、知识点、计划和统计，不含完整题面或学生原始作答。不传 `view` 返回题目和错题历史。`minutes` 取 1 到 480，`timeZone` 使用 IANA 时区，`courseId` 限定课程。`scope` 默认只看在学课程，`archived` 只读归档，`all` 全部读取。归档课程不进日计划。
 
+复习时用 `await app.getReviewSnapshot({ courseId, minutes: 15 })`，对应 `GET /api/huoran/learning?view=review`。`questions` 只含当前范围内的题面，`courseOptions` 列出全部在学课程的编号和名称，方便直接切课。响应不含答案、解题思路或错题历史。需要回看错题时再用 `getSnapshot`。
+
 ## 备考日历
 
 给在学课程设置目标日期后，调用 `await app.getExamAgenda(courseId, { minutes: 15, timeZone: "Asia/Shanghai" })`。对应的只读接口是 `GET /api/huoran/learning/agenda?courseId=…&minutes=15&timeZone=Asia%2FShanghai`。

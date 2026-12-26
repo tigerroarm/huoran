@@ -13,6 +13,7 @@ import type {
 	LearningCommand,
 	LearningResult,
 	LearningSnapshot,
+	ReviewLearningSnapshot,
 	StudyTask,
 } from "../core/learning.ts";
 
@@ -80,27 +81,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isLearningSnapshot(value: unknown): boolean {
+function isSnapshotBase(value: unknown): value is Record<string, unknown> {
 	return isRecord(value)
 		&& Array.isArray(value.courses)
 		&& Array.isArray(value.topics)
-		&& Array.isArray(value.questions)
-		&& Array.isArray(value.mistakes)
 		&& Array.isArray(value.plan)
 		&& typeof value.minutes === "number"
 		&& typeof value.date === "string"
 		&& isRecord(value.stats);
 }
 
+function isLearningSnapshot(value: unknown): boolean {
+	return isSnapshotBase(value) && Array.isArray(value.questions) && Array.isArray(value.mistakes);
+}
+
 function isHomeLearningSnapshot(value: unknown): boolean {
-	return isRecord(value)
-		&& Array.isArray(value.courses)
-		&& Array.isArray(value.topics)
-		&& Array.isArray(value.plan)
-		&& typeof value.minutes === "number"
-		&& typeof value.date === "string"
-		&& isRecord(value.stats)
-		&& isRecord(value.openErrorsByCourse);
+	return isSnapshotBase(value) && isRecord(value.openErrorsByCourse);
+}
+
+function isReviewLearningSnapshot(value: unknown): boolean {
+	return isSnapshotBase(value) && !("mistakes" in value)
+		&& Array.isArray(value.questions) && value.questions.every(q => isRecord(q)
+			&& typeof q.id === "string" && typeof q.topicId === "string" && typeof q.prompt === "string"
+			&& Array.isArray(q.options) && !("answer" in q) && !("explanation" in q) && !("reasoning" in q))
+		&& Array.isArray(value.courseOptions) && value.courseOptions.every(c => isRecord(c)
+			&& typeof c.id === "string" && typeof c.title === "string" && Object.keys(c).length === 2);
 }
 
 function extractErrorMessage(payload: unknown): string | undefined {
@@ -154,9 +159,9 @@ export class LearningClient {
 		this.defaultSignal = options.signal;
 	}
 
-	private snapshotUrl(query: LearningSnapshotQuery, view: "full" | "home" | "agenda"): string {
+	private snapshotUrl(query: LearningSnapshotQuery, view: "full" | "home" | "review" | "agenda"): string {
 		const params = new URLSearchParams();
-		if (view === "home") params.set("view", "home");
+		if (view === "home" || view === "review") params.set("view", view);
 		if (view !== "agenda" && query.scope !== undefined) params.set("scope", query.scope);
 		if (query.timeZone !== undefined && query.timeZone.trim().length > 0) {
 			params.set("timeZone", query.timeZone.trim());
@@ -264,6 +269,18 @@ export class LearningClient {
 			isHomeLearningSnapshot,
 		);
 		return payload as unknown as HomeLearningSnapshot;
+	}
+
+	/** 切换复习课程只需在学课程名和当前题面，无需取回历次作答。 */
+	async getReviewSnapshot(query: LearningSnapshotQuery = {}): Promise<ReviewLearningSnapshot> {
+		const payload = await this.requestJson(
+			this.snapshotUrl(query, "review"),
+			{ method: "GET", cache: "no-store" },
+			query,
+			"未能读取复习安排。",
+			isReviewLearningSnapshot,
+		);
+		return payload as unknown as ReviewLearningSnapshot;
 	}
 
 	/** 读取服务端按当前策略生成的今日计划。 */
