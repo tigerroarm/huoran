@@ -14,7 +14,10 @@ import type {
 } from "../src/core/index.ts";
 import {
 	ASSISTANCE_LABEL,
+	QUESTION_SOURCE_LABEL,
+	TASK_KIND_LABEL,
 	buildExamQueue,
+	buildRedoQueue,
 	buildReviewQueue,
 	isKnownReviewCourse,
 	isTrulyEmptySnapshot,
@@ -520,7 +523,9 @@ describe("review-model 纯逻辑契约", () => {
 		const redoQueue = buildReviewQueue(snapshot, { mode: "review", questionId: "q1" });
 		assert.deepEqual(redoQueue.map((item) => item.question?.id), ["q1", "q2"]);
 		assert.equal(redoQueue[0]?.kind, "repair");
-		assert.match(redoQueue[0]?.reason ?? "", /定向练习入口/);
+		assert.match(redoQueue[0]?.reason ?? "", /先自己试一次/);
+		// 反例：绝不把内部入口或掌握记录术语暴露给学生。
+		assert.doesNotMatch(redoQueue[0]?.reason ?? "", /定向练习入口|掌握记录/);
 	});
 
 	it("模拟考试队列严格按服务器 exam.questionIds 过滤并保序，缺失题不补位", () => {
@@ -556,6 +561,50 @@ describe("review-model 纯逻辑契约", () => {
 		assert.equal(ASSISTANCE_LABEL.repeat, "24 小时内重做");
 		assert.notEqual(ASSISTANCE_LABEL.repeat, ASSISTANCE_LABEL.solution);
 		assert.notEqual(ASSISTANCE_LABEL.repeat, ASSISTANCE_LABEL.hint);
+	});
+
+	it("面向学生的任务、来源与重做文案使用自然口语并保留题库和独立判定区分", () => {
+		assert.equal(TASK_KIND_LABEL.repair, "订正错题");
+		assert.equal(TASK_KIND_LABEL.learn, "开始学习");
+		assert.equal(TASK_KIND_LABEL.redo, "重做错题");
+		assert.equal(TASK_KIND_LABEL.review, "复习");
+		// 反例：学生可见的任务标签不再保留内部术语。
+		assert.doesNotMatch(
+			Object.values(TASK_KIND_LABEL).join(" "),
+			/新知巩固|错题修复|到期复习|复做|变式检验|抽查检验/,
+		);
+		assert.equal(QUESTION_SOURCE_LABEL.course, "课程题库");
+		assert.equal(QUESTION_SOURCE_LABEL.generated, "新生成的题");
+		assert.notEqual(QUESTION_SOURCE_LABEL.generated, QUESTION_SOURCE_LABEL.course, "生成题应与题库题区分");
+		assert.doesNotMatch(Object.values(QUESTION_SOURCE_LABEL).join(" "), /定向生成|沉淀/);
+
+		const snapshot = makeRichSnapshot();
+		const newTopicQueue = buildReviewQueue(snapshot, { mode: "review", topicId: "t3" });
+		assert.equal(newTopicQueue[0]?.stageLabel, "新课", "新知识点显示为「新课」而非尚未学习");
+		const wrong = snapshot.questions[0]!;
+		const redoQueue = buildRedoQueue([
+			{
+				itemKey: "redo:q1",
+				question: wrong,
+				attempt: {
+					id: "att-redo",
+					at: 1700000600000,
+					questionId: wrong.id,
+					topicId: wrong.topicId,
+					choice: 1,
+					answer: 0,
+					correct: false,
+					assistance: "none",
+					kind: "review",
+					explanation: "解析",
+				},
+			},
+		], snapshot);
+		assert.equal(redoQueue[0]?.kind, "redo");
+		assert.equal(TASK_KIND_LABEL.redo, "重做错题");
+		assert.match(redoQueue[0]?.reason ?? "", /再自己试一次/);
+		// 反例：重做提示不得称为独立完成或已真正掌握。
+		assert.doesNotMatch(redoQueue[0]?.reason ?? "", /独立|真正掌握/);
 	});
 
 	it("复习投影类型复用公共字段：courseOptions 优先、旧快照只推导在学课程且陈旧课程不静默开考", () => {
@@ -708,6 +757,20 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		const queueList = document.querySelector<HTMLElement>('[data-testid="review-queue-list"]');
 		assert.ok(practiceCard && queueList);
 		assert.ok((practiceCard.compareDocumentPosition(queueList) & 4) !== 0, "题目卡片应在队列列表之前");
+		// 队列使用自然中文标签和完整「分钟」单位，并保留短屏换行与不可压缩时长。
+		const firstQueueItem = queueList.querySelector<HTMLElement>('[data-testid="queue-item-0"]')!;
+		assert.match(firstQueueItem.textContent ?? "", /订正错题/);
+		assert.match(firstQueueItem.textContent ?? "", /4 分钟/);
+		assert.doesNotMatch(firstQueueItem.textContent ?? "", /\d+m\b|错题修复|新知巩固/);
+		const queueTitle = [...firstQueueItem.querySelectorAll("span")].find(
+			(span) => span.textContent?.trim() === "可导与连续",
+		);
+		assert.ok(queueTitle?.className.includes("break-words"), "短屏题目标题允许换行而不截断");
+		const queueMinutes = [...firstQueueItem.querySelectorAll("span")].find(
+			(span) => /4 分钟/.test(span.textContent ?? ""),
+		);
+		assert.ok(queueMinutes?.className.includes("whitespace-nowrap"), "分钟单位不拆行");
+		assert.match(queueMinutes?.parentElement?.className ?? "", /flex-wrap/, "队列元信息短屏可换行");
 		// 验证移动端 44px 触控高度类与无障碍 role
 		const opt1 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')!;
 		assert.equal(opt1.getAttribute("role"), "radio");
@@ -762,8 +825,10 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		await click('[data-testid="practice-continue-btn"]');
 		assert.ok(document.querySelector('[data-testid="review-round-summary"]'));
 		await click('[data-testid="summary-redo-wrong-btn"]');
+		assert.match(document.querySelector("aside h2")?.textContent ?? "", /重做错题/);
+		assert.match(document.querySelector('[data-testid="queue-item-0"]')?.textContent ?? "", /2 分钟/);
 		const starts = commands.filter((c) => c.action === "start");
-		assert.equal(starts.at(-1)?.questionId, "q1", "错题复做应重新 start 答错的 q1");
+		assert.equal(starts.at(-1)?.questionId, "q1", "错题重做应重新 start 答错的 q1");
 	});
 
 	it("首页交接的指定第二题与 25 分钟在初始载入、作答刷新和下一轮刷新中都不丢失", async () => {
@@ -5321,7 +5386,8 @@ describe("复习地址同步、焦点清除与异步切课边界", () => {
 		await click('[data-testid="exam-redo-wrong-btn"]');
 		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=20");
 		assert.equal(document.querySelector('[data-testid="minutes-20"]')?.getAttribute("aria-pressed"), "true");
-		assert.match(document.querySelector("aside h2")?.textContent ?? "", /错题复做/);
+		assert.match(document.querySelector("aside h2")?.textContent ?? "", /重做错题/);
+		assert.doesNotMatch(document.querySelector("aside h2")?.textContent ?? "", /错题复做/);
 	});
 
 	it("异步切课失败不把旧课题目、上一门课统计或过时反馈显示为新课，不致误提交且可重试恢复", async () => {

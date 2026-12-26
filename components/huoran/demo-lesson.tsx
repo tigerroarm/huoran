@@ -87,7 +87,12 @@ const STEP_SHORT_LABELS: Record<DemoStep, string> = {
 	predict: "1 预测",
 	explore: "2 观察",
 	practice: "3 练习",
-	summary: "4 复练",
+	summary: "4 回顾",
+};
+// 展示层用「回顾与小结」替换内部环节名，避免学生把末步误解成重复刷题。
+const STEP_DISPLAY_LABELS: Record<DemoStep, string> = {
+	...DEMO_STEP_LABELS,
+	summary: "4. 回顾与小结",
 };
 
 function getBrowserStorage(): Storage | null {
@@ -123,7 +128,7 @@ type ContinueCalculusFeedback =
  * 对外契约：
  * - 命名导出 `DemoLesson`，零 Sidebar / Settings / Appearance / ServerEvents 上下文依赖，公开版可直接挂载。
  * - 公开模式全程零模型调用、零网络请求、零个人链接与副作用；示范进度仅存当前浏览器 localStorage，支持二次确认清空。
- * - 仅私人环境（明确传入 `coursesHref`）且三题全交、无待复练错题时展示「接着学导数」，只有主动点击才请求
+ * - 仅私人环境（明确传入 `coursesHref`）且三题全交、没有还没做对的错题时展示「接着学导数」，只有主动点击才请求
  *   `POST /api/huoran/learning { action: "continue-course", pack: "calculus" }`，正式练习与示范记录分开且成绩不迁移。
  * - 严格区分本节完成与长期掌握，绝不宣称已掌握。
  */
@@ -318,14 +323,14 @@ export function DemoLesson({
 				<div className="space-y-1.5">
 					<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 						<h2 id={sectionId} className="text-base font-semibold text-[var(--text-primary)] sm:text-lg">
-							错题回顾与同类复练（{wrongQuestions.length} 题）
+							错题回顾与再试一次（{wrongQuestions.length} 题）
 						</h2>
 						<span className="font-mono text-xs text-[var(--text-muted)] lh-tabular">
-							已独立复练通过 {summary.retryIndependentPassedIds.length} / {wrongQuestions.length}
+							已做对同类题 {summary.retryIndependentPassedIds.length} / {wrongQuestions.length}
 						</span>
 					</div>
 					<p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-						先对照原错选看清卡点，再不看提示、不翻答案独立做对同类变式题，才算通过复练。
+						先对照原错选看清卡点，再不看提示、不翻答案做对同类题，才算过关。
 					</p>
 				</div>
 
@@ -362,7 +367,7 @@ export function DemoLesson({
 
 								<DemoQuestionCard
 									question={question.retry}
-									indexLabel={`复练 #${idx + 1}`}
+									indexLabel={`再试一次 #${idx + 1}`}
 									attempt={state.retryAttempts[question.id] ?? createEmptyAttempt()}
 									testIdPrefix={`demo-retry-${question.id}`}
 									onSelect={(optionId) => setState((prev) => selectRetryOption(prev, question.id, optionId))}
@@ -382,10 +387,10 @@ export function DemoLesson({
 		{ label: "独立答对", value: `${summary.independentCorrectCount} / ${summary.totalQuestions}`, tone: "text-[var(--semantic-mastered)]" },
 		{ label: "借助提示", value: `${summary.hintAssistedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
 		{ label: "看过答案", value: `${summary.answerRevealedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
-		{ label: "待复练错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
+		{ label: "还没做对的错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
 	] as const;
 
-	// 只有私人环境（明确传课程链接）且三题已全部提交、没有待复练错题时，才展示「接着学导数」主按钮。
+	// 只有私人环境（明确传课程链接）且三题已全部提交、没有还没做对的错题时，才展示「接着学导数」主按钮。
 	const normalizedCoursesHref =
 		typeof coursesHref === "string" && coursesHref.trim().length > 0 ? coursesHref.trim() : null;
 	const isIncomplete = summary.submittedCount < summary.totalQuestions;
@@ -395,7 +400,7 @@ export function DemoLesson({
 	// 归档反馈出现时，将「前往课程页恢复」提升为唯一主按钮，避免与「接着学导数」同屏竞争主操作。
 	const isArchivedFeedback =
 		canContinueCalculus && continueFeedback.kind === "archived" && normalizedCoursesHref !== null;
-	// 有继续练习或私人课程入口时，将主流程与「本节复练」辅助操作明确分层。
+	// 有继续练习或私人课程入口时，将主流程与重学/重做辅助操作明确分层。
 	const hasContinueGroup = isIncomplete || canContinueCalculus || normalizedCoursesHref !== null;
 	const secondaryActionVariant =
 		hasContinueGroup || hasUnresolvedWrong ? "ghost" : "outline";
@@ -511,7 +516,7 @@ export function DemoLesson({
 									type="button"
 									data-testid={`demo-step-tab-${step}`}
 									aria-current={active ? "step" : undefined}
-									aria-label={`第 ${index + 1} 步：${DEMO_STEP_LABELS[step]}${completed ? "（已完成）" : ""}`}
+									aria-label={`第 ${index + 1} 步：${STEP_DISPLAY_LABELS[step]}${completed ? "（已完成）" : ""}`}
 									onClick={() => goToStep(step)}
 									className={cn(
 										"flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-medium transition-colors sm:justify-between sm:gap-2 sm:px-3 sm:text-sm",
@@ -521,7 +526,7 @@ export function DemoLesson({
 									)}
 								>
 									<span className="sm:hidden">{STEP_SHORT_LABELS[step]}</span>
-									<span className="hidden min-w-0 truncate sm:inline">{DEMO_STEP_LABELS[step]}</span>
+									<span className="hidden min-w-0 truncate sm:inline">{STEP_DISPLAY_LABELS[step]}</span>
 									{completed && (
 										<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)] sm:size-4" aria-hidden="true" />
 									)}
@@ -697,7 +702,7 @@ export function DemoLesson({
 					<section data-testid="demo-stage-practice" aria-labelledby="demo-practice-heading" className="space-y-4">
 						<div className="flex flex-wrap items-end justify-between gap-2">
 							<div className="space-y-1">
-								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与变式检验</p>
+								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与同类题练习</p>
 								<h2 id="demo-practice-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
 									独立完成 {DEMO_PRACTICE_QUESTIONS.length} 道小题
 								</h2>
@@ -741,7 +746,7 @@ export function DemoLesson({
 					</section>
 				)}
 
-				{/* 步骤 4：错题复练与本节结果 */}
+				{/* 步骤 4：错题回顾与本节结果 */}
 				{state.currentStep === "summary" && (
 					<section data-testid="demo-stage-summary" aria-labelledby="demo-summary-heading" className="space-y-4">
 						<div
@@ -925,14 +930,11 @@ export function DemoLesson({
 								</div>
 							)}
 
-							{/* 辅助复练/重学组：明确区分整节重学与只重做三题；页面头尾已保留返回首页，此处不再重复返回工作台 */}
+							{/* 辅助重学/重做组：明确区分整节重学与只重做三题；窄屏允许换行且按钮保持不缩水，页面头尾已保留返回首页。 */}
 							<div
 								data-testid="demo-summary-secondary-actions"
 								className="flex flex-wrap items-center gap-x-2 gap-y-1.5"
 							>
-								{hasContinueGroup && (
-									<span className="text-xs text-[var(--text-muted)]">本节复练：</span>
-								)}
 								<Button
 									type="button"
 									size="sm"

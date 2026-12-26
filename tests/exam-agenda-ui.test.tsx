@@ -508,6 +508,8 @@ describe("ReviewWorkspace 考前安排", () => {
 		assert.equal(todayLink.getAttribute("href"), "/review?topic=t1&question=q1&minutes=10&course=c1");
 		assert.match(todayLink.textContent ?? "", /可导与连续/);
 		assert.match(todayLink.textContent ?? "", /4 分钟/);
+		assert.match(todayLink.textContent ?? "", /订正错题/);
+		assert.doesNotMatch(todayLink.textContent ?? "", /错题修复|新知巩固/);
 		// 反例：今日链接不得使用负横向外边距导致超出容器 8px，且应提供克制右箭头提示可点击。
 		assert.doesNotMatch(todayLink.className, /(?:^|\s)-mx-/);
 		assert.doesNotMatch(todayLink.className, /(?:^|\s)shadow-/);
@@ -515,6 +517,8 @@ describe("ReviewWorkspace 考前安排", () => {
 		const readingLink = byTestId<HTMLAnchorElement>("exam-agenda-today-item-t1b");
 		assert.equal(readingLink.getAttribute("href"), "/review?topic=t1b&minutes=10&course=c1");
 		assert.match(readingLink.textContent ?? "", /先读原文这一节/);
+		assert.match(readingLink.textContent ?? "", /开始学习/);
+		assert.doesNotMatch(readingLink.textContent ?? "", /新知巩固|到期复习/);
 
 		const future = byTestId("exam-agenda-future-item-t-future");
 		assert.equal(future.querySelector("a"), null, "未来任务只读，不提供链接");
@@ -962,12 +966,13 @@ describe("CourseWorkspace 考前安排", () => {
 		assert.equal(agendaRequests.length, 1);
 
 		const todaySprint = byTestId("exam-agenda-today-item-t1");
-		assert.match(todaySprint.textContent ?? "", /可开始学新知（冲刺）/);
-		assert.doesNotMatch(todaySprint.textContent ?? "", /前置知识已具备/);
+		assert.match(todaySprint.textContent ?? "", /可以开始学习（冲刺）/);
+		assert.doesNotMatch(todaySprint.textContent ?? "", /前置知识已具备|新知/);
 		assert.doesNotMatch(todaySprint.className, /(?:^|\s)-mx-|(?:^|\s)shadow-/);
 
 		const todayNoQuestion = byTestId("exam-agenda-today-item-t1b");
-		assert.match(todayNoQuestion.textContent ?? "", /可学新知，暂无题（冲刺）/);
+		assert.match(todayNoQuestion.textContent ?? "", /可以开始学习，暂无题目（冲刺）/);
+		assert.doesNotMatch(todayNoQuestion.textContent ?? "", /新知/);
 
 		const multiPrereq = byTestId("exam-agenda-future-item-t-multi");
 		assert.match(multiPrereq.textContent ?? "", /需先通过「导数的定义」、「链式法则」/);
