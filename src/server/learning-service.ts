@@ -1,0 +1,94 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import type { LearningCommand, LearningResult, LearningTopic } from "../core/learning.ts";
+import { learningGuidance } from "../core/learning-strategy.ts";
+import { DAY_MS } from "../core/study-stats.ts";
+import { LearningLedger, learningFile } from "../store/learning.ts";
+import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse } from "./learning-courses.ts";
+import { generatePracticeQuestion } from "./learning-generation.ts";
+import { actOnSession, getHelp, LearningError, required, startPractice, submitPractice } from "./learning-session.ts";
+import { readLearningMaterial } from "./learning-materials.ts";
+import type { ResolvedQuiz } from "./learning-quiz.ts";
+
+export function withLedger<T>(work: (store: LearningLedger) => T, write = false): T {
+	const store = new LearningLedger();
+	try { return store.transaction(() => work(store), !write); }
+	finally { store.close(); }
+}
+
+/** 历史用户首次访问前不创建空档案；损坏的证据库也不能阻止他们阅读讲义和提问。 */
+export function learningOverview() {
+	if (existsSync(learningFile())) {
+		try {
+			return withLedger(store => ({ topics: store.topics(), times: store.activitySince(Date.now() - 8 * DAY_MS) }));
+		} catch { console.warn("[learning] 暂时无法读取答题记录。"); }
+	}
+	return { topics: [] as LearningTopic[], times: [] as number[] };
+}
+
+export function evidencePrompt(query: string, topics: LearningTopic[]) {
+	return topics.length ? learningGuidance(topics, query) : "";
+}
+
+export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCommand, {action:"generate"}>, now: number): LearningResult {
+	switch (input.action) {
+		case "create": {
+			if (input.course.sourceId && !readLearningMaterial(input.course.sourceId)) throw new LearningError("找不到指定资料。", 404);
+			return { courseId: createLearningCourse(store, input.course, now).id };
+		}
+		case "update": {
+			const course = required(store.course(input.courseId), "找不到这门课程。");
+			store.saveCourse({ ...course, title: input.title, goal: input.goal, examDate: input.examDate || undefined, minutes: input.minutes });
+			return { courseId: course.id };
+		}
+		case "import": return { courseId: importCourse(store, input.pack, now).id };
+		case "understood": {
+			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
+			if (topic.stage === "new") store.saveTopic({ ...topic, stage: "exploring", lastAt: now, reason: "已看懂讲解，下一步请独立试一道题。" });
+			return { courseId: topic.courseId };
+		}
+		case "start": {
+			const question = required(store.question(input.questionId), "这道题不存在。");
+			return { sessionId: startPractice(store, question, now).id, questionId: question.id };
+		}
+		default: return actOnSession(store, input, now);
+	}
+}
+
+export async function runLearningCommand(input: LearningCommand, signal: AbortSignal): Promise<LearningResult> {
+	if (input.action !== "generate") return withLedger(store => runLocalCommand(store, input, Date.now()), true);
+	const { course, topic, original } = withLedger(store => {
+		const topic = required(store.topic(input.topicId), "找不到这个知识点。");
+		const course = required(store.course(topic.courseId), "找不到这门课程。");
+		const original = input.variantOf ? required(store.question(input.variantOf), "找不到原题。")
+			: store.questions(course.id).findLast(q => q.topicId === topic.id);
+		if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
+		return { course, topic, original };
+	});
+	const question = await generatePracticeQuestion(course, topic, original?.prompt, signal);
+	return withLedger(store => {
+		const existing = store.questions(course.id).find(q => q.prompt.normalize("NFKC") === question.prompt.normalize("NFKC"));
+		if (existing) throw new LearningError("模型重复了已有题目，请换一道。", 409);
+		return { questionId: addPracticeQuestion(store, topic.id, question, "generated").id };
+	}, true);
+}
+
+/** 讲义与对话原题只收第一次提交，后续练习从复习页单独开题。 */
+export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, choice: number | null, reasoning: string | undefined, now: number) {
+	let question = store.question(quiz.stableId);
+	if (!question) {
+		const courseId = quiz.source + "_" + quiz.sourceId;
+		if (!store.course(courseId)) store.saveCourse({ id: courseId, title: quiz.courseTitle, goal: "", minutes: 25, createdAt: now });
+		const topicId = createHash("sha256").update(JSON.stringify([courseId, quiz.topicTitle])).digest("hex");
+		if (!store.topic(topicId)) store.saveTopic(emptyTopic(courseId, quiz.topicTitle, topicId));
+		question = addPracticeQuestion(store, topicId, quiz.question, quiz.source, quiz.stableId);
+	}
+	const previous = store.attempts(question.topicId).find(a => a.questionId === question.id);
+	if (previous) return { attempt: previous };
+	const session = startPractice(store, question, now);
+	if (choice === null) {
+		getHelp(store, session, question, "solution", now);
+		return { viewed: true };
+	}
+	return { attempt: submitPractice(store, session, question, { choice, reasoning }, now) };
+}

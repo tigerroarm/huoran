@@ -125,7 +125,7 @@ function readOptionalText(
 	return readText(record[key], `${path}.${key}`, maxLength);
 }
 
-function parseQuestion(value: unknown, path: string): PackQuestion {
+export function parseQuestion(value: unknown, path: string): PackQuestion {
 	const record = readRecord(value, path, [
 		"prompt",
 		"options",

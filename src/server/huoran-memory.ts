@@ -16,6 +16,9 @@ import {
 	type LearnerProfile,
 } from "../core/learner-memory.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { learningOverview, evidencePrompt } from "./learning-service.ts";
+import { normalizeMemoryTitle, isStuckMemoryKind } from "../core/learner-memory.ts";
+import type { LearningTopic } from "../core/learning.ts";
 
 const DIR = path.join(PATHS.data, "huoran");
 const MEMORY_FILE = path.join(DIR, "memory.json");
@@ -112,5 +115,23 @@ export function latestLearnerQuestion(messages: readonly unknown[]): string {
 
 /** 对话系统提示里的记忆片段；带当前问题时按相关度筛选，没有内容时返回空串。 */
 export function learningMemoryPrompt(query = ""): string {
-	return learnerMemoryContext(readLearnerMemory(), query);
+	const { topics } = learningOverview();
+	const memory = reconcileLearningEvidence(readLearnerMemory(), topics);
+	return [learnerMemoryContext(memory, query), evidencePrompt(query, topics)].filter(Boolean).join("\n\n");
+}
+
+/** 答题证据只改变同一知识点的当前判断。不同课程中标题相同且未标明归属时保留原记录。 */
+export function reconcileLearningEvidence(memory: LearnerMemory, topics: LearningTopic[]): LearnerMemory {
+	if (!topics.length) return memory;
+	const byId = new Map(topics.map(topic => [topic.id, topic]));
+	const byTitle = Map.groupBy(topics, topic => normalizeMemoryTitle(topic.title));
+	const entries = memory.entries.filter(entry => {
+		if (entry.kind !== "strength" && !isStuckMemoryKind(entry.kind)) return true;
+		const matches = byTitle.get(normalizeMemoryTitle(entry.title));
+		const topic = entry.conceptId ? byId.get(entry.conceptId) : matches?.length === 1 ? matches[0] : undefined;
+		if (!topic?.lastAt || !topic.attempts || (entry.source === "learner" && Date.parse(entry.updatedAt) > topic.lastAt)) return true;
+		if (entry.kind === "strength") return topic.stage === "mastered";
+		return topic.stage !== "mastered" && topic.stage !== "transfer" && topic.stage !== "independent";
+	});
+	return { ...memory, entries };
 }
