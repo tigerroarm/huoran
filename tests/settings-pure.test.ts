@@ -366,25 +366,31 @@ describe("keyStatusLine — the minimal at-a-glance state", () => {
 });
 
 describe("first-run gate — slotsConfigured + setupStage (model-slots wave)", () => {
-	it("slotsConfigured: all three slot models required — thinking levels are optional", () => {
+	it("slotsConfigured: only strong.model is required — cheap/vision are on-demand and levels are optional", () => {
 		assert.equal(slotsConfigured(undefined), false, "no record = unconfigured");
 		assert.equal(slotsConfigured({}), false, "empty models section");
 		assert.equal(
 			slotsConfigured({
 				strong: { model: { provider: "zai", id: "glm-5.3-flash" } },
-				cheap: { model: { provider: "zai", id: "glm-4.7-flash" } },
 			}),
-			false,
-			"vision missing",
+			true,
+			"strong alone configures the app (text roles fall back to strong; vision stays optional)",
 		);
 		assert.equal(
 			slotsConfigured({
 				strong: { model: { provider: "zai", id: "glm-5.3-flash" } },
 				cheap: { model: { provider: "zai", id: "glm-4.7-flash" } },
-				vision: { model: { provider: "openai", id: "gpt-5.2" } },
 			}),
 			true,
-			"all three picked",
+			"cheap without vision is also valid",
+		);
+		assert.equal(
+			slotsConfigured({
+				cheap: { model: { provider: "zai", id: "glm-4.7-flash" } },
+				vision: { model: { provider: "openai", id: "gpt-5.2" } },
+			}),
+			false,
+			"cheap/vision without strong cannot start conversations",
 		);
 		// a thinking-only pin does NOT configure the slot
 		assert.equal(

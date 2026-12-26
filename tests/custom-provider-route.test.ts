@@ -92,6 +92,38 @@ describe("POST /api/custom-provider — typed ids and a failed probe", () => {
 		assert.deepEqual(stored(), before, "nothing is stored on an auth failure");
 	});
 
+	it("saves a discovered local keyless endpoint through the existing custom-provider route", async () => {
+		seed({ version: 1 });
+		let seenUrl = "";
+		globalThis.fetch = (async (input: unknown) => {
+			seenUrl = String(input);
+			return Response.json({ data: [{ id: "llama3:latest" }] });
+		}) as typeof fetch;
+		const res = await post({ baseUrl: "http://127.0.0.1:11434/v1" });
+		assert.equal(res.status, 200);
+		assert.equal(seenUrl, "http://127.0.0.1:11434/v1/models");
+		const cp = stored().customProvider;
+		assert.equal(cp?.baseUrl, "http://127.0.0.1:11434/v1");
+		assert.equal(cp?.authMode, "keyless");
+		assert.deepEqual(cp?.models, [{ id: "llama3:latest" }]);
+	});
+
+	it("rejects a key that cannot ride an HTTP header before probing or saving", async () => {
+		seed({ version: 1 });
+		let called = 0;
+		globalThis.fetch = (async () => {
+			called++;
+			throw new Error("must not probe");
+		}) as typeof fetch;
+		for (const key of ["bad\nkey", "bad\rkey", "bad\u0000key", "密钥", "bad\u007fkey"]) {
+			const res = await post({ baseUrl: BASE, key, manualModels: "m1" });
+			assert.equal(res.status, 400, JSON.stringify(key));
+			assert.match((await res.json()).error, /HTTP header/);
+		}
+		assert.equal(called, 0);
+		assert.deepEqual(stored(), { version: 1 });
+	});
+
 	it("a new endpoint with no model list starts from the typed ids alone", async () => {
 		seed(CONNECTED);
 		answerWith(404, "Not Found");

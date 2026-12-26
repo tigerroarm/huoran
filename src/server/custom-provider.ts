@@ -116,6 +116,18 @@ export function syncCustomProvider(): void {
 	piModels();
 }
 
+/** A fetch-safe bearer value: CR/LF/NUL and other controls, DEL, and
+ *  non-Latin1 code points cannot ride an HTTP header and would otherwise turn
+ *  into a generic network failure (saving a bad key when manual ids allow a
+ *  fallback). Keys stay length-agnostic and printable-ASCII/Latin1-only. */
+export function isHeaderSafeApiKey(key: string): boolean {
+	for (const char of key) {
+		const code = char.codePointAt(0)!;
+		if (code > 0xff || (code < 0x20 && code !== 0x09) || code === 0x7f) return false;
+	}
+	return true;
+}
+
 /** Outcome of a model-discovery probe. `status` is the endpoint's HTTP status
  *  when it answered at all, so callers can tell a rejected key from a missing
  *  model list. */
@@ -130,6 +142,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 	const base = normalizeBaseUrl(baseUrl);
 	if (!base) return { ok: false, error: "Base URL must be a valid http(s) URL" };
 	const key = apiKey?.trim();
+	if (key !== undefined && !isHeaderSafeApiKey(key)) return { ok: false, error: "API key contains characters that cannot be sent in an HTTP header", fatal: true };
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 15_000);
 	try {

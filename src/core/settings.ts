@@ -314,13 +314,14 @@ export function customProviderUsable(
 	return Boolean(cp?.baseUrl);
 }
 
-/** First-run gate (model-slots wave, owner 2026-09-20): the app refuses
- *  to start chats until the user has actively picked all three slots —
- *  there ARE no defaults for 33 providers; a configured app is one whose
- *  models section carries a model in every slot. Thinking levels stay
- *  optional (absent = the resolved tier's budget). */
+/** First-run gate (on-demand model capabilities): a configured app needs
+ *  ONLY a strong model — there are no defaults for 33 providers, and the
+ *  strong slot keeps conversations working. Cheap is optional because text
+ *  roles fall back to strong when it is unset; vision stays optional and is
+ *  never fabricated for models without image capability. Thinking levels
+ *  remain optional (absent = the resolved tier's budget). */
 export function slotsConfigured(models: ModelsSettings | undefined): boolean {
-	return Boolean(models?.strong?.model && models?.cheap?.model && models?.vision?.model);
+	return Boolean(models?.strong?.model);
 }
 
 /** Which slot a role draws from (model slots wave, 2026-09-20). Includes the
