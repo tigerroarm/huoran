@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 import {
 	AlertCircleIcon,
 	ArrowRightIcon,
@@ -89,12 +89,15 @@ const FULL_WIDTH_TYPES = new Set<StudyUiBlock["type"]>([
 	"explain",
 ]);
 
+const TITLE_CLASS = "mt-2.5 max-w-[38rem] font-title text-[22px] font-semibold leading-[1.32] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[26px]";
+
 function InlineRichText({ text, className }: { text: string; className?: string }) {
 	if (!text.includes("$")) return <span className={className}>{text}</span>;
+	// Markdown 会输出 div/p 块；这里用流式容器承接并压成行内排版，避免塞进 p、标题或按钮导致非法嵌套。
 	return (
-		<span className={cn("[&_div]:inline [&_p]:inline [&_p]:m-0", className)}>
+		<div className={cn("inline [&_div]:inline [&_p]:inline [&_p]:m-0", className)}>
 			<HostMarkdown text={text} />
-		</span>
+		</div>
 	);
 }
 
@@ -159,9 +162,9 @@ function BlockFrame({ block, children, className }: { block: StudyUiBlock; child
 				{block.title && (
 					<>
 						<span className="h-px min-w-4 flex-1 bg-[var(--border-hairline)]" />
-						<span className="max-w-[72%] truncate font-ui text-[13px] font-medium text-[var(--text-secondary)]">
+						<div className="min-w-0 max-w-[72%] truncate font-ui text-[13px] font-medium text-[var(--text-secondary)]">
 							<InlineRichText text={block.title} />
-						</span>
+						</div>
 					</>
 				)}
 			</div>
@@ -179,7 +182,7 @@ function ExplainBlock({ block }: { block: StudyUiBlock }) {
 		<BlockFrame block={block}>
 			{block.body && <MarkdownBody text={block.body} />}
 			{block.items && <KeypointGrid items={block.items} />}
-			{block.note && <p className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -204,10 +207,10 @@ function CalloutBlock({ block }: { block: StudyUiBlock }) {
 			<div className={cn("mb-2 flex items-center gap-2 text-[12.5px] font-semibold", labelTone)}>
 				<LightbulbIcon className="size-3.5" />
 				<span>{label}</span>
-				{block.title && <span className="font-medium text-[var(--text-secondary)]">· <InlineRichText text={block.title} /></span>}
+				{block.title && <div className="min-w-0 font-medium text-[var(--text-secondary)]">· <InlineRichText text={block.title} /></div>}
 			</div>
 			{block.body && <MarkdownBody text={block.body} />}
-			{block.note && <p className="mt-2 text-[13px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-2 text-[13px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</aside>
 	);
 }
@@ -219,7 +222,7 @@ function DiagramBlock({ block }: { block: StudyUiBlock }) {
 			<div data-testid="study-ui-diagram" className="overflow-x-auto rounded-[10px] bg-[var(--bg-canvas)] px-4 py-5">
 				<HostMarkdown text={`\`\`\`mermaid\n${source}\n\`\`\``} />
 			</div>
-			{block.caption && <p className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.caption} /></p>}
+			{block.caption && <div className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.caption} /></div>}
 		</BlockFrame>
 	);
 }
@@ -249,7 +252,7 @@ function BarsBlock({ block }: { block: StudyUiBlock }) {
 					return (
 						<div key={`${idx}-${item.label}`} className="space-y-1.5">
 							<div className="flex items-baseline justify-between gap-3">
-								<span className="text-[14px] font-medium text-[var(--text-primary)]"><InlineRichText text={item.label} /></span>
+								<div className="min-w-0 text-[14px] font-medium text-[var(--text-primary)]"><InlineRichText text={item.label} /></div>
 								<span className="font-mono text-[13px] font-semibold text-[var(--text-primary)] lh-tabular">
 									{Number.isInteger(item.value) ? item.value : item.value.toFixed(2)}{unit}
 								</span>
@@ -260,12 +263,12 @@ function BarsBlock({ block }: { block: StudyUiBlock }) {
 									style={{ width: `${pct}%` }}
 								/>
 							</div>
-							{item.note && <p className="text-[12.5px] leading-5 text-[var(--text-secondary)]"><InlineRichText text={item.note} /></p>}
+							{item.note && <div className="text-[12.5px] leading-5 text-[var(--text-secondary)]"><InlineRichText text={item.note} /></div>}
 						</div>
 					);
 				})}
 			</div>
-			{block.note && <p className="mt-4 text-[13px] leading-6 text-[var(--text-muted)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-4 text-[13px] leading-6 text-[var(--text-muted)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -339,7 +342,7 @@ function FormulaBlock({ block }: { block: StudyUiBlock }) {
 			<div className="overflow-x-auto rounded-[10px] bg-[var(--bg-canvas)] px-5 py-6 text-center text-[17px] leading-[1.8]">
 				<HostMarkdown text={markdown} />
 			</div>
-			{block.note && <p className="mt-3 text-center text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-3 text-center text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -363,6 +366,7 @@ function TimelineBlock({ block }: { block: StudyUiBlock }) {
 }
 
 function FlashcardsBlock({ block }: { block: StudyUiBlock }) {
+	const idBase = useId();
 	const [flipped, setFlipped] = useState<ReadonlySet<number>>(new Set());
 	const toggle = (index: number) => setFlipped((previous) => {
 		const next = new Set(previous);
@@ -375,16 +379,22 @@ function FlashcardsBlock({ block }: { block: StudyUiBlock }) {
 			<div className={cn("grid gap-3", cards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
 				{cards.map((card, index) => {
 					const isFlipped = flipped.has(index);
+					const contentId = `${idBase}-card-${index}`;
 					return (
-						<button type="button" key={`${index}-${card.front.slice(0, 12)}`} onClick={() => toggle(index)}
-							className="group min-h-32 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4.5 text-left transition-colors hover:border-[var(--border-strong)]">
+						<div key={`${index}-${card.front.slice(0, 12)}`}
+							className="group relative min-h-32 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4.5 text-left transition-colors hover:border-[var(--border-strong)] focus-within:border-[var(--border-strong)]">
+							{/* 卡片正文是块级 Markdown，原生按钮只做覆盖层，避免 button 内含 div/p。 */}
+							<button type="button" aria-pressed={isFlipped} aria-labelledby={contentId} onClick={() => toggle(index)}
+								className="absolute inset-0 z-10 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring">
+								<span className="sr-only" aria-hidden="true">{`${isFlipped ? "背面" : "正面"} ${String(index + 1).padStart(2, "0")} ${isFlipped ? card.back : card.front} ${isFlipped ? "点一下翻回正面" : "想好了就翻开"}`}</span>
+							</button>
 							<div className="flex items-center justify-between font-mono text-[12px] text-[var(--text-muted)] lh-tabular">
 								<span>{isFlipped ? "背面" : "正面"}</span>
 								<span>{String(index + 1).padStart(2, "0")}</span>
 							</div>
-							<div className="mt-3 text-[15.5px] font-medium leading-[1.6] text-[var(--text-primary)]"><InlineRichText text={isFlipped ? card.back : card.front} /></div>
+							<div id={contentId} className="mt-3 text-[15.5px] font-medium leading-[1.6] text-[var(--text-primary)]"><InlineRichText text={isFlipped ? card.back : card.front} /></div>
 							<div className="mt-3 text-[12px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">{isFlipped ? "点一下翻回正面" : "想好了就翻开"}</div>
-						</button>
+						</div>
 					);
 				})}
 			</div>
@@ -403,6 +413,7 @@ function QuizBlock({
 	toolCallId: string;
 	blockIndex: number;
 }) {
+	const optionIdBase = useId();
 	const rawOptions = useMemo(() => block.options ?? [], [block.options]);
 	const hasOptions = rawOptions.length > 0;
 	const offlineOptions = useMemo(
@@ -515,22 +526,31 @@ function QuizBlock({
 							const optionIsWrongPicked =
 								(quiz.attempt !== null && !quiz.attempt.correct && index === quiz.attempt.choice)
 								|| (isOfflineChecked && offlineSelectedCorrect === false && active);
+							const optionContentId = `${optionIdBase}-option-${index}`;
 							return (
-								<button
-									type="button"
+								<div
 									key={`${index}-${option.slice(0, 12)}`}
-									disabled={quiz.busy}
-									aria-pressed={active}
-									onClick={() => quiz.selectOption(index)}
 									className={cn(
-										"flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-lg border px-4 py-3 text-left text-base text-[var(--text-primary)] transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+										"relative flex min-h-11 w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-base text-[var(--text-primary)] transition-colors",
 										active
 											? "border-[var(--accent-primary)] bg-[var(--bg-canvas)]"
 											: "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]",
 										optionIsRight && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)]",
 										optionIsWrongPicked && "border-[var(--semantic-stuck)] bg-[var(--semantic-stuck-bg)]",
+										quiz.busy && "opacity-60",
 									)}
 								>
+									{/* 选项正文是块级 Markdown，原生按钮只做覆盖层，避免 button 内含 div/p。 */}
+									<button
+										type="button"
+										disabled={quiz.busy}
+										aria-pressed={active}
+										aria-labelledby={optionContentId}
+										onClick={() => quiz.selectOption(index)}
+										className="absolute inset-0 z-10 cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
+									>
+										<span className="sr-only" aria-hidden="true">{`${formatOptionLabel(index)} ${option}`}</span>
+									</button>
 									<span
 										className={cn(
 											"mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm bg-[var(--bg-elevated)] font-mono text-xs font-medium text-[var(--text-secondary)] lh-tabular",
@@ -540,16 +560,16 @@ function QuizBlock({
 									>
 										{formatOptionLabel(index)}
 									</span>
-									<span className="min-w-0 flex-1">
+									<div id={optionContentId} className="min-w-0 flex-1">
 										<MarkdownBody text={option} className="text-base" />
-									</span>
+									</div>
 									{optionIsRight && (
 										<CheckCircle2Icon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
 									)}
 									{optionIsWrongPicked && (
 										<XCircleIcon className="mt-1 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
 									)}
-								</button>
+								</div>
 							);
 						})}
 					</div>
@@ -845,10 +865,16 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 					<span className="text-[var(--border-strong)]">·</span>
 					<span>{spec.blocks.length} 个模块</span>
 				</div>
-				<h3 className="mt-2.5 max-w-[38rem] font-title text-[22px] font-semibold leading-[1.32] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[26px]">
-					<InlineRichText text={spec.title} />
-				</h3>
-				{spec.subtitle && <p className="mt-2 max-w-2xl text-[14.5px] leading-[1.65] text-[var(--text-secondary)]"><InlineRichText text={spec.subtitle} /></p>}
+				{spec.title.includes("$") ? (
+					<div role="heading" aria-level={3} className={TITLE_CLASS}>
+						<InlineRichText text={spec.title} />
+					</div>
+				) : (
+					<h3 className={TITLE_CLASS}>
+						<InlineRichText text={spec.title} />
+					</h3>
+				)}
+				{spec.subtitle && <div className="mt-2 max-w-2xl text-[14.5px] leading-[1.65] text-[var(--text-secondary)]"><InlineRichText text={spec.subtitle} /></div>}
 				{spec.sources && spec.sources.length > 0 && (
 					<div className="mt-3.5 flex flex-wrap items-center gap-2">
 						<span className="text-[12px] text-[var(--text-muted)]">依据</span>

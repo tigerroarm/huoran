@@ -851,15 +851,15 @@ function QuadraticParabolaExplorer({ block }: { block: StudyUiBlock }) {
 
 			<div className="grid gap-3 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:grid-cols-3">
 				<label htmlFor={aId} className="space-y-1.5">
-					<div className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">开口 a</span><span>{formatNum(a, 1)}</span></div>
+					<span className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">开口 a</span><span>{formatNum(a, 1)}</span></span>
 					<input id={aId} type="range" min={-2.5} max={2.5} step={0.1} value={a} onChange={(e) => setA(Number(e.target.value))} className="lh-slider w-full" />
 				</label>
 				<label htmlFor={hId} className="space-y-1.5">
-					<div className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">对称轴 h</span><span>{formatNum(h, 1)}</span></div>
+					<span className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">对称轴 h</span><span>{formatNum(h, 1)}</span></span>
 					<input id={hId} type="range" min={-3} max={3} step={0.25} value={h} onChange={(e) => setH(Number(e.target.value))} className="lh-slider w-full" />
 				</label>
 				<label htmlFor={kId} className="space-y-1.5">
-					<div className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">顶点纵坐标 k</span><span>{formatNum(k, 1)}</span></div>
+					<span className="flex justify-between font-mono text-[12px]"><span className="text-[var(--text-secondary)]">顶点纵坐标 k</span><span>{formatNum(k, 1)}</span></span>
 					<input id={kId} type="range" min={-4} max={4} step={0.25} value={k} onChange={(e) => setK(Number(e.target.value))} className="lh-slider w-full" />
 				</label>
 			</div>
