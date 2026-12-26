@@ -8,37 +8,21 @@
  */
 
 import fs from "node:fs";
-import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
-import type { ChatStore, ChatStudyIndexEntry } from "../core/ports.ts";
+import type { ChatStore } from "../core/ports.ts";
 import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
-import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
-import { phaseAt3Lh } from "../core/phases.ts";
-import { inspectChatStudyFlags } from "../core/study-stats.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
-
-const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
-
-function chatFile(id: string): string {
-	if (!VALID_CHAT_ID.test(id)) throw new Error(`Invalid chat id: ${id}`);
-	return path.join(/* turbopackIgnore: true */ PATHS.chats, `${id}.json`);
-}
-
-interface StudyIndexCacheEntry {
-	signature: string;
-	entry: ChatStudyIndexEntry | null;
-}
-
-// 首页索引缓存：完整记录只在文件变化时解析，缓存仅保留统计需要的精简字段。
-const studyIndexCache = new Map<string, StudyIndexCacheEntry>();
-
-function fileSignature(stat: fs.Stats): string {
-	return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
-}
+import {
+	chatFile,
+	invalidateChatIndex,
+	listChatStudyIndexEntries,
+	listChatSummaries,
+	parseChatText,
+} from "./chat-index-cache.ts";
 
 /** THE SILENCE LAW (push S6, 2026-10-02): chats-changed announces ONLY
  *  list-SHAPE mutations — createChat, renameChat, deleteChat (below,
@@ -74,25 +58,7 @@ function createChat(title: string, kind?: "practice", direct = false): ChatRecor
  *  A future-version guard lives on the read side (getChat). */
 function writeChat(record: ChatRecord): void {
 	writeFileAtomicSync(chatFile(record.id), JSON.stringify({ ...record, version: CURRENT_CHAT_VERSION }, null, "\t"), { allowInPlaceFallback: true });
-	studyIndexCache.delete(record.id);
-}
-
-function parseChatText(id: string, text: string): ChatRecord | null {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	// Honest refusal (owner ruling 2026-10-10): a record stamped NEWER than
-	// this build (the downgrade scenario) reads as absent, never misparsed —
-	// the next read-modify-write must not rewrite what it doesn't understand.
-	const v = (parsed as { version?: unknown }).version;
-	if (typeof v === "number" && v > CURRENT_CHAT_VERSION) {
-		console.error(`[chat ${id}] record stamped with schema version ${v} > ${CURRENT_CHAT_VERSION} — this app build is older; refusing to read it`);
-		return null;
-	}
-	return parsed as ChatRecord;
+	invalidateChatIndex(record.id);
 }
 
 function getChat(id: string): ChatRecord | null {
@@ -103,120 +69,13 @@ function getChat(id: string): ChatRecord | null {
 	}
 }
 
+/** 列表投影与首页索引共享按文件签名缓存的精简结果（见 chat-index-cache）。 */
 function listChats(): ChatSummary[] {
-	try {
-		fs.mkdirSync(PATHS.chats, { recursive: true });
-		return fs
-			.readdirSync(/* turbopackIgnore: true */ PATHS.chats)
-			.filter((f) => f.endsWith(".json"))
-			.map((f) => getChat(f.slice(0, -5)))
-			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary }) => {
-				// Per-record isolation (Wave B): a record whose messages fail the
-				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
-				// zero-back-compat wipe makes these "corrupt") must not blank the
-				// whole sidebar — same isolation getChat's per-file catch gives.
-				try {
-					return {
-						// turns and extractions stay out of the list payload (list =
-						// summaries; usage aggregates ride the full record, the picker
-						// never needs them).
-						...summary,
-						// Normalized kind: absent record field reads as teach.
-						kind: summary.kind ?? "teach",
-						messageCount: messages.length,
-						// Record-derived status for the session picker: phase from the
-						// transcript's explicit events (probe_done concluded / verdict
-						// accepted — docs/archive/probe-teach-split.md §4), pending question
-						// from the native dangling-call scan. Wave D: both folds read
-						// the NATIVE record (core/phases.ts phaseAt3Lh +
-						// native-messages.ts danglingQuestionOf). Liveness (busy) is
-						// NOT record-derived — the API route merges it (ChatListItem).
-						phase: phaseAt3Lh(messages),
-						pendingQuestion: danglingQuestionOf(messages) !== null,
-						// Practice: a posed problem with no conclude (the sidebar's
-						// "Problem waiting"); false on teaching sessions, which
-						// have no problem tool.
-						pendingProblem: activeProblemOf(messages) !== null,
-					};
-				} catch (err) {
-					console.error(`[chat ${summary.id}] summary projection failed:`, err);
-					return null;
-				}
-			})
-			.filter((s) => s !== null)
-			.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	} catch {
-		return [];
-	}
+	return listChatSummaries();
 }
 
-function projectStudyEntry(record: ChatRecord): ChatStudyIndexEntry | null {
-	try {
-		if (!Array.isArray(record.messages)) return null;
-		const messages = record.messages;
-		const { hasStudyUi, hasVisual, messageTimestamps } = inspectChatStudyFlags(messages);
-		return {
-			id: record.id,
-			title: record.title,
-			kind: record.kind ?? "teach",
-			createdAt: record.createdAt,
-			updatedAt: record.updatedAt,
-			messageCount: messages.length,
-			phase: phaseAt3Lh(messages),
-			pendingQuestion: danglingQuestionOf(messages) !== null,
-			pendingProblem: activeProblemOf(messages) !== null,
-			hasStudyUi,
-			hasVisual,
-			messageTimestamps,
-		};
-	} catch (err) {
-		console.error(`[chat ${record.id}] study index projection failed:`, err);
-		return null;
-	}
-}
-
-/** 首页统计专用：每个文件按 stat 签名缓存；删改/损坏都会被隔离并重新校验。 */
-function listChatStudyIndex(): ChatStudyIndexEntry[] {
-	try {
-		fs.mkdirSync(PATHS.chats, { recursive: true });
-		const names = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats).filter((f) => f.endsWith(".json"));
-		const present = new Set<string>();
-		const entries: ChatStudyIndexEntry[] = [];
-		for (const name of names) {
-			const id = name.slice(0, -5);
-			if (!VALID_CHAT_ID.test(id)) continue;
-			present.add(id);
-			const file = chatFile(id);
-			let signature: string;
-			try {
-				signature = fileSignature(fs.statSync(/* turbopackIgnore: true */ file));
-			} catch {
-				studyIndexCache.delete(id);
-				continue;
-			}
-			const cached = studyIndexCache.get(id);
-			if (cached && cached.signature === signature) {
-				if (cached.entry) entries.push(cached.entry);
-				continue;
-			}
-			let entry: ChatStudyIndexEntry | null = null;
-			try {
-				const record = parseChatText(id, fs.readFileSync(/* turbopackIgnore: true */ file, "utf-8"));
-				entry = record ? projectStudyEntry(record) : null;
-			} catch {
-				entry = null;
-			}
-			studyIndexCache.set(id, { signature, entry });
-			if (entry) entries.push(entry);
-		}
-		for (const id of studyIndexCache.keys()) {
-			if (!present.has(id)) studyIndexCache.delete(id);
-		}
-		return entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-	} catch {
-		return [];
-	}
+function listChatStudyIndex() {
+	return listChatStudyIndexEntries();
 }
 
 /** Persist the full native message list (the record IS the agent state —
@@ -303,7 +162,7 @@ function renameChat(id: string, title: string): ChatRecord {
 function deleteChat(id: string): boolean {
 	try {
 		fs.unlinkSync(chatFile(id));
-		studyIndexCache.delete(id);
+		invalidateChatIndex(id);
 		removeLeftoverTemps(chatFile(id));
 		emit("chats-changed", {}); // only a real removal — the present-entry law
 		return true;

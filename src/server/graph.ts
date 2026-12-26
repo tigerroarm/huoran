@@ -10,6 +10,7 @@ import {
 	type NodeDeletionStats,
 } from "../core/graph-deletion.ts";
 import { extractionStatuses } from "../agent/subagents/extraction.ts";
+import { listChatCostInputs } from "../store/chat-index-cache.ts";
 import { stores } from "./stores.ts";
 import { callCost } from "./pricing.ts";
 
@@ -32,14 +33,8 @@ export function graphView(): GraphSnapshot {
  *  dollars are inferred by the pure core fold (core/cost-summary.ts +
  *  prices.ts) — nothing here stores or caches money. */
 export function graphCosts(): GraphCostSummary {
-	const chats = stores.chatStore
-		.listChats()
-		.flatMap((summary) => {
-			const record = stores.chatStore.getChat(summary.id);
-			return record?.extractions?.length
-				? [{ title: record.title ?? summary.id, extractions: record.extractions }]
-				: [];
-		});
+	// 费用只看提取用量；走共享文件索引，避免热读时逐个 getChat 重扫完整正文。
+	const chats = listChatCostInputs();
 	const sources = stores.graphStore
 		.readSources()
 		.filter((s) => s.extractions?.length)

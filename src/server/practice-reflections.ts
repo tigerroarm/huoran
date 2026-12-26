@@ -5,98 +5,24 @@
  * 会话的投影结果，重复分页不重读完整聊天。每次请求都重新列目录并核对
  * present 集合：会话删除后缓存立即失效，不额外落盘。
  */
-import fs from "node:fs";
-import path from "node:path";
-import { PATHS } from "../../config.ts";
-import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
-import type { LhMessage } from "../core/native-messages.ts";
-import {
-	practiceReflectionsFromMessages,
-	type PracticeReflection,
-	type PracticeReflectionPage,
+import type {
+	PracticeReflection,
+	PracticeReflectionPage,
 } from "../core/practice-reflection.ts";
+import { listChatPracticeReflections } from "../store/chat-index-cache.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
-const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 2048;
 const HEADERS = { "Cache-Control": "private, no-store" };
 
-interface CachedProjection {
-	signature: string;
-	items: PracticeReflection[] | null;
-}
-const projectionCache = new Map<string, CachedProjection>();
-
-function fileSignature(stat: fs.Stats): string {
-	return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`;
-}
-
-function parsePracticeChat(text: string, id: string): { title: string; messages: readonly LhMessage[] } | null {
-	let raw: unknown;
-	try {
-		raw = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-	const record = raw as Record<string, unknown>;
-	const version = record.version;
-	if (typeof version === "number" && version > CURRENT_CHAT_VERSION) return null;
-	if (record.id !== undefined && record.id !== id) return null;
-	if (record.kind !== "practice") return null;
-	if (typeof record.title !== "string" || !Array.isArray(record.messages)) return null;
-	return { title: record.title, messages: record.messages as readonly LhMessage[] };
+function cloneReflection(item: PracticeReflection): PracticeReflection {
+	return { ...item, topics: item.topics.slice() };
 }
 
 function listProjectedReflections(): PracticeReflection[] {
-	let names: string[];
-	try {
-		names = fs.readdirSync(/* turbopackIgnore: true */ PATHS.chats);
-	} catch {
-		projectionCache.clear();
-		return [];
-	}
-	const present = new Set<string>();
-	const items: PracticeReflection[] = [];
-	for (const name of names) {
-		if (!name.endsWith(".json")) continue;
-		const id = name.slice(0, -5);
-		if (!VALID_CHAT_ID.test(id)) continue;
-		present.add(id);
-		const file = path.join(/* turbopackIgnore: true */ PATHS.chats, `${id}.json`);
-		let stat: fs.Stats;
-		try {
-			stat = fs.lstatSync(/* turbopackIgnore: true */ file);
-		} catch {
-			projectionCache.delete(id);
-			continue;
-		}
-		// 只读普通会话文件；符号链接、目录等异常路径不跟随。
-		if (!stat.isFile() || stat.isSymbolicLink()) {
-			projectionCache.delete(id);
-			continue;
-		}
-		const signature = fileSignature(stat);
-		const cached = projectionCache.get(id);
-		if (cached?.signature === signature) {
-			if (cached.items) for (const item of cached.items) items.push(item);
-			continue;
-		}
-		let projected: PracticeReflection[] | null = null;
-		try {
-			const record = parsePracticeChat(fs.readFileSync(/* turbopackIgnore: true */ file, "utf-8"), id);
-			if (record) projected = practiceReflectionsFromMessages(record.messages, { chatId: id, title: record.title });
-		} catch {
-			projected = null;
-		}
-		projectionCache.set(id, { signature, items: projected });
-		if (projected) for (const item of projected) items.push(item);
-	}
-	for (const id of projectionCache.keys()) {
-		if (!present.has(id)) projectionCache.delete(id);
-	}
+	const items = listChatPracticeReflections();
 	items.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 	return items;
 }
@@ -148,7 +74,8 @@ export function listPracticeReflectionPage(options: { limit?: number; cursor?: s
 	const all = listProjectedReflections();
 	let start = 0;
 	if (cursor) while (start < all.length && !afterCursor(all[start]!, cursor)) start++;
-	const items = all.slice(start, start + limit);
+	// 缓存条目是内部不可变投影；对外分页必须返回副本，避免调用方修改污染缓存。
+	const items = all.slice(start, start + limit).map(cloneReflection);
 	const body: PracticeReflectionPage = { items };
 	if (items.length > 0 && start + items.length < all.length) {
 		body.nextCursor = encodeCursor(items[items.length - 1]!);
