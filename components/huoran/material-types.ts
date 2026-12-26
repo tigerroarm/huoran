@@ -7,7 +7,9 @@
  * - 长文阅读必须基于行窗口切片，避免万行资料一次性渲染造成主线程卡顿。
  */
 
-import type { KbSearchResult } from "@/src/core";
+import type { KbSearchResult, LearningCourseInput, MaterialReference } from "@/src/core";
+
+export type { MaterialReference };
 
 export interface MaterialSection {
 	title: string;
@@ -47,6 +49,8 @@ export interface MaterialListResponse {
 export interface MaterialDetailResponse {
 	material: MaterialItem;
 	text: string;
+	/** 详情接口顶层版本；普通文档的 material 不携带 revision，优先使用媒体自身 revision。 */
+	sourceRevision?: string;
 }
 
 export interface MaterialUploadResponse {
@@ -59,22 +63,11 @@ export interface KnowledgeSearchResponse {
 	results: KbSearchResult[];
 }
 
-export interface MaterialTopicAnchor {
-	title: string;
-	line: number;
-}
+export type MaterialTopicAnchor = NonNullable<LearningCourseInput["topicAnchors"]>[number];
 
 export interface MaterialCourseCreateRequest {
 	action: "create";
-	course: {
-		title: string;
-		goal: string;
-		examDate?: string;
-		minutes: number;
-		sourceId: string;
-		topics: string[];
-		topicAnchors?: MaterialTopicAnchor[];
-	};
+	course: LearningCourseInput & { sourceRevision?: string };
 }
 
 export interface MaterialCourseCreateResponse {
@@ -117,14 +110,6 @@ export interface MaterialLocationParams {
 	page?: number;
 	revision?: string;
 	q?: string;
-}
-
-/** 后端课程/题目附带的真实原文锚点；仅有结构完整且版本明确的字段才可用于直达原文。 */
-export interface MaterialReference {
-	id: string;
-	line: number;
-	page?: number;
-	revision: string;
 }
 
 /** 本机 Tesseract OCR 支持的板书图片格式。 */
@@ -491,13 +476,37 @@ export function readMaterialRef(source: unknown): MaterialReference | null {
 	return parseMaterialRef((source as { materialRef?: unknown }).materialRef);
 }
 
+/** 优先采用媒体自身 material.revision（含 PATCH 保存后的新版本），缺失或非法时回退详情顶层 sourceRevision。 */
+export function resolveMaterialRevision(
+	material: Pick<MaterialItem, "revision">,
+	sourceRevision?: unknown,
+): string | null {
+	if (typeof material.revision === "string" && material.revision.trim()) return material.revision.trim();
+	if (typeof sourceRevision === "string" && sourceRevision.trim()) return sourceRevision.trim();
+	return null;
+}
+
+/** 将详情顶层版本归一到 UI 内部资料对象；非法版本会被移除，不参与信任判断。 */
+export function withResolvedMaterialRevision(material: MaterialItem, sourceRevision?: unknown): MaterialItem {
+	const revision = resolveMaterialRevision(material, sourceRevision);
+	if (revision === null) {
+		if (material.revision === undefined) return material;
+		const { revision: _invalid, ...rest } = material;
+		return rest;
+	}
+	if (material.revision === revision) return material;
+	return { ...material, revision };
+}
+
 /** 校对 revision 与请求版本一致时才信任地址里的行/页定位。 */
 export function isMaterialRevisionTrusted(
 	material: Pick<MaterialItem, "revision">,
 	requestedRevision: string | null | undefined,
 ): boolean {
 	if (!requestedRevision) return true;
-	return typeof material.revision === "string" && material.revision === requestedRevision;
+	return typeof material.revision === "string"
+		&& material.revision.trim().length > 0
+		&& material.revision === requestedRevision;
 }
 
 export interface TopicAnchorCandidate {

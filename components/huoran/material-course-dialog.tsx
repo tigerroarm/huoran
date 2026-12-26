@@ -41,17 +41,15 @@ interface EditableTopic {
 
 type OutlineMode = "local" | "model";
 
-interface OutlineTopic {
-	title: string;
-	line: number;
-	page?: number;
-}
+type OutlineTopic = MaterialTopicAnchor & { page?: number };
 
 interface OutlineResult {
 	title: string;
 	topics: OutlineTopic[];
 	mode: OutlineMode;
 	partial: boolean;
+	/** 取得本大纲时的资料版本；旧接口缺少时省略，不阻止采纳。 */
+	sourceRevision?: string;
 }
 
 interface OutlineRequest {
@@ -83,6 +81,12 @@ function parseOutlineResult(raw: unknown): OutlineResult | null {
 	if (data.mode !== "local" && data.mode !== "model") return null;
 	if (typeof data.partial !== "boolean") return null;
 	if (!Array.isArray(data.topics)) return null;
+	const sourceRevision = data.sourceRevision === undefined
+		? undefined
+		: typeof data.sourceRevision === "string" && data.sourceRevision.trim()
+			? data.sourceRevision.trim()
+			: null;
+	if (sourceRevision === null) return null;
 	const topics: OutlineTopic[] = [];
 	for (const entry of data.topics) {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
@@ -101,7 +105,13 @@ function parseOutlineResult(raw: unknown): OutlineResult | null {
 			...(topic.page !== undefined ? { page: topic.page } : {}),
 		});
 	}
-	return { title: data.title.trim(), topics, mode: data.mode, partial: data.partial };
+	return {
+		title: data.title.trim(),
+		topics,
+		mode: data.mode,
+		partial: data.partial,
+		...(sourceRevision ? { sourceRevision } : {}),
+	};
 }
 
 /**
@@ -133,6 +143,8 @@ export function MaterialCourseDialog({
 	const [outlineError, setOutlineError] = useState<string | null>(null);
 	const [outlineNotice, setOutlineNotice] = useState<string | null>(null);
 	const [outlineRestore, setOutlineRestore] = useState<EditableTopic[] | null>(null);
+	/** 仅记录已应用到章节清单的大纲版本，未应用的预览不得影响建课提交。 */
+	const [appliedSourceRevision, setAppliedSourceRevision] = useState<string | null>(null);
 	const outlineSeqRef = useRef(0);
 	const outlineAbortRef = useRef<AbortController | null>(null);
 	const outlineHintId = useId();
@@ -151,6 +163,7 @@ export function MaterialCourseDialog({
 		setOutlineError(null);
 		setOutlineNotice(null);
 		setOutlineRestore(null);
+		setAppliedSourceRevision(null);
 
 		const current = materialRef.current;
 		if (!open || !current) return;
@@ -264,6 +277,7 @@ export function MaterialCourseDialog({
 		setOutlineRestore(cloneTopics(topics));
 		setTopics(outlineResult.topics.map((item) =>
 			makeTopic(item.title, true, { title: item.title, line: item.line })));
+		setAppliedSourceRevision(outlineResult.sourceRevision ?? null);
 		setOutlineError(null);
 		setOutlineNotice("已应用大纲章节，原有章节可随时恢复。");
 	};
@@ -272,6 +286,7 @@ export function MaterialCourseDialog({
 		if (!outlineRestore || submitting) return;
 		setTopics(cloneTopics(outlineRestore));
 		setOutlineRestore(null);
+		setAppliedSourceRevision(null);
 		setOutlineError(null);
 		setOutlineNotice("已恢复应用前的章节。");
 	};
@@ -337,6 +352,7 @@ export function MaterialCourseDialog({
 				sourceId: material.id,
 				topics: selectedTopics,
 				...(material.id && topicAnchors.length > 0 ? { topicAnchors } : {}),
+				...(appliedSourceRevision ? { sourceRevision: appliedSourceRevision } : {}),
 			},
 		};
 

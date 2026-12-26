@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 import { after, afterEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { installModalDom } from "./modal-dom.ts";
+import type { LearningCourseInput } from "../src/core/index.ts";
 import type { MaterialItem } from "../components/huoran/material-types.ts";
+
+type CourseSubmission = {
+	action: "create";
+	course: LearningCourseInput & { sourceRevision?: string };
+};
 
 // 在加载 react-dom 与 Radix 组件前先准备好隔离 DOM，并开启 React 的 oninput 事件通路。
 const dom = parseHTML("<!doctype html><html><body></body></html>");
@@ -403,12 +409,12 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 	});
 
 	it("应用大纲后提交课程保持 topics:string[] 并附带未改名的 topicAnchors 标题与行号", async () => {
-		const learningBodies: Array<Record<string, unknown>> = [];
+		const learningBodies: CourseSubmission[] = [];
 		const createdIds: string[] = [];
 		installFetch((url, init) => {
 			if (url === "/api/huoran/materials/outline") return Response.json(LOCAL_OUTLINE);
 			if (url === "/api/huoran/learning" && init?.method === "POST") {
-				learningBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				learningBodies.push(JSON.parse(String(init.body)) as CourseSubmission);
 				return Response.json({ courseId: "course_calc_outline_01" });
 			}
 			return undefined;
@@ -447,18 +453,20 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 				],
 			},
 		});
-		const course = learningBodies[0]!.course as { topics: unknown[]; topicAnchors: Array<{ title: string; line: number }> };
+		const course = learningBodies[0]!.course;
 		assert.ok(course.topics.every((topic) => typeof topic === "string"));
+		assert.ok(course.topicAnchors);
 		assert.ok(course.topicAnchors.every((anchor) => typeof anchor.title === "string" && Number.isSafeInteger(anchor.line)));
+		assert.equal("sourceRevision" in course, false, "旧大纲缺少 sourceRevision 时不提交该字段");
 		assert.deepEqual(createdIds, ["course_calc_outline_01"]);
 	});
 
 	it("采纳大纲后排序、改名、取消勾选或出现同名歧义时，只提交仍未改名且无歧义的选中锚点", async () => {
-		const learningBodies: Array<Record<string, unknown>> = [];
+		const learningBodies: CourseSubmission[] = [];
 		installFetch((url, init) => {
 			if (url === "/api/huoran/materials/outline") return Response.json(LOCAL_OUTLINE);
 			if (url === "/api/huoran/learning" && init?.method === "POST") {
-				learningBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				learningBodies.push(JSON.parse(String(init.body)) as CourseSubmission);
 				return Response.json({ courseId: `course_anchor_${learningBodies.length}` });
 			}
 			return undefined;
@@ -485,13 +493,13 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 		await flush();
 
 		assert.equal(learningBodies.length, 1);
-		assert.deepEqual((learningBodies[0]!.course as { topics: unknown }).topics, [
+		assert.deepEqual(learningBodies[0]!.course.topics, [
 			"导数与切线",
 			"柯西中值定理",
 			"拉格朗日中值定理（改名）",
 			"补充章节",
 		]);
-		assert.deepEqual((learningBodies[0]!.course as { topicAnchors: unknown }).topicAnchors, [
+		assert.deepEqual(learningBodies[0]!.course.topicAnchors, [
 			{ title: "导数与切线", line: 2 },
 			{ title: "柯西中值定理", line: 10 },
 		], "排序后的锚点顺序跟随当前章节顺序，改名与新增不猜测行号");
@@ -508,13 +516,95 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 		await flush();
 
 		assert.equal(learningBodies.length, 2);
-		assert.deepEqual((learningBodies[1]!.course as { topics: unknown }).topics, [
+		assert.deepEqual(learningBodies[1]!.course.topics, [
 			"导数与切线",
 			"柯西中值定理",
 			"导数与切线",
 		]);
-		assert.deepEqual((learningBodies[1]!.course as { topicAnchors: unknown }).topicAnchors, [
+		assert.deepEqual(learningBodies[1]!.course.topicAnchors, [
 			{ title: "柯西中值定理", line: 10 },
 		], "重复同名标题有歧义，取消勾选的章节不提交");
+	});
+
+	it("提交附加已应用大纲的 sourceRevision；未应用预览、恢复原章节或切换资料都不串版本", async () => {
+		const learningBodies: CourseSubmission[] = [];
+		let outlineCalls = 0;
+		installFetch((url, init) => {
+			if (url === "/api/huoran/materials/outline") {
+				outlineCalls += 1;
+				return Response.json({
+					...LOCAL_OUTLINE,
+					sourceRevision: `rev_outline_${outlineCalls}`,
+				});
+			}
+			if (url === "/api/huoran/learning" && init?.method === "POST") {
+				learningBodies.push(JSON.parse(String(init.body)) as CourseSubmission);
+				return Response.json({ courseId: `course_revision_${learningBodies.length}` });
+			}
+			return undefined;
+		});
+
+		await renderDialog({ material: CALC_MATERIAL });
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		await clickTestId("course-outline-apply-btn");
+
+		// 第二次整理仅预览不应用，提交必须仍使用已应用大纲的版本。
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		assert.equal(outlineCalls, 2);
+		await clickTestId("course-submit-btn");
+		await flush();
+		assert.equal(learningBodies.length, 1);
+		assert.equal(learningBodies[0]!.course.sourceRevision, "rev_outline_1");
+		assert.deepEqual(learningBodies[0]!.course.topicAnchors, [
+			{ title: "导数与切线", line: 2 },
+			{ title: "拉格朗日中值定理", line: 6 },
+			{ title: "柯西中值定理", line: 10 },
+		]);
+
+		// 恢复原有章节后不再附加版本与锚点。
+		await clickTestId("course-outline-restore-btn");
+		await clickTestId("course-submit-btn");
+		await flush();
+		assert.equal(learningBodies.length, 2);
+		assert.equal("sourceRevision" in learningBodies[1]!.course, false);
+		assert.equal("topicAnchors" in learningBodies[1]!.course, false);
+
+		// 切换资料会重置已应用大纲状态，旧资料的版本不得带入新课。
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		await clickTestId("course-outline-apply-btn");
+		await renderDialog({ material: ATTN_MATERIAL });
+		await clickTestId("course-submit-btn");
+		await flush();
+		assert.equal(learningBodies.length, 3);
+		assert.deepEqual(learningBodies[2]!.course.topics, ["缩放点积注意力"]);
+		assert.equal("sourceRevision" in learningBodies[2]!.course, false);
+	});
+
+	it("大纲响应 sourceRevision 存在但非法时按格式异常拒绝", async () => {
+		let outlineCalls = 0;
+		installFetch((url) => {
+			if (url !== "/api/huoran/materials/outline") return undefined;
+			outlineCalls += 1;
+			return Response.json({
+				...LOCAL_OUTLINE,
+				sourceRevision: outlineCalls === 1 ? 12 : "   ",
+			});
+		});
+
+		await renderDialog({ material: CALC_MATERIAL });
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		assert.match(document.querySelector('[data-testid="course-outline-error"]')!.textContent!, /格式异常/);
+		assert.equal(document.querySelector('[data-testid="course-outline-result"]'), null);
+		assert.deepEqual(topicInputs().map((input) => input.value), ["割线与切线", "拉格朗日中值定理"]);
+
+		await clickTestId("course-outline-local-btn");
+		await flush();
+		assert.equal(outlineCalls, 2);
+		assert.match(document.querySelector('[data-testid="course-outline-error"]')!.textContent!, /格式异常/);
+		assert.equal(document.querySelector('[data-testid="course-outline-result"]'), null);
 	});
 });

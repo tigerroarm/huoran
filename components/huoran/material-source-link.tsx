@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { BookOpenIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { buildMaterialRefUrl, type MaterialReference } from "./material-types";
+import type { MaterialReference } from "@/src/core";
+import { buildMaterialRefUrl } from "./material-types";
 
 /**
  * 结构化原文锚点的统一“看原文”入口。

@@ -238,6 +238,7 @@ async function selectInputFiles(input: HTMLInputElement, files: File[], wait = 2
 function makeDefaultFetch(overrides?: {
 	materials?: MaterialItem[];
 	texts?: Record<string, string>;
+	sourceRevisions?: Record<string, string>;
 	onRequest?: (url: string, init?: RequestInit) => Promise<Response | undefined> | Response | undefined;
 }) {
 	const list = [...(overrides?.materials ?? SAMPLE_MATERIALS)];
@@ -276,7 +277,12 @@ function makeDefaultFetch(overrides?: {
 			if (method === "GET" && id) {
 				const found = list.find((item) => item.id === id);
 				if (!found) return Response.json({ error: "资料不存在" }, { status: 404 });
-				return Response.json({ material: found, text: texts[id] ?? "" });
+				const sourceRevision = overrides?.sourceRevisions?.[id];
+				return Response.json({
+					material: found,
+					text: texts[id] ?? "",
+					...(sourceRevision !== undefined ? { sourceRevision } : {}),
+				});
 			}
 			if (method === "GET") {
 				return Response.json({ materials: list });
@@ -2235,6 +2241,249 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0, "不得按旧行号高亮当前正文");
 		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
 		assert.equal(replacedUrls.length, 0, "首次直达定位不得擅自改写带旧 revision 的地址");
+	});
+
+	it("普通文档通过详情顶层 sourceRevision 校验版本：刷新直达、跳行保留、前进后退正确且无媒体校对入口", async () => {
+		const material: MaterialItem = { ...SAMPLE_MATERIALS[0]! };
+		assert.equal(material.revision, undefined);
+		globalThis.fetch = makeDefaultFetch({
+			materials: [material],
+			texts: { "mat-calc": CALC_TEXT },
+			sourceRevisions: { "mat-calc": "rev_calc_2" },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_2" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+		for (const testId of ["material-review-edit-btn", "material-review-start-btn", "material-review-banner", "material-review-badge"]) {
+			assert.equal(document.querySelector(`[data-testid="${testId}"]`), null, `普通文档不得出现媒体校对入口 ${testId}`);
+		}
+
+		const lineInput = document.querySelector<HTMLInputElement>('[data-testid="material-line-input"]')!;
+		await setInputValue(lineInput, "4");
+		await submitFormOf(lineInput);
+		assert.equal(document.querySelector('[data-line="4"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=4&revision=rev_calc_2");
+
+		const previousSearch = dom.window.location.search;
+		try {
+			dom.window.location.search = "?id=mat-calc&line=6&revision=rev_calc_1";
+			await act(async () => {
+				dom.window.dispatchEvent(new dom.window.Event("popstate"));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.ok(document.querySelector('[data-testid="material-revision-notice"]'), "后退到旧版本地址应提示版本变化");
+			assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0, "旧版本地址不得高亮行号");
+
+			dom.window.location.search = "?id=mat-calc&line=6&revision=rev_calc_2";
+			await act(async () => {
+				dom.window.dispatchEvent(new dom.window.Event("popstate"));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+			assert.equal(document.querySelector('[data-line="6"]')?.getAttribute("data-highlighted"), "true");
+		} finally {
+			dom.window.location.search = previousSearch;
+		}
+	});
+
+	it("普通文档缺少或非法 sourceRevision 时不信任带版本定位；媒体自身 revision 优先于顶层 sourceRevision", async () => {
+		const normal: MaterialItem = { ...SAMPLE_MATERIALS[0]! };
+		globalThis.fetch = makeDefaultFetch({
+			materials: [normal],
+			texts: { "mat-calc": CALC_TEXT },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_2" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.ok(document.querySelector('[data-testid="material-revision-notice"]'), "缺少版本字段时旧地址必须提示过期");
+		assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0);
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [normal],
+			texts: { "mat-calc": CALC_TEXT },
+			sourceRevisions: { "mat-calc": "   " },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_2" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.ok(document.querySelector('[data-testid="material-revision-notice"]'), "非法空白版本不得建立信任");
+		assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0);
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		const media: MaterialItem = {
+			id: "mat_media",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			revision: "rev_media_2",
+			needsReview: false,
+		};
+		globalThis.fetch = makeDefaultFetch({
+			materials: [media],
+			texts: { mat_media: CALC_TEXT },
+			sourceRevisions: { mat_media: "rev_source_old" },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat_media", line: 3, revision: "rev_media_2" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+
+		const previousSearch = dom.window.location.search;
+		try {
+			dom.window.location.search = "?id=mat_media&line=6&revision=rev_source_old";
+			await act(async () => {
+				dom.window.dispatchEvent(new dom.window.Event("popstate"));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.ok(document.querySelector('[data-testid="material-revision-notice"]'), "顶层旧版本不得覆盖媒体自身 revision");
+			assert.equal(document.querySelectorAll('[data-highlighted="true"]').length, 0);
+		} finally {
+			dom.window.location.search = previousSearch;
+		}
+	});
+
+	it("媒体缺少 material.revision 时回退详情 sourceRevision，重新校对与保存后使用新版本", async () => {
+		const board: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 1 }],
+			kind: "image",
+			needsReview: true,
+		};
+		const notice = "> 待核对：以下内容由本机 Tesseract OCR 自动识别。";
+		let detailMaterial: MaterialItem = board;
+		let detailText = `${notice}\n\n原始正文`;
+		let detailSourceRevision = "rev_src_1";
+		const patchBodies: Array<Record<string, unknown>> = [];
+		let patchCalls = 0;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [board],
+			texts: { mat_board: detailText },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					return Response.json({
+						material: detailMaterial,
+						text: detailText,
+						sourceRevision: detailSourceRevision,
+					});
+				}
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					patchCalls += 1;
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					if (patchCalls === 1) {
+						detailSourceRevision = "rev_src_2";
+						detailText = `${notice}\n\n最新原文`;
+						return Response.json({ error: "revision mismatch" }, { status: 409 });
+					}
+					detailText = String(payload.text ?? "");
+					detailMaterial = { ...board, needsReview: false, revision: "rev_saved_3" };
+					return Response.json({ material: detailMaterial, text: detailText });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat_board", line: 1, revision: "rev_src_1" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+		assert.ok(document.querySelector('[data-testid="material-review-start-btn"]'));
+		await clickTestId("material-review-start-btn");
+		const editor = document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+		const editedText = "# 极限\n我的改稿";
+		await setInputValue(editor, editedText);
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.deepEqual(patchBodies[0], { id: "mat_board", revision: "rev_src_1", text: editedText });
+
+		await clickTestId("material-review-reload-btn");
+		await flush(25);
+		assert.match(document.querySelector('[data-testid="material-review-status"]')!.textContent!, /改稿仍保留/);
+		assert.equal(document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value, editedText);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], { id: "mat_board", revision: "rev_src_2", text: editedText });
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+
+		const lineInput = document.querySelector<HTMLInputElement>('[data-testid="material-line-input"]')!;
+		await setInputValue(lineInput, "2");
+		await submitFormOf(lineInput);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat_board&line=2", "保存后旧版本不得继续保留在定位链接中");
+	});
+
+	it("在普通文档之间切换时各用自身 sourceRevision，不残留版本提示或媒体校对入口", async () => {
+		const calc: MaterialItem = { ...SAMPLE_MATERIALS[0]! };
+		const attn: MaterialItem = { ...SAMPLE_MATERIALS[1]! };
+		globalThis.fetch = makeDefaultFetch({
+			materials: [calc, attn],
+			texts: { "mat-calc": CALC_TEXT, "mat-attn": ATTN_TEXT },
+			sourceRevisions: { "mat-calc": "rev_calc_7", "mat-attn": "rev_attn_3" },
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3, revision: "rev_calc_7" }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, calc.title);
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+
+		await clickTestId("material-item-mat-attn");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, attn.title);
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-edit-btn"]'), null);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-attn");
+
+		await clickTestId("material-item-mat-calc");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, calc.title);
+		assert.equal(document.querySelector('[data-testid="material-revision-notice"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-edit-btn"]'), null);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc");
 	});
 
 	it("直达已删除资料时给出友好反馈且不擅自展示清单里的其他原文", async () => {

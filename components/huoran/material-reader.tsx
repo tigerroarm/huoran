@@ -41,6 +41,7 @@ import {
 	requiresMaterialReview,
 	resolveMaterialKind,
 	stripMaterialReviewNotice,
+	withResolvedMaterialRevision,
 	type MaterialDetailResponse,
 	type MaterialItem,
 	type MaterialSection,
@@ -251,10 +252,11 @@ export function MaterialReader({
 				}));
 				return;
 			}
+			const confirmedBase = withResolvedMaterialRevision(data.material, data.sourceRevision);
 			const confirmedMaterial: MaterialItem = {
-				...data.material,
+				...confirmedBase,
 				needsReview: false,
-				...(data.material.revision === undefined && draft.baseRevision
+				...(confirmedBase.revision === undefined && draft.baseRevision
 					? { revision: draft.baseRevision }
 					: {}),
 			};
@@ -313,7 +315,7 @@ export function MaterialReader({
 				}));
 				return;
 			}
-			const latestMaterial = data.material;
+			const latestMaterial = withResolvedMaterialRevision(data.material, data.sourceRevision);
 			updateReviewDraft(materialId, (current) => ({
 				...current,
 				baseRevision: typeof latestMaterial.revision === "string" ? latestMaterial.revision : "",

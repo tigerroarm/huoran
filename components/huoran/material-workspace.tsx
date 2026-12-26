@@ -54,6 +54,7 @@ import {
 	SUPPORTED_MATERIAL_LABELS,
 	withMaterialKind,
 	withMaterialKindHint,
+	withResolvedMaterialRevision,
 	type KnowledgeSearchResponse,
 	type MaterialDetailResponse,
 	type MaterialItem,
@@ -325,7 +326,10 @@ export function MaterialWorkspace({
 					if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 					return;
 				}
-				const saved = withMaterialKind(data.material, kindHint);
+				const saved = withResolvedMaterialRevision(
+					withMaterialKind(data.material, kindHint),
+					data.sourceRevision,
+				);
 				const text = typeof data.text === "string" ? data.text : "";
 				const revisionMismatch = !isMaterialRevisionTrusted(saved, requestedRevision);
 				let resolvedLine = revisionMismatch ? null : nextLine;
