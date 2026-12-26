@@ -41,7 +41,8 @@ export function getHelp(store: LearningLedger, session: StoredSession, question:
 function classify(history: GradedAttempt[], question: StoredQuestion, now: number, topic: LearningTopic): GradedAttempt["kind"] {
 	const last = history.findLast(a => a.assistance === "none" && a.correct);
 	if (!last) return "practice";
-	if ((topic.stage === "transfer" || topic.stage === "mastered") && now - last.at >= delayedMs) return "review";
+	if (topic.stage === "transfer" && now - (topic.transferAt ?? last.at) >= delayedMs) return "review";
+	if (topic.stage === "mastered" && now - last.at >= delayedMs) return "review";
 	// 不能把同一道题的重试算成迁移，也不能在最近一次失误后沿用失误前的证据。
 	const sinceError = history.slice(history.findLastIndex(a => !a.correct) + 1);
 	const independent = sinceError.filter(a => a.correct && a.assistance === "none");
@@ -75,7 +76,7 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 		const rating = !correct ? 1 : session.assistance === "none" ? 3 : 2;
 		const schedule = scheduler.rate(previous, rating, now);
 		store.saveSchedule(topic.id, schedule);
-		next.dueAt = next.stage === "transfer" ? now + delayedMs : schedule.due;
+		next.dueAt = next.stage === "transfer" ? (next.transferAt ?? now) + delayedMs : schedule.due;
 	}
 	store.saveTopic(next);
 	return attempt;

@@ -22,6 +22,8 @@ export interface LearningTopic {
 	stage: LearningStage;
 	dueAt?: number;
 	lastAt?: number;
+	/** 最近一次失误后，首次独立通过变式的时间。 */
+	transferAt?: number;
 	masteredAt?: number;
 	attempts: number;
 	independentCorrect: number;
@@ -86,7 +88,7 @@ export interface LearningSnapshot {
 		correctedToday: number;
 		due: number;
 		openErrors: number;
-		/** 距上次独立作答至少七天的复习。 */
+		/** 通过变式至少七天后，独立完成的延迟复习。 */
 		delayedCorrect: number;
 		delayedTotal: number;
 	};

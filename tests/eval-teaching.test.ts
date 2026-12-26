@@ -648,7 +648,10 @@ describe("纯数据汇总、脱敏与离线说明", () => {
 					model: "deepseek-flash",
 					stopReason: "toolUse",
 					errorMessage: "Authorization: Bearer supersecrettoken123",
-					content: [{ type: "toolCall", id: "raw-call-789", name: "search_knowledge", arguments: JSON.stringify({ query: "资料", token: "sk-secret123456789" }) }],
+					content: [
+						{ type: "toolCall", id: "raw-call-789", name: "search_knowledge", arguments: JSON.stringify({ query: "资料", token: "sk-secret123456789" }) },
+						{ type: "thinking", thinking: "hidden-work-text" },
+					],
 				},
 				{
 					id: "raw-result-000",
@@ -668,6 +671,8 @@ describe("纯数据汇总、脱敏与离线说明", () => {
 		assert.ok(!serialized.includes("supersecrettoken123"));
 		assert.ok(!serialized.includes("sk-secret123456789"));
 		assert.ok(!serialized.includes("anothersecret1234"));
+		assert.ok(!serialized.includes("hidden-work-text"));
+		assert.equal(redactSecrets("oc_" + "sk_ordinary_fixture_987654321"), "[REDACTED_KEY]");
 		assert.ok(!serialized.includes("iVBORw0KGgoAAAA"));
 		assert.deepEqual(
 			{ order: transcript[0]?.order, id: transcript[0]?.id, stage: transcript[0]?.stage, role: transcript[0]?.role },

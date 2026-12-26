@@ -117,7 +117,7 @@ export function validateBaseUrl(raw) {
 export function redactSecrets(value) {
 	let text = String(value ?? "");
 	text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
-	text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]");
+	text = text.replace(/\b(?:sk-|oc_sk_)[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]");
 	text = text.replace(
 		/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret)\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi,
 		"$1[REDACTED]",
@@ -212,7 +212,7 @@ function normalizeMessageContent(content, context) {
 	return content.map((block) => {
 		if (!block || typeof block !== "object") return sanitizeValue(block, context);
 		if (block.type === "text") return { type: "text", text: redactSecrets(String(block.text ?? "")) };
-		if (block.type === "thinking") return { type: "thinking", text: redactSecrets(String(block.thinking ?? block.text ?? "")) };
+		if (block.type === "thinking" || block.type === "reasoning") return { type: block.type, omitted: true };
 		if (block.type === "image") return imageDescriptor(block);
 		return sanitizeValue(block, context);
 	});
@@ -1961,7 +1961,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
 		sleep: deps.sleep,
 		pollMs: deps.pollMs,
 	});
-	if (opts.out) fs.writeFileSync(opts.out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+	if (opts.out) fs.writeFileSync(opts.out, `${JSON.stringify(report, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 	if (opts.json || (!opts.out && report.status !== "offline")) {
 		// 在线运行默认输出完整 JSON，确保匿名化真实文字/工具输出不丢失。
 		io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

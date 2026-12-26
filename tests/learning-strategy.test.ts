@@ -265,13 +265,15 @@ describe("planLearning", () => {
 			makeAttempt({ topicId: "variant", questionId: "seen-variant" }),
 			makeAttempt({ topicId: "repair", questionId: "wrong-question", correct: false, assistance: "none" }),
 		];
+		const fresh = planLearning({ courses, topics, questions, attempts, minutes: 30, now: 100, date: "2025-12-31" });
+		assert.equal(fresh.find(task => task.kind === "repair")?.questionId, "new-repair");
 		const plan = planLearning({
 			courses,
 			topics,
 			questions,
 			attempts,
 			minutes: 30,
-			now: 100,
+			now: DAY + 100,
 			date: "2026-01-01",
 		});
 		const repair = plan.find((task) => task.kind === "repair");

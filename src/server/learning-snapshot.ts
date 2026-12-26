@@ -1,8 +1,7 @@
 import { planLearning } from "../core/learning-strategy.ts";
 import { createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
-import type { GradedAttempt, LearningMistake, LearningSnapshot, PracticeQuestion } from "../core/learning.ts";
+import type { LearningMistake, LearningSnapshot, PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
-import { delayedMs } from "./learning-session.ts";
 
 /** 发给未交卷学生的选项不包含答案、误区、解析或尚未领取的提示。 */
 export function studentQuestion(q: StoredQuestion): PracticeQuestion {
@@ -40,14 +39,11 @@ export function learningSnapshot(store: LearningLedger, options: SnapshotOptions
 	mistakes.sort((a, b) => Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || b.attempt.at - a.attempt.at);
 	const first = store.firstMasteries().filter(entry => byId.has(entry.topicId) && week.has(day(entry.at)));
 	let delayedCorrect = 0, delayedTotal = 0;
-	const last = new Map<string, GradedAttempt>();
 	for (const attempt of attempts) {
-		const previous = last.get(attempt.topicId);
-		if (attempt.assistance === "none" && previous?.correct && attempt.at - previous.at >= delayedMs) {
+		if (attempt.assistance === "none" && attempt.kind === "review") {
 			delayedTotal++;
 			if (attempt.correct) delayedCorrect++;
 		}
-		last.set(attempt.topicId, attempt);
 	}
 	const plan = planLearning({ courses, topics, questions, attempts, minutes, now, date });
 	return {

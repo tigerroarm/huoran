@@ -14,7 +14,7 @@ import {
 
 const DAY_MS = 86_400_000;
 
-/** 稳定掌握要求延迟复习距上一次独立作答至少 7 天。 */
+/** 从通过变式那天起计时，期间额外练习不会无限延后复习。 */
 export const LEARNING_DELAYED_REVIEW_DAYS = 7;
 
 /** 现阶段允许的默认任务时长（分钟）；时间不够时最后一个任务会收缩到剩余预算。 */
@@ -62,16 +62,14 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 	const openErrors = new Set<string>();
 	// 只统计“最近一次失误之后”的独立通过，之前的迁移证据不能沿用。
 	const independentQuestions = new Set<string>();
-	let hasIndependentVariant = false;
-	let lastIndependentAt: number | undefined;
+	let transferAt: number | undefined;
 
 	for (const attempt of ordered) {
 		const independent = attempt.correct && attempt.assistance === "none";
 		if (!attempt.correct) {
 			openErrors.add(attempt.questionId);
 			independentQuestions.clear();
-			hasIndependentVariant = false;
-			lastIndependentAt = undefined;
+			transferAt = undefined;
 			mastered = false;
 			masteredAt = undefined;
 			// 失误回退：有学习基础退到“引导下完成”，否则只算“开始理解”。
@@ -87,18 +85,17 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 
 		independentCorrect += 1;
 		openErrors.delete(attempt.questionId);
-		const previousIndependentAt = lastIndependentAt;
 		const distinctBefore = independentQuestions.size;
+		const isNewQuestion = !independentQuestions.has(attempt.questionId);
 		independentQuestions.add(attempt.questionId);
 		// 变式必须在至少一次独立通过之后出现，才算迁移证据。
-		if (attempt.kind === "variant" && distinctBefore >= 1) hasIndependentVariant = true;
+		if (attempt.kind === "variant" && distinctBefore >= 1 && isNewQuestion) transferAt ??= attempt.at;
 		const delayedReview = attempt.kind === "review"
-			&& previousIndependentAt !== undefined
-			&& attempt.at - previousIndependentAt >= LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
-		lastIndependentAt = attempt.at;
+			&& transferAt !== undefined
+			&& attempt.at - transferAt >= LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
 		if (mastered) continue;
-		if (delayedReview && hasIndependentVariant && independentQuestions.size >= 2) {
+		if (delayedReview && independentQuestions.size >= 2) {
 			mastered = true;
 			masteredAt = attempt.at;
 			stage = "mastered";
@@ -123,7 +120,7 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 		const parts: string[] = [];
 		if (activeErrors > 0) parts.push(`有 ${activeErrors} 道错题待独立订正`);
 		if (stage === "transfer") {
-			parts.push(hasIndependentVariant
+			parts.push(transferAt !== undefined
 				? "已独立答对不同题目和变式，等待至少7天后的独立延迟复习"
 				: "已独立答对不同题目，下一步用变式题验证迁移");
 		} else if (stage === "independent") {
@@ -145,6 +142,7 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 		...topic,
 		stage,
 		lastAt: last?.at,
+		transferAt,
 		masteredAt,
 		attempts: ordered.length,
 		independentCorrect,
@@ -286,6 +284,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		else questionsByTopic.set(question.topicId, [question]);
 	}
 	const seenQuestions = new Set(input.attempts.map((attempt) => attempt.questionId));
+	const recent = new Set(input.attempts.filter(a => input.now - a.at < DAY_MS).map(a => a.questionId));
 	const usedQuestions = new Set<string>();
 
 	const candidates: PlanCandidate[] = [];
@@ -306,6 +305,9 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		} else if (topic.activeErrors > 0) {
 			kind = "repair";
 			rank = 1;
+		} else if (topic.stage === "transfer" && topic.dueAt !== undefined) {
+			// 已有延迟复习安排，留给学生自己选择是否提前加练。
+			return;
 		} else if (topic.stage === "independent") {
 			kind = "variant";
 			rank = 2;
@@ -369,7 +371,8 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		const preferredIds = candidate.kind === "repair"
 			? openErrorQuestionIds(candidate.topic.id, input.attempts)
 			: [];
-		const question = pickQuestion(topicQuestions, seenQuestions, usedQuestions, preferredIds);
+		const available = topicQuestions.filter(q => !recent.has(q.id));
+		const question = pickQuestion(available.length ? available : topicQuestions, seenQuestions, usedQuestions, preferredIds);
 
 		const task: StudyTask = {
 			topicId: candidate.topic.id,
