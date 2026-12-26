@@ -21,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
-import type { LearningExam, LearningSnapshot, PracticeQuestion } from "@/src/core";
+import type { LearningExam, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import {
 	fetchLearningExam,
@@ -37,9 +37,11 @@ import {
 	formatOptionLetter,
 	formatTimestamp,
 	resolveExamCourseId,
+	resolveReviewCourseOptions,
 	summarizeCompletedRecords,
 	type CompletedRecord,
 	type ReviewQueueItem,
+	type ReviewSnapshot,
 } from "./review-model";
 import {
 	buildExamRecords,
@@ -55,7 +57,7 @@ import {
 } from "./review-exam-model";
 
 export interface ReviewExamProps {
-	snapshot: LearningSnapshot;
+	snapshot: ReviewSnapshot;
 	initialCourseId?: string;
 	/** URL 指定的考试编号（已交卷报告或待恢复进度）；只走 exam-get，不重复开考。 */
 	initialExamId?: string;
@@ -67,7 +69,7 @@ export interface ReviewExamProps {
 	/** 切换考试课程：父级更新筛选并拉取对应课程快照。 */
 	onSelectCourse: (courseId: string) => void;
 	/** 快照缺题时补拉完整题库（只读）。 */
-	onEnsureSnapshot?: () => Promise<LearningSnapshot | null> | void;
+	onEnsureSnapshot?: () => Promise<ReviewSnapshot | null> | void;
 	/** 交卷后进入真实错题复做。 */
 	onRedoWrong: (records: CompletedRecord[]) => void;
 	/** 保留空题库时按知识点生成题目的既有入口。 */
@@ -113,9 +115,11 @@ export function ReviewExam({
 }: ReviewExamProps) {
 	const rawInitialCourseId = initialCourseId?.trim() || "";
 	const restoredExamId = initialExamId?.trim() || undefined;
-	const [selectedCourseId, setSelectedCourseId] = useState<string>(() =>
-		restoredExamId ? rawInitialCourseId : (resolveExamCourseId(snapshot, rawInitialCourseId) ?? ""),
-	);
+	const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
+		if (restoredExamId) return rawInitialCourseId;
+		// 显式链接中的已归档/不存在课程保留为待恢复提示，不静默改选首门课。
+		return resolveExamCourseId(snapshot, rawInitialCourseId) ?? rawInitialCourseId;
+	});
 	const [examRequest, setExamRequest] = useState<ExamLoadRequest>(() =>
 		restoredExamId
 			? { kind: "restore", courseId: rawInitialCourseId, examId: restoredExamId, nonce: 0 }
@@ -253,7 +257,14 @@ export function ReviewExam({
 				setRetakeError(null);
 			}
 			try {
-				if (!courseId) throw new Error("请选择一门课程后再开始模拟考试。");
+				if (!courseId) {
+					const requested = selectedCourseIdRef.current.trim();
+					throw new Error(
+						requested
+							? "链接中的课程已归档或不存在，请选择一门仍在学习的课程后再开始模拟考试。"
+							: "请选择一门课程后再开始模拟考试。",
+					);
+				}
 				const result = await startLearningExam(courseId, fetchImpl);
 				if (seq !== examSeqRef.current) return;
 				let nextExam = result.exam;
@@ -405,13 +416,13 @@ export function ReviewExam({
 	);
 
 	// 后台快照刷新（如旧复习轮的迟到响应）可能暂时变空；考试已见过的题目缓存保留，仍严格按 exam.questionIds 过滤。
-	const knownQuestionsRef = useRef(new Map<string, LearningSnapshot["questions"][number]>());
-	const knownTopicsRef = useRef(new Map<string, LearningSnapshot["topics"][number]>());
-	const knownCoursesRef = useRef(new Map<string, LearningSnapshot["courses"][number]>());
+	const knownQuestionsRef = useRef(new Map<string, ReviewSnapshot["questions"][number]>());
+	const knownTopicsRef = useRef(new Map<string, ReviewSnapshot["topics"][number]>());
+	const knownCoursesRef = useRef(new Map<string, ReviewSnapshot["courses"][number]>());
 	for (const question of snapshot.questions) knownQuestionsRef.current.set(question.id, question);
 	for (const topic of snapshot.topics) knownTopicsRef.current.set(topic.id, topic);
 	for (const course of snapshot.courses) knownCoursesRef.current.set(course.id, course);
-	const stableSnapshot = useMemo<LearningSnapshot>(
+	const stableSnapshot = useMemo<ReviewSnapshot>(
 		() => ({
 			...snapshot,
 			courses: [...knownCoursesRef.current.values()],
@@ -420,6 +431,7 @@ export function ReviewExam({
 		}),
 		[snapshot],
 	);
+	const courseOptions = useMemo(() => resolveReviewCourseOptions(stableSnapshot), [stableSnapshot]);
 
 	const queue = useMemo(
 		() => (exam ? buildExamQueue(stableSnapshot, exam.questionIds) : []),
@@ -475,13 +487,18 @@ export function ReviewExam({
 	}, [exam, missingQuestions]);
 
 	const examCourse = exam ? stableSnapshot.courses.find((course) => course.id === exam.courseId) : undefined;
-	const requestedCourse = stableSnapshot.courses.find((course) => course.id === selectedCourseId);
+	const selectedCourseOption = courseOptions.find((course) => course.id === selectedCourseId);
 	const queueCourseTitle = queue.find((item) => item.courseTitle)?.courseTitle;
 	const displayCourseTitle = exam
-		? (examCourse?.title ?? queueCourseTitle ?? "当前课程")
-		: (requestedCourse?.title ?? "当前课程");
+		? (examCourse?.title
+			?? courseOptions.find((course) => course.id === exam.courseId)?.title
+			?? queueCourseTitle
+			?? "当前课程")
+		: (selectedCourseOption?.title
+			?? stableSnapshot.courses.find((course) => course.id === selectedCourseId)?.title
+			?? (selectedCourseId ? "已归档或不存在" : "当前课程"));
 	const courseSelectValue = exam?.courseId ?? selectedCourseId;
-	const courseInList = stableSnapshot.courses.some((course) => course.id === courseSelectValue);
+	const courseInList = courseOptions.some((course) => course.id === courseSelectValue);
 	const currentCourseTopics = exam
 		? stableSnapshot.topics.filter((topic) => topic.courseId === exam.courseId)
 		: [];
@@ -695,9 +712,15 @@ export function ReviewExam({
 	};
 
 	const handleReturnToCurrentExam = () => {
-		const fallbackCourseId =
-			resolveExamCourseId(stableSnapshot, selectedCourseIdRef.current) ?? selectedCourseIdRef.current;
+		const fallbackCourseId = resolveExamCourseId(stableSnapshot, selectedCourseIdRef.current);
 		setOpeningHistoryId(null);
+		if (!fallbackCourseId) {
+			// 陈旧课程链接不能借用「返回本课考试」暗中进入另一门课的考试。
+			setPhase("error");
+			setLoadErrorKind("restore");
+			setLoadError("链接中的课程已归档或不存在，请选择一门仍在学习的课程后再开始模拟考试。");
+			return;
+		}
 		setLoadError(null);
 		setLoadErrorKind(null);
 		syncExamLocation(fallbackCourseId, null);
@@ -771,7 +794,7 @@ export function ReviewExam({
 							variant="default"
 							data-testid="mode-exam-btn"
 							className="min-h-11 sm:min-h-9"
-							disabled={stableSnapshot.courses.length === 0}
+							disabled={courseOptions.length === 0}
 							onClick={() => undefined}
 						>
 							<FileCheck2Icon className="size-3.5" /> 本课模拟考试
@@ -797,14 +820,17 @@ export function ReviewExam({
 				</div>
 
 				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-					<p className="lh-tabular text-xs text-[var(--text-secondary)]" data-testid="exam-scope-banner">
+					<p
+						className="lh-tabular min-w-0 max-w-full break-words text-xs text-[var(--text-secondary)]"
+						data-testid="exam-scope-banner"
+					>
 						<strong className="font-semibold text-[var(--text-primary)]">
 							{displayCourseTitle}
 						</strong>{" "}
 						· 模拟考试 {totalQuestions} 道题 · 已答 {answeredCount}/{totalQuestions}
 					</p>
-					<div className="flex items-center gap-2">
-						<label htmlFor="review-course-filter" className="text-xs font-medium text-[var(--text-secondary)]">
+					<div className="flex min-w-0 max-w-full items-center gap-2">
+						<label htmlFor="review-course-filter" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
 							考试课程
 						</label>
 						<select
@@ -812,12 +838,14 @@ export function ReviewExam({
 							data-testid="review-course-select"
 							value={courseSelectValue}
 							onChange={(event) => handleChangeCourse(event.target.value)}
-							className="min-h-11 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
+							className="min-h-11 min-w-0 max-w-full truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
 						>
 							{courseSelectValue && !courseInList && (
-								<option value={courseSelectValue}>{displayCourseTitle}</option>
+								<option value={courseSelectValue} disabled>
+									{displayCourseTitle}
+								</option>
 							)}
-							{stableSnapshot.courses.map((course) => (
+							{courseOptions.map((course) => (
 								<option key={course.id} value={course.id}>
 									{course.title}
 								</option>

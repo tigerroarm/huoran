@@ -16,12 +16,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { validStudyDate, type GradedAttempt, type LearningSnapshot, type PracticeQuestion } from "@/src/core";
+import { validStudyDate, type GradedAttempt, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { isCourseArchived } from "./course-helpers";
 import { ExamAgenda } from "./exam-agenda";
 import {
-	fetchLearningSnapshot,
+	fetchReviewLearningSnapshot,
 	resolveClientTimeZone,
 	sendLearningCommand,
 } from "./review-api";
@@ -30,13 +30,16 @@ import {
 	TASK_KIND_LABEL,
 	buildRedoQueue,
 	buildReviewQueue,
+	isKnownReviewCourse,
 	isTrulyEmptySnapshot,
 	resolveExamCourseId,
+	resolveReviewCourseOptions,
 	summarizeCompletedRecords,
 	type CompletedRecord,
 	type ReviewMode,
 	type ReviewQuery,
 	type ReviewQueueItem,
+	type ReviewSnapshot,
 } from "./review-model";
 import { ReviewExam } from "./review-exam";
 import { buildExamReviewUrl, buildReviewUrl, replaceReviewUrl } from "./review-exam-model";
@@ -46,8 +49,8 @@ import { ReviewTopicReading } from "./review-topic-reading";
 
 export interface ReviewWorkspaceProps {
 	initialQuery?: ReviewQuery;
-	/** 便于测试注入初始快照或跳过首屏网络等待；生产页面默认走实时 GET /api/huoran/learning。 */
-	initialSnapshot?: LearningSnapshot;
+	/** 便于测试注入初始快照或跳过首屏网络等待；兼容新版复习投影与旧版全量快照。 */
+	initialSnapshot?: ReviewSnapshot;
 	fetchImpl?: typeof fetch;
 }
 
@@ -65,7 +68,7 @@ interface ReviewQueueContext {
 }
 
 /** 常规复习队列；模拟考试队列独立按服务端试卷的 questionIds 构建。 */
-function buildQueueForContext(snapshot: LearningSnapshot, context: ReviewQueueContext) {
+function buildQueueForContext(snapshot: ReviewSnapshot, context: ReviewQueueContext) {
 	return {
 		queue: buildReviewQueue(snapshot, {
 			mode: "review",
@@ -78,7 +81,7 @@ function buildQueueForContext(snapshot: LearningSnapshot, context: ReviewQueueCo
 
 /**
  * 豁然 · 今日复习与模拟考试工作台。
- * - 默认加载 GET /api/huoran/learning?timeZone=...&minutes=...&courseId=...
+ * - 默认加载 GET /api/huoran/learning?view=review&timeZone=...&minutes=...&courseId=...
  * - 支持缩短可用时间、按课程筛选、执行今日队列、单题/单知识点直达、模拟考试（限本课题库且交卷后再显示解析）
  * - 支持无题时点击生成或生成变式（严格先 generate 再刷新快照并 start）
  * - 支持本轮结束后的错题复做闭环
@@ -104,7 +107,7 @@ export function ReviewWorkspace({
 	const [focusedTopicId, setFocusedTopicId] = useState<string | undefined>(initialTopicId);
 	const [focusedQuestionId, setFocusedQuestionId] = useState<string | undefined>(initialQuestionId);
 
-	const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initialSnapshot ?? null);
+	const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(initialSnapshot ?? null);
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [agendaRefreshKey, setAgendaRefreshKey] = useState(0);
@@ -120,7 +123,7 @@ export function ReviewWorkspace({
 
 	const nextRoundIdRef = useRef(1);
 	const roundRef = useRef<ReviewRound | null>(null);
-	const snapshotRef = useRef<LearningSnapshot | null>(initialSnapshot ?? null);
+	const snapshotRef = useRef<ReviewSnapshot | null>(initialSnapshot ?? null);
 	const recordsRef = useRef<Record<string, CompletedRecord>>({});
 	const touchedRef = useRef(false);
 	const contextVersionRef = useRef(0);
@@ -167,7 +170,7 @@ export function ReviewWorkspace({
 	};
 
 	type SnapshotResult =
-		| { status: "ok"; data: LearningSnapshot }
+		| { status: "ok"; data: ReviewSnapshot }
 		| { status: "stale" }
 		| { status: "error"; message: string };
 
@@ -186,7 +189,7 @@ export function ReviewWorkspace({
 		}
 		if (!options?.silentError) setLoadError(null);
 		try {
-			const data = await fetchLearningSnapshot({
+			const data = await fetchReviewLearningSnapshot({
 				timeZone,
 				minutes: params.minutes,
 				courseId: params.courseId || undefined,
@@ -249,6 +252,11 @@ export function ReviewWorkspace({
 	);
 
 	const summary = useMemo(() => summarizeCompletedRecords(completedRecords), [completedRecords]);
+	const courseOptions = useMemo(
+		() => (snapshot ? resolveReviewCourseOptions(snapshot) : []),
+		[snapshot],
+	);
+	const hasStaleCourse = Boolean(snapshot && courseId && !isKnownReviewCourse(snapshot, courseId));
 
 	const handleReload = async () => {
 		cancelPendingGenerate();
@@ -396,7 +404,7 @@ export function ReviewWorkspace({
 		const requestSeq = ++snapshotSeqRef.current;
 		// 与初始筛选保持一致取快照；考试队列本身已冻结在本课程，不依赖这次响应过滤。
 		const refreshCourseId = courseId || undefined;
-		void fetchLearningSnapshot({
+		void fetchReviewLearningSnapshot({
 			timeZone,
 			minutes,
 			courseId: refreshCourseId,
@@ -563,7 +571,7 @@ export function ReviewWorkspace({
 		replaceReviewUrl(buildExamReviewUrl(normalizedCourseId, location.examId));
 	};
 
-	const handleEnsureSnapshot = async (): Promise<LearningSnapshot | null> => {
+	const handleEnsureSnapshot = async (): Promise<ReviewSnapshot | null> => {
 		const result = await fetchAndApplySnapshot({ minutes, courseId: undefined }, { silentError: true });
 		return result.status === "ok" ? result.data : null;
 	};
@@ -692,7 +700,7 @@ export function ReviewWorkspace({
 							variant="outline"
 							data-testid="mode-exam-btn"
 							className="min-h-11 sm:min-h-9"
-							disabled={snapshot.courses.length === 0}
+							disabled={courseOptions.length === 0}
 							onClick={() => handleSwitchMode("exam")}
 						>
 							<FileCheck2Icon className="size-3.5" /> 本课模拟考试
@@ -744,9 +752,9 @@ export function ReviewWorkspace({
 						})}
 					</div>
 
-					{/* 课程筛选 */}
-					<div className="flex items-center gap-2">
-						<label htmlFor="review-course-filter" className="text-xs font-medium text-[var(--text-secondary)]">
+					{/* 课程筛选：始终列出服务端 courseOptions 的全部在学课程，长课名收束在容器内 */}
+					<div className="flex min-w-0 max-w-full items-center gap-2">
+						<label htmlFor="review-course-filter" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
 							按课程筛选
 						</label>
 						<select
@@ -754,10 +762,15 @@ export function ReviewWorkspace({
 							data-testid="review-course-select"
 							value={courseId}
 							onChange={(event) => void handleSelectCourse(event.target.value)}
-							className="min-h-11 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
+							className="min-h-11 min-w-0 max-w-full truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
 						>
+							{hasStaleCourse && (
+								<option value={courseId} disabled>
+									已归档或不存在
+								</option>
+							)}
 							<option value="">全部课程</option>
-							{snapshot.courses.map((course) => (
+							{courseOptions.map((course) => (
 								<option key={course.id} value={course.id}>
 									{course.title}
 								</option>
@@ -779,8 +792,30 @@ export function ReviewWorkspace({
 					/>
 				)}
 
+				{hasStaleCourse && (
+					<div
+						role="alert"
+						data-testid="review-stale-course"
+						className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3 py-2 text-xs text-[var(--semantic-stuck)]"
+					>
+						<span className="min-w-0 break-words">
+							所选课程已归档或不存在，请重新选择仍在学的课程。
+						</span>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							data-testid="review-stale-all-btn"
+							className="min-h-11 sm:min-h-8"
+							onClick={() => void handleSelectCourse("")}
+						>
+							查看全部课程
+						</Button>
+					</div>
+				)}
+
 				{loadError && (
-					<p role="alert" className="text-xs text-[var(--semantic-stuck)]">
+					<p role="alert" className="min-w-0 break-words text-xs text-[var(--semantic-stuck)]">
 						刷新安排时遇到问题：{loadError}（当前仍保留上次加载的内容）
 					</p>
 				)}
@@ -1054,7 +1089,7 @@ function RoundSummaryPanel({
 	);
 }
 
-function ReviewStatsStrip({ stats }: { stats: LearningSnapshot["stats"] }) {
+function ReviewStatsStrip({ stats }: { stats: ReviewSnapshot["stats"] }) {
 	return (
 		<dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
 			<div className="flex items-baseline gap-1.5">

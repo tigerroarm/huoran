@@ -6,6 +6,7 @@ import {
 	type LearningSnapshot,
 	type LearningTopic,
 	type PracticeQuestion,
+	type ReviewLearningSnapshot,
 	type StudyTask,
 } from "@/src/core";
 
@@ -36,6 +37,37 @@ export interface ReviewQueueItem {
 	question?: PracticeQuestion;
 }
 
+/**
+ * 复习页消费的快照契约：新版 view=review 精简投影与旧版全量快照的公共字段。
+ * 旧版 mistakes 仅保留空态判断兼容，复习页不会伪造、展示或改写错题历史。
+ */
+export type ReviewSnapshot = Omit<ReviewLearningSnapshot, "courseOptions"> & {
+	courseOptions?: ReviewLearningSnapshot["courseOptions"];
+	mistakes?: LearningSnapshot["mistakes"];
+};
+
+/** 课程筛选选项：优先生效服务端复习投影给出的全部在学课程，旧版全量快照按可见在学课程降级推导。 */
+export function resolveReviewCourseOptions(
+	snapshot: ReviewSnapshot,
+): Pick<LearningCourse, "id" | "title">[] {
+	if (Array.isArray(snapshot.courseOptions)) {
+		return snapshot.courseOptions
+			.filter((course) => typeof course?.id === "string" && course.id.trim().length > 0 && typeof course.title === "string")
+			.map(({ id, title }) => ({ id, title }));
+	}
+	return snapshot.courses
+		.filter((course) => course.archivedAt === undefined && course.id.trim().length > 0)
+		.map(({ id, title }) => ({ id, title }));
+}
+
+/** 判断课程是否仍是一门可见的在学课程；空筛选不指向具体课程，始终视为有效。 */
+export function isKnownReviewCourse(snapshot: ReviewSnapshot, courseId: string): boolean {
+	const id = courseId.trim();
+	if (!id) return true;
+	return resolveReviewCourseOptions(snapshot).some((course) => course.id === id)
+		|| snapshot.courses.some((course) => course.id === id && course.archivedAt === undefined);
+}
+
 export interface CompletedRecord {
 	itemKey: string;
 	question: PracticeQuestion;
@@ -61,10 +93,12 @@ export const ASSISTANCE_LABEL: Record<GradedAttempt["assistance"], string> = {
 	repeat: "24 小时内重做",
 };
 
-/** 模拟考试始终绑定一门具体课程；课程列表变化时回退到首门课，避免跨课混题。 */
-export function resolveExamCourseId(snapshot: LearningSnapshot, courseId: string): string | undefined {
-	if (courseId && snapshot.courses.some((course) => course.id === courseId)) return courseId;
-	return snapshot.courses[0]?.id;
+/** 模拟考试始终绑定一门具体课程；显式指定但已归档/不存在的课程不得静默回退到另一门课开考。 */
+export function resolveExamCourseId(snapshot: ReviewSnapshot, courseId: string): string | undefined {
+	const requested = courseId.trim();
+	if (requested) return isKnownReviewCourse(snapshot, requested) ? requested : undefined;
+	return snapshot.courses.find((course) => course.archivedAt === undefined)?.id
+		?? resolveReviewCourseOptions(snapshot)[0]?.id;
 }
 
 export const QUESTION_SOURCE_LABEL: Record<PracticeQuestion["source"], string> = {
@@ -119,13 +153,14 @@ export function formatTimestamp(timestamp: number): string {
 }
 
 /** 真空态判定：既无课程也无题目且无今日安排与错题，引导前往 /courses 或 /demo。 */
-export function isTrulyEmptySnapshot(snapshot: LearningSnapshot): boolean {
+export function isTrulyEmptySnapshot(snapshot: ReviewSnapshot): boolean {
 	return (
 		snapshot.courses.length === 0
 		&& snapshot.topics.length === 0
 		&& snapshot.questions.length === 0
 		&& snapshot.plan.length === 0
-		&& snapshot.mistakes.length === 0
+		&& (snapshot.mistakes?.length ?? 0) === 0
+		&& resolveReviewCourseOptions(snapshot).length === 0
 	);
 }
 
@@ -137,7 +172,7 @@ function indexById<T extends { id: string }>(items: readonly T[]): Map<string, T
  * 获取某门课程专属题库。
  * 约束：模拟考试必须严格限定在本课程所属知识点的题目范围内，不得混入其他课程题目。
  */
-export function getCourseQuestions(snapshot: LearningSnapshot, courseId: string): PracticeQuestion[] {
+export function getCourseQuestions(snapshot: ReviewSnapshot, courseId: string): PracticeQuestion[] {
 	const courseTopicIds = new Set(
 		snapshot.topics.filter((topic) => topic.courseId === courseId).map((topic) => topic.id),
 	);
@@ -180,7 +215,7 @@ function makeQueueItem(
  * 4. 默认今日安排：忠实呈现后端返回的 snapshot.plan。
  */
 export function buildReviewQueue(
-	snapshot: LearningSnapshot,
+	snapshot: ReviewSnapshot,
 	options: {
 		mode: ReviewMode;
 		courseId?: string;
@@ -324,7 +359,7 @@ export function buildReviewQueue(
  * 缺失题目的编号直接跳过，绝不用其它题目补位或伪造答案；交卷报告也只认服务端 attempts。
  */
 export function buildExamQueue(
-	snapshot: LearningSnapshot,
+	snapshot: ReviewSnapshot,
 	questionIds: readonly string[],
 ): ReviewQueueItem[] {
 	const topicMap = indexById(snapshot.topics);
@@ -353,7 +388,7 @@ export function buildExamQueue(
 /** 将本轮答错的记录整理为新的错题复做队列。 */
 export function buildRedoQueue(
 	records: readonly CompletedRecord[],
-	snapshot: LearningSnapshot,
+	snapshot: ReviewSnapshot,
 ): ReviewQueueItem[] {
 	const topicMap = indexById(snapshot.topics);
 	const courseMap = indexById(snapshot.courses);

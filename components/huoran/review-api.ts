@@ -1,4 +1,4 @@
-import type { LearningCommand, LearningResult, LearningSnapshot } from "@/src/core";
+import type { LearningCommand, LearningResult, LearningSnapshot, ReviewLearningSnapshot } from "@/src/core";
 
 export const LEARNING_API_PATH = "/api/huoran/learning";
 
@@ -52,24 +52,24 @@ async function readErrorMessage(response: Response, fallback: string): Promise<s
 	return fallback;
 }
 
-/**
- * 拉取今日学习与错题快照。
- * 约定：GET /api/huoran/learning?timeZone=IANA&minutes=10&courseId=可选
- */
-export async function fetchLearningSnapshot({
-	timeZone,
-	minutes,
-	courseId,
-	signal,
-	fetchImpl = fetch,
-}: FetchSnapshotOptions): Promise<LearningSnapshot> {
+function buildSnapshotParams(
+	view: "review" | undefined,
+	{ timeZone, minutes, courseId }: Pick<FetchSnapshotOptions, "timeZone" | "minutes" | "courseId">,
+): URLSearchParams {
 	const params = new URLSearchParams();
+	if (view) params.set("view", view);
 	params.set("timeZone", timeZone);
 	params.set("minutes", String(minutes));
 	if (courseId && courseId.trim().length > 0) {
 		params.set("courseId", courseId.trim());
 	}
+	return params;
+}
 
+async function requestSnapshot<T>(
+	params: URLSearchParams,
+	{ signal, fetchImpl = fetch }: Pick<FetchSnapshotOptions, "signal" | "fetchImpl">,
+): Promise<T> {
 	const response = await fetchImpl(`${LEARNING_API_PATH}?${params.toString()}`, {
 		method: "GET",
 		cache: "no-store",
@@ -79,7 +79,25 @@ export async function fetchLearningSnapshot({
 		const message = await readErrorMessage(response, "暂时无法读取学习进度，请稍后重试。");
 		throw new LearningApiError(message, response.status);
 	}
-	return (await response.json()) as LearningSnapshot;
+	return (await response.json()) as T;
+}
+
+/**
+ * 拉取完整学习快照（错题本等依赖错题历史的页面）。
+ * 约定：GET /api/huoran/learning?timeZone=IANA&minutes=10&courseId=可选
+ */
+export async function fetchLearningSnapshot(input: FetchSnapshotOptions): Promise<LearningSnapshot> {
+	return requestSnapshot<LearningSnapshot>(buildSnapshotParams(undefined, input), input);
+}
+
+/**
+ * 拉取复习页精简投影（view=review）：保留题面、计划与统计，不下载错题历史与完整作答记录。
+ * 课程筛选始终来自服务端 courseOptions，显式指定 courseId 时也不例外。
+ */
+export async function fetchReviewLearningSnapshot(
+	input: FetchSnapshotOptions,
+): Promise<ReviewLearningSnapshot> {
+	return requestSnapshot<ReviewLearningSnapshot>(buildSnapshotParams("review", input), input);
 }
 
 /**
