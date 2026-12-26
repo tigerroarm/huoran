@@ -37,6 +37,11 @@ import {
 	type StorageLike,
 } from "../components/huoran/demo-lesson-state.ts";
 import { DemoLesson } from "../components/huoran/demo-lesson.tsx";
+import {
+	courseDetailHref,
+	courseReviewHref,
+	parseContinueCalculusPayload,
+} from "../components/huoran/continue-calculus.ts";
 import DemoPage from "../app/demo/page.tsx";
 import { normalizeStudyUi } from "../src/core/study-ui.ts";
 
@@ -691,5 +696,482 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 		assert.match(source, /showHeader=\{false\}/);
 		assert.match(source, /homeHref=\{null\}/);
 		assert.match(source, /coursesHref=\{null\}/);
+
+		// DemoPageChrome 负责在私人模式注入 Next.js 路由跳转与 /courses 入口，不污染公开版。
+		const chromeSource = readFileSync(new URL("../components/huoran/demo-page-chrome.tsx", import.meta.url), "utf8");
+		assert.match(chromeSource, /useRouter/);
+		assert.match(chromeSource, /coursesHref="\/courses"/);
+		assert.match(chromeSource, /onNavigate=\{navigate\}/);
+	});
+});
+
+describe("DemoLesson private continue-course flow and public isolation", () => {
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	async function answerDemoPractice(
+		host: HTMLElement,
+		choices: ReadonlyArray<{ qid: string; opt: string; hint?: boolean; answer?: boolean }>,
+	) {
+		for (const item of choices) {
+			if (item.hint) {
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${item.qid}-hint-btn"]`)?.click();
+				});
+			}
+			if (item.answer) {
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${item.qid}-answer-btn"]`)?.click();
+				});
+			}
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${item.qid}-option-${item.opt}"]`)?.click();
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${item.qid}-submit"]`)?.click();
+			});
+		}
+	}
+
+	it("validates continue-course payloads and encodes review/course URLs safely", () => {
+		assert.deepEqual(parseContinueCalculusPayload({ courseId: "calc-1", courseState: "created" }), {
+			courseId: "calc-1",
+			courseState: "created",
+		});
+		assert.deepEqual(parseContinueCalculusPayload({ courseId: " calc-2 ", courseState: "active" }), {
+			courseId: "calc-2",
+			courseState: "active",
+		});
+		assert.deepEqual(parseContinueCalculusPayload({ courseId: "calc-3", courseState: "archived" }), {
+			courseId: "calc-3",
+			courseState: "archived",
+		});
+		// 反例：缺失编号、空白编号、非法状态或非对象一律拒绝，防止跳入空白页。
+		assert.equal(parseContinueCalculusPayload(null), null);
+		assert.equal(parseContinueCalculusPayload([]), null);
+		assert.equal(parseContinueCalculusPayload({ courseId: "", courseState: "active" }), null);
+		assert.equal(parseContinueCalculusPayload({ courseId: "   ", courseState: "created" }), null);
+		assert.equal(parseContinueCalculusPayload({ courseState: "active" }), null);
+		assert.equal(parseContinueCalculusPayload({ courseId: "calc-1", courseState: "deleted" }), null);
+
+		assert.equal(courseReviewHref("calc/1 2"), "/review?course=calc%2F1%202");
+		assert.equal(courseDetailHref("calc/1", "/courses"), "/courses?id=calc%2F1");
+		assert.equal(courseDetailHref("calc-1", "/courses?tab=all"), "/courses?tab=all&id=calc-1");
+	});
+
+	it("shows demo-continue-calculus only in private mode when all 3 submitted with zero unresolved wrong across score outcomes", async () => {
+		const originalFetch = globalThis.fetch;
+		let fetchCount = 0;
+		globalThis.fetch = (async () => {
+			fetchCount++;
+			throw new Error("未主动点击接着学导数时严禁发请求");
+		}) as typeof fetch;
+
+		// 场景 1：未完成（仅交 2/3）→ 不显示「接着学导数」，引导继续本节练习。
+		{
+			setupDom();
+			const host = document.createElement("div");
+			document.body.append(host);
+			const root = createRoot(host);
+			try {
+				await act(async () => {
+					root.render(<DemoLesson initialStep="practice" homeHref="/" coursesHref="/courses" showHeader />);
+				});
+				await answerDemoPractice(host, [
+					{ qid: "q1", opt: "a" },
+					{ qid: "q2", opt: "b" },
+				]);
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+				});
+				assert.equal(host.querySelector('[data-testid="demo-continue-calculus"]'), null);
+				assert.equal(host.querySelector('[data-testid="demo-continue-separation-note"]'), null);
+				assert.ok(host.querySelector('[data-testid="demo-continue-practice"]'));
+				assert.ok(host.querySelector('[data-testid="demo-continue-courses"]'));
+			} finally {
+				await act(async () => root.unmount());
+				host.remove();
+			}
+		}
+
+		// 场景 2：有未复练错题 → 先复练，不显示「接着学导数」；独立复练通过后立即显示。
+		{
+			setupDom();
+			const host = document.createElement("div");
+			document.body.append(host);
+			const root = createRoot(host);
+			try {
+				await act(async () => {
+					root.render(<DemoLesson initialStep="practice" homeHref="/" coursesHref="/courses" showHeader />);
+				});
+				await answerDemoPractice(host, [
+					{ qid: "q1", opt: "a" },
+					{ qid: "q2", opt: "d" }, // 错选
+					{ qid: "q3", opt: "b" },
+				]);
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+				});
+				assert.equal(host.querySelector('[data-testid="demo-continue-calculus"]'), null);
+				assert.ok(host.querySelector('[data-testid="demo-wrong-review"]'));
+
+				// 独立答对 q2 复练变式（正确项为 c，不看提示与答案）。
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-option-c"]')?.click();
+				});
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-submit"]')?.click();
+				});
+				const continueBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]');
+				assert.ok(continueBtn, "错题全部独立复练通过后应展示「接着学导数」主按钮");
+				assert.equal(continueBtn.getAttribute("data-variant"), "default");
+				assert.match(continueBtn.textContent ?? "", /接着学导数/);
+				assert.match(continueBtn.className, /min-h-11/);
+				const sepNote = host.querySelector('[data-testid="demo-continue-separation-note"]');
+				assert.ok(sepNote);
+				assert.match(sepNote.textContent ?? "", /分开/);
+				assert.match(sepNote.textContent ?? "", /不.*迁移/);
+			} finally {
+				await act(async () => root.unmount());
+				host.remove();
+			}
+		}
+
+		// 场景 3：三题全交且借助提示/看答案答对（无错题）→ 同样允许接着学导数，且仍诚实不宣称独立完成。
+		{
+			setupDom();
+			const host = document.createElement("div");
+			document.body.append(host);
+			const root = createRoot(host);
+			try {
+				await act(async () => {
+					root.render(<DemoLesson initialStep="practice" homeHref="/" coursesHref="/courses" showHeader />);
+				});
+				await answerDemoPractice(host, [
+					{ qid: "q1", opt: "a", hint: true },
+					{ qid: "q2", opt: "b", answer: true },
+					{ qid: "q3", opt: "b" },
+				]);
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+				});
+				const verdict = host.querySelector('[data-testid="demo-summary-verdict"]')!;
+				assert.equal(verdict.getAttribute("data-status"), "assisted_only");
+				assert.equal(verdict.getAttribute("data-completed-independently"), "false");
+				const continueBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]');
+				assert.ok(continueBtn);
+				assert.equal(continueBtn.getAttribute("data-variant"), "default");
+				// 保留原 /courses 选课和重练入口。
+				const coursesLink = host.querySelector<HTMLAnchorElement>('[data-testid="demo-continue-courses"]');
+				assert.equal(coursesLink?.getAttribute("href"), "/courses");
+				assert.ok(host.querySelector('[data-testid="demo-restart-lesson"]'));
+				assert.ok(host.querySelector('[data-testid="demo-retry-practice"]'));
+			} finally {
+				await act(async () => root.unmount());
+				host.remove();
+			}
+		}
+
+		assert.equal(fetchCount, 0, "未主动点击「接着学导数」前必须零网络请求");
+		globalThis.fetch = originalFetch;
+	});
+
+	it("posts continue-course on active click for created/active/repeated, handles archived without auto-restore, and falls back to location.assign", async () => {
+		const { dom, storage } = setupDom();
+		const originalFetch = globalThis.fetch;
+		const requests: Array<{ url: string; method?: string; body: unknown }> = [];
+		const responses = [
+			Response.json({ courseId: "calc-01", courseState: "created" }),
+			Response.json({ courseId: "calc-01", courseState: "active" }),
+			Response.json({ courseId: "calc-arch/2", courseState: "archived" }),
+		];
+		globalThis.fetch = (async (input, init) => {
+			requests.push({
+				url: String(input),
+				method: init?.method,
+				body: init?.body ? JSON.parse(String(init.body)) : undefined,
+			});
+			return responses.shift()!;
+		}) as typeof fetch;
+
+		const navigated: string[] = [];
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(
+					<DemoLesson
+						initialStep="practice"
+						homeHref="/"
+						coursesHref="/courses"
+						onNavigate={(href) => navigated.push(href)}
+						showHeader
+					/>,
+				);
+			});
+			await answerDemoPractice(host, [
+				{ qid: "q1", opt: "a" },
+				{ qid: "q2", opt: "b" },
+				{ qid: "q3", opt: "b" },
+			]);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+			assert.equal(requests.length, 0);
+
+			// 1. created → 进入 /review?course=calc-01。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
+				await flush();
+			});
+			assert.deepEqual(requests[0], {
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "continue-course", pack: "calculus" },
+			});
+			assert.deepEqual(navigated, ["/review?course=calc-01"]);
+
+			// 2. 重复点击返回 active → 仍打开同一课程 /review?course=calc-01。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
+				await flush();
+			});
+			assert.deepEqual(navigated, ["/review?course=calc-01", "/review?course=calc-01"]);
+
+			// 3. 返回 archived → 绝不跳转空白页、绝不自动恢复，显示明确已归档提示与 /courses?id= 恢复入口。
+			const storedBeforeArchive = storage.getItem(DEMO_STORAGE_KEY);
+			assert.ok(storedBeforeArchive);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
+				await flush();
+			});
+			assert.equal(requests.length, 3, "归档态不得额外发起恢复请求");
+			assert.equal(navigated.length, 2, "归档态不得跳转到 /review");
+			const archivedBox = host.querySelector('[data-testid="demo-continue-archived"]');
+			assert.ok(archivedBox);
+			assert.match(archivedBox.textContent ?? "", /已归档/);
+			assert.match(archivedBox.textContent ?? "", /不会自动恢复/);
+			const restoreLink = host.querySelector<HTMLAnchorElement>('[data-testid="demo-continue-restore-link"]');
+			assert.ok(restoreLink);
+			assert.equal(restoreLink.getAttribute("href"), "/courses?id=calc-arch%2F2");
+			assert.match(restoreLink.className, /min-h-11/);
+			assert.equal(storage.getItem(DEMO_STORAGE_KEY), storedBeforeArchive, "归档提示必须保留本机示范成绩");
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+
+		// 验证未传 onNavigate 时回退到 window.location.assign。
+		const assigned: string[] = [];
+		Object.defineProperty(dom.window, "location", {
+			configurable: true,
+			value: { assign: (href: string) => assigned.push(href) },
+		});
+		globalThis.fetch = (async () =>
+			Response.json({ courseId: "calc-fallback", courseState: "active" })) as typeof fetch;
+		const host2 = document.createElement("div");
+		document.body.append(host2);
+		const root2 = createRoot(host2);
+		try {
+			await act(async () => {
+				root2.render(<DemoLesson initialStep="summary" homeHref="/" coursesHref="/courses" showHeader />);
+			});
+			await act(async () => {
+				host2.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
+				await flush();
+			});
+			assert.deepEqual(assigned, ["/review?course=calc-fallback"]);
+		} finally {
+			globalThis.fetch = originalFetch;
+			await act(async () => root2.unmount());
+			host2.remove();
+		}
+	});
+
+	it("preserves local score on network/HTTP/malformed errors, allows retry, guards double-click, and aborts on unmount", async () => {
+		const { storage } = setupDom();
+		const originalFetch = globalThis.fetch;
+		const navigated: string[] = [];
+		let callIndex = 0;
+
+		globalThis.fetch = (async () => {
+			callIndex += 1;
+			if (callIndex === 1) throw new Error("network offline");
+			if (callIndex === 2) return Response.json({ error: "本地课程库暂时被占用" }, { status: 503 });
+			if (callIndex === 3) return Response.json({ courseState: "active" }); // 残缺回包反例
+			return Response.json({ courseId: "calc-ok", courseState: "created" });
+		}) as typeof fetch;
+
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(
+					<DemoLesson
+						initialStep="practice"
+						homeHref="/"
+						coursesHref="/courses"
+						onNavigate={(href) => navigated.push(href)}
+						showHeader
+					/>,
+				);
+			});
+			await answerDemoPractice(host, [
+				{ qid: "q1", opt: "a" },
+				{ qid: "q2", opt: "b" },
+				{ qid: "q3", opt: "b" },
+			]);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+			const savedBeforeError = storage.getItem(DEMO_STORAGE_KEY);
+			assert.ok(savedBeforeError);
+
+			// 1. 网络异常 → 报错、保留本地成绩与 3/3 评估、不跳转。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
+				await flush();
+			});
+			assert.match(host.querySelector('[data-testid="demo-continue-error"]')?.textContent ?? "", /网络连接失败/);
+			assert.equal(storage.getItem(DEMO_STORAGE_KEY), savedBeforeError);
+			assert.equal(host.querySelector('[data-testid="demo-summary-verdict"]')?.getAttribute("data-status"), "independent_completed");
+			assert.equal(navigated.length, 0);
+
+			// 2. HTTP 503 → 展示服务端错误、保留本地成绩。
+			const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-retry"]')!;
+			assert.match(retryBtn.className, /min-h-11/);
+			await act(async () => {
+				retryBtn.click();
+				await flush();
+			});
+			assert.match(host.querySelector('[data-testid="demo-continue-error"]')?.textContent ?? "", /本地课程库暂时被占用/);
+			assert.equal(storage.getItem(DEMO_STORAGE_KEY), savedBeforeError);
+			assert.equal(navigated.length, 0);
+
+			// 3. 200 但缺 courseId → 拒绝跳转空白页并提示错误。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-retry"]')?.click();
+				await flush();
+			});
+			assert.match(host.querySelector('[data-testid="demo-continue-error"]')?.textContent ?? "", /不完整/);
+			assert.equal(navigated.length, 0);
+
+			// 4. 再次重试成功 → 跳转 /review?course=calc-ok。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-retry"]')?.click();
+				await flush();
+			});
+			assert.deepEqual(navigated, ["/review?course=calc-ok"]);
+			assert.equal(host.querySelector('[data-testid="demo-continue-error"]'), null);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+
+		// 防双击 + 卸载取消：在途请求期间连点只发 1 次 POST，卸载时立刻 abort 且迟到回包不触发跳转。
+		let pendingCalls = 0;
+		let capturedSignal: AbortSignal | undefined;
+		let resolvePending!: (response: Response) => void;
+		globalThis.fetch = ((_input, init) => {
+			pendingCalls += 1;
+			capturedSignal = init?.signal ?? undefined;
+			return new Promise<Response>((resolve) => {
+				resolvePending = resolve;
+			});
+		}) as typeof fetch;
+
+		const navigatedAfterUnmount: string[] = [];
+		const host2 = document.createElement("div");
+		document.body.append(host2);
+		const root2 = createRoot(host2);
+
+		try {
+			await act(async () => {
+				root2.render(
+					<DemoLesson
+						initialStep="summary"
+						homeHref="/"
+						coursesHref="/courses"
+						onNavigate={(href) => navigatedAfterUnmount.push(href)}
+						showHeader
+					/>,
+				);
+			});
+
+			const btn = host2.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')!;
+			await act(async () => {
+				// 同一 tick 连续触发两次点击，验证同步防双击锁。
+				btn.click();
+				btn.click();
+			});
+			assert.equal(pendingCalls, 1, "防双击：在途请求期间不得发送第二次 POST");
+			assert.equal(btn.disabled, true);
+			assert.equal(capturedSignal?.aborted, false);
+
+			await act(async () => {
+				root2.unmount();
+			});
+			assert.equal(capturedSignal?.aborted, true, "卸载时必须中止在途 continue-course 请求");
+
+			resolvePending(Response.json({ courseId: "calc-late", courseState: "active" }));
+			await flush();
+			assert.equal(navigatedAfterUnmount.length, 0, "卸载后迟到回包绝不得触发跳转");
+		} finally {
+			globalThis.fetch = originalFetch;
+			host2.remove();
+		}
+	});
+
+	it("public mode never renders continue-calculus, personal links, or triggers any API calls even after 3/3 completion", async () => {
+		setupDom();
+		const originalFetch = globalThis.fetch;
+		let fetchCalls = 0;
+		globalThis.fetch = (async () => {
+			fetchCalls++;
+			throw new Error("公开站严禁调用任何个人 API");
+		}) as typeof fetch;
+
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(
+					<DemoLesson
+						initialStep="practice"
+						showHeader={false}
+						homeHref={null}
+						coursesHref={null}
+					/>,
+				);
+			});
+
+			await answerDemoPractice(host, [
+				{ qid: "q1", opt: "a" },
+				{ qid: "q2", opt: "b" },
+				{ qid: "q3", opt: "b" },
+			]);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+
+			assert.equal(host.querySelector('[data-testid="demo-summary-verdict"]')?.getAttribute("data-status"), "independent_completed");
+			assert.equal(host.querySelector('[data-testid="demo-continue-calculus"]'), null);
+			assert.equal(host.querySelector('[data-testid="demo-continue-courses"]'), null);
+			assert.equal(host.querySelector('[data-testid="demo-continue-separation-note"]'), null);
+			assert.equal(host.querySelector('[data-testid="demo-continue-archived"]'), null);
+			assert.equal(host.querySelector('[data-testid="demo-continue-error"]'), null);
+			assert.equal(host.querySelector('a[href^="/courses"]'), null);
+			assert.equal(host.querySelector('a[href^="/review"]'), null);
+			assert.equal(fetchCalls, 0);
+		} finally {
+			globalThis.fetch = originalFetch;
+			await act(async () => root.unmount());
+			host.remove();
+		}
 	});
 });

@@ -510,7 +510,7 @@ describe("CoursesPage server route contract", () => {
 });
 
 describe("CourseWorkspace UI interactions", () => {
-	test("空态展示关联工作区入口，并可免配置一键导入内置导数课程", async () => {
+	test("空态展示关联工作区入口，并可免配置通过 continue-course 新建内置导数课程", async () => {
 		let current = emptySnapshot();
 		const getUrls: string[] = [];
 		const commands: LearningCommand[] = [];
@@ -523,9 +523,9 @@ describe("CourseWorkspace UI interactions", () => {
 			assert.equal(url, "/api/huoran/learning");
 			const body = JSON.parse(String(init?.body)) as LearningCommand;
 			commands.push(body);
-			if (body.action === "import" && body.pack === "calculus") {
+			if (body.action === "continue-course" && body.pack === "calculus") {
 				current = sampleSnapshot();
-				return Response.json({ courseId: "course-b" });
+				return Response.json({ courseId: "course-b", courseState: "created" });
 			}
 			return Response.json({ error: "unexpected" }, { status: 400 });
 		};
@@ -546,9 +546,174 @@ describe("CourseWorkspace UI interactions", () => {
 
 		await click("course-empty-start-calculus");
 
-		assert.deepEqual(commands, [{ action: "import", pack: "calculus" }]);
+		assert.deepEqual(commands, [{ action: "continue-course", pack: "calculus" }]);
 		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已新建/);
 		assert.equal(replacedUrls.at(-1), "/courses?id=course-b");
+	});
+
+	test("重复点击内置导数课程通过 continue-course 打开同一门在学课程，且文件/JSON 导入仍用 import", async () => {
+		const snapshot = sampleSnapshot();
+		const commands: LearningCommand[] = [];
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			commands.push(body);
+			if (body.action === "continue-course" && body.pack === "calculus") {
+				return Response.json({ courseId: "course-b", courseState: "active" });
+			}
+			if (body.action === "import") {
+				snapshot.courses.push({
+					id: "course-imported-json",
+					title: "导入的离散数学",
+					goal: "掌握图论基础",
+					minutes: 20,
+					createdAt: Date.UTC(2026, 11, 27),
+				});
+				return Response.json({ courseId: "course-imported-json" });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+
+		// 第一次从顶部按钮触发 continue-course：切到已在学的导数课，提示区分「已在学」而非「已新建」。
+		await click("course-start-calculus-header");
+		assert.deepEqual(commands, [{ action: "continue-course", pack: "calculus" }]);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已在学/);
+		assert.doesNotMatch(byTestId("course-status-banner").textContent ?? "", /已新建|已归档/);
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-b");
+
+		// 第二次重复点击仍打开同一门课，不产生重复副本。
+		await click("course-start-calculus-header");
+		assert.equal(commands.length, 2);
+		assert.deepEqual(commands[1], { action: "continue-course", pack: "calculus" });
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(document.querySelectorAll('[data-testid^="course-item-"]').length, 2);
+
+		// 反例对照：手工 JSON 课程包导入仍走 action: "import"，绝不改走 continue-course。
+		await click("course-open-import");
+		await setInputValue(
+			"course-import-textarea",
+			JSON.stringify({ course: { title: "导入的离散数学" }, topics: ["图论"] }),
+		);
+		await submitForm("course-import-form");
+		assert.equal(commands[2]?.action, "import");
+		assert.equal(byTestId("course-detail-title").textContent, "导入的离散数学");
+	});
+
+	test("内置导数课程已归档时点击 continue-course 不自动恢复，选中并直接展示与聚焦恢复按钮", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.courses.find((course) => course.id === "course-b")!.archivedAt = Date.UTC(
+			2026,
+			11,
+			22,
+			8,
+			0,
+			0,
+		);
+		const commands: LearningCommand[] = [];
+		const scrolledTargets: Element[] = [];
+		const originalScroll = dom.window.HTMLElement.prototype.scrollIntoView;
+		dom.window.HTMLElement.prototype.scrollIntoView = function (this: Element) {
+			scrolledTargets.push(this);
+		};
+
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			commands.push(body);
+			if (body.action === "continue-course" && body.pack === "calculus") {
+				return Response.json({ courseId: "course-b", courseState: "archived" });
+			}
+			if (body.action === "archive" && body.courseId === "course-b" && body.archived === false) {
+				delete snapshot.courses.find((course) => course.id === "course-b")!.archivedAt;
+				return Response.json({ courseId: "course-b" });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		try {
+			await mountWorkspace({ initialCourseId: "course-a" });
+			assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+
+			await click("course-start-calculus-header");
+
+			// 只发了一次 continue-course，绝不擅自调用 archive 恢复。
+			assert.deepEqual(commands, [{ action: "continue-course", pack: "calculus" }]);
+			assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+			assert.equal(replacedUrls.at(-1), "/courses?id=course-b");
+			assert.match(byTestId("course-status-banner").textContent ?? "", /已归档/);
+			assert.match(byTestId("course-status-banner").textContent ?? "", /未自动恢复/);
+			assert.ok(queryTestId("course-archived-notice"));
+			const restoreBtn = byTestId<HTMLButtonElement>("course-detail-restore");
+			assert.equal(document.activeElement, restoreBtn, "归档态应直接把焦点交给恢复按钮");
+			assert.ok(
+				scrolledTargets.some(
+					(el) => el === queryTestId("course-archived-notice") || el === restoreBtn,
+				),
+				"归档态应把恢复区域滚入视口确保可见",
+			);
+
+			// 仅在用户主动点击恢复按钮后才恢复课程。
+			await click("course-detail-restore");
+			assert.deepEqual(commands[1], { action: "archive", courseId: "course-b", archived: false });
+			assert.equal(queryTestId("course-archived-notice"), null);
+			assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+		} finally {
+			dom.window.HTMLElement.prototype.scrollIntoView = originalScroll;
+		}
+	});
+
+	test("内置导数课程 continue-course 网络失败可重试、防双击且卸载中止请求", async () => {
+		const snapshot = sampleSnapshot();
+		let postCalls = 0;
+		let capturedSignal: AbortSignal | undefined;
+		let resolvePending!: (response: Response) => void;
+		let mode: "network-error" | "pending" = "network-error";
+
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			postCalls += 1;
+			capturedSignal = init?.signal ?? undefined;
+			if (mode === "network-error") {
+				throw new Error("connection lost");
+			}
+			return new Promise<Response>((resolve) => {
+				resolvePending = resolve;
+			});
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-start-calculus-header");
+		assert.equal(postCalls, 1);
+		assert.match(byTestId("course-error-banner").textContent ?? "", /网络连接失败/);
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+
+		// 重试期间连点只发一次请求，卸载立即 abort。
+		mode = "pending";
+		const headerBtn = byTestId<HTMLButtonElement>("course-start-calculus-header");
+		await act(async () => {
+			headerBtn.click();
+			headerBtn.click();
+		});
+		assert.equal(postCalls, 2, "防双击：在途请求期间只允许发出一次 continue-course");
+		assert.equal(headerBtn.disabled, true);
+		assert.equal(capturedSignal?.aborted, false);
+
+		await act(async () => {
+			root!.unmount();
+		});
+		root = undefined;
+		assert.equal(capturedSignal?.aborted, true, "卸载时应中止在途 continue-course 请求");
+		resolvePending(Response.json({ courseId: "course-b", courseState: "active" }));
+		await flush();
 	});
 
 	test("支持 /courses?id=xxx 初始选中、展示前置关系与真实进度理由、进入 /review 与导出 JSON", async () => {

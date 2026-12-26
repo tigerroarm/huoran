@@ -4,10 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import Link from "next/link";
 import {
 	AlertCircleIcon,
+	ArchiveIcon,
 	ArrowLeftIcon,
 	ArrowRightIcon,
 	CheckCircle2Icon,
 	InfoIcon,
+	Loader2Icon,
 	RefreshCwIcon,
 	RotateCcwIcon,
 	Trash2Icon,
@@ -16,6 +18,7 @@ import { ExplorerWidget } from "@/components/artifacts/explorer-widget";
 import { HuoranBrand } from "@/components/huoran/brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { continueCalculusCourse, courseDetailHref, courseReviewHref } from "./continue-calculus";
 import { DemoCarTrack } from "./demo-car-track";
 import { DemoQuestionCard } from "./demo-question-card";
 import { FirstLessonRecordPanel, useFirstLessonTracker } from "./first-lesson-record-panel";
@@ -61,6 +64,8 @@ export interface DemoLessonProps {
 	homeHref?: string | null;
 	/** 演示结束后进入课程继续练习的私人环境链接（如 "/courses"）；公开版必须为 null/不传。 */
 	coursesHref?: string | null;
+	/** 私人环境点击「接着学导数」后的客户端路由跳转回调；公开版不传。 */
+	onNavigate?: (href: string) => void;
 	/** 是否渲染内置页眉（公开版由上层 layout 提供页眉时传 false）。 */
 	showHeader?: boolean;
 	/** 是否在内置页眉中显示豁然字标；宿主侧栏已展开时可传 false 避免重复。 */
@@ -107,18 +112,26 @@ function parseExplorerDt(container: HTMLElement | null): number | null {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+type ContinueCalculusFeedback =
+	| { kind: "idle" }
+	| { kind: "archived"; courseId: string }
+	| { kind: "error"; message: string };
+
 /**
  * 离线示范课主组件：「为什么导数能表示瞬时速度？」。
  *
  * 对外契约：
  * - 命名导出 `DemoLesson`，零 Sidebar / Settings / Appearance / ServerEvents 上下文依赖，公开版可直接挂载。
- * - 全程零模型调用、零网络请求；示范进度仅存当前浏览器 localStorage，支持二次确认清空。
- * - 严格区分本节完成与长期掌握，绝不宣称已掌握；私有功能链接仅由显式 props 注入。
+ * - 公开模式全程零模型调用、零网络请求、零个人链接与副作用；示范进度仅存当前浏览器 localStorage，支持二次确认清空。
+ * - 仅私人环境（明确传入 `coursesHref`）且三题全交、无待复练错题时展示「接着学导数」，只有主动点击才请求
+ *   `POST /api/huoran/learning { action: "continue-course", pack: "calculus" }`，正式练习与示范记录分开且成绩不迁移。
+ * - 严格区分本节完成与长期掌握，绝不宣称已掌握。
  */
 export function DemoLesson({
 	initialStep,
 	homeHref = "/",
 	coursesHref = null,
+	onNavigate,
 	showHeader = true,
 	showBrand = true,
 	headerLeading,
@@ -132,13 +145,37 @@ export function DemoLesson({
 	const [explorerResetKey, setExplorerResetKey] = useState(0);
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [clearNotice, setClearNotice] = useState<string | null>(null);
+	const [continueBusy, setContinueBusy] = useState(false);
+	const [continueFeedback, setContinueFeedback] = useState<ContinueCalculusFeedback>({ kind: "idle" });
 	const explorerWrapRef = useRef<HTMLDivElement | null>(null);
 	const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const stageRef = useRef<HTMLDivElement | null>(null);
+	// 同步防双击锁与卸载取消控制器；公开站绝不触发请求，始终保持空句柄。
+	const continueInFlightRef = useRef(false);
+	const continueAbortRef = useRef<AbortController | null>(null);
+	const unmountedRef = useRef(false);
 	// 用户切换步骤或清空/重开后把新阶段立即滚入视口并把焦点交给内容，避免首屏/刷新自动滚动。
 	const [stageRevealNonce, setStageRevealNonce] = useState(0);
 	// 清空后跳过紧随其后的一次持久化写入，保证 localStorage 键真正保持清空直到再次交互。
 	const skipNextPersistRef = useRef(true);
+
+	const cancelContinueCalculus = useCallback(() => {
+		continueAbortRef.current?.abort();
+		continueAbortRef.current = null;
+		continueInFlightRef.current = false;
+		setContinueBusy(false);
+		setContinueFeedback({ kind: "idle" });
+	}, []);
+
+	useEffect(() => {
+		unmountedRef.current = false;
+		return () => {
+			unmountedRef.current = true;
+			continueAbortRef.current?.abort();
+			continueAbortRef.current = null;
+			continueInFlightRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		const storage = getBrowserStorage();
@@ -199,6 +236,7 @@ export function DemoLesson({
 	const goToStep = (step: DemoStep) => {
 		setClearNotice(null);
 		if (step === state.currentStep) return;
+		cancelContinueCalculus();
 		if (step === "explore") setExplorerInitialDt(state.observedDt);
 		setState((prev) => setDemoStep(prev, step));
 		setStageRevealNonce((nonce) => nonce + 1);
@@ -237,6 +275,7 @@ export function DemoLesson({
 	);
 
 	const handleRestartLesson = () => {
+		cancelContinueCalculus();
 		setConfirmClearOpen(false);
 		setClearNotice(null);
 		setExplorerInitialDt(DEMO_INITIAL_DT);
@@ -246,6 +285,7 @@ export function DemoLesson({
 	};
 
 	const handleRetryPracticeOnly = () => {
+		cancelContinueCalculus();
 		setConfirmClearOpen(false);
 		setClearNotice(null);
 		setState((prev) => resetPracticeOnly(prev));
@@ -253,6 +293,7 @@ export function DemoLesson({
 	};
 
 	const handleConfirmClearLocal = () => {
+		cancelContinueCalculus();
 		skipNextPersistRef.current = true;
 		clearLocalDemoState(getBrowserStorage(), storageKey);
 		// 清空本机示范记录时同步清除首课计时，并阻止本次挂载在重置后立即重建记录。
@@ -344,11 +385,61 @@ export function DemoLesson({
 		{ label: "待复练错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
 	] as const;
 
-	// 私人环境在完成本节练习（无未复练错题）后，把进入 /courses 继续练习作为主行动；其余场景以重练为主行动。
+	// 只有私人环境（明确传课程链接）且三题已全部提交、没有待复练错题时，才展示「接着学导数」主按钮。
+	const normalizedCoursesHref =
+		typeof coursesHref === "string" && coursesHref.trim().length > 0 ? coursesHref.trim() : null;
 	const isIncomplete = summary.submittedCount < summary.totalQuestions;
-	const preferCoursesPrimary = Boolean(coursesHref) &&
-		summary.submittedCount === summary.totalQuestions &&
-		summary.unresolvedWrongIds.length === 0;
+	const hasUnresolvedWrong = summary.unresolvedWrongIds.length > 0;
+	const canContinueCalculus =
+		normalizedCoursesHref !== null && !isIncomplete && !hasUnresolvedWrong;
+
+	const navigateTo = useCallback(
+		(href: string) => {
+			if (onNavigate) {
+				onNavigate(href);
+				return;
+			}
+			if (typeof window !== "undefined") {
+				window.location.assign(href);
+			}
+		},
+		[onNavigate],
+	);
+
+	const handleContinueCalculus = useCallback(async () => {
+		// 公开站或未满足完成条件时严禁发起任何个人学习 API 请求。
+		if (!canContinueCalculus || !normalizedCoursesHref) return;
+		if (continueInFlightRef.current) return;
+		continueInFlightRef.current = true;
+		setContinueBusy(true);
+		setContinueFeedback({ kind: "idle" });
+		const controller = new AbortController();
+		continueAbortRef.current = controller;
+
+		const result = await continueCalculusCourse(controller.signal);
+
+		// 卸载或被重开/清空/切步主动取消后静默退出，不改写状态也不触发迟到跳转。
+		if (unmountedRef.current || controller.signal.aborted || continueAbortRef.current !== controller) {
+			return;
+		}
+		continueAbortRef.current = null;
+		continueInFlightRef.current = false;
+		setContinueBusy(false);
+
+		if (!result.ok) {
+			if (result.aborted) return;
+			setContinueFeedback({ kind: "error", message: result.error });
+			return;
+		}
+
+		if (result.courseState === "archived") {
+			// 已归档课程绝不自动恢复，也不把学生丢进空白复习页；明确给出 /courses?id= 恢复入口。
+			setContinueFeedback({ kind: "archived", courseId: result.courseId });
+			return;
+		}
+
+		navigateTo(courseReviewHref(result.courseId));
+	}, [canContinueCalculus, normalizedCoursesHref, navigateTo]);
 
 	return (
 		<div
@@ -701,63 +792,156 @@ export function DemoLesson({
 							</ol>
 						</div>
 
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div className="flex flex-wrap items-center gap-2">
-								{isIncomplete && (
+						<div className="space-y-3">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="flex flex-wrap items-center gap-2">
+									{isIncomplete && (
+										<Button
+											type="button"
+											size="sm"
+											data-testid="demo-continue-practice"
+											onClick={() => goToStep("practice")}
+											className={BTN_TOUCH}
+										>
+											<span>继续本节练习</span>
+											<ArrowRightIcon className="size-4" aria-hidden="true" />
+										</Button>
+									)}
+									{canContinueCalculus && (
+										<Button
+											type="button"
+											size="sm"
+											data-testid="demo-continue-calculus"
+											disabled={continueBusy}
+											onClick={() => void handleContinueCalculus()}
+											className={BTN_TOUCH}
+										>
+											{continueBusy ? (
+												<>
+													<Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+													<span>正在打开导数课程…</span>
+												</>
+											) : (
+												<>
+													<span>接着学导数</span>
+													<ArrowRightIcon className="size-4" aria-hidden="true" />
+												</>
+											)}
+										</Button>
+									)}
+									{normalizedCoursesHref && (
+										<Button
+											asChild
+											size="sm"
+											variant="outline"
+											className={BTN_TOUCH}
+										>
+											<Link href={normalizedCoursesHref} data-testid="demo-continue-courses">
+												<span>去课程页选课</span>
+												<ArrowRightIcon className="size-4" aria-hidden="true" />
+											</Link>
+										</Button>
+									)}
 									<Button
 										type="button"
 										size="sm"
-										data-testid="demo-continue-practice"
-										onClick={() => goToStep("practice")}
+										variant={canContinueCalculus || isIncomplete ? "outline" : "default"}
+										data-testid="demo-restart-lesson"
+										onClick={handleRestartLesson}
 										className={BTN_TOUCH}
 									>
-										<span>继续本节练习</span>
-										<ArrowRightIcon className="size-4" aria-hidden="true" />
+										<RotateCcwIcon className="size-4" aria-hidden="true" />
+										<span>再来一次</span>
 									</Button>
-								)}
-								{coursesHref && (
 									<Button
-										asChild
+										type="button"
+										variant="outline"
 										size="sm"
-										variant={preferCoursesPrimary ? "default" : "outline"}
+										data-testid="demo-retry-practice"
+										onClick={handleRetryPracticeOnly}
 										className={BTN_TOUCH}
 									>
-										<Link href={coursesHref} data-testid="demo-continue-courses">
-											<span>进入课程继续练习</span>
-											<ArrowRightIcon className="size-4" aria-hidden="true" />
+										<RefreshCwIcon className="size-4" aria-hidden="true" />
+										<span>只重做练习题</span>
+									</Button>
+								</div>
+								{homeHref && (
+									<Button asChild variant="ghost" size="sm" className={BTN_TOUCH}>
+										<Link href={homeHref}>
+											<ArrowLeftIcon className="size-4" aria-hidden="true" />
+											<span>返回工作台</span>
 										</Link>
 									</Button>
 								)}
-								<Button
-									type="button"
-									size="sm"
-									variant={preferCoursesPrimary || isIncomplete ? "outline" : "default"}
-									data-testid="demo-restart-lesson"
-									onClick={handleRestartLesson}
-									className={BTN_TOUCH}
-								>
-									<RotateCcwIcon className="size-4" aria-hidden="true" />
-									<span>再来一次</span>
-								</Button>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									data-testid="demo-retry-practice"
-									onClick={handleRetryPracticeOnly}
-									className={BTN_TOUCH}
-								>
-									<RefreshCwIcon className="size-4" aria-hidden="true" />
-									<span>只重做练习题</span>
-								</Button>
 							</div>
-							{homeHref && (
-								<Button asChild variant="ghost" size="sm" className={BTN_TOUCH}>
-									<Link href={homeHref}>
-										<ArrowLeftIcon className="size-4" aria-hidden="true" />
-										<span>返回工作台</span>
-									</Link>
-								</Button>
+
+							{canContinueCalculus && (
+								<p
+									data-testid="demo-continue-separation-note"
+									className="text-xs leading-relaxed text-[var(--text-secondary)] text-pretty"
+								>
+									正式练习与当前示范记录分开保存，本节成绩不会迁移到课程进度。
+								</p>
+							)}
+
+							{canContinueCalculus && continueFeedback.kind === "archived" && normalizedCoursesHref && (
+								<div
+									role="status"
+									aria-live="polite"
+									data-testid="demo-continue-archived"
+									className="flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+								>
+									<div className="flex min-w-0 items-start gap-2">
+										<ArchiveIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+										<div className="min-w-0 space-y-1">
+											<p className="font-medium text-[var(--text-primary)]">内置导数课程当前已归档</p>
+											<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+												原有学习记录已保留，不会自动恢复。前往课程页恢复后即可继续正式练习；本节示范成绩仍留在当前浏览器。
+											</p>
+										</div>
+									</div>
+									<Button asChild size="sm" className={cn(BTN_TOUCH, "shrink-0")}>
+										<Link
+											href={courseDetailHref(continueFeedback.courseId, normalizedCoursesHref)}
+											data-testid="demo-continue-restore-link"
+										>
+											<span>前往课程页恢复</span>
+											<ArrowRightIcon className="size-4" aria-hidden="true" />
+										</Link>
+									</Button>
+								</div>
+							)}
+
+							{canContinueCalculus && continueFeedback.kind === "error" && (
+								<div
+									role="alert"
+									data-testid="demo-continue-error"
+									className="flex flex-col gap-3 rounded-lg border border-[var(--lh-error)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+								>
+									<div className="flex min-w-0 items-start gap-2">
+										<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
+										<div className="min-w-0 space-y-1">
+											<p className="break-words font-medium text-[var(--lh-error)]">
+												{continueFeedback.message}
+											</p>
+											<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+												本节示范成绩仍保存在本地，可稍后重试。
+											</p>
+										</div>
+									</div>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										data-testid="demo-continue-retry"
+										disabled={continueBusy}
+										onClick={() => void handleContinueCalculus()}
+										className={cn(BTN_TOUCH, "shrink-0")}
+									>
+										<RefreshCwIcon className="size-4" aria-hidden="true" />
+										<span>重试</span>
+									</Button>
+								</div>
 							)}
 						</div>
 						{firstLessonEnabled && <FirstLessonRecordPanel snapshot={firstLesson.snapshot} />}

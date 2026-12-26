@@ -64,6 +64,7 @@ import { CourseTopicList } from "./course-topic-list";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
+import { continueCalculusCourse } from "./continue-calculus";
 import { buildMaterialUrl } from "./material-types";
 
 type OpenPanel = "none" | "create" | "import";
@@ -184,6 +185,7 @@ export function CourseWorkspace({
 	const [calculusBusy, setCalculusBusy] = useState(false);
 	const [pageError, setPageError] = useState<string | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
+	const [focusRestoreNonce, setFocusRestoreNonce] = useState(0);
 
 	const [generatingIds, setGeneratingIds] = useState<Set<string>>(() => new Set());
 	const [topicErrors, setTopicErrors] = useState<Record<string, string>>({});
@@ -204,6 +206,9 @@ export function CourseWorkspace({
 	const snapshotRequestSeqRef = useRef(0);
 	const snapshotAbortRef = useRef<AbortController | null>(null);
 	const archiveBusyRef = useRef<string | null>(null);
+	const calculusBusyRef = useRef(false);
+	const calculusAbortRef = useRef<AbortController | null>(null);
+	const unmountedRef = useRef(false);
 
 	const fetchSnapshot = useCallback(
 		async (preferredId?: string | null) => {
@@ -257,9 +262,14 @@ export function CourseWorkspace({
 	}, [fetchSnapshot, initialCourseId]);
 
 	useEffect(() => {
+		unmountedRef.current = false;
 		return () => {
+			unmountedRef.current = true;
 			snapshotAbortRef.current?.abort();
 			snapshotRequestSeqRef.current += 1;
+			calculusAbortRef.current?.abort();
+			calculusAbortRef.current = null;
+			calculusBusyRef.current = false;
 		};
 	}, []);
 
@@ -337,7 +347,7 @@ export function CourseWorkspace({
 		}
 	}, [archiveConfirmingId, selectedId]);
 
-	// 归档/恢复后把焦点移到可见的课程入口，避免按钮移除后焦点丢失。
+	// 归档/恢复或接续已归档内置课后把焦点与视口带到可见课程入口，确保窄屏也能直接看到恢复按钮。
 	useEffect(() => {
 		const courseId = pendingFocusCourseIdRef.current;
 		if (!courseId || archiveBusyId) return;
@@ -352,9 +362,13 @@ export function CourseWorkspace({
 		);
 		if (detailRestore && selectedId === courseId) {
 			pendingFocusCourseIdRef.current = null;
+			const archivedNotice = document.querySelector<HTMLElement>(
+				'[data-testid="course-archived-notice"]',
+			);
+			(archivedNotice ?? detailRestore).scrollIntoView?.({ block: "nearest", behavior: "auto" });
 			detailRestore.focus();
 		}
-	}, [snapshot, selectedId, archiveBusyId]);
+	}, [snapshot, selectedId, archiveBusyId, focusRestoreNonce]);
 
 	const postCommand = useCallback(async (command: LearningCommand, fallbackError: string) => {
 		const response = await fetch("/api/huoran/learning", {
@@ -537,29 +551,66 @@ export function CourseWorkspace({
 	};
 
 	const handleStartCalculus = async () => {
-		if (calculusBusy) return;
+		// 同步防双击锁：内置导数课程入口统一走 continue-course，避免重复创建或并发连点。
+		if (calculusBusyRef.current) return;
+		calculusBusyRef.current = true;
 		setCalculusBusy(true);
 		setPageError(null);
 		setStatusMessage(null);
+		const controller = new AbortController();
+		calculusAbortRef.current = controller;
 		try {
-			const res = await postCommand({ action: "import", pack: "calculus" }, "载入内置导数课程失败");
-			if (!res.ok) {
-				setPageError(res.error);
+			const res = await continueCalculusCourse(controller.signal);
+			if (unmountedRef.current || controller.signal.aborted || calculusAbortRef.current !== controller) {
 				return;
 			}
-			const importedId = res.result.courseId ?? null;
-			setOpenPanel("none");
-			const updated = await fetchSnapshot(importedId);
-			if (importedId) {
-				setSelectedId(importedId);
-				syncCourseIdToUrl(importedId);
+			if (!res.ok) {
+				if (!res.aborted) setPageError(res.error);
+				return;
 			}
-			const title = updated?.courses.find((item) => item.id === importedId)?.title ?? "导数基础";
-			setStatusMessage(`已载入内置课程「${title}」，免配置即可直接开始练习。`);
-		} catch {
-			setPageError("网络连接失败，未能载入内置导数课程。");
+			const { courseId, courseState } = res;
+			setOpenPanel("none");
+			setEditingCourseId(null);
+			setEditDraft(null);
+			setEditError(null);
+			setEditExamSuggestion(null);
+			setArchiveConfirmingId(null);
+			setHighlightedTopicId(null);
+
+			const updated = await fetchSnapshot(courseId);
+			if (unmountedRef.current || controller.signal.aborted) return;
+			const effectiveCourses = updated?.courses ?? snapshot?.courses ?? [];
+			if (!effectiveCourses.some((item) => item.id === courseId)) {
+				setPageError("内置导数课程已就绪，但刷新课程列表失败，请稍后重试。");
+				return;
+			}
+			selectedIdRef.current = courseId;
+			setSelectedId(courseId);
+			syncCourseIdToUrl(courseId);
+
+			const title =
+				effectiveCourses.find((item) => item.id === courseId)?.title ?? "导数基础";
+
+			if (courseState === "created") {
+				setStatusMessage(`已新建并打开内置课程「${title}」，免配置即可直接开始练习。`);
+			} else if (courseState === "active") {
+				setStatusMessage(`内置课程「${title}」已在学，已打开原课程（未重复创建）。`);
+			} else {
+				// 已归档时绝不自动恢复：选中该归档课并把视口与焦点直接带到「恢复课程」按钮。
+				pendingFocusCourseIdRef.current = courseId;
+				setFocusRestoreNonce((nonce) => nonce + 1);
+				setStatusMessage(
+					`内置课程「${title}」当前已归档，未自动恢复；可在下方直接点击「恢复课程」继续学习。`,
+				);
+			}
 		} finally {
-			setCalculusBusy(false);
+			if (calculusAbortRef.current === controller) {
+				calculusAbortRef.current = null;
+			}
+			calculusBusyRef.current = false;
+			if (!unmountedRef.current) {
+				setCalculusBusy(false);
+			}
 		}
 	};
 
