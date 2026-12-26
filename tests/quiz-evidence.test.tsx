@@ -1,0 +1,757 @@
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { parseHTML } from "linkedom";
+import { ChatActionsContext } from "../components/chat.tsx";
+import { StudyUiCard } from "../components/artifacts/study-ui-card.tsx";
+import { HandbookReader } from "../components/huoran/handbook-reader.tsx";
+import {
+	MISTAKES_ENTRY_HREF,
+	PRACTICE_ENTRY_HREF,
+	QUIZ_EVIDENCE_ENDPOINT,
+	buildChatQuizTarget,
+	buildHandbookQuizTarget,
+	buildQuizEvidencePayload,
+	classifyAttemptFeedback,
+	extractChatIdFromPathname,
+	resolveOfflineOptionIndex,
+	resolveRealChatId,
+	submitQuizEvidence,
+} from "../components/huoran/quiz-evidence.ts";
+import type { ArtifactPartProps, GradedAttempt, HandbookChapter, HandbookRecord } from "../src/core/index.ts";
+
+interface MountedDom {
+	document: Document;
+	rootEl: HTMLElement;
+	render: (node: React.ReactNode) => Promise<void>;
+	cleanup: () => Promise<void>;
+}
+
+async function mountInDom(options: {
+	pathname?: string;
+	fetchImpl: typeof fetch;
+}): Promise<MountedDom> {
+	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	// linkedom 默认不在 document 上暴露 oninput；React 检测 "oninput" in document 才启用标准 input 变更监听。
+	Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });
+	const pathname = options.pathname ?? "/";
+	const win = dom.window as unknown as Record<string, unknown>;
+	Object.defineProperty(win, "location", {
+		configurable: true,
+		value: { pathname, href: `http://localhost:3000${pathname}` },
+	});
+	const globals: Record<string, unknown> = {
+		window: dom.window,
+		self: dom.window,
+		document: dom.document,
+		HTMLElement: dom.window.HTMLElement,
+		HTMLInputElement: dom.window.HTMLInputElement,
+		Element: dom.window.Element,
+		Node: dom.window.Node,
+		SVGElement: dom.window.SVGElement,
+		Event: dom.window.Event,
+		MouseEvent: dom.window.MouseEvent,
+		navigator: { maxTouchPoints: 0, userAgent: "fixture" },
+		IS_REACT_ACT_ENVIRONMENT: true,
+		fetch: options.fetchImpl,
+	};
+	const saved = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+	for (const [key, value] of Object.entries(globals)) {
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+	const { createRoot } = await import("react-dom/client");
+	const rootEl = dom.document.getElementById("root")!;
+	const root = createRoot(rootEl);
+	return {
+		document: dom.document,
+		rootEl,
+		render: async (node: React.ReactNode) => {
+			await act(async () => {
+				root.render(node);
+			});
+		},
+		cleanup: async () => {
+			await act(async () => {
+				root.unmount();
+			});
+			for (const [key, descriptor] of saved) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		},
+	};
+}
+
+function findButton(root: ParentNode, pattern: RegExp): HTMLButtonElement {
+	const buttons = [...root.querySelectorAll("button")];
+	const found = buttons.find((btn) => pattern.test(btn.textContent ?? ""));
+	assert.ok(found, `未找到匹配 ${pattern} 的按钮，现有按钮：${buttons.map((b) => b.textContent?.trim()).join(" | ")}`);
+	return found as HTMLButtonElement;
+}
+
+async function click(el: HTMLElement): Promise<void> {
+	await act(async () => {
+		el.click();
+	});
+}
+
+async function typeInput(input: HTMLInputElement, value: string): Promise<void> {
+	const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+	await act(async () => {
+		input.focus();
+		if (setter) setter.call(input, value);
+		else input.value = value;
+		input.dispatchEvent(new window.Event("input", { bubbles: true }));
+	});
+}
+
+function makeAttempt(patch: Partial<GradedAttempt> = {}): GradedAttempt {
+	return {
+		id: "att_1",
+		at: 1_700_000_000_000,
+		questionId: "q_1",
+		topicId: "topic_1",
+		choice: 1,
+		answer: 1,
+		correct: true,
+		assistance: "none",
+		kind: "practice",
+		explanation: "服务端权威解析：平均变化率趋近导数。",
+		...patch,
+	};
+}
+
+function makeHandbook(patch: {
+	id?: string;
+	chapter?: Partial<HandbookChapter>;
+	block?: Partial<HandbookChapter["blocks"][number]>;
+} = {}): HandbookRecord {
+	const block = {
+		id: "blk_quiz_1",
+		type: "quiz" as const,
+		question: "导数的几何意义是什么？",
+		options: [
+			{ label: "A", text: "割线长度" },
+			{ label: "B", text: "切线斜率" },
+			{ label: "C", text: "函数极值" },
+		],
+		answer: "B",
+		explanation: "本地解析：导数对应切线斜率。",
+		...patch.block,
+	};
+	const chapter: HandbookChapter = {
+		id: "ch_1",
+		index: 0,
+		title: "导数直觉",
+		goal: "理解瞬时变化率",
+		blocks: [block],
+		updatedAt: "2026-12-27T00:00:00.000Z",
+		generatedBy: "model",
+		...patch.chapter,
+	};
+	return {
+		version: 1,
+		id: patch.id ?? "hb_demo_1",
+		title: "微积分入门讲义",
+		topic: "导数",
+		status: "ready",
+		outline: [{ title: chapter.title, goal: chapter.goal }],
+		chapters: [chapter],
+		createdAt: "2026-12-27T00:00:00.000Z",
+		updatedAt: "2026-12-27T00:00:00.000Z",
+	};
+}
+
+function makeStudyUiPart(patch: {
+	toolCallId?: string;
+	blocks?: Array<Record<string, unknown>>;
+} = {}): ArtifactPartProps["part"] {
+	return {
+		type: "tool-study_ui",
+		state: "output-available",
+		toolCallId: patch.toolCallId ?? "tc_study_1",
+		output: {
+			version: 1,
+			title: "导数图文讲解",
+			layout: "focus",
+			blocks: patch.blocks ?? [
+				{ type: "explain", title: "核心直觉", body: "平均变化率的极限就是导数。" },
+				{
+					type: "quiz",
+					question: "当 Δt 趋近 0 时，割线斜率趋近于什么？",
+					options: ["面积", "切线斜率", "位移和"],
+					answer: "B",
+					explanation: "本地解析：割线逼近切线。",
+				},
+			],
+		},
+	};
+}
+
+describe("quiz-evidence pure helpers", () => {
+	it("extracts only real chatId from context or /chat/[id] and never fabricates one", () => {
+		assert.equal(resolveRealChatId("chat_123", "/chat/other"), "chat_123");
+		assert.equal(resolveRealChatId(null, "/chat/chat_abc"), "chat_abc");
+		assert.equal(resolveRealChatId(undefined, "/chat/session%2042?mode=teach"), "session 42");
+
+		// 反例：/chat/new、空白、路径穿越和非 chat 路由绝不能编造 chatId。
+		assert.equal(extractChatIdFromPathname("/chat/new"), null);
+		assert.equal(resolveRealChatId("new", "/chat/new"), null);
+		assert.equal(resolveRealChatId("  ", "/handbooks/hb_1"), null);
+		assert.equal(resolveRealChatId("../escape", "/"), null);
+		assert.equal(extractChatIdFromPathname("/chat/.."), null);
+	});
+
+	it("validates handbook and chat targets and strips answer fields from payloads", () => {
+		const hbTarget = buildHandbookQuizTarget("hb_1", { id: "ch_1", index: 0 }, "blk_1");
+		assert.deepEqual(hbTarget, { source: "handbook", handbookId: "hb_1", chapterId: "ch_1", blockId: "blk_1" });
+		assert.equal(buildHandbookQuizTarget("hb_1", { id: "", index: 0 }, "blk_1"), null);
+		assert.equal(buildHandbookQuizTarget("hb_1", { id: "ch_1", index: -1 }, "blk_1"), null);
+
+		const chatTarget = buildChatQuizTarget("chat_1", "tc_1", 2);
+		assert.deepEqual(chatTarget, { source: "chat", chatId: "chat_1", toolCallId: "tc_1", blockIndex: 2 });
+		assert.equal(buildChatQuizTarget("new", "tc_1", 0), null);
+		assert.equal(buildChatQuizTarget("chat_1", " ", 0), null);
+		assert.equal(buildChatQuizTarget("chat_1", "tc_1", -1), null);
+
+		const payload = buildQuizEvidencePayload(hbTarget!, 1, "  切线就是极限位置  ");
+		assert.deepEqual(payload, {
+			source: "handbook",
+			handbookId: "hb_1",
+			chapterId: "ch_1",
+			blockId: "blk_1",
+			choice: 1,
+			reasoning: "切线就是极限位置",
+		});
+		assert.equal("answer" in payload, false);
+
+		const viewPayload = buildQuizEvidencePayload(chatTarget!, null, "忽略思路");
+		assert.deepEqual(viewPayload, {
+			source: "chat",
+			chatId: "chat_1",
+			toolCallId: "tc_1",
+			blockIndex: 2,
+			choice: null,
+		});
+		assert.equal("reasoning" in viewPayload, false);
+		assert.throws(() => buildQuizEvidencePayload(chatTarget!, -1), RangeError);
+	});
+
+	it("never marks retried answers as independent after viewing solution", () => {
+		const independent = classifyAttemptFeedback(makeAttempt({ correct: true, assistance: "none" }), {
+			viewedSolutionBeforeSubmit: false,
+		});
+		assert.equal(independent.countsAsIndependent, true);
+		assert.equal(independent.badge, "独立答对");
+
+		// 反例：即使服务端返回 assistance:"none"，只要提交前看过解析，前端仍绝不标为独立答对。
+		const viewedBefore = classifyAttemptFeedback(makeAttempt({ correct: true, assistance: "none" }), {
+			viewedSolutionBeforeSubmit: true,
+		});
+		assert.equal(viewedBefore.countsAsIndependent, false);
+		assert.match(viewedBefore.badge, /看过解析/);
+
+		const serverSolution = classifyAttemptFeedback(makeAttempt({ correct: true, assistance: "solution" }));
+		assert.equal(serverSolution.countsAsIndependent, false);
+
+		const wrong = classifyAttemptFeedback(makeAttempt({ correct: false, choice: 0, answer: 1 }));
+		assert.equal(wrong.countsAsIndependent, false);
+		assert.equal(wrong.tone, "stuck");
+	});
+
+	it("matches offline answers conservatively and never guesses on ambiguous or missing answers", () => {
+		const opts = [
+			{ label: "A", text: "割线长度" },
+			{ label: "B", text: "切线斜率" },
+			{ label: "C", text: "函数极值" },
+		];
+		assert.equal(resolveOfflineOptionIndex("B", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("答案：C", opts), 2);
+		assert.equal(resolveOfflineOptionIndex("2", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("切线斜率", opts), 1);
+
+		// 反例：无答案、普通英文词（不能把 Apple 误判为 A）、超界序号均返回 null。
+		assert.equal(resolveOfflineOptionIndex(undefined, opts), null);
+		assert.equal(resolveOfflineOptionIndex("", opts), null);
+		assert.equal(resolveOfflineOptionIndex("Apple", opts), null);
+		assert.equal(resolveOfflineOptionIndex("9", opts), null);
+		assert.equal(resolveOfflineOptionIndex("见解析", opts), null);
+	});
+
+	it("validates server responses strictly in submitQuizEvidence", async () => {
+		const target = buildChatQuizTarget("c1", "tc1", 0)!;
+		const viewedOnChoice = await submitQuizEvidence(buildQuizEvidencePayload(target, 0), {
+			fetchImpl: async () => Response.json({ viewed: true }),
+		});
+		assert.equal(viewedOnChoice.status, "error");
+
+		const viewedOnNull = await submitQuizEvidence(buildQuizEvidencePayload(target, null), {
+			fetchImpl: async () => Response.json({ viewed: true }),
+		});
+		assert.deepEqual(viewedOnNull, { status: "viewed" });
+
+		const ungraded = await submitQuizEvidence(buildQuizEvidencePayload(target, 0), {
+			fetchImpl: async () => Response.json({ ungraded: true }),
+		});
+		assert.deepEqual(ungraded, { status: "ungraded" });
+
+		const serverError = await submitQuizEvidence(buildQuizEvidencePayload(target, 0), {
+			fetchImpl: async () => Response.json({ error: "题目不存在" }, { status: 404 }),
+		});
+		assert.deepEqual(serverError, { status: "error", error: "题目不存在" });
+	});
+});
+
+describe("HandbookReader quiz evidence integration", () => {
+	it("submits handbook quiz with 0-based choice, no answer field, and renders feedback plus practice/mistakes links", async () => {
+		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const dom = await mountInDom({
+			fetchImpl: async (input, init) => {
+				calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) });
+				return Response.json({ attempt: makeAttempt({ choice: 1, answer: 1, correct: true, assistance: "none" }) });
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={makeHandbook()} />);
+			const optionB = findButton(dom.rootEl, /切线斜率/);
+			assert.match(optionB.className, /\bmin-h-11\b/);
+			await click(optionB);
+
+			const reasoningInput = dom.rootEl.querySelector('input[aria-label="作答思路（选填）"]') as HTMLInputElement;
+			await typeInput(reasoningInput, "导数就是切线斜率");
+
+			await click(findButton(dom.rootEl, /提交作答/));
+
+			assert.equal(calls.length, 1);
+			assert.equal(calls[0]!.url, QUIZ_EVIDENCE_ENDPOINT);
+			assert.deepEqual(calls[0]!.body, {
+				source: "handbook",
+				handbookId: "hb_demo_1",
+				chapterId: "ch_1",
+				blockId: "blk_quiz_1",
+				choice: 1,
+				reasoning: "导数就是切线斜率",
+			});
+			assert.equal("answer" in calls[0]!.body, false);
+
+			assert.match(dom.rootEl.textContent ?? "", /独立答对/);
+			assert.match(dom.rootEl.textContent ?? "", /服务端权威解析/);
+			const links = [...dom.rootEl.querySelectorAll('[data-testid="quiz-evidence-status"] a')].map((a) => a.getAttribute("href"));
+			assert.ok(links.includes(PRACTICE_ENTRY_HREF));
+			assert.ok(links.includes(MISTAKES_ENTRY_HREF));
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("sends choice:null when viewing explanation before answering and refuses to mark subsequent retry as independent", async () => {
+		const calls: Array<Record<string, unknown>> = [];
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				calls.push(body);
+				if (body.choice === null) return Response.json({ viewed: true });
+				// 故意返回 assistance:"none" 检验前端双重防线：先看解析后再答绝不标独立。
+				return Response.json({ attempt: makeAttempt({ choice: 1, answer: 1, correct: true, assistance: "none" }) });
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={makeHandbook()} />);
+			await click(findButton(dom.rootEl, /先看解析/));
+			assert.equal(calls.length, 1);
+			assert.deepEqual(calls[0], {
+				source: "handbook",
+				handbookId: "hb_demo_1",
+				chapterId: "ch_1",
+				blockId: "blk_quiz_1",
+				choice: null,
+			});
+			assert.match(dom.rootEl.textContent ?? "", /已记录查看解析/);
+
+			// 收起再展开不应重复发 choice:null。
+			await click(findButton(dom.rootEl, /收起解析/));
+			await click(findButton(dom.rootEl, /查看解析/));
+			assert.equal(calls.length, 1);
+
+			// 选中正确答案并提交：必须显示“看过解析后答对”，不能显示“独立答对”。
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(calls.length, 2);
+			assert.equal(calls[1]!.choice, 1);
+			const badge = dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]')?.textContent ?? "";
+			assert.match(badge, /看过解析后答对/);
+			assert.doesNotMatch(badge, /^独立答对$/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("preserves ungraded offline display and never guesses or claims recorded for answerless quizzes", async () => {
+		const dom = await mountInDom({
+			fetchImpl: async () => Response.json({ ungraded: true }),
+		});
+		try {
+			await dom.render(
+				<HandbookReader
+					initial={makeHandbook({
+						block: { answer: undefined, explanation: undefined },
+					})}
+				/>,
+			);
+			await click(findButton(dom.rootEl, /割线长度/));
+			await click(findButton(dom.rootEl, /提交作答/));
+
+			const text = dom.rootEl.textContent ?? "";
+			assert.match(text, /未记入学习证据/);
+			assert.match(text, /未附参考答案或解析/);
+			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
+			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-offline-badge"]'), null);
+			assert.doesNotMatch(text, /已作为独立作答记入|选对了/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("blocks double submit and unlocks/ignores stale response when switching handbook context", async () => {
+		let resolveFirst!: (res: Response) => void;
+		let callCount = 0;
+		const abortedSignals: boolean[] = [];
+		const dom = await mountInDom({
+			fetchImpl: (_input, init) => {
+				callCount += 1;
+				const currentCall = callCount;
+				const signal = init?.signal;
+				if (currentCall === 1) {
+					return new Promise<Response>((resolve) => {
+						signal?.addEventListener("abort", () => {
+							abortedSignals.push(true);
+						});
+						resolveFirst = resolve;
+					});
+				}
+				return Promise.resolve(
+					Response.json({ attempt: makeAttempt({ id: "att_2", choice: 0, answer: 0, correct: true, explanation: "新讲义解析" }) }),
+				);
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={makeHandbook({ id: "hb_first" })} />);
+			await click(findButton(dom.rootEl, /切线斜率/));
+			const submitBtn = findButton(dom.rootEl, /提交作答/);
+
+			// 同一次提交未完成前连续触发两次，只能发出 1 个请求。
+			await act(async () => {
+				submitBtn.click();
+				submitBtn.click();
+			});
+			assert.equal(callCount, 1);
+
+			// 请求在途时切换到另一本讲义：旧请求被中止，新讲义绝不被锁死。
+			await dom.render(
+				<HandbookReader
+					initial={makeHandbook({
+						id: "hb_second",
+						chapter: { id: "ch_2" },
+						block: { id: "blk_quiz_2", question: "第二本讲义的检查题" },
+					})}
+				/>,
+			);
+			assert.equal(abortedSignals.length, 1);
+
+			// 即使旧请求随后 resolve，也不能污染新讲义页面。
+			await act(async () => {
+				resolveFirst(Response.json({ attempt: makeAttempt({ explanation: "陈旧响应不应出现" }) }));
+				await Promise.resolve();
+			});
+			assert.doesNotMatch(dom.rootEl.textContent ?? "", /陈旧响应不应出现/);
+
+			// 新讲义可以正常选择并提交，没有残留锁定。
+			await click(findButton(dom.rootEl, /割线长度/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(callCount, 2);
+			assert.match(dom.rootEl.textContent ?? "", /新讲义解析/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("skips network submission when chapter id is invalid and degrades honestly to local check", async () => {
+		let fetchCalls = 0;
+		const dom = await mountInDom({
+			fetchImpl: async () => {
+				fetchCalls += 1;
+				return Response.json({ ungraded: true });
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={makeHandbook({ chapter: { id: "   " } })} />);
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(fetchCalls, 0);
+			assert.match(dom.rootEl.textContent ?? "", /未记入学习证据/);
+			assert.match(dom.rootEl.textContent ?? "", /本地解析：导数对应切线斜率/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+});
+
+describe("StudyUiCard quiz evidence integration", () => {
+	it("submits chat quiz with real chatId from ChatActionsContext, 0-based blockIndex and choice, and no answer", async () => {
+		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const dom = await mountInDom({
+			pathname: "/chat/ignored-by-context",
+			fetchImpl: async (input, init) => {
+				calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) });
+				return Response.json({ attempt: makeAttempt({ choice: 0, answer: 1, correct: false, error: "混淆了面积与斜率" }) });
+			},
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_real_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart()} />
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(dom.rootEl, /面积/));
+			const reasoningInput = dom.rootEl.querySelector('input[aria-label="作答思路（选填）"]') as HTMLInputElement;
+			await typeInput(reasoningInput, "我以为斜率就是面积");
+			await click(findButton(dom.rootEl, /提交作答/));
+
+			assert.equal(calls.length, 1);
+			assert.equal(calls[0]!.url, QUIZ_EVIDENCE_ENDPOINT);
+			assert.deepEqual(calls[0]!.body, {
+				source: "chat",
+				chatId: "chat_real_1",
+				toolCallId: "tc_study_1",
+				blockIndex: 1,
+				choice: 0,
+				reasoning: "我以为斜率就是面积",
+			});
+			assert.equal("answer" in calls[0]!.body, false);
+
+			const text = dom.rootEl.textContent ?? "";
+			assert.match(text, /回答有误/);
+			assert.match(text, /混淆了面积与斜率/);
+			const links = [...dom.rootEl.querySelectorAll('[data-testid="study-ui-quiz-evidence-status"] a')].map((a) => a.getAttribute("href"));
+			assert.ok(links.includes(PRACTICE_ENTRY_HREF));
+			assert.ok(links.includes(MISTAKES_ENTRY_HREF));
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("falls back to /chat/[id] pathname when ChatActionsContext is absent and refuses /chat/new", async () => {
+		const calls: Array<Record<string, unknown>> = [];
+		const domOnRealChat = await mountInDom({
+			pathname: "/chat/chat_from_url_9",
+			fetchImpl: async (_input, init) => {
+				calls.push(JSON.parse(String(init?.body ?? "{}")));
+				return Response.json({ viewed: true });
+			},
+		});
+		try {
+			await domOnRealChat.render(<StudyUiCard part={makeStudyUiPart()} />);
+			await click(findButton(domOnRealChat.rootEl, /先看解析/));
+			assert.equal(calls.length, 1);
+			assert.deepEqual(calls[0], {
+				source: "chat",
+				chatId: "chat_from_url_9",
+				toolCallId: "tc_study_1",
+				blockIndex: 1,
+				choice: null,
+			});
+		} finally {
+			await domOnRealChat.cleanup();
+		}
+
+		// 反例：在 /chat/new 草稿页无真实 chatId，绝不编造 chatId，也不发请求。
+		let draftCalls = 0;
+		const domOnDraft = await mountInDom({
+			pathname: "/chat/new",
+			fetchImpl: async () => {
+				draftCalls += 1;
+				return Response.json({ ungraded: true });
+			},
+		});
+		try {
+			await domOnDraft.render(<StudyUiCard part={makeStudyUiPart()} />);
+			await click(findButton(domOnDraft.rootEl, /切线斜率/));
+			await click(findButton(domOnDraft.rootEl, /提交作答/));
+			assert.equal(draftCalls, 0);
+			const text = domOnDraft.rootEl.textContent ?? "";
+			assert.match(text, /未记入学习证据/);
+			assert.match(text, /本地解析：割线逼近切线/);
+		} finally {
+			await domOnDraft.cleanup();
+		}
+	});
+
+	it("keeps explanation available on server error without claiming recorded, and prevents independent credit after retry", async () => {
+		let step = 0;
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				step += 1;
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				if (step === 1) {
+					return Response.json({ error: "服务暂时不可用" }, { status: 503 });
+				}
+				return Response.json({
+					attempt: makeAttempt({
+						choice: Number(body.choice),
+						answer: 1,
+						correct: true,
+						assistance: "none",
+					}),
+				});
+			},
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_err_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart()} />
+				</ChatActionsContext.Provider>,
+			);
+
+			// 未选先看解析遇到服务端 503：报错且不声称已记录，但本地解析依然可见。
+			await click(findButton(dom.rootEl, /先看解析/));
+			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /服务暂时不可用/);
+			assert.match(dom.rootEl.textContent ?? "", /本地解析：割线逼近切线/);
+
+			// 接着选择正确答案并提交：因之前已展开看过解析，再次提交绝不能标为独立答对。
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			const badge = dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "";
+			assert.match(badge, /看过解析后答对/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("resets lock and drops stale response when switching chatId or toolCallId mid-request", async () => {
+		let resolveFirst!: (res: Response) => void;
+		let callCount = 0;
+		const dom = await mountInDom({
+			fetchImpl: () => {
+				callCount += 1;
+				if (callCount === 1) {
+					return new Promise<Response>((resolve) => {
+						resolveFirst = resolve;
+					});
+				}
+				return Promise.resolve(
+					Response.json({ attempt: makeAttempt({ choice: 1, answer: 1, correct: true, explanation: "会话二判分成功" }) }),
+				);
+			},
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_A", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart({ toolCallId: "tc_A" })} />
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(dom.rootEl, /面积/));
+			await act(async () => {
+				findButton(dom.rootEl, /提交作答/).click();
+			});
+			assert.equal(callCount, 1);
+
+			// 切换到会话 B，旧响应晚到不得污染或锁死会话 B。
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_B", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart({ toolCallId: "tc_B" })} />
+				</ChatActionsContext.Provider>,
+			);
+			await act(async () => {
+				resolveFirst(Response.json({ attempt: makeAttempt({ explanation: "会话一陈旧结果" }) }));
+				await Promise.resolve();
+			});
+			assert.doesNotMatch(dom.rootEl.textContent ?? "", /会话一陈旧结果/);
+
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(callCount, 2);
+			assert.match(dom.rootEl.textContent ?? "", /会话二判分成功/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("forbids marking retry as independent after a wrong graded attempt and never guesses on answerless ungraded chat quizzes", async () => {
+		let step = 0;
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				step += 1;
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				if (step === 1) {
+					return Response.json({ attempt: makeAttempt({ choice: 0, answer: 1, correct: false, assistance: "none" }) });
+				}
+				// 第二次重试时故意返回 assistance:"none" 检验本地防线仍拒绝标独立。
+				return Response.json({ attempt: makeAttempt({ choice: Number(body.choice), answer: 1, correct: true, assistance: "none" }) });
+			},
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_retry_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart()} />
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(dom.rootEl, /面积/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.match(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "", /回答有误/);
+
+			await click(findButton(dom.rootEl, /重做本题/));
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			const badge = dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "";
+			assert.match(badge, /看过解析后答对/);
+			assert.doesNotMatch(badge, /^独立答对$/);
+		} finally {
+			await dom.cleanup();
+		}
+
+		// 反例：无答案题服务端返回 {ungraded:true}，绝不猜答案也不宣称已记入学习证据。
+		const domAnswerless = await mountInDom({
+			fetchImpl: async () => Response.json({ ungraded: true }),
+		});
+		try {
+			await domAnswerless.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_ungraded_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard
+						part={makeStudyUiPart({
+							blocks: [
+								{
+									type: "quiz",
+									question: "无标准答案自检题",
+									options: ["选项甲", "选项乙"],
+								},
+							],
+						})}
+					/>
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(domAnswerless.rootEl, /选项甲/));
+			await click(findButton(domAnswerless.rootEl, /提交作答/));
+			const text = domAnswerless.rootEl.textContent ?? "";
+			assert.match(text, /未记入学习证据/);
+			assert.match(text, /未附参考答案或解析/);
+			assert.equal(domAnswerless.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+			assert.equal(domAnswerless.rootEl.querySelector('[data-testid="study-ui-quiz-offline-badge"]'), null);
+		} finally {
+			await domAnswerless.cleanup();
+		}
+	});
+});
