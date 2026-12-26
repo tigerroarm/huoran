@@ -11,8 +11,9 @@
 import { crc32, inflateRawSync } from "node:zlib";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
-import { convertPdf } from "../agent/subagents/pdf-ops.ts";
-import { joinPages } from "../agent/subagents/pdf-markdown.ts";
+import { convertPdf, openPdfBytes } from "../agent/subagents/pdf-ops.ts";
+import { joinPages, type PdfPage } from "../agent/subagents/pdf-markdown.ts";
+import { renderOpenPdfPage } from "../agent/subagents/headless.ts";
 import {
 	MaterialMediaError,
 	OCR_REVIEW_NOTICE,
@@ -46,11 +47,18 @@ export interface LearningMaterialSection {
 	page?: number;
 }
 
+/** 仅扫描型 PDF 使用：记录真实页数，供公开契约与校对页码标记校验。 */
+export interface PdfOcrMetadata {
+	pageCount: number;
+}
+
 export interface ParsedLearningMaterial {
 	kind: LearningMaterialKind;
 	text: string;
 	/** 文档自带的标题（如 HTML <title>）；没有时由首个一级标题或文件名补齐。 */
 	title?: string;
+	/** 仅扫描型 PDF（本机逐页 OCR 产出正文）存在；普通 PDF 不设置，保持旧响应契约。 */
+	pdfOcr?: PdfOcrMetadata;
 }
 
 export class LearningMaterialError extends Error {
@@ -734,6 +742,158 @@ function parsePptx(bytes: Uint8Array): ParsedLearningMaterial {
 	return { kind: "pptx", text };
 }
 
+/** 扫描版 PDF 的资源上限：一次最多识别 20 个扫描页，单页按 150 DPI 渲染并限制长边。 */
+export const MAX_PDF_OCR_PAGES = 20;
+export const PDF_OCR_DPI = 150;
+export const PDF_OCR_MAX_PAGE_SIDE = 2000;
+/** 单次导入的 OCR 文档总时长上限（包含续跑检查与单页识别超时）。 */
+export const PDF_OCR_TIMEOUT_MS = 120_000;
+export const PDF_OCR_UNRECOGNIZED_NOTICE = "> 未识别：本页没有提取到可用文字，请对照 PDF 原件核对。";
+
+function pdfOcrExplicitlyEnabled(): boolean {
+	return (process.env.LH_PDF_OCR ?? "").trim() === "1";
+}
+
+/** 纯扫描 PDF 自动启用 OCR 需要管理员显式提供本机 Tesseract 配置；混排补识别则要求显式开启。 */
+function pdfOcrConfiguredLocally(): boolean {
+	return Boolean((process.env.LH_TESSERACT_CMD ?? "").trim() || (process.env.LH_TESSDATA_DIR ?? "").trim());
+}
+
+function pdfOcrMissingConfigMessage(): string {
+	return "这份 PDF 没有可提取的文字（可能是扫描件）。请安装本机 Tesseract 并设置 LH_TESSERACT_CMD 或 LH_TESSDATA_DIR，或明确设置 LH_PDF_OCR=1 启用本机 OCR；也可以把页面导出为图片、TXT 或 Markdown 后再导入。";
+}
+
+function composePdfOcrText(
+	pages: readonly PdfPage[],
+	ocrTexts: ReadonlyMap<number, string>,
+): string {
+	const parts: string[] = [];
+	for (const page of pages) {
+		const marker = `--- Page ${page.number} ---`;
+		if (page.kind === "text" && page.markdown.trim()) {
+			// 已有文本页必须原样保留，绝不用 OCR 覆盖或截断。
+			parts.push(`${marker}\n\n${page.markdown}`);
+		} else if (ocrTexts.has(page.number)) {
+			parts.push(`${marker}\n\n${ocrTexts.get(page.number)}`);
+		} else {
+			parts.push(`${marker}\n\n${PDF_OCR_UNRECOGNIZED_NOTICE}`);
+		}
+	}
+	return `${OCR_REVIEW_NOTICE}\n\n${parts.join("\n\n")}`;
+}
+
+async function ocrPdfPages(
+	bytes: Uint8Array,
+	pageNumbers: readonly number[],
+): Promise<Map<number, string>> {
+	const results = new Map<number, string>();
+	const controller = new AbortController();
+	const timeoutError = () => new LearningMaterialError(
+		`扫描版 PDF 的本机 OCR 超过文档总时长上限（${Math.round(PDF_OCR_TIMEOUT_MS / 1000)} 秒），未保存任何资料。请拆分 PDF 后重试，或把页面导出为图片、TXT/Markdown 后再导入。`,
+		400,
+	);
+	const timer = setTimeout(() => controller.abort(timeoutError()), PDF_OCR_TIMEOUT_MS);
+	timer.unref?.();
+	const throwIfTimedOut = () => {
+		if (!controller.signal.aborted) return;
+		const reason = controller.signal.reason;
+		throw reason instanceof LearningMaterialError ? reason : timeoutError();
+	};
+	const startedAt = Date.now();
+	const remainingMs = () => PDF_OCR_TIMEOUT_MS - (Date.now() - startedAt);
+	let opened: Awaited<ReturnType<typeof openPdfBytes>> | undefined;
+	try {
+		try {
+			opened = await openPdfBytes(bytes.slice(), controller.signal);
+		} catch {
+			throwIfTimedOut();
+			throw new LearningMaterialError("无法读取这份 PDF，文件可能已损坏或加密。", 400);
+		}
+		if (!opened) throw new LearningMaterialError("无法读取这份 PDF，文件可能已损坏或加密。", 400);
+		const document = opened.doc;
+		for (const pageNumber of pageNumbers) {
+			throwIfTimedOut();
+			if (remainingMs() <= 0) throw timeoutError();
+			let page: Awaited<ReturnType<typeof document.getPage>>;
+			try {
+				page = await document.getPage(pageNumber);
+			} catch {
+				throwIfTimedOut();
+				throw new LearningMaterialError(`扫描版 PDF 第 ${pageNumber} 页读取失败，无法完成本机 OCR。请检查文件是否完整，或拆分后重试。`, 400);
+			}
+			let png: Buffer;
+			try {
+				throwIfTimedOut();
+				png = await renderOpenPdfPage(
+					page,
+					{ dpi: PDF_OCR_DPI, fitLongSide: PDF_OCR_MAX_PAGE_SIDE },
+					controller.signal,
+				);
+				throwIfTimedOut();
+			} catch (error) {
+				if (error instanceof LearningMaterialError) throw error;
+				throwIfTimedOut();
+				throw new LearningMaterialError(`扫描版 PDF 第 ${pageNumber} 页渲染失败，无法完成本机 OCR。请检查文件是否完整，或拆分后重试。`, 400);
+			} finally {
+				try { page.cleanup(); } catch { /* 页面已失效时仍继续释放文档 */ }
+			}
+			const remaining = remainingMs();
+			if (remaining <= 0) throw timeoutError();
+			try {
+				// 单页超时不超过文档剩余预算；识别器只允许收紧上限。
+				const { text } = await recognizeMaterialImage(png, "png", { timeoutMs: remaining });
+				throwIfTimedOut();
+				results.set(pageNumber, text);
+			} catch (error) {
+				if (error instanceof LearningMaterialError) throw error;
+				throwIfTimedOut();
+				if (error instanceof MaterialMediaError) {
+					// 空白页或照片中确实没有文字：保留页码并明确标记未识别，不编造内容；
+					// 工具缺失/超时/输出超限等请求级失败仍会中止整次导入，不落半份数据。
+					if (error.code === "no-text") continue;
+					throw new LearningMaterialError(
+						`扫描版 PDF 第 ${pageNumber} 页的本机 OCR 未能完成：${error.message}`,
+						error.status,
+					);
+				}
+				throw new LearningMaterialError(
+					`扫描版 PDF 第 ${pageNumber} 页的本机 OCR 未能完成。请检查页面是否清晰完整，或把该页导出为图片、TXT/Markdown 后重试。`,
+					400,
+				);
+			}
+		}
+		throwIfTimedOut();
+		return results;
+	} finally {
+		clearTimeout(timer);
+		if (opened) {
+			try {
+				await opened.task.destroy();
+			} catch {
+				/* 释放失败不覆盖主错误 */
+			}
+		}
+	}
+}
+
+async function parsePdfWithOcr(
+	bytes: Uint8Array,
+	pages: readonly PdfPage[],
+): Promise<{ text: string; recognized: number }> {
+	const pending = pages.filter((page) => page.kind !== "text" || !page.markdown.trim());
+	const ocrPages = pending.filter((page) => page.kind === "image-only").map((page) => page.number);
+	if (ocrPages.length > MAX_PDF_OCR_PAGES) {
+		return fail(
+			`这份 PDF 需要识别的扫描页过多（共 ${ocrPages.length} 页，本机 OCR 单次最多处理 ${MAX_PDF_OCR_PAGES} 个扫描页）。请拆分 PDF 后分批导入，或导出为图片、TXT/Markdown 后再导入。`,
+			400,
+		);
+	}
+	const ocrTexts = await ocrPdfPages(bytes, ocrPages);
+	const text = composePdfOcrText(pages, ocrTexts);
+	if (text.length > MAX_SELECTED_TEXT_CHARS) fail("提取出的文本过长，无法保存在本地资料库中。", 413);
+	return { text, recognized: ocrTexts.size };
+}
+
 async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
 	let converted: Awaited<ReturnType<typeof convertPdf>>;
 	try {
@@ -744,9 +904,25 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
 	}
 	if (converted.kind === "unreadable") return fail("无法读取这份 PDF，文件可能已损坏或加密。");
 	if (converted.kind === "too-long") return fail("PDF 页数过多，最多支持 1,000 页。");
-	const hasText = converted.pages.some((page) => page.kind === "text" && page.markdown.trim());
-	if (!hasText) return fail("这份 PDF 没有可提取的文字（暂不支持 OCR）。");
-	const text = joinPages(converted.pages);
+	const pages = converted.pages;
+	const hasText = pages.some((page) => page.kind === "text" && page.markdown.trim());
+	const hasImageOnly = pages.some((page) => page.kind === "image-only");
+	if (!hasText) {
+		if (!hasImageOnly) return fail("这份 PDF 没有可提取的文字。");
+		// 纯扫描件优先本机逐页识别；未配置本机 Tesseract 且未显式开启时给出可解决的配置提示。
+		if (!pdfOcrExplicitlyEnabled() && !pdfOcrConfiguredLocally()) return fail(pdfOcrMissingConfigMessage());
+		const result = await parsePdfWithOcr(bytes, pages);
+		if (result.recognized === 0) {
+			return fail("没有从这份扫描版 PDF 中识别出可用文字。请检查扫描是否清晰完整，或把页面导出为图片、TXT/Markdown 后重试。");
+		}
+		return { kind: "pdf", text: result.text, pdfOcr: { pageCount: pages.length } };
+	}
+	// 混排 PDF 仅在显式 LH_PDF_OCR=1 时补识别缺少文本的扫描页，不去碰已有文本页。
+	if (pdfOcrExplicitlyEnabled() && hasImageOnly) {
+		const result = await parsePdfWithOcr(bytes, pages);
+		return { kind: "pdf", text: result.text, pdfOcr: { pageCount: pages.length } };
+	}
+	const text = joinPages(pages);
 	if (text.length > MAX_SELECTED_TEXT_CHARS) fail("提取出的文本过长，无法保存在本地资料库中。", 413);
 	return { kind: "pdf", text };
 }

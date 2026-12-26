@@ -1030,6 +1030,9 @@ export async function generateMaterialOutline(
 	const record = deps.readMaterial(request.sourceId);
 	throwIfAborted(signal);
 	if (!record) throw new MaterialOutlineError("没有找到这份资料。", 404);
+	if (record.material.kind === "pdf" && record.material.needsReview) {
+		throw new MaterialOutlineError("请先核对这份扫描版 PDF 的识别文字，再生成大纲。", 409);
+	}
 	if (request.mode === "model" && record.material.needsReview) {
 		throw new MaterialOutlineError("请先核对这份资料的识别文字，再生成模型大纲。", 409);
 	}

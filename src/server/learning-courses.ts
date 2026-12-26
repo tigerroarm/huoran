@@ -146,6 +146,9 @@ export function createLearningCourse(store: LearningLedger, input: LearningCours
 	if (input.sourceId) {
 		const record = readLearningMaterial(input.sourceId);
 		if (!record) throw new LearningError("找不到指定资料。", 404);
+		if (record.material.kind === "pdf" && record.material.needsReview) {
+			throw new LearningError("请先核对这份扫描版 PDF 的识别文字，再创建课程。", 409);
+		}
 		references = topicMaterialReferences(input, record);
 	}
 	const course: LearningCourse = { id: randomUUID(), title: input.title, goal: input.goal ?? "", minutes: input.minutes ?? 25,

@@ -4,10 +4,10 @@
  * 也不改已有笔记来源与检索。
  *
  * 每份资料一个随机 id 目录：
- *   - meta.json  元数据与真实章节/页码索引（media 额外记录初始 revision）
+ *   - meta.json  元数据与真实章节/页码索引（媒体与扫描版 PDF 额外记录初始 revision；扫描版 PDF 用 pdfOcr 标记）
  *   - text.md    初始提取正文（永不覆盖，保留原始 OCR/转写结果）
  *   - original   上传的原始字节（GET ?id=&original=1 原样下载）
- *   - proofreading.json  仅图片/视频校对后存在；原子保存最新修订与校对正文
+ *   - proofreading.json  仅图片/视频/扫描版 PDF 校对后存在；原子保存最新修订与校对正文
  * 写入使用临时文件/目录再原子重命名；读取、修改和删除都拒绝符号链接。
  */
 
@@ -27,6 +27,7 @@ import {
 	parseLearningMaterialFile,
 	type LearningMaterialKind,
 	type LearningMaterialSection,
+	type PdfOcrMetadata,
 } from "./learning-material-parse.ts";
 
 export {
@@ -43,8 +44,8 @@ export interface LearningMaterial {
 	sections: LearningMaterialSection[];
 	/** 原始上传文件的字节数。 */
 	size: number;
-	/** 仅图片/视频对外暴露媒体校对契约；其他格式保持原对象结构。 */
-	kind?: "image" | "video";
+	/** 仅图片/视频与扫描版 PDF 对外暴露校对契约；普通 PDF 等格式保持原对象结构。 */
+	kind?: "image" | "video" | "pdf";
 	revision?: string;
 	needsReview?: boolean;
 }
@@ -65,6 +66,8 @@ interface StoredLearningMaterial {
 	size: number;
 	createdAt: string;
 	sections: LearningMaterialSection[];
+	/** 仅扫描版 PDF 存在：记录本机 OCR 页数；普通 PDF 无此字段，用于区分校对型扫描件。 */
+	pdfOcr?: PdfOcrMetadata;
 	revision?: string;
 }
 
@@ -103,6 +106,14 @@ function isMediaKind(kind: LearningMaterialKind): kind is "image" | "video" {
 	return kind === "image" || kind === "video";
 }
 
+function isScannedPdf(record: Pick<StoredLearningMaterial, "pdfOcr">): boolean {
+	return record.pdfOcr !== undefined;
+}
+
+function isProofreadable(record: StoredLearningMaterial): boolean {
+	return isMediaKind(record.kind) || isScannedPdf(record);
+}
+
 function isRevision(value: unknown): value is string {
 	return typeof value === "string"
 		&& value.length >= 1
@@ -132,6 +143,13 @@ function mediaNeedsReview(kind: "image" | "video", text: string, reviewed: boole
 	return kind === "image" || hasReviewNotice(text);
 }
 
+/** 扫描版 PDF 的 OCR 正文在显式校对前一律待核对；普通 PDF 不进入校对契约。 */
+function materialNeedsReview(record: StoredLearningMaterial, text: string, reviewed: boolean): boolean {
+	if (reviewed) return false;
+	if (isScannedPdf(record)) return true;
+	return isMediaKind(record.kind) ? mediaNeedsReview(record.kind, text, false) : false;
+}
+
 function safeUploadName(raw: string): string {
 	const base = raw.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? "";
 	const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 255);
@@ -150,11 +168,12 @@ function publicMaterial(record: StoredLearningMaterial, state?: MaterialViewStat
 		sections: record.sections.map((section) => ({ ...section })),
 		size: record.size,
 	};
-	if (!isMediaKind(record.kind)) return base;
+	if (!isProofreadable(record)) return base;
 	const revision = state?.revision ?? record.revision ?? legacyRevision(record);
+	const kind = isScannedPdf(record) ? "pdf" : record.kind as "image" | "video";
 	return {
 		...base,
-		kind: record.kind,
+		kind,
 		revision,
 		needsReview: state?.needsReview ?? false,
 	};
@@ -174,6 +193,13 @@ function validateStoredMaterial(raw: unknown, id: string): StoredLearningMateria
 	if (typeof item.createdAt !== "string" || !Number.isFinite(Date.parse(item.createdAt))) return null;
 	if (!Number.isSafeInteger(item.size) || (item.size as number) < 0) return null;
 	if (item.revision !== undefined && !isRevision(item.revision)) return null;
+	let pdfOcr: PdfOcrMetadata | undefined;
+	if (item.pdfOcr !== undefined) {
+		if (item.kind !== "pdf" || !item.pdfOcr || typeof item.pdfOcr !== "object" || Array.isArray(item.pdfOcr)) return null;
+		const rawOcr = item.pdfOcr as Record<string, unknown>;
+		if (!Number.isSafeInteger(rawOcr.pageCount) || (rawOcr.pageCount as number) < 1) return null;
+		pdfOcr = { pageCount: rawOcr.pageCount as number };
+	}
 	if (!Array.isArray(item.sections)) return null;
 	const sections: LearningMaterialSection[] = [];
 	for (const rawSection of item.sections) {
@@ -197,6 +223,7 @@ function validateStoredMaterial(raw: unknown, id: string): StoredLearningMateria
 		size: item.size as number,
 		createdAt: item.createdAt,
 		sections,
+		...(pdfOcr === undefined ? {} : { pdfOcr }),
 		...(item.revision === undefined ? {} : { revision: item.revision }),
 	};
 }
@@ -287,19 +314,19 @@ function readMaterialContent(record: StoredLearningMaterial): MaterialContent | 
 	if (initialText === null) return null;
 	const reviewed = proofreading.state === "present";
 	const text = reviewed ? proofreading.value.text : initialText;
-	if (!isMediaKind(record.kind)) return { text };
+	if (!isProofreadable(record)) return { text };
 	const revision = reviewed
 		? proofreading.value.revision
 		: (record.revision ?? legacyRevision(record));
 	return {
 		text,
 		revision,
-		needsReview: mediaNeedsReview(record.kind, text, reviewed),
+		needsReview: materialNeedsReview(record, text, reviewed),
 	};
 }
 
-function readMediaViewState(record: StoredLearningMaterial): MaterialViewState | null {
-	if (!isMediaKind(record.kind)) return null;
+function readProofreadableViewState(record: StoredLearningMaterial): MaterialViewState | null {
+	if (!isProofreadable(record)) return null;
 	const directory = materialDirectory(record.id);
 	const proofreading = readProofreading(directory);
 	if (proofreading.state === "invalid") return null;
@@ -307,14 +334,14 @@ function readMediaViewState(record: StoredLearningMaterial): MaterialViewState |
 		if (!hasRegularOwnedFile(directory, TEXT_FILE)) return null;
 		return {
 			revision: proofreading.value.revision,
-			needsReview: mediaNeedsReview(record.kind, proofreading.value.text, true),
+			needsReview: materialNeedsReview(record, proofreading.value.text, true),
 		};
 	}
 	const initialText = readOwnedText(directory);
 	if (initialText === null) return null;
 	return {
 		revision: record.revision ?? legacyRevision(record),
-		needsReview: mediaNeedsReview(record.kind, initialText, false),
+		needsReview: materialNeedsReview(record, initialText, false),
 	};
 }
 
@@ -330,8 +357,8 @@ export function listLearningMaterials(): LearningMaterial[] {
 		if (!entry.isDirectory() || !isValidLearningMaterialId(entry.name)) continue;
 		const record = readStoredMeta(entry.name);
 		if (!record) continue;
-		if (isMediaKind(record.kind)) {
-			const state = readMediaViewState(record);
+		if (isProofreadable(record)) {
+			const state = readProofreadableViewState(record);
 			if (!state) continue;
 			found.push({ record, state });
 		} else {
@@ -399,7 +426,8 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		directory = materialDirectory(id);
 		if (!fs.existsSync(directory)) break;
 	}
-	const revision = isMediaKind(parsed.kind) ? newRevision() : undefined;
+	const proofreadable = isMediaKind(parsed.kind) || parsed.pdfOcr !== undefined;
+	const revision = proofreadable ? newRevision() : undefined;
 	const record: StoredLearningMaterial = {
 		version: 1,
 		id,
@@ -409,6 +437,7 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		size: bytes.byteLength,
 		createdAt: new Date().toISOString(),
 		sections,
+		...(parsed.pdfOcr === undefined ? {} : { pdfOcr: parsed.pdfOcr }),
 		...(revision === undefined ? {} : { revision }),
 	};
 	const temp = path.join(DIR, `.tmp-${id}`);
@@ -426,9 +455,9 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		}
 		throw error;
 	}
-	return publicMaterial(record, isMediaKind(record.kind) ? {
+	return publicMaterial(record, proofreadable ? {
 		revision: record.revision,
-		needsReview: mediaNeedsReview(record.kind, parsed.text, false),
+		needsReview: materialNeedsReview(record, parsed.text, false),
 	} : undefined);
 }
 
@@ -501,6 +530,33 @@ function normalizeProofreadText(raw: string): string {
 	return text;
 }
 
+const PDF_PAGE_MARKER_LINE = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i;
+
+/** 扫描版 PDF 的校对正文必须原顺序保留真实页码标记，防止误删/改号/调换后错配出处。 */
+function validateScannedPdfPageMarkers(text: string, pageCount: number): void {
+	const markers: Array<{ line: string; number: number }> = [];
+	for (const line of text.split("\n")) {
+		const match = PDF_PAGE_MARKER_LINE.exec(line);
+		if (!match) continue;
+		markers.push({ line, number: Number(match[1]) });
+	}
+	for (let index = 0; index < markers.length; index++) {
+		const marker = markers[index]!;
+		if (marker.line !== `--- Page ${index + 1} ---` || marker.number !== index + 1) {
+			throw new LearningMaterialError(
+				"扫描版 PDF 的页码标记必须按原顺序完整保留（--- Page 1 --- 至 --- Page N ---），不能改动、删除或调换。",
+				400,
+			);
+		}
+	}
+	if (markers.length !== pageCount) {
+		throw new LearningMaterialError(
+			`扫描版 PDF 校对正文必须保留全部 ${pageCount} 个页码标记（--- Page 1 --- 至 --- Page ${pageCount} ---），不能改动、删除或调换。`,
+			400,
+		);
+	}
+}
+
 export function proofreadLearningMaterial(input: unknown): { material: LearningMaterial; text: string } {
 	if (isPublicDemo()) throw new LearningMaterialError("公开示范课模式不支持修改资料。", 403);
 	if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -536,8 +592,8 @@ export function proofreadLearningMaterial(input: unknown): { material: LearningM
 	return withMaterialLock(id, () => {
 		const record = readStoredMeta(id);
 		if (!record) throw new LearningMaterialError("没有找到这份资料。", 404);
-		if (!isMediaKind(record.kind)) {
-			throw new LearningMaterialError("只有图片或视频资料支持校对提取文字。", 400);
+		if (!isProofreadable(record)) {
+			throw new LearningMaterialError("只有图片、视频或扫描版 PDF 资料支持校对提取文字。", 400);
 		}
 		const proofreading = readProofreading(directory);
 		if (proofreading.state === "invalid") {
@@ -562,6 +618,7 @@ export function proofreadLearningMaterial(input: unknown): { material: LearningM
 		if (revision !== currentRevision) {
 			throw new LearningMaterialError("资料已被更新，请刷新后重试。", 409);
 		}
+		if (isScannedPdf(record)) validateScannedPdfPageMarkers(text, record.pdfOcr!.pageCount);
 		const nextRevision = newRevision();
 		const next: StoredProofreading = { version: 1, revision: nextRevision, text };
 		const proofreadingPath = path.join(directory, PROOFREADING_FILE);
@@ -570,7 +627,7 @@ export function proofreadLearningMaterial(input: unknown): { material: LearningM
 		return {
 			material: publicMaterial(record, {
 				revision: nextRevision,
-				needsReview: mediaNeedsReview(record.kind, text, true),
+				needsReview: materialNeedsReview(record, text, true),
 			}),
 			text,
 		};
