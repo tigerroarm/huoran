@@ -208,6 +208,8 @@ function readyCatalog(): ModelCatalogResponse {
 	};
 }
 
+type TestWindow = Pick<typeof globalThis, "Event">;
+
 interface MountOptions {
 	dashboard?: HomeDashboardData;
 	initialConfigured?: boolean;
@@ -216,6 +218,7 @@ interface MountOptions {
 	learningResponse?: (url: string) => Promise<Response>;
 	dashboardResponse?: (url: string) => Promise<Response>;
 	chatCreationResponse?: (url: string, init: RequestInit | undefined, body: unknown) => Promise<Response> | Response;
+	materialUploadResponse?: (file: File | null, init: RequestInit | undefined) => Promise<Response> | Response;
 	online?: boolean;
 	sttProbeAvailable?: boolean;
 	/** false/省略 = 无原生识别；true/"network" = 仅联网识别；"local" = available() 确认可本机识别。 */
@@ -251,9 +254,11 @@ async function withMountedHome(
 	options: MountOptions,
 	run: (ctx: {
 		document: Document;
+		window: TestWindow;
 		fetchedUrls: string[];
 		pushedUrls: string[];
 		chatCreationBodies: unknown[];
+		materialUploads: File[];
 		flush: () => Promise<void>;
 		speech: FakeSpeechRecognition[];
 	}) => Promise<void>,
@@ -264,7 +269,23 @@ async function withMountedHome(
 	const fetchedUrls: string[] = [];
 	const pushedUrls: string[] = [];
 	const chatCreationBodies: unknown[] = [];
+	const materialUploads: File[] = [];
 	const sessionData = new Map<string, string>();
+
+	class TestFileReader {
+		result: string | null = null;
+		onload: (() => void) | null = null;
+		onerror: (() => void) | null = null;
+		readAsDataURL(file: Blob) {
+			void file.arrayBuffer().then(
+				(buffer) => {
+					this.result = `data:${file.type};base64,${Buffer.from(buffer).toString("base64")}`;
+					this.onload?.();
+				},
+				() => { this.onerror?.(); },
+			);
+		}
+	}
 
 	const win = dom.window as unknown as Record<string, unknown>;
 	win.isSecureContext = true;
@@ -317,6 +338,7 @@ async function withMountedHome(
 		requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
 		cancelAnimationFrame: () => {},
 		ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+		FileReader: TestFileReader,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (input: unknown, init?: RequestInit) => {
 			const url = String(input);
@@ -340,6 +362,23 @@ async function withMountedHome(
 			if (url.startsWith("/api/huoran/dashboard")) {
 				if (options.dashboardResponse) return options.dashboardResponse(url);
 				return new Response("Not Found", { status: 404 });
+			}
+			if (url === "/api/huoran/materials" && init?.method === "POST") {
+				const body = init.body;
+				const file = body instanceof FormData ? body.get("file") : null;
+				const upload = file && typeof file === "object" && "name" in file && "size" in file
+					? file as File
+					: null;
+				if (upload) materialUploads.push(upload);
+				if (options.materialUploadResponse) return options.materialUploadResponse(upload, init);
+				return Response.json({
+					material: {
+						id: `mat_home_${materialUploads.length}`,
+						title: upload ? upload.name.replace(/\.[^.]+$/, "") || "资料" : "资料",
+						sections: [],
+						size: upload?.size ?? 0,
+					},
+				});
 			}
 			if (url === "/api/chats" && init?.method === "POST") {
 				const body: unknown = JSON.parse(String(init.body));
@@ -405,9 +444,11 @@ async function withMountedHome(
 		await flush();
 		await run({
 			document: dom.document as unknown as Document,
+			window: dom.window as unknown as TestWindow,
 			fetchedUrls,
 			pushedUrls,
 			chatCreationBodies,
+			materialUploads,
 			flush,
 			speech: FakeSpeechRecognition.instances,
 		});
@@ -421,6 +462,25 @@ async function withMountedHome(
 			else Reflect.deleteProperty(globalThis, key);
 		}
 	}
+}
+
+async function dropHomeFiles(window: TestWindow, document: Document, files: File[]) {
+	const target = document.querySelector('[data-testid="home-composer"]');
+	assert.ok(target, "home composer must be mounted");
+	await act(async () => {
+		target.dispatchEvent(Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), {
+			dataTransfer: { files, types: ["Files"] },
+		}));
+	});
+}
+
+async function chooseHomeMaterialFile(window: TestWindow, document: Document, files: File[]) {
+	const input = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement | null;
+	assert.ok(input, "home material input must exist");
+	Object.defineProperty(input, "files", { configurable: true, value: files });
+	await act(async () => {
+		input.dispatchEvent(new window.Event("change", { bubbles: true }));
+	});
 }
 
 describe("home-state pure contracts", () => {
@@ -904,6 +964,19 @@ describe("HuoranHome three-state UI", () => {
 			assert.equal(materialsLink?.getAttribute("title"), "我的资料");
 			assert.ok(materialsLink?.className.includes("min-h-11") && materialsLink?.className.includes("min-w-11"));
 			assert.ok(materialsLink?.querySelector("span")?.className.includes("hidden sm:inline"));
+			// 首页本地选择单份文档/视频的入口与可访问名称。
+			const materialInput = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement | null;
+			assert.ok(materialInput);
+			const materialAccept = materialInput.getAttribute("accept") ?? "";
+			for (const ext of [".pdf", ".docx", ".pptx", ".md", ".txt", ".srt", ".vtt", ".mp4", ".mov", ".webm", ".mkv"]) {
+				assert.ok(materialAccept.includes(ext), `首页资料选择 accept 应包含 ${ext}`);
+			}
+			assert.equal(materialInput.hasAttribute("multiple"), false, "首页一次只选择导入一份资料");
+			const materialPick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement | null;
+			assert.ok(materialPick);
+			assert.equal(materialPick.getAttribute("aria-label"), "导入一份文档或视频");
+			assert.ok(materialPick.className.includes("min-h-11") && materialPick.className.includes("min-w-11"));
+			assert.ok(materialPick.querySelector("span")?.className.includes("hidden sm:inline"));
 			const mainHtml = document.querySelector("main")?.innerHTML ?? "";
 			const composerIndex = mainHtml.indexOf('data-testid="home-composer-input"');
 			const demoIndex = mainHtml.indexOf('data-testid="home-demo-strip"');
@@ -933,8 +1006,10 @@ describe("HuoranHome three-state UI", () => {
 			// 空态去掉空白卡片与“暂无/尚无”占位，保留 smoke 依赖且含中文字形的 home-rhythm-summary。
 			assert.doesNotMatch(document.body.textContent ?? "", /还没有学习记录|暂无已记录的卡点|暂无|尚无/);
 			const summary = document.querySelector('[data-testid="home-rhythm-summary"]');
-			assert.ok(summary && /只保存在本机/.test(summary.textContent ?? ""));
-			assert.match(summary.className, /font-ui/);
+			assert.match(summary?.textContent ?? "", /保存在当前学习空间/);
+			assert.match(summary?.textContent ?? "", /云模型.*发送的内容.*模型服务/);
+			assert.doesNotMatch(summary?.textContent ?? "", /只保存在本机/);
+			assert.match(summary?.className ?? "", /font-ui/);
 			assert.doesNotMatch(main?.textContent ?? "", /学习次数|已记录强项|待攻克卡点|窗口内/);
 
 			// 语音不可用时不展示语音按钮。
@@ -967,6 +1042,275 @@ describe("HuoranHome three-state UI", () => {
 			assert.ok(document.querySelector('[data-testid="home-draft-notice"]'));
 			assert.ok(document.querySelector('[data-testid="setup-dialog"]'), "setup dialog opens after preserving draft");
 		});
+	});
+
+	it("first-time state: drops supported documents or videos on the homepage without keys and preserves the draft", async () => {
+		let uploadIndex = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: zeroKeysCatalog(),
+				initialConfigured: false,
+				nativeSpeech: false,
+				materialUploadResponse: (file) => {
+					assert.ok(file);
+					uploadIndex += 1;
+					return Response.json({
+						material: {
+							id: `mat_home_${uploadIndex}`,
+							title: file.name.replace(/\.[^.]+$/, ""),
+							sections: [],
+							size: file.size,
+						},
+					});
+				},
+			},
+			async ({ document, window, flush, materialUploads, fetchedUrls, chatCreationBodies }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				assert.ok(draft.length > 0);
+
+				const cases = [
+					["线性代数讲义.pdf", "application/pdf"],
+					["课程笔记.md", "text/markdown"],
+					["课堂字幕.srt", "text/plain"],
+					["录屏讲解.mp4", "video/mp4"],
+				] as const;
+				for (let i = 0; i < cases.length; i += 1) {
+					const [name, type] = cases[i]!;
+					await dropHomeFiles(window, document, [new File(["synthetic material bytes"], name, { type })]);
+					await flush();
+					assert.equal(materialUploads.at(-1)?.name, name);
+					const notice = document.querySelector('[data-testid="home-material-notice"]');
+					assert.ok(notice, `${name} import success notice renders`);
+					assert.match(notice.textContent ?? "", /未加入当前提问/);
+					assert.match(notice.textContent ?? "", /当前输入仍保留/);
+					assert.doesNotMatch(notice.textContent ?? "", /已发送|已绑定|已关联/);
+					const link = document.querySelector('[data-testid="home-material-read-link"]');
+					assert.equal(link?.getAttribute("href"), `/materials?id=mat_home_${i + 1}`);
+					assert.equal(link?.textContent?.trim(), "阅读");
+					assert.equal(textarea.value, draft, "draft stays intact after importing material");
+					assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+					assert.equal(document.querySelector('[data-testid="home-material-importing"]'), null);
+				}
+				assert.equal(materialUploads.length, cases.length);
+				assert.equal(chatCreationBodies.length, 0, "importing material must not create a chat");
+				assert.equal(fetchedUrls.some((url) => url === "/api/chats"), false);
+				assert.equal(document.querySelector('[data-testid="setup-dialog"]'), null, "importing works without API keys");
+			},
+		);
+	});
+
+	it("first-time state: local material picker selects one document or video and preserves the draft", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), initialConfigured: false },
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const input = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement;
+				const pick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement;
+				let pickerOpened = 0;
+				input.click = () => { pickerOpened += 1; };
+				await act(async () => { pick.click(); });
+				assert.equal(pickerOpened, 1, "toolbar button opens the local file picker");
+
+				const file = new File(["# 复习笔记"], "复习笔记.md", { type: "text/markdown" });
+				await chooseHomeMaterialFile(window, document, [file]);
+				await flush();
+				assert.deepEqual(materialUploads.map((item) => item.name), ["复习笔记.md"]);
+				assert.equal(
+					document.querySelector('[data-testid="home-material-read-link"]')?.getAttribute("href"),
+					"/materials?id=mat_home_1",
+				);
+				assert.equal(textarea.value, draft);
+				assert.equal(input.value, "", "选择后立即清空 input，便于再次选择同名文件");
+			},
+		);
+	});
+
+	it("first-time state: reports multiple, mixed, unsupported and oversized material files without partial writes", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), initialConfigured: false },
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const alertText = () => document.querySelector('[role="alert"]')?.textContent ?? "";
+
+				await dropHomeFiles(window, document, [
+					new File(["a"], "a.pdf", { type: "application/pdf" }),
+					new File(["b"], "b.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /一次只能导入一份文档或视频/);
+				assert.match(alertText(), /未导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["pdf"], "mixed.pdf", { type: "application/pdf" }),
+					new File(["png"], "mixed.png", { type: "image/png" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+				assert.match(alertText(), /请分开操作/);
+				assert.match(alertText(), /未添加或导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["pdf"], "valid.pdf", { type: "application/pdf" }),
+					new File(["bin"], "bad.exe", { type: "application/octet-stream" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /暂不支持 bad\.exe/);
+				assert.match(alertText(), /未添加或导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["svg"], "图.svg", { type: "image/svg+xml" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /暂不支持 图\.svg/);
+
+				const huge = new File(["x"], "过大资料.pdf", { type: "application/pdf" });
+				Object.defineProperty(huge, "size", { configurable: true, value: 25 * 1024 * 1024 + 1 });
+				await dropHomeFiles(window, document, [huge]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /文件过大，最大 25 MiB/);
+				assert.match(alertText(), /过大资料\.pdf/);
+				assert.equal(textarea.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+			},
+		);
+	});
+
+	it("first-time state: guards duplicate in-flight imports, shows server errors, and never blindly retries network failures", async () => {
+		let resolvePending!: (response: Response) => void;
+		let mode: "pending" | "server-error" | "network";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: zeroKeysCatalog(),
+				initialConfigured: false,
+				materialUploadResponse: (file) => {
+					if (mode === "pending") return new Promise<Response>((resolve) => { resolvePending = resolve; });
+					if (mode === "server-error") {
+						return Response.json({ error: "文件已损坏，无法解析。" }, { status: 422 });
+					}
+					throw new TypeError("Failed to fetch");
+				},
+			},
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const pick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement;
+
+				mode = "pending";
+				await dropHomeFiles(window, document, [new File(["notes"], "课堂笔记.md", { type: "text/markdown" })]);
+				await flush();
+				assert.equal(materialUploads.length, 1);
+				assert.ok(document.querySelector('[data-testid="home-material-importing"]'));
+				assert.equal(pick.disabled, true);
+				await dropHomeFiles(window, document, [new File(["second"], "另一份.pdf", { type: "application/pdf" })]);
+				await flush();
+				assert.equal(materialUploads.length, 1, "an in-flight import must not start a duplicate upload");
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /正在导入上一份资料/);
+				assert.equal(textarea.value, draft);
+				await act(async () => {
+					resolvePending(Response.json({
+						material: { id: "mat_home_pending", title: "课堂笔记", sections: [], size: 5 },
+					}));
+				});
+				await flush();
+				assert.equal(
+					document.querySelector('[data-testid="home-material-read-link"]')?.getAttribute("href"),
+					"/materials?id=mat_home_pending",
+				);
+				assert.equal(document.querySelector('[data-testid="home-material-importing"]'), null);
+				assert.equal(pick.disabled, false);
+				assert.equal(document.querySelector('[role="alert"]'), null);
+				assert.equal(textarea.value, draft);
+
+				mode = "server-error";
+				await dropHomeFiles(window, document, [new File(["bad"], "损坏.pptx", { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })]);
+				await flush();
+				assert.equal(materialUploads.length, 2);
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /文件已损坏，无法解析/);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+				assert.equal(textarea.value, draft);
+
+				mode = "network";
+				await dropHomeFiles(window, document, [new File(["offline"], "离线资料.pdf", { type: "application/pdf" })]);
+				await flush();
+				assert.equal(materialUploads.length, 3);
+				const networkAlert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(networkAlert, /未确认/);
+				assert.match(networkAlert, /网络连接失败/);
+				assert.match(networkAlert, /核对/);
+				assert.match(networkAlert, /避免重复导入/);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+				await flush();
+				assert.equal(materialUploads.length, 3, "network failure must not auto-retry or duplicate writes");
+				assert.equal(textarea.value, draft);
+			},
+		);
+	});
+
+	it("first-time state: keeps image drag, screenshot paste and local image selection for direct questions", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, materialUploads, fetchedUrls }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const image = (name: string, type = "image/png") =>
+					new File([new Uint8Array([137, 80, 78, 71])], name, { type });
+
+				await dropHomeFiles(window, document, [image("第一题.png"), image("第二题.jpg", "image/jpeg")]);
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 2);
+				assert.equal(materialUploads.length, 0);
+				assert.equal(textarea.value, draft);
+
+				await act(async () => {
+					textarea.dispatchEvent(Object.assign(new window.Event("paste", { bubbles: true, cancelable: true }), {
+						clipboardData: { files: [image("截图.png")] },
+					}));
+				});
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 3);
+				assert.equal(textarea.value, draft);
+
+				const imageInput = document.querySelector('input[accept="image/png,image/jpeg,image/webp,image/gif"]') as HTMLInputElement;
+				assert.ok(imageInput);
+				Object.defineProperty(imageInput, "files", { configurable: true, value: [image("第四题.png")] });
+				await act(async () => {
+					imageInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+				});
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 4);
+
+				await dropHomeFiles(window, document, [image("第五题.png")]);
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 4);
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /最多添加 4 张题目图片/);
+				assert.equal(textarea.value, draft);
+				assert.equal(materialUploads.length, 0);
+				assert.equal(fetchedUrls.some((url) => url === "/api/huoran/materials"), false);
+			},
+		);
 	});
 
 	it("first-time suggestions switch pools when toggling teach and practice mode", async () => {

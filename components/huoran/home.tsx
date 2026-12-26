@@ -23,6 +23,7 @@ import {
 	MicIcon,
 	MicOffIcon,
 	RefreshCwIcon,
+	UploadIcon,
 	XIcon,
 } from "lucide-react";
 import { SidebarToggle, useSidebar } from "@/components/sidebar";
@@ -67,6 +68,14 @@ import {
 } from "./home-state";
 import { cn } from "@/lib/utils";
 import { DEMO_LESSON_TITLE } from "./demo-lesson-data";
+import {
+	HOME_MATERIAL_MAX_FILE_BYTES,
+	HOME_MATERIAL_ACCEPT_ATTR,
+	classifyHomeFiles,
+	readUploadedHomeMaterial,
+	type HomeUploadedMaterial,
+} from "./home-material-import";
+import { buildMaterialUrl, SUPPORTED_MATERIAL_LABELS } from "./material-types";
 import {
 	LEARNING_STAGE_LABEL,
 	type HomeDashboardData,
@@ -115,7 +124,9 @@ export function HuoranHome({
 	const [mode, setMode] = useState<ComposerMode>("ask");
 	const [topic, setTopic] = useState("");
 	const [images, setImages] = useState<HomeOpeningImage[]>([]);
-	const [draggingImage, setDraggingImage] = useState(false);
+	const [draggingFiles, setDraggingFiles] = useState(false);
+	const [importingMaterialName, setImportingMaterialName] = useState<string | null>(null);
+	const [importedMaterial, setImportedMaterial] = useState<HomeUploadedMaterial | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [draftNotice, setDraftNotice] = useState<string | null>(null);
@@ -133,6 +144,8 @@ export function HuoranHome({
 
 	const starter = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const materialInputRef = useRef<HTMLInputElement>(null);
+	const importingMaterialRef = useRef(false);
 	const dragDepthRef = useRef(0);
 	const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
 	const speechCtorRef = useRef<BrowserSpeechRecognitionCtor | null>(null);
@@ -322,20 +335,128 @@ export function HuoranHome({
 	};
 
 	const addImageFiles = async (files: readonly File[]) => {
+		if (files.length === 0) return;
 		const remaining = HOME_IMAGE_MAX_COUNT - images.length;
 		if (remaining <= 0) {
 			setError(`最多添加 ${HOME_IMAGE_MAX_COUNT} 张题目图片。`);
 			return;
 		}
-		const candidates = files.slice(0, remaining);
-		const accepted = await Promise.all(candidates.map(readHomeImageFile));
-		const valid = accepted.filter((item): item is HomeOpeningImage => item !== null);
-		if (valid.length === 0) {
-			setError("仅支持 4MB 以内的 PNG、JPG、WebP 或 GIF 图片。");
+		if (files.length > remaining) {
+			setError(`最多添加 ${HOME_IMAGE_MAX_COUNT} 张题目图片，当前还可添加 ${remaining} 张；本次未添加任何图片。`);
+			return;
+		}
+		const accepted = await Promise.all(files.map(readHomeImageFile));
+		const valid: HomeOpeningImage[] = [];
+		const failedNames: string[] = [];
+		accepted.forEach((item, index) => {
+			if (item) valid.push(item);
+			else failedNames.push(files[index]?.name || `第 ${index + 1} 张图片`);
+		});
+		if (failedNames.length > 0) {
+			setError(`未能添加 ${failedNames.join("、")}：仅支持 4MB 以内的 PNG、JPG、WebP 或 GIF 图片；本次未添加任何图片。`);
 			return;
 		}
 		setImages((prev) => [...prev, ...valid].slice(0, HOME_IMAGE_MAX_COUNT));
 		setError(null);
+	};
+
+	const importHomeMaterial = async (file: File) => {
+		if (importingMaterialRef.current) {
+			setError("正在导入上一份资料，请稍候；本次未导入任何文件。");
+			return;
+		}
+		importingMaterialRef.current = true;
+		setError(null);
+		setImportedMaterial(null);
+		const displayName = file.name || "未命名文件";
+		if (file.size > HOME_MATERIAL_MAX_FILE_BYTES) {
+			importingMaterialRef.current = false;
+			setError(`文件过大，最大 25 MiB：《${displayName}》未导入。`);
+			return;
+		}
+		setImportingMaterialName(displayName);
+		try {
+			const formData = new FormData();
+			formData.append("file", file);
+			let response: Response;
+			try {
+				response = await fetch("/api/huoran/materials", { method: "POST", body: formData });
+			} catch {
+				const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+				setError(
+					`未确认《${displayName}》是否已导入：${offline ? "当前处于离线状态" : "网络连接失败"}。`
+					+ "请检查连接后先到「我的资料」核对，避免重复导入；当前输入仍保留。",
+				);
+				return;
+			}
+			let payload: unknown = null;
+			try {
+				payload = await response.json();
+			} catch {
+				/* 非 JSON 响应仍按状态码给出明确反馈。 */
+			}
+			if (!response.ok) {
+				const rawReason = payload && typeof payload === "object" && !Array.isArray(payload)
+					? (payload as { error?: unknown }).error
+					: undefined;
+				const reason = typeof rawReason === "string"
+					? rawReason.trim().replace(/[。.!！?？]+$/, "")
+					: "";
+				setError(
+					reason
+						? `《${displayName}》未导入：${reason}。`
+						: `《${displayName}》未导入（服务器返回 ${response.status}）。`,
+				);
+				return;
+			}
+			const imported = readUploadedHomeMaterial(payload, file.name || "未命名资料");
+			if (!imported) {
+				setError(
+					`《${displayName}》的上传结果无效，无法确认是否已导入。`
+					+ "请先到「我的资料」核对，避免重复导入；当前输入仍保留。",
+				);
+				return;
+			}
+			setError(null);
+			setImportedMaterial(imported);
+		} finally {
+			importingMaterialRef.current = false;
+			setImportingMaterialName(null);
+		}
+	};
+
+	const intakeHomeFiles = (files: readonly File[]) => {
+		if (files.length === 0) return;
+		const { images: imageFiles, materials, unsupported } = classifyHomeFiles(files);
+		if (imageFiles.length === files.length) {
+			void addImageFiles(files);
+			return;
+		}
+		if (materials.length === files.length && materials.length === 1) {
+			void importHomeMaterial(materials[0]!);
+			return;
+		}
+		setImportedMaterial(null);
+		if (imageFiles.length > 0 && materials.length > 0) {
+			setError("一次只能添加题目图片，或导入一份文档 / 视频，请分开操作；本次未添加或导入任何文件。");
+			return;
+		}
+		if (unsupported.length > 0) {
+			const names = unsupported.map((file) => file.name || "未命名文件").join("、");
+			setError(
+				`暂不支持 ${names}；本次未添加或导入任何文件。`
+				+ `支持图片，以及 ${SUPPORTED_MATERIAL_LABELS.join("、")} 资料。`,
+			);
+			return;
+		}
+		if (materials.length > 1) {
+			setError(
+				`一次只能导入一份文档或视频（本次选择了 ${materials.length} 份），未导入任何文件。`
+				+ "多份资料可在「我的资料」中批量导入。",
+			);
+			return;
+		}
+		setError("无法识别拖入的文件；本次未添加或导入任何文件。");
 	};
 
 	const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -344,18 +465,24 @@ export function HuoranHome({
 		if (files.length > 0) void addImageFiles(files);
 	};
 
+	const onMaterialFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+		const files = event.target.files ? Array.from(event.target.files) : [];
+		event.target.value = "";
+		if (files.length > 0) intakeHomeFiles(files);
+	};
+
 	const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-		const files = Array.from(event.clipboardData.files ?? []).filter((f) => f.type.startsWith("image/"));
-		if (files.length === 0) return;
+		const files = Array.from(event.clipboardData.files ?? []);
+		if (!files.some((file) => file.type.startsWith("image/"))) return;
 		event.preventDefault();
-		void addImageFiles(files);
+		intakeHomeFiles(files);
 	};
 
 	const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
 		if (!Array.from(event.dataTransfer.types ?? []).includes("Files")) return;
 		event.preventDefault();
 		dragDepthRef.current += 1;
-		setDraggingImage(true);
+		setDraggingFiles(true);
 	};
 
 	const onDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -368,21 +495,16 @@ export function HuoranHome({
 		if (!Array.from(event.dataTransfer.types ?? []).includes("Files")) return;
 		event.preventDefault();
 		dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-		if (dragDepthRef.current === 0) setDraggingImage(false);
+		if (dragDepthRef.current === 0) setDraggingFiles(false);
 	};
 
 	const onDrop = (event: DragEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		dragDepthRef.current = 0;
-		setDraggingImage(false);
+		setDraggingFiles(false);
 		const files = Array.from(event.dataTransfer.files ?? []);
 		if (files.length === 0) return;
-		const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-		if (imageFiles.length === 0) {
-			setError("请拖入图片文件（PNG / JPG / WebP / GIF），课件文档请从「我的资料」导入。");
-			return;
-		}
-		void addImageFiles(imageFiles);
+		intakeHomeFiles(files);
 	};
 
 	const startRecognition = () => {
@@ -518,8 +640,8 @@ export function HuoranHome({
 		[mode, suggestionRotation, knownTitles],
 	);
 
-	// 首次访问只说明数据归属，不渲染空“暂无/尚无”统计占位。
-	const firstRunSummaryText = "对话与学习记录只保存在本机。";
+	// 首次访问只说明数据归属，不渲染空“暂无/尚无”统计占位；云模型会收到发送内容。
+	const firstRunSummaryText = "对话与学习记录保存在当前学习空间；使用云模型时，发送的内容会传给模型服务。";
 
 	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
 
@@ -562,6 +684,29 @@ export function HuoranHome({
 					{micNotice}
 				</p>
 			)}
+			{importingMaterialName && (
+				<p role="status" data-testid="home-material-importing" className="mt-2 px-1 text-sm text-[var(--text-secondary)]">
+					正在导入《{importingMaterialName}》，请稍候…
+				</p>
+			)}
+			{importedMaterial && (
+				<div
+					role="status"
+					data-testid="home-material-notice"
+					className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm text-[var(--text-secondary)]"
+				>
+					<span className="min-w-0 break-words">
+						已导入《{importedMaterial.title}》，未加入当前提问；当前输入仍保留。
+					</span>
+					<Link
+						href={buildMaterialUrl({ id: importedMaterial.id })}
+						data-testid="home-material-read-link"
+						className="inline-flex min-h-11 shrink-0 items-center rounded-md px-1 font-ui font-medium text-[var(--text-primary)] underline decoration-[var(--accent-primary)] underline-offset-4 outline-none transition-colors duration-150 hover:text-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-ring/60 sm:min-h-8"
+					>
+						阅读
+					</Link>
+				</div>
+			)}
 			{error && (
 				<p role="alert" className="mt-2 px-1 text-sm text-[var(--semantic-stuck)]">
 					{error}
@@ -572,21 +717,22 @@ export function HuoranHome({
 
 	const composerBlock = (
 		<div
+			data-testid="home-composer"
 			onDragEnter={onDragEnter}
 			onDragOver={onDragOver}
 			onDragLeave={onDragLeave}
 			onDrop={onDrop}
 			className={cn(
 				"lh-ask relative transition-colors duration-150",
-				draggingImage && "border-[var(--accent-primary)] bg-[var(--bg-elevated)]",
+				draggingFiles && "border-[var(--accent-primary)] bg-[var(--bg-elevated)]",
 			)}
 		>
-			{draggingImage && (
+			{draggingFiles && (
 				<div
 					aria-live="polite"
-					className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[var(--bg-elevated)]/95 text-sm font-medium text-[var(--text-primary)]"
+					className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[var(--bg-elevated)]/95 px-4 text-center text-sm font-medium text-[var(--text-primary)]"
 				>
-					松开即可添加题目图片
+					松开即可添加图片，或导入一份文档 / 视频
 				</div>
 			)}
 
@@ -666,10 +812,10 @@ export function HuoranHome({
 				data-testid="home-composer-input"
 				placeholder={
 					mode === "practice"
-						? "输入想练的章节或题型，或拖入 / 拍照上传一道题…"
+						? "输入想练的章节或题型，也可以拖入图片或一份资料…"
 						: mode === "course"
-							? "输入想系统学习的内容或课件片段，也可以直接拖入课件图片…"
-							: "输入一道题或概念，也可以直接把图片拖进来…"
+							? "输入想系统学习的内容，也可以拖入图片或一份资料…"
+							: "输入一道题或概念，也可以直接拖入图片或一份资料…"
 				}
 				className="w-full resize-none bg-transparent px-4 py-3 font-ui text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:px-5"
 			/>
@@ -685,6 +831,16 @@ export function HuoranHome({
 						className="hidden"
 						onChange={onFileChange}
 					/>
+					<input
+						ref={materialInputRef}
+						type="file"
+						accept={HOME_MATERIAL_ACCEPT_ATTR}
+						data-testid="home-material-input"
+						tabIndex={-1}
+						aria-hidden="true"
+						className="hidden"
+						onChange={onMaterialFileChange}
+					/>
 					<Button
 						type="button"
 						variant="ghost"
@@ -696,6 +852,22 @@ export function HuoranHome({
 					>
 						<ImagePlusIcon className="size-4" />
 						<span className="hidden sm:inline">拖图 / 拍照</span>
+					</Button>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						data-testid="home-material-pick"
+						disabled={importingMaterialName !== null}
+						onClick={() => materialInputRef.current?.click()}
+						aria-label={importingMaterialName ? "正在导入资料" : "导入一份文档或视频"}
+						title={importingMaterialName ? "正在导入资料" : "导入一份文档或视频（PDF、PPTX、Word、笔记、字幕或视频）"}
+						className="min-h-11 min-w-11 px-2 text-[var(--text-secondary)] sm:min-h-8 sm:min-w-0 sm:px-2.5"
+					>
+						{importingMaterialName
+							? <Loader2Icon className="size-4 animate-spin" />
+							: <UploadIcon className="size-4" />}
+						<span className="hidden sm:inline">{importingMaterialName ? "导入中…" : "导入资料"}</span>
 					</Button>
 
 					<Button
