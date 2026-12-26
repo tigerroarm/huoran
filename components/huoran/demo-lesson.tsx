@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -31,6 +31,7 @@ import {
 	DEMO_PREDICTION_OPTIONS,
 	DEMO_TAKEAWAYS,
 } from "./demo-lesson-data";
+import { takePublicDemoPreloadLesson } from "./public-demo-preload";
 import {
 	DEMO_STEPS,
 	DEMO_STEP_LABELS,
@@ -78,6 +79,7 @@ export interface DemoLessonProps {
 
 const SURFACE_CARD = "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]";
 const BTN_TOUCH = "min-h-11 sm:min-h-9";
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 const TIME_SNAPSHOTS = [
 	{ t: "t = 0 s", s: "s = 0 m", highlight: false },
 	{ t: "t = 1 s", s: "s = 1 m", highlight: true },
@@ -152,7 +154,7 @@ export function DemoLesson({
 	const [clearNotice, setClearNotice] = useState<string | null>(null);
 	const [continueBusy, setContinueBusy] = useState(false);
 	const [continueFeedback, setContinueFeedback] = useState<ContinueCalculusFeedback>({ kind: "idle" });
-	const explorerWrapRef = useRef<HTMLDivElement | null>(null);
+	const explorerWrapRef = useRef<HTMLFieldSetElement | null>(null);
 	const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const stageRef = useRef<HTMLDivElement | null>(null);
 	// 同步防双击锁与卸载取消控制器；公开站绝不触发请求，始终保持空句柄。
@@ -163,6 +165,12 @@ export function DemoLesson({
 	const [stageRevealNonce, setStageRevealNonce] = useState(0);
 	// 清空后跳过紧随其后的一次持久化写入，保证 localStorage 键真正保持清空直到再次交互。
 	const skipNextPersistRef = useRef(true);
+	// 预加载意图按恢复键缓存一次，避免严格模式重跑 effect 时丢掉已消费的意图。
+	const preloadIntentKeyRef = useRef<string | null>(null);
+	const preloadIntentRef = useRef<{ prediction: string | null; step: DemoStep | null }>({
+		prediction: null,
+		step: null,
+	});
 
 	const cancelContinueCalculus = useCallback(() => {
 		continueAbortRef.current?.abort();
@@ -182,7 +190,8 @@ export function DemoLesson({
 		};
 	}, []);
 
-	useEffect(() => {
+	// 先恢复本机进度，再应用水合前的提前点击意图，避免 SSR 未恢复的旧步骤覆盖学生进度。
+	useIsomorphicLayoutEffect(() => {
 		const storage = getBrowserStorage();
 		let hasExisting = false;
 		try {
@@ -191,11 +200,26 @@ export function DemoLesson({
 			// 本机存储被限时保持空白首帧，不阻断示范课阅读。
 			hasExisting = false;
 		}
-		const restored = readLocalDemoState(storage, initialStep, storageKey);
-		skipNextPersistRef.current = !hasExisting;
+		const intentKey = `${initialStep ?? ""}\u0000${storageKey}`;
+		if (preloadIntentKeyRef.current !== intentKey) {
+			preloadIntentKeyRef.current = intentKey;
+			preloadIntentRef.current = takePublicDemoPreloadLesson();
+		}
+		const pending = preloadIntentRef.current;
+		let restored = readLocalDemoState(storage, initialStep, storageKey);
+		if (pending.prediction !== null) {
+			restored = selectPrediction(restored, pending.prediction);
+		}
+		let stepChanged = false;
+		if (pending.step !== null && pending.step !== restored.currentStep) {
+			restored = setDemoStep(restored, pending.step);
+			stepChanged = true;
+		}
+		skipNextPersistRef.current = !hasExisting && pending.prediction === null && pending.step === null;
 		setState(restored);
 		setExplorerInitialDt(restored.observedDt);
 		setHydrated(true);
+		if (stepChanged) setStageRevealNonce((nonce) => nonce + 1);
 	}, [initialStep, storageKey]);
 
 	useEffect(() => {
@@ -515,6 +539,7 @@ export function DemoLesson({
 									key={step}
 									type="button"
 									data-testid={`demo-step-tab-${step}`}
+									data-public-demo-step={step}
 									aria-current={active ? "step" : undefined}
 									aria-label={`第 ${index + 1} 步：${STEP_DISPLAY_LABELS[step]}${completed ? "（已完成）" : ""}`}
 									onClick={() => goToStep(step)}
@@ -593,6 +618,7 @@ export function DemoLesson({
 											role="radio"
 											aria-checked={active}
 											data-testid={`demo-predict-option-${option.id}`}
+											data-public-demo-prediction={option.id}
 											onClick={() => setState((prev) => selectPrediction(prev, option.id))}
 											className={cn(
 												"flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
@@ -623,10 +649,10 @@ export function DemoLesson({
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="ghost" size="sm" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
+							<Button type="button" variant="ghost" size="sm" data-public-demo-step="practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								直接去做题练习
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-explore" data-public-demo-step="explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<span>{selectedPrediction ? "带着猜测去拖动验证" : "去拖动图解观察"}</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -649,14 +675,21 @@ export function DemoLesson({
 
 						<DemoCarTrack dt={state.observedDt} />
 
-						<div
+						<fieldset
 							ref={explorerWrapRef}
+							disabled={!hydrated}
+							inert={!hydrated || undefined}
+							aria-disabled={!hydrated || undefined}
+							className={cn(
+								"m-0 min-w-0 border-0 p-0",
+								!hydrated && "[&_button]:cursor-not-allowed [&_button]:opacity-60 [&_input]:cursor-not-allowed [&_input]:opacity-60",
+							)}
 							onChange={syncExplorerDt}
 							onInput={syncExplorerDt}
 							onClick={() => queueMicrotask(syncExplorerDt)}
 						>
 							<SecantTangentExplorer key={explorerResetKey} block={explorerBlock} />
-						</div>
+						</fieldset>
 
 						{selectedPrediction && (
 							<div data-testid="demo-prediction-reflection" className="border-l-2 border-[var(--accent-primary)] pl-3 text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -685,11 +718,11 @@ export function DemoLesson({
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="outline" size="sm" onClick={() => goToStep("predict")} className={BTN_TOUCH}>
+							<Button type="button" variant="outline" size="sm" data-public-demo-step="predict" onClick={() => goToStep("predict")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到预测</span>
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-practice" data-public-demo-step="practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								<span>进入独立练习（{DEMO_PRACTICE_QUESTIONS.length} 题）</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -715,7 +748,15 @@ export function DemoLesson({
 							</span>
 						</div>
 
-						<div className="space-y-3">
+						<fieldset
+							disabled={!hydrated}
+							inert={!hydrated || undefined}
+							aria-disabled={!hydrated || undefined}
+							className={cn(
+								"m-0 min-w-0 space-y-3 border-0 p-0",
+								!hydrated && "[&_button]:cursor-not-allowed [&_button]:opacity-60",
+							)}
+						>
 							{DEMO_PRACTICE_QUESTIONS.map((question, idx) => (
 								<DemoQuestionCard
 									key={question.id}
@@ -729,16 +770,16 @@ export function DemoLesson({
 									onSubmit={() => setState((prev) => submitQuestion(prev, question.id))}
 								/>
 							))}
-						</div>
+						</fieldset>
 
 						{summary.submittedCount === summary.totalQuestions && renderWrongReviewSection("demo-practice-wrong-heading")}
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="outline" size="sm" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
+							<Button type="button" variant="outline" size="sm" data-public-demo-step="explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到拖动图解</span>
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-summary" onClick={() => goToStep("summary")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-summary" data-public-demo-step="summary" onClick={() => goToStep("summary")} className={BTN_TOUCH}>
 								<span>查看本节结果</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -814,6 +855,7 @@ export function DemoLesson({
 												type="button"
 												size="sm"
 												data-testid="demo-continue-practice"
+												data-public-demo-step="practice"
 												onClick={() => goToStep("practice")}
 												className={BTN_TOUCH}
 											>
@@ -940,6 +982,7 @@ export function DemoLesson({
 									size="sm"
 									variant={secondaryActionVariant}
 									data-testid="demo-restart-lesson"
+									disabled={!hydrated}
 									onClick={handleRestartLesson}
 									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
 								>
@@ -951,6 +994,7 @@ export function DemoLesson({
 									size="sm"
 									variant={secondaryActionVariant}
 									data-testid="demo-retry-practice"
+									disabled={!hydrated}
 									onClick={handleRetryPracticeOnly}
 									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
 								>
@@ -980,6 +1024,7 @@ export function DemoLesson({
 							variant="ghost"
 							size="sm"
 							data-testid="demo-clear-local-trigger"
+							disabled={!hydrated}
 							onClick={() => {
 								setClearNotice(null);
 								setConfirmClearOpen(true);

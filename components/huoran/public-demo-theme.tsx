@@ -8,6 +8,7 @@ import {
 	PUBLIC_DEMO_THEME_STORAGE_KEY,
 	publicDemoThemeBoot,
 } from "./public-demo-boot";
+import { takePublicDemoPreloadTheme } from "./public-demo-preload";
 
 /** 将公开示范课选中的主题类与语义 CSS 变量同步到根元素 <html>。 */
 export function applyPublicDemoTheme(root: HTMLElement, mode: ThemeMode): void {
@@ -55,13 +56,14 @@ export function PublicDemoThemeToggle({
 	const lightButtonRef = useRef<HTMLButtonElement>(null);
 	const darkButtonRef = useRef<HTMLButtonElement>(null);
 
-	// 挂载后若浏览器本地保存过上次选择的主题，则无网络请求恢复。
+	// 挂载后恢复主题：优先消费水合前的提前点击意图，再读浏览器本地选择；
+	// 存储不可用时仍由内存意图与首屏脚本保证主题不丢。
 	useIsomorphicLayoutEffect(() => {
-		const stored = readStoredMode();
-		if (stored && stored !== initialMode) {
-			setMode(stored);
-			applyPublicDemoTheme(document.documentElement, stored);
-		}
+		const pending = takePublicDemoPreloadTheme();
+		const stored = pending ?? readStoredMode();
+		if (!stored) return;
+		if (stored !== initialMode) setMode(stored);
+		applyPublicDemoTheme(document.documentElement, stored);
 	}, [initialMode]);
 
 	const selectMode = useCallback((target: ThemeMode) => {
@@ -110,6 +112,7 @@ export function PublicDemoThemeToggle({
 				type="button"
 				role="radio"
 				aria-checked={mode === "light"}
+				data-public-demo-theme="light"
 				aria-label="切换至浅色模式"
 				title="浅色模式（纸墨）"
 				onClick={() => selectMode("light")}
@@ -126,6 +129,7 @@ export function PublicDemoThemeToggle({
 				type="button"
 				role="radio"
 				aria-checked={mode === "dark"}
+				data-public-demo-theme="dark"
 				aria-label="切换至深色模式"
 				title="深色模式（石墨）"
 				onClick={() => selectMode("dark")}

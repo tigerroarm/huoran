@@ -5,6 +5,7 @@ import "katex/dist/katex.min.css";
 import "./globals.css";
 import { PublicDemoShell } from "@/components/huoran/public-demo-shell";
 import { publicDemoThemeBoot } from "@/components/huoran/public-demo-boot";
+import { PUBLIC_DEMO_PRELOAD_SCRIPT } from "@/components/huoran/public-demo-preload";
 import { isPublicDemo, readThemeBoot } from "@/src/server";
 import {
 	SITE_DESCRIPTION,
@@ -101,6 +102,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 				suppressHydrationWarning
 			>
 				<body className="min-h-dvh antialiased">
+					{/* 静态受控预加载监听先于公开壳解析：仅用固定白名单语义属性，不拼接服务端数据。 */}
+					<script
+						data-public-demo-preload="true"
+						dangerouslySetInnerHTML={{ __html: PUBLIC_DEMO_PRELOAD_SCRIPT }}
+					/>
 					<PublicDemoShell>{children}</PublicDemoShell>
 				</body>
 			</html>

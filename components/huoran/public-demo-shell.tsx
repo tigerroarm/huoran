@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
 	DownloadIcon,
 	ExternalLinkIcon,
@@ -17,6 +17,9 @@ import {
 	PUBLIC_DEMO_SELF_HOST_URL,
 } from "./public-demo-boot";
 import { PublicDemoThemeToggle } from "./public-demo-theme";
+import { stopPublicDemoPreload } from "./public-demo-preload";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 interface NavigationNotice {
 	kind: "home" | "blocked-private";
@@ -43,6 +46,11 @@ const BLOCKED_PRIVATE_NOTICE: NavigationNotice = {
 export function PublicDemoShell({ children }: { children: ReactNode }) {
 	const mainRef = useRef<HTMLElement>(null);
 	const [notice, setNotice] = useState<NavigationNotice | null>(null);
+
+	// React 子组件已恢复并消费各自意图；外壳挂载时卸载首屏预加载监听并清空状态。
+	useIsomorphicLayoutEffect(() => {
+		stopPublicDemoPreload();
+	}, []);
 
 	useEffect(() => {
 		if (!notice) return;
