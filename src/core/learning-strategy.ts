@@ -95,12 +95,11 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 			&& attempt.at - transferAt >= LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
 		if (mastered) continue;
-		if (delayedReview && independentQuestions.size >= 2) {
+		// 其他题的通过不能替学生订正还没有独立做对的原题。
+		if (delayedReview && independentQuestions.size >= 2 && openErrors.size === 0) {
 			mastered = true;
 			masteredAt = attempt.at;
 			stage = "mastered";
-			// 掌握时清空历史错题；之后再错会重新打开。
-			openErrors.clear();
 		} else if (independentQuestions.size >= 2) {
 			// 必须是无提示的不同题独立通过，同一题重复答对不算变式迁移。
 			stage = "transfer";
@@ -368,7 +367,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		if (minutes <= 0) continue;
 
 		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
-		const preferredIds = candidate.kind === "repair"
+		const preferredIds = candidate.topic.activeErrors > 0
 			? openErrorQuestionIds(candidate.topic.id, input.attempts)
 			: [];
 		const available = topicQuestions.filter(q => !recent.has(q.id));

@@ -308,15 +308,18 @@ describe("parseCoursePack 拒绝结构、大小与索引问题", () => {
 		);
 	});
 
-	it("拒绝空知识点、空题组、超量与超长文本", () => {
+	it("允许分享只有大纲的课程，拒绝没有知识点、缺失题组、超量与超长文本", () => {
 		expectChineseError(pack({ topics: [] }), /知识点数量/);
-		expectChineseError(pack({ topics: [{ title: "基础", questions: [] }] }), /题目数量/);
-		const manyTopics = Array.from({ length: 21 }, (_, index) => ({
+		const outline = pack({ topics: [{ title: "基础", questions: [] }] });
+		assert.deepEqual(parseCoursePack(outline), outline);
+		expectChineseError({ version: 1, title: "课程", topics: [{ title: "基础" }] }, /questions/);
+		const manyTopics = Array.from({ length: 201 }, (_, index) => ({
 			title: `知识点${index}`,
 			questions: [question({ prompt: `题目${index}` })],
 		}));
 		expectChineseError(pack({ topics: manyTopics }), /知识点数量/);
-		const manyQuestions = Array.from({ length: 21 }, (_, index) =>
+		assert.equal(parseCoursePack(pack({ topics: manyTopics.slice(0, 200) })).topics.length, 200);
+		const manyQuestions = Array.from({ length: 201 }, (_, index) =>
 			question({ prompt: `题目${index}` }),
 		);
 		expectChineseError(pack({ topics: [{ title: "基础", questions: manyQuestions }] }), /题目数量/);

@@ -31,9 +31,10 @@ export interface CoursePack {
 
 const MAX_TITLE = 120;
 const MAX_GOAL = 2000;
-const MAX_TOPICS = 20;
-const MAX_QUESTIONS_PER_TOPIC = 20;
-const MAX_TOTAL_QUESTIONS = 200;
+// 分享允许只含课程大纲。知识点上限与课程创建接口相同，整个请求另有 4 MiB 限制。
+export const MAX_COURSE_TOPICS = 200;
+const MAX_QUESTIONS_PER_TOPIC = 200;
+const MAX_TOTAL_QUESTIONS = 2000;
 const MAX_PREREQUISITES = 20;
 const MAX_PROMPT = 4000;
 const MAX_OPTION = 500;
@@ -201,8 +202,8 @@ export function parseCoursePack(input: unknown): CoursePack {
 	const goal = readOptionalText(record, "goal", rootPath, MAX_GOAL);
 
 	const rawTopics = readArray(record.topics, `${rootPath}.topics`);
-	if (rawTopics.length < 1 || rawTopics.length > MAX_TOPICS) {
-		fail(`${rootPath}.topics`, `知识点数量必须在 1 到 ${MAX_TOPICS} 之间`);
+	if (rawTopics.length < 1 || rawTopics.length > MAX_COURSE_TOPICS) {
+		fail(`${rootPath}.topics`, `知识点数量必须在 1 到 ${MAX_COURSE_TOPICS} 之间`);
 	}
 
 	const titles = new Set<string>();
@@ -240,10 +241,10 @@ export function parseCoursePack(input: unknown): CoursePack {
 		}
 
 		const rawQuestions = readArray(topicRecord.questions, `${topicPath}.questions`);
-		if (rawQuestions.length < 1 || rawQuestions.length > MAX_QUESTIONS_PER_TOPIC) {
+		if (rawQuestions.length > MAX_QUESTIONS_PER_TOPIC) {
 			fail(
 				`${topicPath}.questions`,
-				`题目数量必须在 1 到 ${MAX_QUESTIONS_PER_TOPIC} 之间`,
+				`题目数量不能超过 ${MAX_QUESTIONS_PER_TOPIC} 道`,
 			);
 		}
 		totalQuestions += rawQuestions.length;

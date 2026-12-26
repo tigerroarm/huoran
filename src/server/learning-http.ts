@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { exportCourse } from "./learning-courses.ts";
 import { LearningError } from "./learning-session.ts";
@@ -15,7 +16,7 @@ const goal = z.string().trim().max(2000);
 const examDate = z.union([z.iso.date(), z.literal("")]).optional();
 const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("create"), course: z.strictObject({ title, goal: goal.optional(), examDate,
-		minutes: minutes.optional(), topics: z.array(title).min(1).max(200), sourceId: id.optional() }) }),
+		minutes: minutes.optional(), topics: z.array(title).min(1).max(MAX_COURSE_TOPICS), sourceId: id.optional() }) }),
 	z.strictObject({ action: z.literal("update"), courseId: id, title, goal, examDate, minutes }),
 	z.strictObject({ action: z.literal("start"), questionId: id }),
 	z.strictObject({ action: z.literal("hint"), sessionId: id }),

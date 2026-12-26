@@ -162,6 +162,24 @@ describe("assessLearning", () => {
 		assert.match(mastered.reason, /掌握/);
 	});
 
+	it("keeps an uncorrected question in the plan after successful reviews of other questions", () => {
+		const attempts = [
+			makeAttempt({ at: 0, questionId: "wrong", correct: false }),
+			makeAttempt({ at: DAY, questionId: "q2" }),
+			makeAttempt({ at: DAY, questionId: "q3", kind: "variant" }),
+			makeAttempt({ at: 8 * DAY, questionId: "q2", kind: "review" }),
+		];
+		const topic = assessLearning(makeTopic({ dueAt: 8 * DAY }), attempts);
+		assert.equal(topic.stage, "transfer");
+		assert.equal(topic.activeErrors, 1);
+		assert.equal(topic.masteredAt, undefined);
+		const plan = planLearning({ courses: [makeCourse(topic.courseId)], topics: [topic], attempts,
+			questions: ["new", "wrong", "q3"].map(id => makeQuestion(id, topic.id)),
+			now: 8 * DAY, date: "2026-01-09", minutes: 10 });
+		assert.equal(plan[0]?.questionId, "wrong");
+		assert.equal(assessLearning(topic, [...attempts, makeAttempt({ at: 9 * DAY, questionId: "wrong", kind: "review" })]).stage, "mastered");
+	});
+
 	it("regresses on mistakes, reopens distinct error questions, and only closes them with independent corrections", () => {
 		const topic = makeTopic();
 		const history = [
