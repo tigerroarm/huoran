@@ -20,6 +20,7 @@ const FORMAT = "huoran-learning-outcomes";
 const VERSION = 1;
 const DAY_MS = 86_400_000;
 const MAX_MODEL_CATALOG_BYTES = 8 * 1024 * 1024;
+const MAX_FIRST_LESSON_BYTES = 4 * 1024;
 const LEARNING_SCHEMA_MAX = 4;
 const CHAT_SCHEMA_MAX = 2;
 const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
@@ -95,6 +96,103 @@ function readRegularFileNoFollow(abs, maxBytes = Infinity) {
 
 function isRecord(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 读取用户主动从本浏览器示范课导出的严格契约 JSON。
+ * 失败信息只说明原因，绝不回显文件路径、内容或时间戳。
+ */
+function readFirstLessonExport(raw, asOf) {
+	const abs = path.resolve(assertSafeArgumentPath(raw, "--first-lesson"));
+	let stat;
+	try {
+		stat = fs.lstatSync(abs);
+	} catch {
+		throw new CliError("--first-lesson file cannot be inspected");
+	}
+	if (stat.isSymbolicLink()) throw new CliError("--first-lesson file must not be a symbolic link");
+	if (!stat.isFile()) throw new CliError("--first-lesson must be a regular file");
+	if (stat.size > MAX_FIRST_LESSON_BYTES) throw new CliError("--first-lesson file is too large (max 4 KiB)");
+	let text;
+	try {
+		text = readRegularFileNoFollow(abs, MAX_FIRST_LESSON_BYTES);
+	} catch (error) {
+		if (error instanceof CliError && error.message === "Data file is too large") {
+			throw new CliError("--first-lesson file is too large (max 4 KiB)");
+		}
+		if (error instanceof CliError) throw new CliError("--first-lesson must be a regular file");
+		throw new CliError("--first-lesson file cannot be read");
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new CliError("--first-lesson file must contain valid JSON");
+	}
+	if (!isRecord(parsed)) throw new CliError("--first-lesson JSON must be an object");
+	const keys = ["format", "version", "openedAt", "startedAt", "completedAt"];
+	if (Object.keys(parsed).length !== keys.length || keys.some((key) => !Object.hasOwn(parsed, key))) {
+		throw new CliError("--first-lesson JSON must contain exactly format, version, openedAt, startedAt and completedAt");
+	}
+	if (parsed.format !== "huoran-first-lesson") throw new CliError("--first-lesson format must be huoran-first-lesson");
+	if (parsed.version !== 1) throw new CliError("--first-lesson version must be 1");
+	const isValidTimestamp = (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+	if (!isValidTimestamp(parsed.openedAt) || !isValidTimestamp(parsed.startedAt)
+		|| (parsed.completedAt !== null && !isValidTimestamp(parsed.completedAt))) {
+		throw new CliError("--first-lesson timestamps must be positive safe-integer UTC milliseconds and completedAt may be null");
+	}
+	if (parsed.openedAt > parsed.startedAt) {
+		throw new CliError("--first-lesson openedAt must not be after startedAt");
+	}
+	if (parsed.completedAt !== null && parsed.completedAt < parsed.startedAt) {
+		throw new CliError("--first-lesson completedAt must not be before startedAt");
+	}
+	if (parsed.openedAt > asOf || parsed.startedAt > asOf || (parsed.completedAt !== null && parsed.completedAt > asOf)) {
+		throw new CliError("--first-lesson timestamps must not be in the future (later than --as-of)");
+	}
+	return {
+		openedAt: parsed.openedAt,
+		startedAt: parsed.startedAt,
+		completedAt: parsed.completedAt,
+	};
+}
+
+function computeFirstLessonMetrics(firstLesson) {
+	if (firstLesson === null) {
+		return {
+			firstOpenToFirstLesson: {
+				value: null,
+				status: "unsupported",
+				reason: "no_reliable_first_open_or_first_lesson_timestamp",
+				definition: "Not derivable from local records: there is no first-open event and no explicit lesson-start timestamp; chat createdAt/updatedAt are not opens and the transcript teaching boundary is not a lesson start",
+			},
+			completionRate: {
+				value: null,
+				status: "unsupported",
+				reason: "no_reliable_completion_signal",
+				definition: "Not derivable from local records: no course or session completion record exists; asking questions is not mastery and topic mastery is not course completion",
+			},
+		};
+	}
+	const completed = firstLesson.completedAt !== null;
+	const seconds = (deltaMs) => roundNumber(deltaMs / 1000, 3);
+	return {
+		firstOpenToFirstLesson: {
+			value: completed ? seconds(firstLesson.completedAt - firstLesson.openedAt) : null,
+			unit: "seconds",
+			status: completed ? "ok" : "incomplete",
+			reason: completed ? null : "first_lesson_not_completed",
+			timeToStartSeconds: seconds(firstLesson.startedAt - firstLesson.openedAt),
+			answeringSeconds: completed ? seconds(firstLesson.completedAt - firstLesson.startedAt) : null,
+			definition: "elapsed seconds from first visible demo lesson open to completion of the three-question practice submission for one browser-exported local lesson sample; timeToStartSeconds covers first visible open to lesson start; answeringSeconds covers lesson start to practice completion and is null while incomplete",
+		},
+		completionRate: {
+			value: completed ? 1 : 0,
+			status: "ok",
+			reason: null,
+			definition: "1 if this single started local first-lesson sample submitted all three practice questions to completion, else 0; it describes only this browser's own first demo-lesson practice submission and is not a score, mastery, or population completion rate",
+		},
+	};
 }
 
 // ─── 时间与时区 ─────────────────────────────────────────────────────────────
@@ -1026,10 +1124,11 @@ function computeWeeklyCost(chats) {
 	return { ...base, amount: 0, status: "complete", complete: true, reason: null };
 }
 
-function buildReport({ dataRoot, learning, chats, pricing, context }) {
+function buildReport({ dataRoot, learning, chats, pricing, context, firstLesson }) {
 	const learningMetrics = computeLearningMetrics(learning, context);
 	const d7 = computeD7Return(learning, chats, context);
 	const weekly = computeWeeklyCost(chats);
+	const firstLessonMetrics = computeFirstLessonMetrics(firstLesson);
 	const masteredCount = learningMetrics.firstMasteriesLast7Days.count;
 	const denominator = masteredCount;
 	let costPerMastery;
@@ -1125,18 +1224,8 @@ function buildReport({ dataRoot, learning, chats, pricing, context }) {
 			d7Return: d7,
 			weeklyModelCost: weekly,
 			costPerNewMastery: costPerMastery,
-			firstOpenToFirstLesson: {
-				value: null,
-				status: "unsupported",
-				reason: "no_reliable_first_open_or_first_lesson_timestamp",
-				definition: "Not derivable from local records: there is no first-open event and no explicit lesson-start timestamp; chat createdAt/updatedAt are not opens and the transcript teaching boundary is not a lesson start",
-			},
-			completionRate: {
-				value: null,
-				status: "unsupported",
-				reason: "no_reliable_completion_signal",
-				definition: "Not derivable from local records: no course or session completion record exists; asking questions is not mastery and topic mastery is not course completion",
-			},
+			firstOpenToFirstLesson: firstLessonMetrics.firstOpenToFirstLesson,
+			completionRate: firstLessonMetrics.completionRate,
 		},
 	};
 }
@@ -1145,7 +1234,7 @@ function buildReport({ dataRoot, learning, chats, pricing, context }) {
 
 function usage() {
 	return `Usage:
-  node scripts/learning-outcomes.mjs [--data DIR] [--time-zone IANA_TZ] [--as-of ISO_TIMESTAMP]
+  node scripts/learning-outcomes.mjs [--data DIR] [--time-zone IANA_TZ] [--as-of ISO_TIMESTAMP] [--first-lesson FILE]
   node scripts/learning-outcomes.mjs --help
 
 Read-only local summary of learning outcomes. Emits versioned JSON to stdout.
@@ -1154,6 +1243,8 @@ Options:
   --data DIR          Data directory (default: LH_DATA_DIR or repository data/)
   --time-zone IANA    Local calendar time zone (default: system time zone, e.g. Asia/Shanghai)
   --as-of ISO         Evaluation instant / inclusive upper bound (default: now)
+  --first-lesson FILE Optional strict huoran-first-lesson v1 JSON exported from this browser's
+                      demo lesson; enables single-sample time-to-lesson and completion metrics
   --help, -h          Show this help
 
 The CLI never creates files or SQLite databases, never touches the network, and never
@@ -1165,7 +1256,7 @@ reported as null/status rather than fabricated as zero.`;
 
 function parseCli(argv) {
 	if (argv.includes("--help") || argv.includes("-h")) return { help: true };
-	const options = { data: undefined, timeZone: undefined, asOf: undefined };
+	const options = { data: undefined, timeZone: undefined, asOf: undefined, firstLesson: undefined };
 	const takeValue = (arg, index, rest, key) => {
 		if (options[key] !== undefined) throw new CliError(`Duplicate option: ${arg}`);
 		const raw = rest[index + 1];
@@ -1193,6 +1284,12 @@ function parseCli(argv) {
 			const value = arg.slice("--as-of=".length);
 			if (!value) throw new CliError("--as-of requires a value");
 			options.asOf = value;
+		} else if (arg === "--first-lesson") index = takeValue(arg, index, argv, "firstLesson");
+		else if (arg.startsWith("--first-lesson=")) {
+			if (options.firstLesson !== undefined) throw new CliError("Duplicate option: --first-lesson");
+			const value = arg.slice("--first-lesson=".length);
+			if (!value) throw new CliError("--first-lesson requires a value");
+			options.firstLesson = value;
 		} else if (arg.startsWith("--")) {
 			throw new CliError(`Unknown option: ${arg}`);
 		} else {
@@ -1228,6 +1325,7 @@ async function main() {
 		windowKeys,
 		windowKeySet: new Set(windowKeys),
 	};
+	const firstLesson = args.firstLesson === undefined ? null : readFirstLessonExport(args.firstLesson, asOf);
 	const dataRaw = args.data !== undefined ? args.data : (process.env.LH_DATA_DIR ? process.env.LH_DATA_DIR : path.join(REPO_ROOT, "data"));
 	const dataLabel = args.data !== undefined ? "--data" : (process.env.LH_DATA_DIR ? "LH_DATA_DIR" : "data directory");
 	const dataRoot = resolveDataRoot(dataRaw, dataLabel);
@@ -1236,7 +1334,7 @@ async function main() {
 	context.modelCache = new Map();
 	const learning = await readLearningSource(dataRoot);
 	const chats = await readChatSource(dataRoot, context);
-	const report = buildReport({ dataRoot, learning, chats, pricing, context });
+	const report = buildReport({ dataRoot, learning, chats, pricing, context, firstLesson });
 	process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 
