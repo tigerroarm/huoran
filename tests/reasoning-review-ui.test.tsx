@@ -303,11 +303,15 @@ describe("ReasoningReview 练习反馈接入", () => {
 		assert.ok(confirmGroup, "首次点击应显示内联中文确认");
 		const confirmText = confirmGroup.textContent ?? "";
 		assert.match(confirmText, /本题/);
+		assert.match(confirmText, /选项/);
 		assert.match(confirmText, /所选答案/);
-		assert.match(confirmText, /思路和解析/);
+		assert.match(confirmText, /思路、参考答案与解析/);
+		assert.match(confirmText, /参考答案/);
 		assert.match(confirmText, /当前连接的模型/);
 		assert.match(confirmText, /可能消耗额度/);
+		assert.match(confirmText, /发送后无法撤销已产生的费用/);
 		assert.match(confirmText, /不改成绩/);
+		assert.doesNotMatch(confirmText, /[;；]/, "确认文案使用自然短句，不用分号");
 		assert.ok(!confirmText.includes(SECRET_EXPLANATION), "确认阶段不得泄露解析正文");
 		assert.ok(!confirmText.includes(SECRET_REASONING), "确认阶段不得把思路正文提前当成批阅结果");
 		assert.ok(
@@ -826,6 +830,7 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 		assert.equal(document.querySelector('[data-testid^="reason-review-open-"]'), null);
 		assert.equal(document.querySelector('[data-testid^="reason-review-confirm-"]'), null);
 		assert.ok(!(document.body.textContent ?? "").includes("检查我的思路"));
+		assert.ok(!(document.body.textContent ?? "").includes("题目或参考答案待核对"));
 		assert.ok(!(document.body.textContent ?? "").includes(SECRET_EXPLANATION));
 		assert.equal(
 			document.querySelector('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
@@ -836,5 +841,508 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 		assert.ok(lockedReasoning, "已保存的思路记录仍应保留");
 		assert.equal(lockedReasoning.disabled, true);
 		assert.equal(commands.filter((cmd) => cmd.action === "exam-get").length, 1);
+	});
+
+	it("练习首次批阅返回 reference 时实时取消红绿断言，中性展示分歧项且不改成绩", async () => {
+		const { fetchMock, commands, reasoningRequests } = basePracticeFetch({
+			reasoning: async () => Response.json({
+				review: {
+					judgment: "reference",
+					feedback: "题目参考答案可能有误，你的思路需要对照原题核对。",
+					nextStep: "对照教材例题确认参考答案。",
+				},
+				cached: false,
+			}),
+		});
+		await mount(<ReviewPracticeCard question={question} topicTitle="可导与连续" fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', SECRET_REASONING);
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /这题答错了/);
+		assert.equal(document.querySelector('[data-testid="practice-feedback"]')?.getAttribute("data-judgment"), "none");
+
+		await click('[data-testid="reason-review-open-att-1"]');
+		await click('[data-testid="reason-review-confirm-att-1"]');
+		assert.equal(reasoningRequests.length, 1);
+		const feedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.ok(feedback);
+		assert.equal(feedback.getAttribute("data-judgment"), "reference");
+		const feedbackText = feedback.textContent ?? "";
+		assert.match(feedbackText, /题目或参考答案待核对/);
+		assert.match(feedbackText, /你的选择： B/);
+		assert.match(feedbackText, /题库答案： A/);
+		assert.match(feedbackText, /题库解析：/);
+		assert.match(feedbackText, /题库错因提示：/);
+		assert.match(feedbackText, /成绩暂按题库记录，请对照原题或教材/);
+		assert.match(feedbackText, /评语仅作参考/);
+		assert.match(feedbackText, /题目参考答案可能有误/);
+		assert.doesNotMatch(feedbackText, /这题答错了|回答正确|正确答案是/);
+		assert.ok(!feedback.className.includes("semantic-stuck"));
+		assert.ok(!feedback.className.includes("semantic-mastered"));
+		assert.equal(document.querySelector('[aria-label="正确答案"]'), null);
+		assert.equal(document.querySelector('[aria-label="你的错误选择"]'), null);
+		const optionButtons = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="practice-option-"]'));
+		assert.equal(optionButtons.length, 4);
+		for (const option of optionButtons) {
+			assert.ok(!option.className.includes("semantic-mastered"), "分歧项选项不得保留绿色断言");
+			assert.ok(!option.className.includes("semantic-stuck"), "分歧项选项不得保留红色断言");
+		}
+		assert.match(
+			document.querySelector('[data-testid="reason-review-feedback-att-1"]')?.textContent ?? "",
+			/题目或参考答案待核对/,
+		);
+		assert.equal(commands.filter((cmd) => cmd.action === "answer").length, 1, "思路批阅不得改写提交记录");
+	});
+
+	it("练习已有快照 reference 重载即中性展示且不二次请求；concept 选对改为思路待核对", async () => {
+		const referenceAttempt = makeAttempt({
+			id: "att-ref-snapshot",
+			choice: 2,
+			answer: 0,
+			correct: false,
+			reasoningReview: {
+				judgment: "reference",
+				feedback: "题库参考答案待核对。",
+				nextStep: "对照原题重新计算。",
+			} as unknown as AttemptWithReview["reasoningReview"],
+		});
+		let fetchCalls = 0;
+		const fetchImpl: typeof fetch = async () => {
+			fetchCalls += 1;
+			throw new Error("已有快照不应发起网络请求");
+		};
+		await mount(
+			<ReviewPracticeCard
+				question={question}
+				topicTitle="可导与连续"
+				lockedAttempt={referenceAttempt}
+				fetchImpl={fetchImpl}
+			/>,
+		);
+		assert.equal(fetchCalls, 0);
+		const feedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.ok(feedback);
+		assert.equal(feedback.getAttribute("data-judgment"), "reference");
+		assert.match(feedback.textContent ?? "", /题目或参考答案待核对/);
+		assert.match(feedback.textContent ?? "", /你的选择： C/);
+		assert.match(feedback.textContent ?? "", /题库答案： A/);
+		assert.match(feedback.textContent ?? "", /成绩暂按题库记录，请对照原题或教材/);
+		assert.doesNotMatch(feedback.textContent ?? "", /这题答错了/);
+		assert.equal(document.querySelector('[aria-label="正确答案"]'), null);
+		assert.equal(document.querySelector('[aria-label="你的错误选择"]'), null);
+
+		const conceptAttempt = makeAttempt({
+			id: "att-concept",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			reasoningReview: {
+				judgment: "concept",
+				feedback: "关键概念还需对照定义。",
+				nextStep: "复述一次定义。",
+			},
+		});
+		await rerender(
+			<ReviewPracticeCard
+				question={question}
+				topicTitle="可导与连续"
+				lockedAttempt={conceptAttempt}
+				fetchImpl={fetchImpl}
+			/>,
+		);
+		const conceptFeedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.ok(conceptFeedback);
+		assert.equal(conceptFeedback.getAttribute("data-judgment"), "concept");
+		assert.match(conceptFeedback.textContent ?? "", /选项正确，思路还需核对/);
+		assert.doesNotMatch(conceptFeedback.textContent ?? "", /回答正确|题目或参考答案待核对/);
+		assert.match(conceptFeedback.className, /semantic-mastered/);
+		assert.match(conceptFeedback.textContent ?? "", /正确答案是/);
+
+		const soundAttempt = makeAttempt({
+			id: "att-sound",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			reasoningReview: {
+				judgment: "sound",
+				feedback: "思路成立。",
+				nextStep: "保持。",
+			},
+		});
+		await rerender(
+			<ReviewPracticeCard
+				question={question}
+				topicTitle="可导与连续"
+				lockedAttempt={soundAttempt}
+				fetchImpl={fetchImpl}
+			/>,
+		);
+		const soundFeedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.ok(soundFeedback);
+		assert.match(soundFeedback.textContent ?? "", /回答正确/);
+		assert.doesNotMatch(soundFeedback.textContent ?? "", /题目或参考答案待核对|选项正确，思路还需核对/);
+		assert.equal(fetchCalls, 0);
+	});
+
+	it("在途 reference 响应遇到更换作答后作废，不把新作答改成中性分歧态", async () => {
+		const pending = deferred<Response>();
+		const attemptA = makeAttempt({
+			id: "att-live-a",
+			choice: 1,
+			answer: 0,
+			correct: false,
+		});
+		const attemptB = makeAttempt({
+			id: "att-live-b",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			reasoning: SECRET_REASONING,
+			reasoningReview: {
+				judgment: "sound",
+				feedback: "B 的思路成立。",
+				nextStep: "继续保持。",
+			},
+		});
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = requestUrlOf(input);
+			const body = parseBody(init);
+			if (url === REASONING_PATH) {
+				assert.deepEqual(body, { attemptId: "att-live-a" });
+				return pending.promise;
+			}
+			assert.equal(url, LEARNING_PATH);
+			if (body?.action === "start") return Response.json({ sessionId: "sess-a" });
+			if (body?.action === "answer") return Response.json({ attempt: attemptA });
+			throw new Error(`未预期命令：${String(body?.action)}`);
+		};
+		await mount(<ReviewPracticeCard question={question} topicTitle="可导与连续" fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', SECRET_REASONING);
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="reason-review-open-att-live-a"]');
+		await click('[data-testid="reason-review-confirm-att-live-a"]');
+
+		await rerender(
+			<ReviewPracticeCard
+				question={question}
+				topicTitle="可导与连续"
+				lockedAttempt={attemptB}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /回答正确/);
+		await act(async () => {
+			pending.resolve(Response.json({
+				review: {
+					judgment: "reference",
+					feedback: "迟到的 A 结果不应串到 B。",
+					nextStep: "忽略。",
+				},
+				cached: false,
+			}));
+			await wait();
+		});
+		const feedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.ok(feedback);
+		assert.equal(feedback.getAttribute("data-judgment"), "sound");
+		assert.match(feedback.textContent ?? "", /回答正确/);
+		assert.doesNotMatch(feedback.textContent ?? "", /题目或参考答案待核对|迟到的 A 结果/);
+	});
+});
+
+describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示", () => {
+	it("错题本已有快照与实时批阅 reference 均取消红绿断言并保留原状态", async () => {
+		const cachedWrong = makeAttempt({
+			id: "att-m-cached",
+			questionId: "mq1",
+			topicId: "t1",
+			choice: 2,
+			answer: 0,
+			correct: false,
+			reasoning: SECRET_REASONING,
+			error: "题库可能错因提示。",
+			explanation: SECRET_EXPLANATION,
+			reasoningReview: {
+				judgment: "reference",
+				feedback: "快照提示参考答案待核对。",
+				nextStep: "对照教材核对。",
+			} as unknown as AttemptWithReview["reasoningReview"],
+		});
+		const liveWrong = makeAttempt({
+			id: "att-m-live",
+			questionId: "mq2",
+			topicId: "t2",
+			choice: 1,
+			answer: 0,
+			correct: false,
+			reasoning: SECRET_REASONING,
+			error: "实时批阅前的错因提示。",
+			explanation: SECRET_EXPLANATION,
+		});
+		const q1: PracticeQuestion = { ...question, id: "mq1" };
+		const q2: PracticeQuestion = { ...secondQuestion, id: "mq2" };
+		const snapshot = makeSnapshot({
+			questions: [q1, q2],
+			mistakes: [
+				{ question: q1, attempt: cachedWrong, history: [cachedWrong] },
+				{ question: q2, attempt: liveWrong, history: [liveWrong] },
+			],
+		});
+		const items = buildMistakeViewItems(snapshot);
+		const cachedItem = items.find((item) => item.mistake.question.id === "mq1");
+		const liveItem = items.find((item) => item.mistake.question.id === "mq2");
+		assert.ok(cachedItem && liveItem);
+		const reasoningRequests: Array<Record<string, unknown>> = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = requestUrlOf(input);
+			const body = parseBody(init);
+			if (url === REASONING_PATH) {
+				assert.ok(body);
+				reasoningRequests.push(body);
+				return Response.json({
+					review: {
+						judgment: "reference",
+						feedback: "实时批阅提示参考答案待核对。",
+						nextStep: "对照原题核对。",
+					},
+					cached: false,
+				});
+			}
+			assert.equal(url, LEARNING_PATH);
+			if (body?.action === "view-mistake") return Response.json({ viewed: true });
+			throw new Error(`未预期请求：${String(body?.action)}`);
+		};
+		await mount(
+			<>
+				<MistakeCard
+					item={cachedItem}
+					onGenerateVariant={async () => null}
+					onPracticeAnswered={() => undefined}
+					fetchImpl={fetchMock}
+				/>
+				<MistakeCard
+					item={liveItem}
+					onGenerateVariant={async () => null}
+					onPracticeAnswered={() => undefined}
+					fetchImpl={fetchMock}
+				/>
+			</>,
+		);
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.equal(reasoningRequests.length, 0, "已有快照不应再次请求批阅");
+		const panel1 = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq1"]');
+		assert.ok(panel1);
+		const panel1Text = panel1.textContent ?? "";
+		assert.match(panel1Text, /题目或参考答案待核对/);
+		assert.match(panel1Text, /你的选择：/);
+		assert.match(panel1Text, /题库答案：/);
+		assert.match(panel1Text, /题库解析/);
+		assert.match(panel1Text, /成绩暂按题库记录，请对照原题或教材/);
+		assert.match(panel1Text, /评语仅作参考/);
+		assert.match(panel1Text, /快照提示参考答案待核对/);
+		assert.doesNotMatch(panel1Text, /当时的选择|正确答案：|正确解法|可能的原因/);
+		assert.ok(!panel1.innerHTML.includes("semantic-stuck"), "分歧项详情不得保留红色断言");
+		assert.ok(!panel1.innerHTML.includes("semantic-mastered"), "分歧项详情不得保留绿色断言");
+		assert.equal(
+			document.querySelector('[data-testid="mistake-status-mq1"]')?.getAttribute("data-status"),
+			"pending",
+			"已有错题记录状态保持原样，不伪造改分",
+		);
+
+		await click('[data-testid="mistake-toggle-solution-mq2"]');
+		assert.match(
+			document.querySelector('[data-testid="mistake-solution-panel-mq2"]')?.textContent ?? "",
+			/正确解法/,
+			"实时批阅返回前其他题仍按普通详情显示",
+		);
+		await click('[data-testid="reason-review-open-att-m-live"]');
+		await click('[data-testid="reason-review-confirm-att-m-live"]');
+		assert.deepEqual(reasoningRequests, [{ attemptId: "att-m-live" }]);
+		const panel2 = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq2"]');
+		assert.ok(panel2);
+		const panel2Text = panel2.textContent ?? "";
+		assert.match(panel2Text, /题目或参考答案待核对/);
+		assert.match(panel2Text, /你的选择：/);
+		assert.match(panel2Text, /题库答案：/);
+		assert.match(panel2Text, /题库解析/);
+		assert.match(panel2Text, /成绩暂按题库记录，请对照原题或教材/);
+		assert.match(panel2Text, /实时批阅提示参考答案待核对/);
+		assert.doesNotMatch(panel2Text, /当时的选择|正确答案：|正确解法|可能的原因/);
+		assert.ok(!panel2.innerHTML.includes("semantic-stuck"));
+		assert.ok(!panel2.innerHTML.includes("semantic-mastered"));
+	});
+
+	it("已交卷报告快照 reference 保持分数原样，concept 选对改为思路待核对", async () => {
+		const referenceWrong = makeAttempt({
+			id: "att-report-ref",
+			questionId: "q1",
+			topicId: "t1",
+			kind: "review",
+			choice: 1,
+			answer: 0,
+			correct: false,
+			reasoning: SECRET_REASONING,
+			error: "题库记录的具体错因提示",
+			explanation: SECRET_EXPLANATION,
+			reasoningReview: {
+				judgment: "reference",
+				feedback: "报告快照参考待核对。",
+				nextStep: "对照原题。",
+			} as unknown as AttemptWithReview["reasoningReview"],
+		});
+		const conceptCorrect = makeAttempt({
+			id: "att-report-concept",
+			questionId: "q2",
+			topicId: "t2",
+			kind: "review",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			reasoning: "我按可逆定义推导。",
+			explanation: "矩阵可逆当且仅当行列式非 0。",
+			reasoningReview: {
+				judgment: "concept",
+				feedback: "关键概念还需核对。",
+				nextStep: "复习定义。",
+			},
+		});
+		const exam: LearningExam = {
+			id: "exam-report-ref",
+			courseId: "c1",
+			startedAt: 1700000000000,
+			submittedAt: 1700000100000,
+			questionIds: ["q1", "q2"],
+			answers: [
+				{ questionId: "q1", choice: 1, reasoning: SECRET_REASONING },
+				{ questionId: "q2", choice: 0, reasoning: "我按可逆定义推导。" },
+			],
+			attempts: [referenceWrong, conceptCorrect],
+		};
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = requestUrlOf(input);
+			const body = parseBody(init);
+			if (url === REASONING_PATH) throw new Error("已有快照不得再次请求批阅");
+			assert.equal(url, LEARNING_PATH);
+			if (body?.action === "exam-get") return Response.json({ exam });
+			throw new Error(`未预期命令：${String(body?.action)}`);
+		};
+		await mount(
+			<ReviewExam
+				snapshot={makeSnapshot({ questions: [question, secondQuestion] })}
+				initialExamId="exam-report-ref"
+				onExamLocationChange={() => undefined}
+				onExitToReview={() => undefined}
+				onSelectCourse={() => undefined}
+				onRedoWrong={() => undefined}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		const report = document.querySelector<HTMLElement>('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		assert.match(report.textContent ?? "", /答对 1 题 · 正确率 50%/);
+		const item0 = report.querySelector<HTMLElement>('[data-testid="exam-report-item-0"]');
+		assert.ok(item0);
+		const item0Text = item0.textContent ?? "";
+		assert.match(item0Text, /题目或参考答案待核对/);
+		assert.match(item0Text, /你的选择：/);
+		assert.match(item0Text, /题库答案：/);
+		assert.match(item0Text, /题库解析/);
+		assert.match(item0Text, /成绩暂按题库记录，请对照原题或教材/);
+		assert.match(item0Text, /评语仅作参考/);
+		assert.doesNotMatch(item0Text, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因/);
+		assert.ok(!item0.innerHTML.includes("semantic-stuck"), "报告分歧项不得保留红色断言");
+		assert.ok(!item0.innerHTML.includes("semantic-mastered"), "报告分歧项不得保留绿色断言");
+		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="题目或参考答案待核对"]'));
+		assert.equal(document.querySelector('[data-testid="queue-item-0"] [aria-label="需复做"]'), null);
+
+		const item1 = report.querySelector<HTMLElement>('[data-testid="exam-report-item-1"]');
+		assert.ok(item1);
+		assert.match(item1.textContent ?? "", /选项正确，思路还需核对/);
+		assert.doesNotMatch(item1.textContent ?? "", /回答正确/);
+		assert.match(item1.className + (item1.innerHTML ?? ""), /semantic-mastered/);
+		assert.ok(document.querySelector('[data-testid="queue-item-1"] [aria-label="选项正确，思路还需核对"]'));
+		assert.match(item1.textContent ?? "", /正确答案：/);
+	});
+
+	it("已交卷报告首次批阅返回 reference 实时中性化题目与队列且分数不变", async () => {
+		const liveWrong = makeAttempt({
+			id: "att-report-live",
+			questionId: "q1",
+			topicId: "t1",
+			kind: "review",
+			choice: 1,
+			answer: 0,
+			correct: false,
+			reasoning: SECRET_REASONING,
+			error: "报告里的错因提示",
+			explanation: SECRET_EXPLANATION,
+		});
+		const exam: LearningExam = {
+			id: "exam-report-live",
+			courseId: "c1",
+			startedAt: 1700000000000,
+			submittedAt: 1700000100000,
+			questionIds: ["q1"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: SECRET_REASONING }],
+			attempts: [liveWrong],
+		};
+		const reasoningRequests: Array<Record<string, unknown>> = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = requestUrlOf(input);
+			const body = parseBody(init);
+			if (url === REASONING_PATH) {
+				assert.ok(body);
+				reasoningRequests.push(body);
+				return Response.json({
+					review: {
+						judgment: "reference",
+						feedback: "实时报告批阅提示参考待核对。",
+						nextStep: "对照原题。",
+					},
+					cached: false,
+				});
+			}
+			assert.equal(url, LEARNING_PATH);
+			if (body?.action === "exam-get") return Response.json({ exam });
+			throw new Error(`未预期命令：${String(body?.action)}`);
+		};
+		await mount(
+			<ReviewExam
+				snapshot={makeSnapshot({ questions: [question] })}
+				initialExamId="exam-report-live"
+				onExamLocationChange={() => undefined}
+				onExitToReview={() => undefined}
+				onSelectCourse={() => undefined}
+				onRedoWrong={() => undefined}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		const report = document.querySelector<HTMLElement>('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		const scoreBefore = report.querySelector('p.lh-tabular')?.textContent ?? "";
+		assert.match(scoreBefore, /答对 0 题 · 正确率 0%/);
+		assert.match(report.querySelector('[data-testid="exam-report-item-0"]')?.textContent ?? "", /回答错误/);
+		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="需复做"]'));
+
+		await click('[data-testid="reason-review-open-att-report-live"]');
+		await click('[data-testid="reason-review-confirm-att-report-live"]');
+		assert.deepEqual(reasoningRequests, [{ attemptId: "att-report-live" }]);
+		const item = report.querySelector<HTMLElement>('[data-testid="exam-report-item-0"]');
+		assert.ok(item);
+		const itemText = item.textContent ?? "";
+		assert.match(itemText, /题目或参考答案待核对/);
+		assert.match(itemText, /你的选择：/);
+		assert.match(itemText, /题库答案：/);
+		assert.match(itemText, /题库解析/);
+		assert.match(itemText, /成绩暂按题库记录，请对照原题或教材/);
+		assert.match(itemText, /实时报告批阅提示参考待核对/);
+		assert.doesNotMatch(itemText, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因/);
+		assert.ok(!item.innerHTML.includes("semantic-stuck"));
+		assert.ok(!item.innerHTML.includes("semantic-mastered"));
+		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="题目或参考答案待核对"]'));
+		assert.equal(document.querySelector('[data-testid="queue-item-0"] [aria-label="需复做"]'), null);
+		assert.equal(report.querySelector('p.lh-tabular')?.textContent ?? "", scoreBefore, "分数保持原样，不误导已改分");
 	});
 });

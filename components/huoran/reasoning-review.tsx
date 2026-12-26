@@ -19,6 +19,7 @@ export const REASONING_REVIEW_JUDGMENTS = [
 	"concept",
 	"calculation",
 	"insufficient",
+	"reference",
 ] as const;
 
 export type ReasoningReviewJudgment = (typeof REASONING_REVIEW_JUDGMENTS)[number];
@@ -45,6 +46,7 @@ export const REASONING_REVIEW_JUDGMENT_LABEL: Record<ReasoningReviewJudgment, st
 	concept: "概念需核对",
 	calculation: "计算需核对",
 	insufficient: "思路信息不足",
+	reference: "题目或参考答案待核对",
 };
 
 export function parseReasoningReview(raw: unknown): ReasoningReviewResult | null {
@@ -114,6 +116,8 @@ export interface ReasoningReviewProps {
 	attempt: ReasoningReviewAttempt;
 	fetchImpl?: typeof fetch;
 	className?: string;
+	/** 批阅成功（含已有快照）时回传判定，供外层对分歧项改用中性展示。 */
+	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }
 
 /**
@@ -121,7 +125,7 @@ export interface ReasoningReviewProps {
  * 仅已提交且写了思路的作答可见；首次点击先内联确认，确认后只 POST attemptId。
  * 切题或卸载时作废旧请求并中止网络调用，迟到响应不得串到新作答。
  */
-export function ReasoningReview({ attempt, fetchImpl, className }: ReasoningReviewProps) {
+export function ReasoningReview({ attempt, fetchImpl, className, onJudgment }: ReasoningReviewProps) {
 	const attemptId = typeof attempt.id === "string" ? attempt.id : "";
 	const hasReasoning = typeof attempt.reasoning === "string" && attempt.reasoning.trim().length > 0;
 	if (!hasReasoning || attemptId.trim().length === 0) return null;
@@ -133,6 +137,7 @@ export function ReasoningReview({ attempt, fetchImpl, className }: ReasoningRevi
 			rawReview={attempt.reasoningReview}
 			fetchImpl={fetchImpl}
 			className={className}
+			onJudgment={onJudgment}
 		/>
 	);
 }
@@ -144,11 +149,13 @@ function ReasoningReviewBody({
 	rawReview,
 	fetchImpl,
 	className,
+	onJudgment,
 }: {
 	attemptId: string;
 	rawReview: unknown;
 	fetchImpl?: typeof fetch;
 	className?: string;
+	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }) {
 	const propReview = useMemo(() => parseReasoningReview(rawReview), [rawReview]);
 	const propReviewKey = propReview
@@ -156,6 +163,8 @@ function ReasoningReviewBody({
 		: "";
 	const propReviewRef = useRef(propReview);
 	propReviewRef.current = propReview;
+	const onJudgmentRef = useRef(onJudgment);
+	onJudgmentRef.current = onJudgment;
 
 	const [phase, setPhase] = useState<Phase>(() => (propReview ? "done" : "idle"));
 	const [result, setResult] = useState<ReasoningReviewResult | null>(() => propReview);
@@ -181,7 +190,8 @@ function ReasoningReviewBody({
 		setResult(next);
 		setErrorMessage(null);
 		setPhase("done");
-	}, [propReviewKey]);
+		onJudgmentRef.current?.(attemptId, next.judgment);
+	}, [propReviewKey, attemptId]);
 
 	useEffect(() => {
 		if (phase === "confirm") {
@@ -225,6 +235,7 @@ function ReasoningReviewBody({
 			abortRef.current = null;
 			setResult(data.review);
 			setPhase("done");
+			onJudgmentRef.current?.(attemptId, data.review.judgment);
 		} catch (error) {
 			if (seq !== seqRef.current) return;
 			inFlightRef.current = false;
@@ -254,6 +265,7 @@ function ReasoningReviewBody({
 			{phase === "done" && result ? (
 				<div
 					data-testid={`reason-review-feedback-${attemptId}`}
+					data-judgment={result.judgment}
 					role="status"
 					aria-live="polite"
 					className="min-w-0 space-y-1.5"
@@ -277,9 +289,15 @@ function ReasoningReviewBody({
 						<span className="font-medium text-[var(--text-primary)]">自查建议：</span>
 						{result.nextStep}
 					</p>
-					<p className="text-xs leading-relaxed text-[var(--text-muted)]">
-						只针对你写下的思路，评语仅供自查，不改成绩。
-					</p>
+					{result.judgment === "reference" ? (
+						<p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+							评语仅作参考，不改成绩和掌握度。成绩暂按题库记录，请对照原题或教材。
+						</p>
+					) : (
+						<p className="text-xs leading-relaxed text-[var(--text-muted)]">
+							只针对你写下的思路，评语仅供自查，不改成绩和掌握度。
+						</p>
+					)}
 				</div>
 			) : phase === "error" ? (
 				<div className="min-w-0 space-y-2 border-l-2 border-[var(--semantic-stuck)] pl-3">
@@ -321,7 +339,7 @@ function ReasoningReviewBody({
 					className="flex min-w-0 flex-col gap-2 border-l-2 border-[var(--border-strong)] pl-3"
 				>
 					<p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-						确认后会把本题、你的所选答案、思路和解析发给当前连接的模型，可能消耗额度；评语仅供自查，不改成绩。
+						确认后会把本题、选项、你的所选答案、思路、参考答案与解析发给当前连接的模型，可能消耗额度。发送后无法撤销已产生的费用。评语仅供自查，不改成绩和掌握度。
 					</p>
 					<div className="flex flex-wrap items-center gap-2">
 						<Button

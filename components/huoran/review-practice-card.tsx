@@ -38,7 +38,7 @@ import {
 	QUESTION_SOURCE_LABEL,
 	formatOptionLetter,
 } from "./review-model";
-import { ReasoningReview } from "./reasoning-review";
+import { ReasoningReview, parseReasoningReview, type ReasoningReviewJudgment } from "./reasoning-review";
 
 function isSameMaterialReference(a: MaterialReference, b: MaterialReference): boolean {
 	return a.id === b.id
@@ -152,6 +152,12 @@ export function ReviewPracticeCard({
 	const [attempt, setAttempt] = useState<GradedAttempt | null>(lockedAttempt ?? null);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [sessionConflict, setSessionConflict] = useState<SessionConflictState | null>(null);
+	const [reviewJudgments, setReviewJudgments] = useState<Record<string, ReasoningReviewJudgment>>({});
+	const handleReviewJudgment = (attemptId: string, judgment: ReasoningReviewJudgment) => {
+		setReviewJudgments((previous) =>
+			previous[attemptId] === judgment ? previous : { ...previous, [attemptId]: judgment },
+		);
+	};
 
 	const [referenceLoading, setReferenceLoading] = useState(false);
 	const [referenceRecorded, setReferenceRecorded] = useState(false);
@@ -587,6 +593,12 @@ export function ReviewPracticeCard({
 	};
 
 	const showImmediateFeedback = locked && !examMode && attempt !== null;
+	// 批阅判定优先取本卡实时回写，重载时再用服务端快照，按 attemptId 隔离避免串题。
+	const attemptJudgment = attempt
+		? (reviewJudgments[attempt.id] ?? parseReasoningReview(attempt.reasoningReview)?.judgment ?? null)
+		: null;
+	const referenceDisputed = showImmediateFeedback && attemptJudgment === "reference";
+	const conceptNeedsCheck = showImmediateFeedback && attemptJudgment === "concept";
 	// 辅助标记取本地查看记录与服务端判定的更强者：看过提示/解法后即使服务端漏标，也绝不显示为独立完成。
 	const effectiveAssistance: GradedAttempt["assistance"] =
 		attempt?.assistance === "solution" || viewedSolutionRef.current
@@ -820,8 +832,9 @@ export function ReviewPracticeCard({
 				{question.options.map((optionText, index) => {
 					const letter = formatOptionLetter(index);
 					const isSelected = selectedChoice === index;
-					const isCorrectOption = showImmediateFeedback && attempt.answer === index;
-					const isWrongSelected = showImmediateFeedback && isSelected && !attempt.correct;
+					const showGradedOption = showImmediateFeedback && !referenceDisputed;
+					const isCorrectOption = showGradedOption && attempt.answer === index;
+					const isWrongSelected = showGradedOption && isSelected && !attempt.correct;
 
 					return (
 						<button
@@ -1037,24 +1050,36 @@ export function ReviewPracticeCard({
 			{showImmediateFeedback && (
 				<section
 					data-testid="practice-feedback"
+					data-judgment={attemptJudgment ?? "none"}
 					aria-live="polite"
 					className={cn(
 						"mt-5 border-l-2 pl-4",
-						attempt.correct ? "border-[var(--semantic-mastered)]" : "border-[var(--semantic-stuck)]",
+						referenceDisputed
+							? "border-[var(--border-strong)]"
+							: attempt.correct
+								? "border-[var(--semantic-mastered)]"
+								: "border-[var(--semantic-stuck)]",
 					)}
 				>
 					<div className="flex items-center gap-2 text-base font-semibold">
-						{attempt.correct ? (
+						{referenceDisputed ? (
+							<>
+								<AlertCircleIcon className="size-4 text-[var(--text-secondary)]" aria-hidden="true" />
+								<span className="text-[var(--text-secondary)]">题目或参考答案待核对</span>
+							</>
+						) : attempt.correct ? (
 							<>
 								<CheckCircle2Icon className="size-4 text-[var(--semantic-mastered)]" />
 								<span className="text-[var(--semantic-mastered)]">
-									{effectiveAssistance === "solution"
-										? "看过解法后答对"
-										: effectiveAssistance === "hint"
-											? "使用提示后答对"
-											: effectiveAssistance === "repeat"
-												? "重做后答对"
-												: "回答正确"}
+									{conceptNeedsCheck
+										? "选项正确，思路还需核对"
+										: effectiveAssistance === "solution"
+											? "看过解法后答对"
+											: effectiveAssistance === "hint"
+												? "使用提示后答对"
+												: effectiveAssistance === "repeat"
+													? "重做后答对"
+													: "回答正确"}
 								</span>
 							</>
 						) : (
@@ -1064,30 +1089,55 @@ export function ReviewPracticeCard({
 							</>
 						)}
 					</div>
-					<p className="mt-1 text-sm text-[var(--text-secondary)]">
-						你选了{" "}
-						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.choice)}</span>
-						，正确答案是{" "}
-						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
-						<span className="text-[var(--text-muted)]">
-							{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
-							{attempt.correct && effectiveAssistance !== "none" ? "（不计为独立通过）" : ""}
-						</span>
-					</p>
+					{referenceDisputed ? (
+						<>
+							<p className="mt-1 text-sm text-[var(--text-secondary)]">
+								你的选择：{" "}
+								<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.choice)}</span>
+								，题库答案：{" "}
+								<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
+								<span className="text-[var(--text-muted)]">
+									{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
+								</span>
+							</p>
+							<p
+								data-testid="practice-feedback-disputed-note"
+								className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+							>
+								成绩暂按题库记录，请对照原题或教材。评语仅作参考。
+							</p>
+						</>
+					) : (
+						<p className="mt-1 text-sm text-[var(--text-secondary)]">
+							你选了{" "}
+							<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.choice)}</span>
+							，正确答案是{" "}
+							<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
+							<span className="text-[var(--text-muted)]">
+								{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
+								{attempt.correct && effectiveAssistance !== "none" ? "（不计为独立通过）" : ""}
+							</span>
+						</p>
+					)}
 
 					{attempt.error && (
 						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
-							<span className="font-semibold">可能的原因：</span>
+							<span className="font-semibold">{referenceDisputed ? "题库错因提示：" : "可能的原因："}</span>
 							{attempt.error}
 						</p>
 					)}
 
 					<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
-						<span className="font-semibold">解析：</span>
+						<span className="font-semibold">{referenceDisputed ? "题库解析：" : "解析："}</span>
 						{attempt.explanation}
 					</p>
 
-					<ReasoningReview attempt={attempt} fetchImpl={fetchImpl} className="mt-3" />
+					<ReasoningReview
+						attempt={attempt}
+						fetchImpl={fetchImpl}
+						onJudgment={handleReviewJudgment}
+						className="mt-3"
+					/>
 
 					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
 					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
