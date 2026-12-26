@@ -408,6 +408,50 @@ describe("MaterialCourseDialog 整书大纲与原文锚点", () => {
 		assert.equal(calls, 0);
 	});
 
+	it("待核对扫描 PDF 弹窗同样拦截大纲与建课请求，核对完成后恢复正常提交", async () => {
+		const calls: string[] = [];
+		installFetch((url, init) => {
+			if (url.startsWith("/api/huoran/materials/outline") || url === "/api/huoran/learning") {
+				calls.push(`${init?.method ?? "GET"} ${url}`);
+				if (url === "/api/huoran/learning" && init?.method === "POST") {
+					return Response.json({ courseId: "course_scan_ok" });
+				}
+				return Response.json(LOCAL_OUTLINE);
+			}
+			return undefined;
+		});
+		const scannedPendingPdf: MaterialItem = {
+			...CALC_MATERIAL,
+			id: "mat-scan-pdf",
+			kind: "pdf",
+			revision: "rev_scan_pdf_1",
+			needsReview: true,
+		};
+		await renderDialog({ material: scannedPendingPdf });
+		assert.ok(document.querySelector('[data-testid="course-review-pending"]'));
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-outline-local-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-outline-model-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-submit-btn"]')!.disabled, true);
+		for (const testId of ["course-outline-local-btn", "course-outline-model-btn", "course-submit-btn"]) {
+			await clickTestId(testId);
+		}
+		await flush(20);
+		assert.deepEqual(calls, []);
+
+		// 核对完成后（needsReview=false，换新 revision）恢复正常建课。
+		const created: string[] = [];
+		await renderDialog({
+			material: { ...scannedPendingPdf, revision: "rev_scan_pdf_2", needsReview: false },
+			onCreated: (courseId) => created.push(courseId),
+		});
+		assert.equal(document.querySelector('[data-testid="course-review-pending"]'), null);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="course-submit-btn"]')!.disabled, false);
+		await clickTestId("course-submit-btn");
+		await flush(20);
+		assert.deepEqual(calls, ["POST /api/huoran/learning"]);
+		assert.deepEqual(created, ["course_scan_ok"]);
+	});
+
 	it("应用大纲后提交课程保持 topics:string[] 并附带未改名的 topicAnchors 标题与行号", async () => {
 		const learningBodies: CourseSubmission[] = [];
 		const createdIds: string[] = [];

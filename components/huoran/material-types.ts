@@ -36,8 +36,16 @@ export interface MaterialItem {
 	size: number;
 	/** 服务端返回的资料类型；旧接口响应未携带时由标题后缀推断。 */
 	kind?: MaterialKind;
-	/** 服务端乐观锁版本号：确认核对文字时随 PATCH 回传，冲突时不静默覆盖。 */
+	/**
+	 * 服务端乐观锁版本号：确认核对文字时随 PATCH 回传，冲突时不静默覆盖。
+	 * 仅可校对资料（图片、视频、扫描 PDF）携带；普通只读 PDF/文档不含此字段。
+	 */
 	revision?: string;
+	/**
+	 * 详情接口顶层只读版本，仅用于普通文档的引用定位校验，
+	 * 绝不能提升为可校对依据，避免把普通 PDF 误判为可编辑扫描件。
+	 */
+	sourceRevision?: string;
 	/** 仅由服务端字段判断是否需要人工核对，不根据正文语句猜测。 */
 	needsReview?: boolean;
 }
@@ -200,6 +208,8 @@ export const FULL_RENDER_THRESHOLD = 250;
 export const MAX_PROMPT_QUOTE_CHARS = 1800;
 
 const PAGE_MARKER_RE = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i;
+/** 扫描 PDF 服务端分页分隔行的严格格式；校对时应原样保留，不得误删、新增或调换。 */
+const STRICT_PAGE_MARKER_RE = /^--- Page ([1-9]\d*) ---$/;
 
 export function isMaterialKind(value: unknown): value is MaterialKind {
 	return typeof value === "string" && Object.values(MATERIAL_KIND_BY_EXTENSION).includes(value as MaterialKind);
@@ -238,16 +248,193 @@ export function requiresMaterialReview(material: Pick<MaterialItem, "needsReview
 	return material.needsReview === true;
 }
 
-/** 图片/视频识别结果可进入人工核对编辑；已核对后仍可再次修改。 */
+/**
+ * 图片、视频与扫描 PDF 识别结果可进入人工核对编辑；已核对后仍可再次修改。
+ * 关键约束：
+ * - 普通 PDF 旧格式无 material.revision，详情顶层 sourceRevision 只用于引用校验，绝不当作可编辑；
+ * - 扫描 PDF 必须由服务端返回 kind='pdf'（或可识别为 pdf）且携带非空 material.revision。
+ */
 export function isMaterialTextReviewable(
 	material: Pick<MaterialItem, "title" | "kind" | "needsReview" | "revision">,
 ): boolean {
 	const kind = resolveMaterialKind(material);
+	const hasOwnRevision = isNonEmptyTrimmedString(material.revision);
+	if (kind === "pdf") {
+		return hasOwnRevision;
+	}
 	if (kind !== "image" && kind !== "video") return false;
 	// 待核对状态只由 needsReview 判定；带 revision 的图片/视频（含后端省略 false 的已核对记录）仍可再次修改。
 	return material.needsReview === true
 		|| material.needsReview === false
-		|| typeof material.revision === "string";
+		|| hasOwnRevision;
+}
+
+export interface PdfPageMarkerIssue {
+	kind: "missing" | "extra" | "duplicate" | "reordered" | "modified";
+	missingPages: number[];
+	extraPages: number[];
+	duplicatePages: number[];
+	expectedPages: number[];
+	actualPages: number[];
+	/** 简短的客户端恢复提示，提示保留草稿且不破坏用户输入。 */
+	message: string;
+}
+
+/** 按严格格式提取文本中的扫描 PDF 分页分隔行页码序列。 */
+export function extractPdfPageMarkers(text: string): number[] {
+	if (!text) return [];
+	const pages: number[] = [];
+	for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+		const match = STRICT_PAGE_MARKER_RE.exec(line);
+		if (!match) continue;
+		const pageNum = Number(match[1]);
+		if (Number.isSafeInteger(pageNum) && pageNum >= 1) pages.push(pageNum);
+	}
+	return pages;
+}
+
+function formatPageMarkerList(pages: readonly number[]): string {
+	const preview = pages.slice(0, 3).map((page) => `--- Page ${page} ---`).join("、");
+	return pages.length > 3 ? `${preview} 等 ${pages.length} 处` : preview;
+}
+
+/**
+ * 扫描 PDF 客户端提交前分隔行预检：
+ * 仅在基线正文存在 `--- Page N ---` 时生效，识别明确的误删、新增、重复、调换顺序或格式改动，
+ * 返回简短恢复提示供界面展示，绝不改写或清空草稿；后端仍会做最终校验。
+ */
+export function validatePdfPageMarkers(baselineText: string, draftText: string): PdfPageMarkerIssue | null {
+	const expectedPages = extractPdfPageMarkers(baselineText);
+	if (expectedPages.length === 0) return null;
+
+	const actualPages: number[] = [];
+	const malformedMarkers: string[] = [];
+	for (const line of draftText.replace(/\r\n?/g, "\n").split("\n")) {
+		const strict = STRICT_PAGE_MARKER_RE.exec(line);
+		if (strict) {
+			const pageNum = Number(strict[1]);
+			if (Number.isSafeInteger(pageNum) && pageNum >= 1) {
+				actualPages.push(pageNum);
+				continue;
+			}
+		}
+		if (PAGE_MARKER_RE.test(line)) {
+			malformedMarkers.push(line.trim());
+		}
+	}
+
+	const expectedCounts = new Map<number, number>();
+	for (const page of expectedPages) {
+		expectedCounts.set(page, (expectedCounts.get(page) ?? 0) + 1);
+	}
+	const actualCounts = new Map<number, number>();
+	for (const page of actualPages) {
+		actualCounts.set(page, (actualCounts.get(page) ?? 0) + 1);
+	}
+
+	const missingPages: number[] = [];
+	const seenMissing = new Set<number>();
+	for (const page of expectedPages) {
+		if (!seenMissing.has(page) && (actualCounts.get(page) ?? 0) < (expectedCounts.get(page) ?? 0)) {
+			seenMissing.add(page);
+			missingPages.push(page);
+		}
+	}
+
+	const extraPages: number[] = [];
+	const seenExtra = new Set<number>();
+	const duplicatePages: number[] = [];
+	const seenDuplicate = new Set<number>();
+	for (const page of actualPages) {
+		const expectedCount = expectedCounts.get(page) ?? 0;
+		if (expectedCount === 0) {
+			if (!seenExtra.has(page)) {
+				seenExtra.add(page);
+				extraPages.push(page);
+			}
+		} else if ((actualCounts.get(page) ?? 0) > expectedCount && !seenDuplicate.has(page)) {
+			seenDuplicate.add(page);
+			duplicatePages.push(page);
+		}
+	}
+
+	if (missingPages.length > 0 && (extraPages.length > 0 || duplicatePages.length > 0)) {
+		const added = [...extraPages, ...duplicatePages];
+		return {
+			kind: "modified",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: `分页分隔行有改动（缺少 ${formatPageMarkerList(missingPages)}，多出 ${formatPageMarkerList(added)}），未提交；草稿已保留，请恢复原分隔行后再确认。`,
+		};
+	}
+
+	if (missingPages.length > 0) {
+		return {
+			kind: "missing",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: `检测到缺少分隔行 ${formatPageMarkerList(missingPages)}，未提交；草稿已保留，请恢复原分隔行后再确认。`,
+		};
+	}
+
+	if (extraPages.length > 0) {
+		return {
+			kind: "extra",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: `检测到新增分隔行 ${formatPageMarkerList(extraPages)}，未提交；草稿已保留，请删除多余分隔行后再确认。`,
+		};
+	}
+
+	if (duplicatePages.length > 0) {
+		return {
+			kind: "duplicate",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: `检测到重复分隔行 ${formatPageMarkerList(duplicatePages)}，未提交；草稿已保留，请删除多余分隔行后再确认。`,
+		};
+	}
+
+	if (malformedMarkers.length > 0) {
+		return {
+			kind: "modified",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: "检测到分隔行格式被改动，未提交；草稿已保留，请保留原样 --- Page N --- 后再确认。",
+		};
+	}
+
+	if (
+		actualPages.length !== expectedPages.length
+		|| actualPages.some((page, index) => page !== expectedPages[index])
+	) {
+		return {
+			kind: "reordered",
+			missingPages,
+			extraPages,
+			duplicatePages,
+			expectedPages,
+			actualPages,
+			message: `检测到分页分隔行顺序被调换，未提交；草稿已保留，请恢复为从 --- Page ${expectedPages[0]} --- 开始的原页序后再确认。`,
+		};
+	}
+
+	return null;
 }
 
 /** 首行 `> 待核对：...` 是服务端识别提示，不是用户正文。 */
@@ -476,37 +663,56 @@ export function readMaterialRef(source: unknown): MaterialReference | null {
 	return parseMaterialRef((source as { materialRef?: unknown }).materialRef);
 }
 
-/** 优先采用媒体自身 material.revision（含 PATCH 保存后的新版本），缺失或非法时回退详情顶层 sourceRevision。 */
+/** 优先采用资料自身 material.revision（含 PATCH 保存后的新版本），缺失时回退只读 sourceRevision。 */
 export function resolveMaterialRevision(
-	material: Pick<MaterialItem, "revision">,
+	material: Pick<MaterialItem, "revision" | "sourceRevision">,
 	sourceRevision?: unknown,
 ): string | null {
 	if (typeof material.revision === "string" && material.revision.trim()) return material.revision.trim();
+	if (typeof material.sourceRevision === "string" && material.sourceRevision.trim()) return material.sourceRevision.trim();
 	if (typeof sourceRevision === "string" && sourceRevision.trim()) return sourceRevision.trim();
 	return null;
 }
 
-/** 将详情顶层版本归一到 UI 内部资料对象；非法版本会被移除，不参与信任判断。 */
+/**
+ * 将详情顶层版本归一到 UI 内部资料对象：
+ * - 自身带有效 material.revision 时保留在 revision；
+ * - 图片/视频缺少 material.revision 时兼容旧契约回退写入 revision；
+ * - 普通文档/普通 PDF 绝不把顶层 sourceRevision 写入 revision，而是仅记录在 sourceRevision 供引用校验，
+ *   防止把只读普通 PDF 误判为可编辑扫描件；非法空白版本会被移除。
+ */
 export function withResolvedMaterialRevision(material: MaterialItem, sourceRevision?: unknown): MaterialItem {
-	const revision = resolveMaterialRevision(material, sourceRevision);
-	if (revision === null) {
-		if (material.revision === undefined) return material;
-		const { revision: _invalid, ...rest } = material;
-		return rest;
+	const ownRevision = isNonEmptyTrimmedString(material.revision) ? material.revision.trim() : null;
+	const topRevision = isNonEmptyTrimmedString(sourceRevision)
+		? sourceRevision.trim()
+		: isNonEmptyTrimmedString(material.sourceRevision)
+			? material.sourceRevision.trim()
+			: null;
+
+	if (ownRevision !== null) {
+		if (material.revision === ownRevision && material.sourceRevision === undefined) return material;
+		const { sourceRevision: _dropSource, ...rest } = material;
+		return { ...rest, revision: ownRevision };
 	}
-	if (material.revision === revision) return material;
-	return { ...material, revision };
+
+	const kind = resolveMaterialKind(material);
+	const isLegacyMedia = kind === "image" || kind === "video";
+	const { revision: _dropInvalid, sourceRevision: _dropSource, ...rest } = material;
+
+	if (isLegacyMedia) {
+		return topRevision !== null ? { ...rest, revision: topRevision } : rest;
+	}
+	return topRevision !== null ? { ...rest, sourceRevision: topRevision } : rest;
 }
 
-/** 校对 revision 与请求版本一致时才信任地址里的行/页定位。 */
+/** 校对 revision（或普通文档只读 sourceRevision）与请求版本一致时才信任地址里的行/页定位。 */
 export function isMaterialRevisionTrusted(
-	material: Pick<MaterialItem, "revision">,
+	material: Pick<MaterialItem, "revision" | "sourceRevision">,
 	requestedRevision: string | null | undefined,
 ): boolean {
 	if (!requestedRevision) return true;
-	return typeof material.revision === "string"
-		&& material.revision.trim().length > 0
-		&& material.revision === requestedRevision;
+	const currentRevision = resolveMaterialRevision(material);
+	return currentRevision !== null && currentRevision === requestedRevision;
 }
 
 export interface TopicAnchorCandidate {

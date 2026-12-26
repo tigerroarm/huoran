@@ -40,7 +40,9 @@ import {
 	parseMaterialReviewNotice,
 	requiresMaterialReview,
 	resolveMaterialKind,
+	resolveMaterialRevision,
 	stripMaterialReviewNotice,
+	validatePdfPageMarkers,
 	withResolvedMaterialRevision,
 	type MaterialDetailResponse,
 	type MaterialItem,
@@ -50,11 +52,14 @@ import {
 
 interface MaterialReviewDraft {
 	baseRevision: string;
+	/** 进入编辑或重新读取最新版本时的基线正文，用于扫描 PDF 提交前比对 --- Page N --- 分隔行。 */
+	baselineText: string;
 	text: string;
 	saving: boolean;
 	loadingLatest: boolean;
 	error: string | null;
 	conflict: boolean;
+	pageMarkerIssue: boolean;
 	notice: string | null;
 }
 
@@ -147,15 +152,18 @@ export function MaterialReader({
 		if (loading) return;
 		const id = material.id;
 		if (reviewDraftsRef.current[id]) return;
+		const editableText = stripMaterialReviewNotice(text);
 		commitReviewDrafts({
 			...reviewDraftsRef.current,
 			[id]: {
-				baseRevision: material.revision ?? "",
-				text: stripMaterialReviewNotice(text),
+				baseRevision: typeof material.revision === "string" ? material.revision.trim() : "",
+				baselineText: editableText,
+				text: editableText,
 				saving: false,
 				loadingLatest: false,
 				error: null,
 				conflict: false,
+				pageMarkerIssue: false,
 				notice: null,
 			},
 		});
@@ -182,6 +190,7 @@ export function MaterialReader({
 			...current,
 			text: value,
 			error: current.conflict ? current.error : null,
+			pageMarkerIssue: false,
 			notice: null,
 		}));
 	};
@@ -195,9 +204,24 @@ export function MaterialReader({
 				...current,
 				error: "缺少资料版本信息，无法确认；请重新读取最新内容后再试。",
 				conflict: false,
+				pageMarkerIssue: false,
 				notice: null,
 			}));
 			return;
+		}
+		// 扫描 PDF 提交前做轻量分隔行预检：明确识别误删/新增/重复/调换页眉时提示恢复，绝不修改草稿；后端仍做最终校验。
+		if (materialKind === "pdf") {
+			const pageIssue = validatePdfPageMarkers(draft.baselineText, draft.text);
+			if (pageIssue) {
+				updateReviewDraft(materialId, (current) => ({
+					...current,
+					error: pageIssue.message,
+					conflict: false,
+					pageMarkerIssue: true,
+					notice: null,
+				}));
+				return;
+			}
 		}
 		const seq = (saveSeqRef.current[materialId] ?? 0) + 1;
 		saveSeqRef.current[materialId] = seq;
@@ -207,6 +231,7 @@ export function MaterialReader({
 			saving: true,
 			error: null,
 			conflict: false,
+			pageMarkerIssue: false,
 			notice: null,
 		}));
 		try {
@@ -225,6 +250,7 @@ export function MaterialReader({
 					...current,
 					saving: false,
 					conflict: true,
+					pageMarkerIssue: false,
 					error: "另一个窗口已更新这份资料，当前改稿已保留；请先读取最新版本，再确认是否替换。",
 					notice: null,
 				}));
@@ -235,6 +261,7 @@ export function MaterialReader({
 				updateReviewDraft(materialId, (current) => ({
 					...current,
 					saving: false,
+					pageMarkerIssue: false,
 					error: serverMessage ? `${serverMessage}（改稿已保留）` : "保存失败，改稿已保留，请重试。",
 				}));
 				return;
@@ -248,17 +275,21 @@ export function MaterialReader({
 				updateReviewDraft(materialId, (current) => ({
 					...current,
 					saving: false,
+					pageMarkerIssue: false,
 					error: "保存结果异常，改稿已保留，请重试。",
 				}));
 				return;
 			}
 			const confirmedBase = withResolvedMaterialRevision(data.material, data.sourceRevision);
+			const confirmedRevision = typeof confirmedBase.revision === "string"
+				? confirmedBase.revision
+				: (typeof data.sourceRevision === "string" && data.sourceRevision.trim()
+					? data.sourceRevision.trim()
+					: draft.baseRevision);
 			const confirmedMaterial: MaterialItem = {
 				...confirmedBase,
 				needsReview: false,
-				...(confirmedBase.revision === undefined && draft.baseRevision
-					? { revision: draft.baseRevision }
-					: {}),
+				...(confirmedRevision ? { revision: confirmedRevision } : {}),
 			};
 			const next = { ...reviewDraftsRef.current };
 			delete next[materialId];
@@ -272,6 +303,7 @@ export function MaterialReader({
 			updateReviewDraft(materialId, (current) => ({
 				...current,
 				saving: false,
+				pageMarkerIssue: false,
 				error: "网络异常，改稿已保留，请重试。",
 			}));
 		}
@@ -287,6 +319,7 @@ export function MaterialReader({
 			...current,
 			loadingLatest: true,
 			error: null,
+			pageMarkerIssue: false,
 			notice: null,
 		}));
 		try {
@@ -308,6 +341,7 @@ export function MaterialReader({
 					...current,
 					loadingLatest: false,
 					conflict: true,
+					pageMarkerIssue: false,
 					error: serverMessage
 						? `读取最新内容失败：${serverMessage}；改稿已保留。`
 						: "读取最新内容失败，改稿已保留，请重试。",
@@ -316,11 +350,14 @@ export function MaterialReader({
 				return;
 			}
 			const latestMaterial = withResolvedMaterialRevision(data.material, data.sourceRevision);
+			const latestBaseline = stripMaterialReviewNotice(data.text);
 			updateReviewDraft(materialId, (current) => ({
 				...current,
 				baseRevision: typeof latestMaterial.revision === "string" ? latestMaterial.revision : "",
+				baselineText: latestBaseline,
 				loadingLatest: false,
 				conflict: false,
+				pageMarkerIssue: false,
 				error: null,
 				notice: "已读取最新版本，你的改稿仍保留；再次点击“确认无误”将用改稿替换。",
 			}));
@@ -331,6 +368,7 @@ export function MaterialReader({
 				...current,
 				loadingLatest: false,
 				conflict: true,
+				pageMarkerIssue: false,
 				error: "网络异常，未能读取最新内容，改稿已保留。",
 				notice: null,
 			}));
@@ -461,12 +499,11 @@ export function MaterialReader({
 	};
 
 	const handleCopyCitationLink = async () => {
+		const currentRevision = resolveMaterialRevision(material);
 		const relative = buildMaterialUrl({
 			id: material.id,
 			line: activeLine,
-			...(typeof material.revision === "string" && material.revision.trim()
-				? { revision: material.revision }
-				: {}),
+			...(currentRevision ? { revision: currentRevision } : {}),
 		});
 		const fullUrl = typeof window !== "undefined" && window.location?.origin
 			? `${window.location.origin}${relative}`
@@ -512,7 +549,7 @@ export function MaterialReader({
 			className="min-w-0 space-y-4"
 		>
 			{/* 资料头条与核心任务操作栏 */}
-			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5">
+			<div className="min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5">
 				<div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
 					<div className="min-w-0 space-y-1.5">
 						<div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -654,8 +691,12 @@ export function MaterialReader({
 							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" />
 							<div className="min-w-0">
 								<p className="text-sm font-medium text-[var(--semantic-stuck)]">识别文字待核对</p>
-								<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-									{materialKind === "image" ? "请对照原图检查识别结果；" : "请结合原视频检查转写结果；"}
+								<p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+									{materialKind === "image"
+										? "请对照原图检查识别结果；"
+										: materialKind === "pdf"
+											? "识别文字可能有误，请下载原件对照核对，校对时不要修改分隔行 --- Page N ---；"
+											: "请结合原视频检查转写结果；"}
 									确认无误后才能用于讲解、出题和生成课程。
 								</p>
 							</div>
@@ -731,7 +772,7 @@ export function MaterialReader({
 							value={lineInput}
 							onChange={(event) => setLineInput(event.target.value)}
 							placeholder={parsed.totalLines > 0 ? `1–${parsed.totalLines}` : "行号"}
-							className="lh-tabular h-11 w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-8"
+							className="lh-tabular h-11 w-20 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-8 sm:w-24"
 						/>
 						<Button
 							type="submit"
@@ -876,7 +917,7 @@ export function MaterialReader({
 			)}
 
 			{/* 原文阅读主面板 */}
-			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+			<div className="min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
 					<span>
 						{activeReviewDraft
@@ -909,14 +950,18 @@ export function MaterialReader({
 						<div className="h-4 w-5/6 rounded bg-[var(--bg-elevated)]" />
 					</div>
 				) : activeReviewDraft ? (
-					<div data-testid="material-review-editor" className="p-4 sm:p-5">
+					<div data-testid="material-review-editor" className="min-w-0 p-3 sm:p-5">
 						<h3 className="text-sm font-medium text-[var(--text-primary)]">核对并编辑识别文字</h3>
-						<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">
-							{reviewPending
-								? materialKind === "image"
-									? "对照原图修改识别结果；确认无误后会更新正文并保留原件。"
-									: "结合原视频修改转写结果；确认无误后会更新正文并保留原件。"
-								: "可继续修改已确认的文字；确认后更新正文并保留原件。"}
+						<p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--text-muted)]">
+							{materialKind === "pdf"
+								? reviewPending
+									? "识别文字可能有误，请下载原件对照修改；校对时不要修改分隔行 --- Page N ---，确认无误后会更新正文并保留原件。"
+									: "可继续修改已确认的文字；校对时不要修改分隔行 --- Page N ---，确认后更新正文并保留原件。"
+								: reviewPending
+									? materialKind === "image"
+										? "对照原图修改识别结果；确认无误后会更新正文并保留原件。"
+										: "结合原视频修改转写结果；确认无误后会更新正文并保留原件。"
+									: "可继续修改已确认的文字；确认后更新正文并保留原件。"}
 						</p>
 						<textarea
 							ref={reviewTextareaRef}
@@ -933,7 +978,7 @@ export function MaterialReader({
 									cancelReviewEdit();
 								}
 							}}
-							className="mt-3 min-h-40 max-h-[55dvh] w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2.5 font-prose text-sm leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-primary)] disabled:opacity-60"
+							className="mt-3 min-h-40 max-h-[55dvh] w-full max-w-full min-w-0 resize-y overflow-x-auto rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2.5 font-prose text-sm leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-primary)] disabled:opacity-60"
 						/>
 
 						{activeReviewDraft.loadingLatest && (
@@ -947,11 +992,12 @@ export function MaterialReader({
 								role="alert"
 								data-testid="material-review-error"
 								data-conflict={activeReviewDraft.conflict ? "true" : undefined}
+								data-page-marker-error={activeReviewDraft.pageMarkerIssue ? "true" : undefined}
 								className="mt-3 flex flex-col gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3 py-2.5 text-sm text-[var(--semantic-stuck)] sm:flex-row sm:items-center sm:justify-between"
 							>
 								<p className="flex min-w-0 items-start gap-2 break-words">
 									<AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
-									<span>{activeReviewDraft.error}</span>
+									<span className="min-w-0 break-words">{activeReviewDraft.error}</span>
 								</p>
 								{activeReviewDraft.conflict && (
 									<Button
@@ -1136,7 +1182,7 @@ export function MaterialReader({
 											{lineNo}
 										</button>
 
-										<div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+										<div className="min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words text-[var(--text-primary)]">
 											{content.length > 0 ? content : "\u00A0"}
 										</div>
 

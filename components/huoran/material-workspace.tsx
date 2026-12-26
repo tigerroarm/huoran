@@ -50,6 +50,7 @@ import {
 	parseMaterialDocument,
 	parseMaterialLocationParams,
 	resolveMaterialKind,
+	resolveMaterialRevision,
 	resolveMaterialSearchLocation,
 	SUPPORTED_MATERIAL_LABELS,
 	withMaterialKind,
@@ -249,7 +250,8 @@ export function MaterialWorkspace({
 	) => {
 		const existingRevision = id && urlLocationRef.current.id === id ? urlLocationRef.current.revision : null;
 		const active = activeMaterialRef.current;
-		const trustedExisting = existingRevision && active?.id === id && active.revision === existingRevision
+		const activeRevision = active?.id === id ? resolveMaterialRevision(active) : null;
+		const trustedExisting = existingRevision && activeRevision === existingRevision
 			? existingRevision
 			: null;
 		const nextRevision = revision === undefined ? trustedExisting : revision;
@@ -350,7 +352,7 @@ export function MaterialWorkspace({
 						? {
 								id: saved.id,
 								requestedRevision,
-								currentRevision: typeof saved.revision === "string" ? saved.revision : null,
+								currentRevision: resolveMaterialRevision(saved),
 								line: nextLine,
 								page: nextPage,
 							}
@@ -527,14 +529,15 @@ export function MaterialWorkspace({
 			if (parsed.id && parsed.id === currentId) {
 				const active = activeMaterialRef.current;
 				if (active) cancelPendingDetail();
+				const activeRevision = active ? resolveMaterialRevision(active) : null;
 				const revisionMismatch = Boolean(
-					parsed.revision && active && active.revision !== parsed.revision,
+					parsed.revision && active && activeRevision !== parsed.revision,
 				);
 				if (revisionMismatch && parsed.revision) {
 					setRevisionNotice({
 						id: parsed.id,
 						requestedRevision: parsed.revision,
-						currentRevision: typeof active?.revision === "string" ? active.revision : null,
+						currentRevision: activeRevision,
 						line: parsed.line ?? null,
 						page: parsed.page ?? null,
 					});

@@ -82,6 +82,7 @@ const {
 	describeKnowledgeSearchHit,
 	deriveInitialCourseTopics,
 	detectMaterialKind,
+	extractPdfPageMarkers,
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
 	isMaterialRevisionTrusted,
@@ -95,10 +96,13 @@ const {
 	readMaterialRef,
 	requiresMaterialReview,
 	resolveMaterialKind,
+	resolveMaterialRevision,
 	resolveMaterialSearchLocation,
 	stripMaterialReviewNotice,
+	validatePdfPageMarkers,
 	withMaterialKind,
 	withMaterialKindHint,
+	withResolvedMaterialRevision,
 } = await import("../components/huoran/material-types.ts");
 const { MaterialWorkspace } = await import("../components/huoran/material-workspace.tsx");
 const { default: MaterialsPage } = await import("../app/materials/page.tsx");
@@ -506,6 +510,157 @@ describe("material-types 纯逻辑契约", () => {
 		assert.equal(isMaterialTextReviewable({ title: "板书", kind: "image", revision: "rev_1" }), true);
 		assert.equal(isMaterialTextReviewable({ title: "旧视频", kind: "video", needsReview: false }), true);
 		assert.equal(isMaterialTextReviewable({ title: "讲义.pdf", kind: "pdf", needsReview: true }), false);
+	});
+
+	it("扫描 PDF 按 material.revision 判定可校对，普通 PDF 的详情顶层 sourceRevision 绝不当作可编辑", () => {
+		const scannedPending: MaterialItem = {
+			id: "mat_scan_1",
+			title: "扫描教材.pdf",
+			size: 1024,
+			sections: [],
+			kind: "pdf",
+			revision: "rev_scan_1",
+			needsReview: true,
+		};
+		const scannedDone: MaterialItem = {
+			...scannedPending,
+			revision: "rev_scan_2",
+			needsReview: false,
+		};
+		const scannedOmittedFlag: MaterialItem = {
+			id: "mat_scan_3",
+			title: "已校对扫描件.pdf",
+			size: 1024,
+			sections: [],
+			kind: "pdf",
+			revision: "rev_scan_3",
+		};
+		assert.equal(isMaterialTextReviewable(scannedPending), true);
+		assert.equal(requiresMaterialReview(scannedPending), true);
+		assert.equal(isMaterialTextReviewable(scannedDone), true);
+		assert.equal(requiresMaterialReview(scannedDone), false);
+		assert.equal(isMaterialTextReviewable(scannedOmittedFlag), true);
+
+		// 反例：普通 PDF 旧格式无 material.revision，即使详情顶层带 sourceRevision 也必须保持只读。
+		const plainPdf: MaterialItem = {
+			id: "mat_plain_pdf",
+			title: "普通讲义.pdf",
+			size: 2048,
+			sections: [],
+		};
+		const resolvedPlain = withResolvedMaterialRevision(withMaterialKind(plainPdf), "rev_top_plain_1");
+		assert.equal(resolvedPlain.revision, undefined, "普通 PDF 不得把顶层 sourceRevision 提升为 material.revision");
+		assert.equal(resolvedPlain.sourceRevision, "rev_top_plain_1");
+		assert.equal(isMaterialTextReviewable(resolvedPlain), false);
+		assert.equal(resolveMaterialRevision(resolvedPlain), "rev_top_plain_1");
+		assert.equal(isMaterialRevisionTrusted(resolvedPlain, "rev_top_plain_1"), true);
+		assert.equal(isMaterialRevisionTrusted(resolvedPlain, "rev_top_old"), false);
+
+		// 反例：空白 revision 不视为有效版本，也不得放开编辑。
+		const blankRevPdf = withResolvedMaterialRevision(
+			{ ...plainPdf, kind: "pdf", revision: "   " },
+			"rev_top_plain_2",
+		);
+		assert.equal(blankRevPdf.revision, undefined);
+		assert.equal(isMaterialTextReviewable(blankRevPdf), false);
+
+		// 扫描 PDF 自身 revision 优先于顶层旧 sourceRevision。
+		const resolvedScan = withResolvedMaterialRevision(scannedPending, "rev_top_stale");
+		assert.equal(resolvedScan.revision, "rev_scan_1");
+		assert.equal(isMaterialTextReviewable(resolvedScan), true);
+	});
+
+	it("扫描 PDF 分隔行校验准确识别误删、新增、重复、调换顺序与格式破坏，且正常改文零误报", () => {
+		const baseline = [
+			"--- Page 1 ---",
+			"# 第一章 极限",
+			"原始 OCR 正文",
+			"--- Page 2 ---",
+			"$$f(x)=\\int_{-\\infty}^{\\infty}e^{-x^2}\\,dx$$",
+			"--- Page 3 ---",
+			"第三页正文",
+		].join("\n");
+
+		assert.deepEqual(extractPdfPageMarkers(baseline), [1, 2, 3]);
+		// 正例：保留分隔行仅改正文、增删空行、换 CRLF 与修改长公式均放行。
+		const validEdit = [
+			"--- Page 1 ---",
+			"# 第一章 极限与连续",
+			"",
+			"核对后的清晰正文。",
+			"--- Page 2 ---",
+			"$$F(\\omega)=\\int_{-\\infty}^{\\infty}\\frac{e^{-x^2/2}\\cos(\\omega x)}{(1+x^2+\\lambda^2)^{3/2}}\\,dx$$",
+			"--- Page 3 ---",
+			"第三页核对完成。",
+		].join("\r\n");
+		assert.equal(validatePdfPageMarkers(baseline, validEdit), null);
+		// 正例：基线无分页标记时不误报。
+		assert.equal(validatePdfPageMarkers("无分页纯正文", "改写后的正文"), null);
+
+		// 反例 1：误删 --- Page 2 ---
+		const missing = validatePdfPageMarkers(
+			baseline,
+			"--- Page 1 ---\n正文一\n正文二\n--- Page 3 ---\n正文三",
+		);
+		assert.ok(missing);
+		assert.equal(missing.kind, "missing");
+		assert.deepEqual(missing.missingPages, [2]);
+		assert.match(missing.message, /--- Page 2 ---/);
+		assert.match(missing.message, /草稿已保留/);
+
+		// 反例 2：新增 --- Page 4 ---
+		const extra = validatePdfPageMarkers(
+			baseline,
+			`${baseline}\n--- Page 4 ---\n多出的页`,
+		);
+		assert.ok(extra);
+		assert.equal(extra.kind, "extra");
+		assert.deepEqual(extra.extraPages, [4]);
+		assert.match(extra.message, /--- Page 4 ---/);
+
+		// 反例 3：重复 --- Page 2 ---
+		const duplicate = validatePdfPageMarkers(
+			baseline,
+			`${baseline}\n--- Page 2 ---\n重复页眉`,
+		);
+		assert.ok(duplicate);
+		assert.equal(duplicate.kind, "duplicate");
+		assert.deepEqual(duplicate.duplicatePages, [2]);
+		assert.match(duplicate.message, /--- Page 2 ---/);
+
+		// 反例 4：调换页眉顺序（2 与 3 互换）
+		const reordered = validatePdfPageMarkers(
+			baseline,
+			"--- Page 1 ---\n一\n--- Page 3 ---\n三\n--- Page 2 ---\n二",
+		);
+		assert.ok(reordered);
+		assert.equal(reordered.kind, "reordered");
+		assert.deepEqual(reordered.actualPages, [1, 3, 2]);
+		assert.match(reordered.message, /顺序/);
+
+		// 反例 5：篡改页号（Page 2 -> Page 9）
+		const modified = validatePdfPageMarkers(
+			baseline,
+			"--- Page 1 ---\n一\n--- Page 9 ---\n二\n--- Page 3 ---\n三",
+		);
+		assert.ok(modified);
+		assert.equal(modified.kind, "modified");
+		assert.deepEqual(modified.missingPages, [2]);
+		assert.deepEqual(modified.extraPages, [9]);
+
+		// 反例 6：破坏分隔行格式（改小写或同行拼正文）
+		const lowerCase = validatePdfPageMarkers(
+			baseline,
+			"--- Page 1 ---\n一\n--- page 2 ---\n二\n--- Page 3 ---\n三",
+		);
+		assert.ok(lowerCase);
+		assert.deepEqual(lowerCase.missingPages, [2]);
+		const mergedLine = validatePdfPageMarkers(
+			baseline,
+			"--- Page 1 ---\n一\n--- Page 2 --- 正文粘到页眉\n--- Page 3 ---\n三",
+		);
+		assert.ok(mergedLine);
+		assert.deepEqual(mergedLine.missingPages, [2]);
 	});
 });
 
@@ -2512,6 +2667,423 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		assert.ok(document.querySelector('[data-testid="material-item-mat-calc"]'), "资料库清单仍展示其他资料但不自动打开");
 		assert.deepEqual(detailRequests, ["/api/huoran/materials?id=mat_deleted"]);
 		assert.equal(replacedUrls.length, 0);
+	});
+
+	it("扫描 PDF 首次提醒、核对前拦截模型与建课、原件下载对照、单次 PATCH 解锁并支持后续继续修订", async () => {
+		const scanBase: MaterialItem = {
+			id: "mat_scan_pdf",
+			title: "线性代数扫描讲义.pdf",
+			size: 40960,
+			sections: [
+				{ title: "特征值与特征向量", line: 4, page: 1 },
+				{ title: "对角化条件", line: 7, page: 2 },
+			],
+			kind: "pdf",
+			revision: "rev_scan_1",
+			needsReview: true,
+		};
+		const notice = "> 待核对：扫描 PDF 文字由本机 OCR 识别，可能存在错字或公式误读。";
+		const longFormula = "$$\\det(\\lambda I-A)=\\prod_{i=1}^{n}(\\lambda-\\lambda_i)=\\sum_{k=0}^{n}(-1)^k\\operatorname{tr}(\\Lambda^k A)\\lambda^{n-k}$$";
+		const initialBody = [
+			"--- Page 1 ---",
+			"# 特征值与特征向量",
+			longFormula,
+			"--- Page 2 ---",
+			"# 对角化条件",
+			"矩阵 A 可对角化当且仅当存在 n 个线性无关的特征向量。",
+		].join("\n");
+		let serverMaterial: MaterialItem = scanBase;
+		let serverText = `${notice}\n\n${initialBody}`;
+		const patchBodies: Array<Record<string, unknown>> = [];
+		const modelCalls: string[] = [];
+		const navigated: string[] = [];
+		let patchCount = 0;
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [scanBase],
+			texts: { mat_scan_pdf: serverText },
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url.startsWith("/api/huoran/materials?id=mat_scan_pdf")) {
+					return Response.json({
+						material: serverMaterial,
+						text: serverText,
+						sourceRevision: serverMaterial.revision,
+					});
+				}
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					patchCount += 1;
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					const savedText = String(payload.text ?? "");
+					serverMaterial = {
+						...scanBase,
+						revision: `rev_scan_${patchCount + 1}`,
+						needsReview: false,
+						sections: [
+							{ title: "特征值与特征向量", line: 2, page: 1 },
+							{ title: "对角化条件", line: 5, page: 2 },
+						],
+					};
+					serverText = savedText;
+					return Response.json({ material: serverMaterial, text: savedText });
+				}
+				if (url.startsWith("/api/huoran/knowledge")) {
+					return Response.json({
+						query: "特征值",
+						results: [
+							{
+								id: "mat_scan_pdf#s0",
+								title: "线性代数扫描讲义.pdf · 特征值",
+								statement: "特征值定义",
+								excerpt: "特征值定义",
+								citation: "线性代数扫描讲义.pdf p.1 (L4)",
+								score: 10,
+								kind: "资料",
+								sourceId: "mat_scan_pdf",
+								lineStart: 4,
+								lineEnd: 4,
+								page: 1,
+							},
+						],
+					});
+				}
+				if (url === "/api/chats" && method === "POST") {
+					const payload = JSON.parse(String(init?.body ?? "{}")) as { title: string };
+					modelCalls.push(payload.title);
+					return Response.json({ id: `chat_scan_${modelCalls.length}`, title: payload.title });
+				}
+				if (url === "/api/huoran/learning" || url.startsWith("/api/huoran/materials/outline")) {
+					modelCalls.push(url);
+					return Response.json({ error: "待核对扫描 PDF 不应请求模型或建课" }, { status: 400 });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				navigate={(href) => navigated.push(href)}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+
+		// 首次待核对提醒：简短提示识别可能有误、请下载原件对照、勿改 --- Page N ---，不混用图片/视频文案。
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent ?? "", /待核对/);
+		const banner = document.querySelector('[data-testid="material-review-banner"]')!;
+		assert.match(banner.textContent ?? "", /识别文字可能有误/);
+		assert.match(banner.textContent ?? "", /--- Page N ---/);
+		assert.match(banner.textContent ?? "", /下载原件/);
+		assert.equal((banner.textContent ?? "").includes("原图"), false);
+		assert.equal((banner.textContent ?? "").includes("原视频"), false);
+		assert.equal(
+			document.querySelector<HTMLAnchorElement>('[data-testid="material-download-link"]')!.getAttribute("href"),
+			"/api/huoran/materials?id=mat_scan_pdf&original=1",
+		);
+
+		// 长公式阅读行与移动端 44px 触控目标断言（兼容 320px 手机）。
+		const formulaRowText = document.querySelector('[data-line="5"] div.overflow-x-auto');
+		assert.ok(formulaRowText, "长公式所在正文行应具备局部横向滚动与折行约束，防止 320px 整页溢出");
+		assert.match(formulaRowText!.className, /min-w-0/);
+		assert.match(formulaRowText!.className, /break-words/);
+		const startBtn = document.querySelector<HTMLButtonElement>('[data-testid="material-review-start-btn"]')!;
+		assert.match(startBtn.className, /min-h-11/, "移动端核对按钮需满足 44px 触控热区");
+
+		// 核对前禁止生成课程、讲解、出题（含选中文本与全库检索命中）。
+		for (const testId of ["material-create-course-btn", "material-explain-btn", "material-practice-btn"]) {
+			const btn = document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!;
+			assert.equal(btn.disabled, true, `${testId} 核对前必须禁用`);
+			await act(async () => {
+				btn.click();
+			});
+		}
+		await clickTestId("material-pick-line-8");
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-selection-explain-btn"]')!.disabled, true);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-selection-practice-btn"]')!.disabled, true);
+		await clickTestId("material-selection-clear-btn");
+
+		await clickTestId("material-tab-search");
+		const searchInput = document.querySelector<HTMLInputElement>('[data-testid="material-search-input"]')!;
+		await setInputValue(searchInput, "特征值");
+		await submitFormOf(searchInput);
+		await flush(20);
+		const hitItem = document.querySelector('[data-testid="material-search-hit-0"]')!.closest("li")!;
+		const hitExplain = [...hitItem.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "讲解");
+		assert.ok(hitExplain);
+		await act(async () => {
+			hitExplain.click();
+		});
+		await flush(15);
+		assert.equal(modelCalls.length, 0, "核对前检索命中也不得向模型发请求");
+		assert.match(document.querySelector('[data-testid="material-chat-error"]')!.textContent ?? "", /核对/);
+
+		// 打开核对编辑区：剥离首行提示，保留 --- Page N ---，原件下载仍可用，提示勿改分隔行。
+		await clickTestId("material-review-start-btn");
+		const editorContainer = document.querySelector('[data-testid="material-review-editor"]')!;
+		assert.match(editorContainer.textContent ?? "", /--- Page N ---/);
+		assert.equal((editorContainer.textContent ?? "").includes("原图"), false);
+		assert.equal((editorContainer.textContent ?? "").includes("原视频"), false);
+		assert.equal(
+			document.querySelector<HTMLAnchorElement>('[data-testid="material-download-link"]')!.getAttribute("href"),
+			"/api/huoran/materials?id=mat_scan_pdf&original=1",
+		);
+		const textarea = document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+		assert.match(textarea.className, /w-full/);
+		assert.match(textarea.className, /overflow-x-auto/);
+		assert.match(document.querySelector<HTMLButtonElement>('[data-testid="material-review-confirm-btn"]')!.className, /min-h-11/);
+
+		// 首次直接确认：验证进入编辑时已剥离首行待核对提示并完整保留分页分隔行与长公式。
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+
+		assert.equal(patchBodies.length, 1);
+		assert.deepEqual(patchBodies[0], { id: "mat_scan_pdf", revision: "rev_scan_1", text: initialBody });
+		assert.equal(String(patchBodies[0]!.text).includes("待核对"), false);
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null);
+		assert.equal(document.querySelector('[data-testid="material-review-banner"]'), null);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-create-course-btn"]')!.disabled, false);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-practice-btn"]')!.disabled, false);
+		assert.ok(document.querySelector('[data-testid="material-review-edit-btn"]'), "核对后应允许继续修订");
+
+		// 核对后可以正常发起讲解，且不包含待核对提示。
+		await clickTestId("material-explain-btn");
+		await flush(20);
+		assert.equal(modelCalls.length, 1);
+		assert.equal(modelCalls[0]!.includes("待核对"), false);
+		assert.ok(navigated[0]?.startsWith("/chat/chat_scan_"));
+
+		// 核对后再次点击“修改文字”继续修订，编辑区仍提醒勿修改 --- Page N ---，提交携带新 revision。
+		await clickTestId("material-review-edit-btn");
+		assert.match(document.querySelector('[data-testid="material-review-editor"]')!.textContent ?? "", /--- Page N ---/);
+		const secondEdited = initialBody.replace("存在 n 个线性无关的特征向量", "存在 n 个线性无关的特征向量（二次修订）");
+		await setInputValue(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!,
+			secondEdited,
+		);
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], { id: "mat_scan_pdf", revision: "rev_scan_2", text: secondEdited });
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent ?? "", /二次修订/);
+	});
+
+	it("扫描 PDF 提交前拦截误删、调换、新增页眉并完整保留草稿，修正后放行且不污染图片流程", async () => {
+		const scanPdf: MaterialItem = {
+			id: "mat_scan_guard",
+			title: "微积分扫描件.pdf",
+			size: 20480,
+			sections: [{ title: "第一页", line: 2, page: 1 }],
+			kind: "pdf",
+			revision: "rev_guard_1",
+			needsReview: true,
+		};
+		const boardImage: MaterialItem = {
+			id: "mat_img_plain",
+			title: "板书照片",
+			size: 1024,
+			sections: [{ title: "板书", line: 1 }],
+			kind: "image",
+			revision: "rev_img_1",
+			needsReview: true,
+		};
+		const scanText = [
+			"--- Page 1 ---",
+			"第一页微积分正文",
+			"--- Page 2 ---",
+			"第二页公式正文",
+		].join("\n");
+		const imageText = "--- Page 1 ---\n图片里碰巧出现的分隔行字样";
+		const patchBodies: Array<Record<string, unknown>> = [];
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [scanPdf, boardImage],
+			texts: {
+				mat_scan_guard: scanText,
+				mat_img_plain: imageText,
+			},
+			onRequest: async (url, init) => {
+				if (url === "/api/huoran/materials" && init?.method === "PATCH") {
+					const payload = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					const id = String(payload.id ?? "");
+					const base = id === "mat_scan_guard" ? scanPdf : boardImage;
+					return Response.json({
+						material: { ...base, revision: `${String(payload.revision)}_next`, needsReview: false },
+						text: String(payload.text ?? ""),
+					});
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		await clickTestId("material-review-start-btn");
+		const textarea = () => document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!;
+
+		// 1) 误删 --- Page 2 ---：客户端阻止 PATCH，显示简短恢复提示，绝不修改草稿。
+		const missingDraft = "--- Page 1 ---\n第一页已改正文\n第二页重要草稿绝不能丢";
+		await setInputValue(textarea(), missingDraft);
+		await clickTestId("material-review-confirm-btn");
+		await flush(15);
+		assert.equal(patchBodies.length, 0);
+		assert.equal(textarea().value, missingDraft, "拦截提示不得破坏草稿");
+		const missingErr = document.querySelector('[data-testid="material-review-error"]')!;
+		assert.equal(missingErr.getAttribute("data-page-marker-error"), "true");
+		assert.match(missingErr.textContent ?? "", /--- Page 2 ---/);
+		assert.match(missingErr.textContent ?? "", /草稿已保留/);
+
+		// 2) 调换页眉顺序：同样拦截并保留草稿。
+		const swappedDraft = "--- Page 2 ---\n第二页草稿\n--- Page 1 ---\n第一页草稿";
+		await setInputValue(textarea(), swappedDraft);
+		await clickTestId("material-review-confirm-btn");
+		await flush(15);
+		assert.equal(patchBodies.length, 0);
+		assert.equal(textarea().value, swappedDraft);
+		assert.match(document.querySelector('[data-testid="material-review-error"]')!.textContent ?? "", /顺序/);
+
+		// 3) 新增页眉 --- Page 3 ---：同样拦截并保留草稿。
+		const extraDraft = "--- Page 1 ---\n第一页草稿\n--- Page 2 ---\n第二页草稿\n--- Page 3 ---\n多加一页";
+		await setInputValue(textarea(), extraDraft);
+		await clickTestId("material-review-confirm-btn");
+		await flush(15);
+		assert.equal(patchBodies.length, 0);
+		assert.equal(textarea().value, extraDraft);
+		assert.match(document.querySelector('[data-testid="material-review-error"]')!.textContent ?? "", /--- Page 3 ---/);
+
+		// 4) 恢复原分隔行保留正文修改：错误自动清除并正常发 PATCH。
+		const fixedDraft = "--- Page 1 ---\n第一页已改正文\n--- Page 2 ---\n第二页重要草稿绝不能丢";
+		await setInputValue(textarea(), fixedDraft);
+		assert.equal(document.querySelector('[data-testid="material-review-error"]'), null, "编辑文字后清除旧预检提示");
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 1);
+		assert.deepEqual(patchBodies[0], { id: "mat_scan_guard", revision: "rev_guard_1", text: fixedDraft });
+
+		// 5) 反例：切换到图片资料，删掉正文中的 --- Page 1 --- 不受 PDF 分页预检干扰。
+		await clickTestId("material-item-mat_img_plain");
+		await flush(20);
+		await clickTestId("material-review-start-btn");
+		await setInputValue(textarea(), "普通图片核对正文，删掉了分隔行字样");
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.equal(patchBodies[1]!.id, "mat_img_plain");
+	});
+
+	it("扫描 PDF 复用 409 并发冲突处理并在读取最新版后同步基线分页，同列表普通 PDF 保持只读互不污染", async () => {
+		const scanPdf: MaterialItem = {
+			id: "mat_scan_409",
+			title: "概率论扫描件.pdf",
+			size: 16384,
+			sections: [{ title: "随机变量", line: 2, page: 1 }],
+			kind: "pdf",
+			revision: "rev_scan_v1",
+			needsReview: true,
+		};
+		const plainPdf: MaterialItem = {
+			id: "mat_plain_ro",
+			title: "普通概率论讲义.pdf",
+			size: 12288,
+			sections: [{ title: "古典概型", line: 2, page: 1 }],
+		};
+		let scanServerMaterial = scanPdf;
+		let scanServerText = "--- Page 1 ---\n旧版第一页\n--- Page 2 ---\n旧版第二页";
+		const patchBodies: Array<Record<string, unknown>> = [];
+
+		globalThis.fetch = makeDefaultFetch({
+			materials: [scanPdf, plainPdf],
+			texts: {
+				mat_scan_409: scanServerText,
+				mat_plain_ro: "--- Page 1 ---\n普通 PDF 只读正文",
+			},
+			sourceRevisions: {
+				mat_plain_ro: "rev_plain_readonly_1",
+			},
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url.startsWith("/api/huoran/materials?id=mat_scan_409")) {
+					return Response.json({
+						material: scanServerMaterial,
+						text: scanServerText,
+						sourceRevision: scanServerMaterial.revision,
+					});
+				}
+				if (url === "/api/huoran/materials" && method === "PATCH") {
+					const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+					patchBodies.push(payload);
+					if (patchBodies.length === 1) {
+						scanServerMaterial = { ...scanPdf, revision: "rev_scan_v9", needsReview: false };
+						scanServerText = "--- Page 1 ---\n另一个窗口最新版一\n--- Page 2 ---\n另一个窗口最新版二";
+						return Response.json({ error: "revision conflict" }, { status: 409 });
+					}
+					const nextText = String(payload.text ?? "");
+					scanServerMaterial = { ...scanPdf, revision: "rev_scan_v10", needsReview: false };
+					scanServerText = nextText;
+					return Response.json({ material: scanServerMaterial, text: nextText });
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+
+		// 1) 切到普通 PDF：即使详情返回了顶层 sourceRevision，仍严格保持只读，不出现任何校对入口。
+		await clickTestId("material-item-mat_plain_ro");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, plainPdf.title);
+		for (const testId of ["material-review-badge", "material-review-banner", "material-review-start-btn", "material-review-edit-btn"]) {
+			assert.equal(document.querySelector(`[data-testid="${testId}"]`), null, `普通 PDF 不得出现 ${testId}`);
+		}
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-explain-btn"]')!.disabled, false);
+
+		// 2) 切回扫描 PDF，触发 409 冲突 -> 保留改稿 -> 读取最新版 -> 再次确认用新 revision 成功保存。
+		await clickTestId("material-item-mat_scan_409");
+		await flush(25);
+		await clickTestId("material-review-start-btn");
+		const myDraft = "--- Page 1 ---\n我的扫描件修订一\n--- Page 2 ---\n我的扫描件修订二";
+		await setInputValue(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!,
+			myDraft,
+		);
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 1);
+		assert.deepEqual(patchBodies[0], { id: "mat_scan_409", revision: "rev_scan_v1", text: myDraft });
+		const conflictErr = document.querySelector('[data-testid="material-review-error"]')!;
+		assert.equal(conflictErr.getAttribute("data-conflict"), "true");
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value,
+			myDraft,
+		);
+
+		await clickTestId("material-review-reload-btn");
+		await flush(25);
+		assert.equal(document.querySelector('[data-testid="material-review-error"]'), null);
+		assert.match(document.querySelector('[data-testid="material-review-status"]')!.textContent ?? "", /改稿仍保留/);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="material-review-textarea"]')!.value,
+			myDraft,
+		);
+
+		await clickTestId("material-review-confirm-btn");
+		await flush(25);
+		assert.equal(patchBodies.length, 2);
+		assert.deepEqual(patchBodies[1], { id: "mat_scan_409", revision: "rev_scan_v9", text: myDraft });
+		assert.equal(document.querySelector('[data-testid="material-review-editor"]'), null);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent ?? "", /我的扫描件修订二/);
 	});
 
 	it("app/materials/page.tsx 向 HuoranPageShell 传入 active=/materials 并透传 URL 定位参数，公开模式重定向 /demo", async () => {
