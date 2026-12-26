@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
 	AlertCircleIcon,
 	BookOpenIcon,
-	CompassIcon,
 	Loader2Icon,
 	RefreshCwIcon,
 	SearchIcon,
@@ -150,24 +149,22 @@ export function MistakeBook({
 
 	if (loading && !snapshot) {
 		return (
-			<div className="mt-8 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-10 text-center" role="status">
-				<Loader2Icon className="mx-auto size-5 animate-spin text-[var(--text-muted)]" />
-				<p className="mt-3 text-sm text-[var(--text-secondary)]">正在读取错题记录…</p>
+			<div className="mt-6 flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]" role="status">
+				<Loader2Icon className="size-4 animate-spin text-[var(--text-muted)]" />
+				<p>正在读取错题记录…</p>
 			</div>
 		);
 	}
 
 	if (loadError && !snapshot) {
 		return (
-			<div
-				role="alert"
-				data-testid="mistakes-load-error"
-				className="mt-8 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-8 text-center"
-			>
-				<AlertCircleIcon className="mx-auto size-6 text-[var(--semantic-stuck)]" />
-				<h2 className="mt-3 text-lg font-semibold text-[var(--text-primary)]">无法加载错题本</h2>
-				<p className="mx-auto mt-2 max-w-md text-sm text-[var(--text-secondary)]">{loadError}</p>
-				<Button type="button" className="mt-5 min-h-11 sm:min-h-9" onClick={() => void loadSnapshot()}>
+			<div role="alert" data-testid="mistakes-load-error" className="mt-6 max-w-xl py-6">
+				<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+					<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
+					无法加载错题本
+				</h2>
+				<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
+				<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void loadSnapshot()}>
 					<RefreshCwIcon className="size-4" /> 重新加载
 				</Button>
 			</div>
@@ -177,18 +174,12 @@ export function MistakeBook({
 	// 真空态：尚无任何课程或题目，引导前往 /courses 或 /demo
 	if (snapshot && isTrulyEmptySnapshot(snapshot)) {
 		return (
-			<section
-				data-testid="mistakes-empty-state"
-				className="mt-8 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-12 text-center md:py-16"
-			>
-				<CompassIcon className="mx-auto size-7 text-[var(--text-muted)]" />
-				<h2 className="font-title mt-4 text-xl font-semibold text-[var(--text-primary)]">
-					还没有课程与错题记录
-				</h2>
-				<p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[var(--text-secondary)]">
-					去新建一门课程，或者直接打开演示课程做几道题；每道答错的题都会带着你的思路和错因沉淀在这里。
+			<section data-testid="mistakes-empty-state" className="mt-6 max-w-xl py-6">
+				<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有错题</h2>
+				<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+					先去课程做题，答错的题会自动记到这里。
 				</p>
-				<div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+				<div className="mt-5 flex flex-wrap items-center gap-3">
 					<Button asChild className="min-h-11 sm:min-h-9">
 						<Link href="/courses" data-testid="mistakes-goto-courses">
 							<BookOpenIcon className="size-4" /> 去创建课程
@@ -210,130 +201,10 @@ export function MistakeBook({
 		setFilter({ status: "all", courseId: "", topicId: "", query: "" });
 
 	return (
-		<div className="mt-8 grid gap-8 lg:grid-cols-[264px_minmax(0,1fr)]">
-			{/* 左侧筛选栏：状态、课程、知识点 */}
-			<aside className="space-y-5 lg:sticky lg:top-6 lg:self-start">
-				<section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-					<h2 className="font-title text-base font-semibold text-[var(--text-primary)]">
-						按状态筛选
-					</h2>
-					<div className="mt-3 space-y-1" role="group" aria-label="按解决状态筛选错题">
-						{STATUS_TABS.map((tab) => {
-							const active = filter.status === tab.key;
-							return (
-								<button
-									key={tab.key}
-									type="button"
-									aria-pressed={active}
-									data-testid={`mistakes-filter-${tab.key}`}
-									onClick={() => setFilter((prev) => ({ ...prev, status: tab.key }))}
-									className={cn(
-										"flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors sm:min-h-9",
-										active
-											? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]"
-											: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-									)}
-								>
-									<span>{tab.label}</span>
-									<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-										{statusCounts[tab.key]}
-									</span>
-								</button>
-							);
-						})}
-					</div>
-				</section>
-
-				{snapshot.courses.length > 0 && (
-					<section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-						<label
-							htmlFor="mistakes-course-filter"
-							className="font-title block text-base font-semibold text-[var(--text-primary)]"
-						>
-							按课程筛选
-						</label>
-						<select
-							id="mistakes-course-filter"
-							data-testid="mistakes-course-select"
-							value={filter.courseId}
-							onChange={(event) =>
-								setFilter((prev) => ({
-									...prev,
-									courseId: event.target.value,
-									topicId: "",
-								}))
-							}
-							className="mt-3 min-h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
-						>
-							<option value="">全部课程</option>
-							{snapshot.courses.map((course) => (
-								<option key={course.id} value={course.id}>
-									{course.title}
-								</option>
-							))}
-						</select>
-					</section>
-				)}
-
-				{availableTopics.length > 0 && (
-					<section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-						<h2 className="font-title text-base font-semibold text-[var(--text-primary)]">
-							对应知识点
-						</h2>
-						<div className="mt-3 space-y-1">
-							<button
-								type="button"
-								aria-pressed={filter.topicId === ""}
-								onClick={() => setFilter((prev) => ({ ...prev, topicId: "" }))}
-								className={cn(
-									"flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
-									filter.topicId === ""
-										? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]"
-										: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-								)}
-							>
-								<span>全部知识点</span>
-								<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-									{availableTopics.reduce((sum, t) => sum + t.count, 0)}
-								</span>
-							</button>
-							{availableTopics.map((topic) => {
-								const active = filter.topicId === topic.id;
-								return (
-									<button
-										key={topic.id}
-										type="button"
-										aria-pressed={active}
-										data-testid={`mistakes-topic-filter-${topic.id}`}
-										onClick={() => setFilter((prev) => ({ ...prev, topicId: topic.id }))}
-										className={cn(
-											"flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
-											active
-												? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]"
-												: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-										)}
-									>
-										<span className="truncate">{topic.title}</span>
-										<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
-											{topic.count}
-										</span>
-									</button>
-								);
-							})}
-						</div>
-					</section>
-				)}
-
-				<div className="px-1">
-					<Button asChild variant="outline" className="min-h-11 w-full sm:min-h-9">
-						<Link href="/review">回到今日复习</Link>
-					</Button>
-				</div>
-			</aside>
-
-			{/* 右侧主区：搜索条 + 错题卡片流 */}
-			<section className="min-w-0 space-y-5">
-				<div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-4">
+		<div className="mt-6 space-y-4">
+			{/* 顶部工具条：搜索与状态筛选先出现，任何尺寸下都不必先穿过侧栏或卡片 */}
+			<div className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
+				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="relative min-w-0 flex-1">
 						<SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]" />
 						<Input
@@ -347,58 +218,174 @@ export function MistakeBook({
 							className="min-h-11 pl-9 sm:min-h-9"
 						/>
 					</div>
-					<p className="text-xs text-[var(--text-secondary)]">
-						显示 <span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{filteredItems.length}</span> /{" "}
-						<span className="lh-tabular font-mono">{allItems.length}</span> 条
+					<p className="lh-tabular text-xs text-[var(--text-secondary)]">
+						显示 <span className="font-mono font-semibold text-[var(--text-primary)]">{filteredItems.length}</span> /{" "}
+						<span className="font-mono">{allItems.length}</span> 条
 					</p>
 				</div>
 
-				{allItems.length === 0 ? (
-					<div
-						data-testid="mistakes-none-yet"
-						className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-12 text-center"
-					>
-						<h2 className="font-title text-lg font-semibold text-[var(--text-primary)]">
-							目前还没有错题记录
-						</h2>
-						<p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[var(--text-secondary)]">
-							继续在今日复习里做题，答错的题目会自动收集到这里，方便按知识点集中攻克。
-						</p>
-						<div className="mt-5 flex justify-center">
-							<Button asChild className="min-h-11 sm:min-h-9">
+				<div
+					role="group"
+					aria-label="按解决状态筛选错题"
+					className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
+				>
+					{STATUS_TABS.map((tab) => {
+						const active = filter.status === tab.key;
+						return (
+							<button
+								key={tab.key}
+								type="button"
+								aria-pressed={active}
+								data-testid={`mistakes-filter-${tab.key}`}
+								onClick={() => setFilter((prev) => ({ ...prev, status: tab.key }))}
+								className={cn(
+									"inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-8",
+									active
+										? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+										: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+								)}
+							>
+								<span>{tab.label}</span>
+								<span className="lh-tabular font-mono text-[var(--text-muted)]">
+									{statusCounts[tab.key]}
+								</span>
+							</button>
+						);
+					})}
+				</div>
+			</div>
+
+			<div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+				{/* 主区：错题卡片流；桌面端在右，手机上先于课程/知识点筛选出现 */}
+				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
+					{allItems.length === 0 ? (
+						<div data-testid="mistakes-none-yet" className="py-8">
+							<h2 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
+								还没有错题
+							</h2>
+							<p className="mt-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+								在今日复习里答错的题会自动记到这里。
+							</p>
+							<Button asChild className="mt-5 min-h-11 sm:min-h-9">
 								<Link href="/review">去今日复习</Link>
 							</Button>
 						</div>
+					) : filteredItems.length === 0 ? (
+						<div data-testid="mistakes-filtered-empty" className="py-8">
+							<p className="text-sm text-[var(--text-secondary)]">当前筛选没有匹配的错题。</p>
+							<Button
+								type="button"
+								variant="outline"
+								className="mt-4 min-h-11 sm:min-h-9"
+								onClick={resetFilters}
+							>
+								重置筛选
+							</Button>
+						</div>
+					) : (
+						<div className="space-y-4" data-testid="mistakes-list">
+							{filteredItems.map((item) => (
+								<MistakeCard
+									key={item.mistake.question.id}
+									item={item}
+									onGenerateVariant={handleGenerateVariant}
+									onPracticeAnswered={handlePracticeAnswered}
+									fetchImpl={fetchImpl}
+								/>
+							))}
+						</div>
+					)}
+				</section>
+
+				{/* 课程与知识点筛选：合并为一个表面，桌面端在左；手机上排在错题之后 */}
+				<aside aria-label="错题筛选" className="min-w-0 lg:sticky lg:top-6 lg:col-start-1 lg:row-start-1 lg:self-start">
+					<div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+						{snapshot.courses.length > 0 && (
+							<section className="p-4">
+								<label
+									htmlFor="mistakes-course-filter"
+									className="block text-xs font-medium text-[var(--text-muted)]"
+								>
+									课程
+								</label>
+								<select
+									id="mistakes-course-filter"
+									data-testid="mistakes-course-select"
+									value={filter.courseId}
+									onChange={(event) =>
+										setFilter((prev) => ({
+											...prev,
+											courseId: event.target.value,
+											topicId: "",
+										}))
+									}
+									className="mt-2 min-h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
+								>
+									<option value="">全部课程</option>
+									{snapshot.courses.map((course) => (
+										<option key={course.id} value={course.id}>
+											{course.title}
+										</option>
+									))}
+								</select>
+							</section>
+						)}
+
+						{availableTopics.length > 0 && (
+							<section className="p-4">
+								<h2 className="text-xs font-medium text-[var(--text-muted)]">知识点</h2>
+								<div className="mt-2 space-y-1">
+									<button
+										type="button"
+										aria-pressed={filter.topicId === ""}
+										onClick={() => setFilter((prev) => ({ ...prev, topicId: "" }))}
+										className={cn(
+											"flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
+											filter.topicId === ""
+												? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]"
+												: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+										)}
+									>
+										<span>全部知识点</span>
+										<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+											{availableTopics.reduce((sum, t) => sum + t.count, 0)}
+										</span>
+									</button>
+									{availableTopics.map((topic) => {
+										const active = filter.topicId === topic.id;
+										return (
+											<button
+												key={topic.id}
+												type="button"
+												aria-pressed={active}
+												data-testid={`mistakes-topic-filter-${topic.id}`}
+												onClick={() => setFilter((prev) => ({ ...prev, topicId: topic.id }))}
+												className={cn(
+													"flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
+													active
+														? "bg-[var(--bg-canvas)] font-medium text-[var(--text-primary)]"
+														: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+												)}
+											>
+												<span className="truncate">{topic.title}</span>
+												<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
+													{topic.count}
+												</span>
+											</button>
+										);
+									})}
+								</div>
+							</section>
+						)}
+
+						<div className="p-3">
+							<Button asChild variant="outline" className="min-h-11 w-full sm:min-h-9">
+								<Link href="/review">回到今日复习</Link>
+							</Button>
+						</div>
 					</div>
-				) : filteredItems.length === 0 ? (
-					<div
-						data-testid="mistakes-filtered-empty"
-						className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-12 text-center"
-					>
-						<p className="text-sm text-[var(--text-secondary)]">当前筛选条件下没有匹配的错题。</p>
-						<Button
-							type="button"
-							variant="outline"
-							className="mt-4 min-h-11 sm:min-h-9"
-							onClick={resetFilters}
-						>
-							重置筛选条件
-						</Button>
-					</div>
-				) : (
-					<div className="space-y-4" data-testid="mistakes-list">
-						{filteredItems.map((item) => (
-							<MistakeCard
-								key={item.mistake.question.id}
-								item={item}
-								onGenerateVariant={handleGenerateVariant}
-								onPracticeAnswered={handlePracticeAnswered}
-								fetchImpl={fetchImpl}
-							/>
-						))}
-					</div>
-				)}
-			</section>
+				</aside>
+			</div>
 		</div>
 	);
 }

@@ -7,7 +7,6 @@ import {
 	BookOpenIcon,
 	CheckCircle2Icon,
 	ClockIcon,
-	CompassIcon,
 	FileCheck2Icon,
 	Loader2Icon,
 	LockIcon,
@@ -150,6 +149,16 @@ export function ReviewWorkspace({
 
 	const summary = useMemo(() => summarizeCompletedRecords(completedRecords), [completedRecords]);
 
+	const examUnansweredCount =
+		mode === "exam" ? queue.filter((item) => !recordsByKey[item.key]).length : 0;
+	// 交卷即揭晓解析且不可再答：还有漏题时只引导去补答，全部答完才出现交卷动作。
+	const examContinueLabel =
+		mode !== "exam"
+			? undefined
+			: examUnansweredCount > 0
+				? "继续下一道未答题"
+				: "交卷并查看解析";
+
 	const resetSessionState = () => {
 		setRedoQueue(null);
 		setActiveIndex(0);
@@ -208,18 +217,18 @@ export function ReviewWorkspace({
 
 	const handleContinue = () => {
 		if (mode === "exam") {
-			const nextUnansweredIndex = queue.findIndex(
-				(item, idx) => idx > safeIndex && !recordsByKey[item.key],
-			);
-			if (nextUnansweredIndex >= 0) {
+			// 先去还没作答的题（先往后找，再回头找），避免前面有漏答时在最后一题被静默交卷。
+			const firstUnanswered = (from: number, to: number) =>
+				queue.findIndex((item, idx) => idx >= from && idx < to && !recordsByKey[item.key]);
+			const nextUnansweredIndex = [
+				firstUnanswered(safeIndex + 1, queue.length),
+				firstUnanswered(0, safeIndex),
+			].find((idx) => idx >= 0);
+			if (nextUnansweredIndex !== undefined) {
 				setActiveIndex(nextUnansweredIndex);
 				return;
 			}
-			if (safeIndex < queue.length - 1) {
-				setActiveIndex(safeIndex + 1);
-				return;
-			}
-			// 最后一题提交并继续 -> 正式交卷，揭晓整场成绩与逐题解析
+			// 全部作答完毕 -> 直接交卷，不再穿过已锁定的题；交卷后揭晓整场成绩与逐题解析。
 			setExamSubmitted(true);
 			return;
 		}
@@ -289,9 +298,9 @@ export function ReviewWorkspace({
 	// 首屏加载占位，保留页面框架不抖动
 	if (loading && !snapshot) {
 		return (
-			<div className="mt-8 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-10 text-center" role="status">
-				<Loader2Icon className="mx-auto size-5 animate-spin text-[var(--text-muted)]" />
-				<p className="mt-3 text-sm text-[var(--text-secondary)]">正在读取今日复习安排…</p>
+			<div className="mt-6 flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]" role="status">
+				<Loader2Icon className="size-4 animate-spin text-[var(--text-muted)]" />
+				<p>正在读取今日复习安排…</p>
 			</div>
 		);
 	}
@@ -301,12 +310,14 @@ export function ReviewWorkspace({
 			<div
 				role="alert"
 				data-testid="review-load-error"
-				className="mt-8 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-8 text-center"
+				className="mt-6 max-w-xl py-6"
 			>
-				<AlertCircleIcon className="mx-auto size-6 text-[var(--semantic-stuck)]" />
-				<h2 className="mt-3 text-lg font-semibold text-[var(--text-primary)]">无法加载今日复习</h2>
-				<p className="mx-auto mt-2 max-w-md text-sm text-[var(--text-secondary)]">{loadError}</p>
-				<Button type="button" className="mt-5 min-h-11 sm:min-h-9" onClick={() => void loadSnapshot()}>
+				<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+					<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
+					无法加载今日复习
+				</h2>
+				<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
+				<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void loadSnapshot()}>
 					<RefreshCwIcon className="size-4" /> 重新加载
 				</Button>
 			</div>
@@ -318,16 +329,13 @@ export function ReviewWorkspace({
 		return (
 			<section
 				data-testid="review-empty-state"
-				className="mt-8 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-12 text-center md:py-16"
+				className="mt-6 max-w-xl py-6"
 			>
-				<CompassIcon className="mx-auto size-7 text-[var(--text-muted)]" />
-				<h2 className="font-title mt-4 text-xl font-semibold text-[var(--text-primary)]">
-					还没有安排到复习队列里的课程或题目
-				</h2>
-				<p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[var(--text-secondary)]">
-					先新建一门课程并添加知识点，或者直接打开演示课程，不配置模型密钥也能体验完整做题与间隔复习。
+				<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有可复习的内容</h2>
+				<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+					先新建课程并添加知识点，或打开演示课程。
 				</p>
-				<div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+				<div className="mt-5 flex flex-wrap items-center gap-3">
 					<Button asChild className="min-h-11 sm:min-h-9">
 						<Link href="/courses" data-testid="empty-goto-courses">
 							<BookOpenIcon className="size-4" /> 去创建课程
@@ -350,13 +358,13 @@ export function ReviewWorkspace({
 	);
 
 	return (
-		<div className="mt-8 space-y-6">
-			{/* 顶部控制条：模式切换、时间预算（可缩短）、课程筛选与今日进度 */}
+		<div className="mt-6 space-y-4">
+			{/* 顶部控制条：模式切换、时间预算（可缩短）、课程筛选与今日进度；不再包一层卡片，让题目成为页面唯一的主表面。 */}
 			<section
 				aria-label="复习筛选与控制"
-				className="flex flex-col gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 md:p-5"
+				className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-4"
 			>
-				<div className="flex flex-wrap items-center justify-between gap-4">
+				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
 					{/* 模式切换：今日复习 / 模拟考试 */}
 					<div className="flex flex-wrap items-center gap-2" role="group" aria-label="复习模式">
 						<Button
@@ -394,38 +402,11 @@ export function ReviewWorkspace({
 						)}
 					</div>
 
-					{/* 紧凑数值摘要 */}
-					<dl className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
-						<div className="flex items-baseline gap-1.5">
-							<dt>待复习</dt>
-							<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">
-								{snapshot.stats.due}
-							</dd>
-						</div>
-						<div className="flex items-baseline gap-1.5">
-							<dt>今日掌握</dt>
-							<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-mastered)]">
-								{snapshot.stats.masteredToday}
-							</dd>
-						</div>
-						<div className="flex items-baseline gap-1.5">
-							<dt>今日订正</dt>
-							<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">
-								{snapshot.stats.correctedToday}
-							</dd>
-						</div>
-						<div className="flex items-baseline gap-1.5">
-							<dt>未解决错题</dt>
-							<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-stuck)]">
-								<Link href="/mistakes" className="hover:underline">
-									{snapshot.stats.openErrors}
-								</Link>
-							</dd>
-						</div>
-					</dl>
+					{/* 考试期间不显示：后台刷新的“未解决错题/今日订正”会随作答变化，等于提前泄露对错。 */}
+					{mode === "review" && <ReviewStatsStrip stats={snapshot.stats} />}
 				</div>
 
-				<div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-hairline)] pt-4">
+				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
 					{/* 时间预算：允许随时缩短今日安排 */}
 					{mode === "review" ? (
 						<div className="flex flex-wrap items-center gap-2" role="group" aria-label="今日可用时长">
@@ -456,12 +437,11 @@ export function ReviewWorkspace({
 							})}
 						</div>
 					) : (
-						<p className="text-xs text-[var(--text-secondary)]" data-testid="exam-scope-banner">
-							模拟考试仅抽取{" "}
+						<p className="lh-tabular text-xs text-[var(--text-secondary)]" data-testid="exam-scope-banner">
 							<strong className="font-semibold text-[var(--text-primary)]">
 								{activeExamCourse?.title ?? "当前课程"}
 							</strong>{" "}
-							题库，作答期间隐藏提示与解析，交卷后统一公布。
+							· 模拟考试 {queue.length} 道题 · 已答 {completedRecords.length}/{queue.length}
 						</p>
 					)}
 
@@ -510,18 +490,158 @@ export function ReviewWorkspace({
 				</div>
 			)}
 
-			{/* 主体双栏：左侧执行队列 + 右侧专注作答或结果小结 */}
-			<div className="grid gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
-				{/* 左侧队列栏 */}
-				<aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-					<section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
+			{/* 主体双栏：专注作答 + 执行队列 */}
+			<div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+				{/* 主区：专注作答或结果小结 */}
+				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
+					{/* 场景 A：模拟考试已交卷 -> 统一公布成绩与逐题解析 */}
+					{mode === "exam" && examSubmitted ? (
+						<ExamReportPanel
+							courseTitle={activeExamCourse?.title ?? "本课模拟考试"}
+							queue={queue}
+							recordsByKey={recordsByKey}
+							summary={summary}
+							onRedoWrong={handleStartRedoWrong}
+							onRetake={() => {
+								setRecordsByKey({});
+								setExamSubmitted(false);
+								setActiveIndex(0);
+							}}
+						/>
+					) : roundFinished ? (
+						/* 场景 B：本轮常规复习完成小结 */
+						<RoundSummaryPanel
+							summary={summary}
+							isRedo={Boolean(redoQueue)}
+							onRedoWrong={handleStartRedoWrong}
+							onRefreshPlan={() => {
+								resetSessionState();
+								void loadSnapshot();
+							}}
+						/>
+					) : currentItem ? (
+						currentItem.question ? (
+							/* 场景 C：当前队列项已有题目 -> 零密钥直接 start + answer */
+							<ReviewPracticeCard
+								key={currentItem.key}
+								question={currentItem.question}
+								topicTitle={currentItem.topicTitle}
+								courseTitle={currentItem.courseTitle}
+								stageLabel={currentItem.stageLabel}
+								taskLabel={TASK_KIND_LABEL[currentItem.kind]}
+								reason={currentItem.reason}
+								examMode={mode === "exam"}
+								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
+								hasNext={safeIndex < queue.length - 1}
+								continueLabel={examContinueLabel}
+								onAnswered={(attempt) => handleAnswered(currentItem, attempt)}
+								onContinue={handleContinue}
+								onGenerateVariant={
+									mode === "exam"
+										? undefined
+										: (question: PracticeQuestion) =>
+												handleGenerateQuestion(question.topicId, question.id)
+								}
+								generatingVariant={generating}
+								fetchImpl={fetchImpl}
+							/>
+						) : (
+							/* 场景 D：当前知识点暂无题 -> 点击先 generate 再 start */
+							<div
+								data-testid="review-no-question-card"
+								className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
+							>
+								<StatusBadge text={TASK_KIND_LABEL[currentItem.kind]} color="var(--text-secondary)" />
+								<h2 className="font-ui mt-3 text-xl font-semibold text-[var(--text-primary)]">
+									{currentItem.topicTitle}
+								</h2>
+								<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+									{currentItem.reason}
+								</p>
+								<div className="mt-5 flex flex-wrap items-center gap-3">
+									<Button
+										type="button"
+										data-testid="review-generate-btn"
+										className="min-h-11 sm:min-h-9"
+										disabled={generating}
+										onClick={() => void handleGenerateQuestion(currentItem.topicId)}
+									>
+										{generating ? (
+											<Loader2Icon className="size-4 animate-spin" />
+										) : (
+											<SparklesIcon className="size-4" />
+										)}
+										生成一道练习题
+									</Button>
+									{safeIndex < queue.length - 1 && (
+										<Button
+											type="button"
+											variant="outline"
+											className="min-h-11 sm:min-h-9"
+											onClick={handleContinue}
+										>
+											先跳过看下一项
+										</Button>
+									)}
+								</div>
+							</div>
+						)
+					) : (
+						/* 场景 E：当前筛选下队列为空（但已有课程/知识点） */
+						<div
+							data-testid="review-queue-empty"
+							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
+						>
+							<h2 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
+								{mode === "exam" ? "当前课程没有可考题目" : "今天没有待复习任务"}
+							</h2>
+							<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+								{mode === "exam"
+									? "先为知识点生成题目，或换一门有题库的课程。"
+									: "可以挑一个知识点练习，或去错题本重做错题。"}
+							</p>
+							{currentCourseTopics.length > 0 && (
+								<div className="mt-5 space-y-2 border-t border-[var(--border-hairline)] pt-4">
+									<p className="text-xs font-medium text-[var(--text-muted)]">挑一个知识点出题练习</p>
+									<div className="flex flex-wrap gap-2">
+										{currentCourseTopics.slice(0, 6).map((topic) => (
+											<Button
+												key={topic.id}
+												type="button"
+												variant="outline"
+												size="sm"
+												data-testid={`generate-topic-${topic.id}`}
+												className="min-h-11 sm:min-h-9"
+												disabled={generating}
+												onClick={() => void handleGenerateQuestion(topic.id)}
+											>
+												<SparklesIcon className="size-3.5" /> {topic.title}
+											</Button>
+										))}
+									</div>
+								</div>
+							)}
+							<div className="mt-5 flex flex-wrap gap-3">
+								<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
+									<Link href="/mistakes">查看错题本</Link>
+								</Button>
+								<Button asChild variant="ghost" className="min-h-11 sm:min-h-9">
+									<Link href="/courses">管理课程</Link>
+								</Button>
+							</div>
+						</div>
+					)}
+				</section>
+				{/* 队列栏：桌面端在左；DOM 上排在主区之后，手机上题目先出现 */}
+				<aside className="space-y-4 lg:col-start-1 lg:row-start-1 lg:sticky lg:top-6 lg:self-start">
+					<section>
 						<div className="flex items-center justify-between gap-2">
-							<h2 className="font-title text-base font-semibold text-[var(--text-primary)]">
+							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
 								{redoQueue
-									? "错题复做队列"
+									? "错题复做"
 									: mode === "exam"
-										? "考试题目列表"
-										: `今日安排（约 ${snapshot.minutes} 分钟）`}
+										? "考试题目"
+										: `今日安排 · 约 ${snapshot.minutes} 分钟`}
 							</h2>
 							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
 								{completedRecords.length}/{queue.length}
@@ -588,7 +708,7 @@ export function ReviewWorkspace({
 
 						{/* 模拟考试随时交卷按钮 */}
 						{mode === "exam" && queue.length > 0 && !examSubmitted && (
-							<div className="mt-4 border-t border-[var(--border-hairline)] pt-4">
+							<div className="mt-4">
 								<Button
 									type="button"
 									variant="outline"
@@ -597,160 +717,12 @@ export function ReviewWorkspace({
 									disabled={completedRecords.length === 0}
 									onClick={() => setExamSubmitted(true)}
 								>
-									交卷并查看解析（已答 {completedRecords.length}/{queue.length}）
+									交卷（已答 {completedRecords.length}/{queue.length}）
 								</Button>
 							</div>
 						)}
 					</section>
 				</aside>
-
-				{/* 右侧主区 */}
-				<section className="min-w-0">
-					{/* 场景 A：模拟考试已交卷 -> 统一公布成绩与逐题解析 */}
-					{mode === "exam" && examSubmitted ? (
-						<ExamReportPanel
-							courseTitle={activeExamCourse?.title ?? "本课模拟考试"}
-							queue={queue}
-							recordsByKey={recordsByKey}
-							summary={summary}
-							onRedoWrong={handleStartRedoWrong}
-							onRetake={() => {
-								setRecordsByKey({});
-								setExamSubmitted(false);
-								setActiveIndex(0);
-							}}
-						/>
-					) : roundFinished ? (
-						/* 场景 B：本轮常规复习完成小结 */
-						<RoundSummaryPanel
-							summary={summary}
-							isRedo={Boolean(redoQueue)}
-							onRedoWrong={handleStartRedoWrong}
-							onRefreshPlan={() => {
-								resetSessionState();
-								void loadSnapshot();
-							}}
-						/>
-					) : currentItem ? (
-						currentItem.question ? (
-							/* 场景 C：当前队列项已有题目 -> 零密钥直接 start + answer */
-							<ReviewPracticeCard
-								key={currentItem.key}
-								question={currentItem.question}
-								topicTitle={currentItem.topicTitle}
-								courseTitle={currentItem.courseTitle}
-								stageLabel={currentItem.stageLabel}
-								taskLabel={TASK_KIND_LABEL[currentItem.kind]}
-								reason={currentItem.reason}
-								examMode={mode === "exam"}
-								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
-								hasNext={safeIndex < queue.length - 1}
-								continueLabel={
-									mode === "exam" && safeIndex === queue.length - 1
-										? "交卷并查看解析"
-										: undefined
-								}
-								onAnswered={(attempt) => handleAnswered(currentItem, attempt)}
-								onContinue={handleContinue}
-								onGenerateVariant={
-									mode === "exam"
-										? undefined
-										: (question: PracticeQuestion) =>
-												handleGenerateQuestion(question.topicId, question.id)
-								}
-								generatingVariant={generating}
-								fetchImpl={fetchImpl}
-							/>
-						) : (
-							/* 场景 D：当前知识点暂无题 -> 点击先 generate 再 start */
-							<div
-								data-testid="review-no-question-card"
-								className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
-							>
-								<StatusBadge text={TASK_KIND_LABEL[currentItem.kind]} color="var(--text-secondary)" />
-								<h2 className="font-title mt-3 text-xl font-semibold text-[var(--text-primary)]">
-									{currentItem.topicTitle}
-								</h2>
-								<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-									{currentItem.reason}
-								</p>
-								<p className="mt-4 text-sm text-[var(--text-secondary)]">
-									这个知识点目前还没有现成题目。点击下方按钮将先生成一道针对性练习题，生成后自动进入作答。
-								</p>
-								<div className="mt-5 flex flex-wrap items-center gap-3">
-									<Button
-										type="button"
-										data-testid="review-generate-btn"
-										className="min-h-11 sm:min-h-9"
-										disabled={generating}
-										onClick={() => void handleGenerateQuestion(currentItem.topicId)}
-									>
-										{generating ? (
-											<Loader2Icon className="size-4 animate-spin" />
-										) : (
-											<SparklesIcon className="size-4" />
-										)}
-										生成一道练习题
-									</Button>
-									{safeIndex < queue.length - 1 && (
-										<Button
-											type="button"
-											variant="outline"
-											className="min-h-11 sm:min-h-9"
-											onClick={handleContinue}
-										>
-											先跳过看下一项
-										</Button>
-									)}
-								</div>
-							</div>
-						)
-					) : (
-						/* 场景 E：当前筛选下队列为空（但已有课程/知识点） */
-						<div
-							data-testid="review-queue-empty"
-							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
-						>
-							<h2 className="font-title text-lg font-semibold text-[var(--text-primary)]">
-								{mode === "exam" ? "当前课程暂时没有可考题目" : "今日安排已经清零"}
-							</h2>
-							<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-								{mode === "exam"
-									? "你可以为本课程下的知识点生成练习题，或切换另一门已有题库的课程参加模拟考试。"
-									: "现在没有到期的复习任务。可以挑一个知识点加练，或者去错题本复盘之前的卡点。"}
-							</p>
-							{currentCourseTopics.length > 0 && (
-								<div className="mt-5 space-y-2 border-t border-[var(--border-hairline)] pt-4">
-									<p className="text-xs font-medium text-[var(--text-muted)]">挑一个知识点出题练习</p>
-									<div className="flex flex-wrap gap-2">
-										{currentCourseTopics.slice(0, 6).map((topic) => (
-											<Button
-												key={topic.id}
-												type="button"
-												variant="outline"
-												size="sm"
-												data-testid={`generate-topic-${topic.id}`}
-												className="min-h-11 sm:min-h-9"
-												disabled={generating}
-												onClick={() => void handleGenerateQuestion(topic.id)}
-											>
-												<SparklesIcon className="size-3.5" /> {topic.title}
-											</Button>
-										))}
-									</div>
-								</div>
-							)}
-							<div className="mt-5 flex flex-wrap gap-3">
-								<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-									<Link href="/mistakes">查看错题本</Link>
-								</Button>
-								<Button asChild variant="ghost" className="min-h-11 sm:min-h-9">
-									<Link href="/courses">管理课程</Link>
-								</Button>
-							</div>
-						</div>
-					)}
-				</section>
 			</div>
 		</div>
 	);
@@ -772,11 +744,11 @@ function RoundSummaryPanel({
 			data-testid="review-round-summary"
 			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
 		>
-			<h2 className="font-title text-xl font-semibold text-[var(--text-primary)]">
-				{isRedo ? "本轮错题复做已完成" : "这一轮复习完成了"}
+			<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">
+				{isRedo ? "本轮错题复做已完成" : "本轮复习完成"}
 			</h2>
 			<p className="mt-2 text-sm text-[var(--text-secondary)]">
-				本次共提交 <span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.total}</span> 题，答对{" "}
+				共提交 <span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.total}</span> 题，答对{" "}
 				<span className="lh-tabular font-mono font-semibold text-[var(--semantic-mastered)]">{summary.correctCount}</span> 题，正确率{" "}
 				<span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.accuracy}%</span>。
 			</p>
@@ -823,6 +795,7 @@ function ExamReportPanel({
 	onRedoWrong: () => void;
 	onRetake: () => void;
 }) {
+	const unansweredCount = queue.length - summary.total;
 	return (
 		<section
 			data-testid="exam-report-panel"
@@ -830,20 +803,20 @@ function ExamReportPanel({
 		>
 			<div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
 				<div>
-					<StatusBadge text="模拟考试成绩单" color="var(--accent-primary)" />
-					<h2 className="font-title mt-2.5 text-xl font-semibold text-[var(--text-primary)]">
+					<StatusBadge text="模拟考试" color="var(--accent-primary)" />
+					<h2 className="font-ui mt-2.5 text-xl font-semibold text-[var(--text-primary)]">
 						{courseTitle}
 					</h2>
-					<p className="mt-1.5 text-sm text-[var(--text-secondary)]">
-						共 {queue.length} 题，已作答 {summary.total} 题，答对{" "}
-						<span className="lh-tabular font-mono font-semibold text-[var(--semantic-mastered)]">
+					<p className="lh-tabular mt-1.5 text-sm text-[var(--text-secondary)]">
+						共 {queue.length} 题 · 已答 {summary.total} 题 · 答对{" "}
+						<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
 							{summary.correctCount}
 						</span>{" "}
-						题，正确率{" "}
-						<span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">
+						题 · 正确率{" "}
+						<span className="font-mono font-semibold text-[var(--text-primary)]">
 							{summary.accuracy}%
 						</span>
-						。以下公布全部题目正误与解析。
+						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
@@ -860,6 +833,7 @@ function ExamReportPanel({
 					<Button
 						type="button"
 						variant="outline"
+						data-testid="exam-retake-btn"
 						className="min-h-11 sm:min-h-9"
 						onClick={onRetake}
 					>
@@ -868,7 +842,7 @@ function ExamReportPanel({
 				</div>
 			</div>
 
-			<ol className="space-y-4">
+			<ol className="divide-y divide-[var(--border-hairline)]">
 				{queue.map((item, idx) => {
 					const record = recordsByKey[item.key];
 					if (!item.question) return null;
@@ -877,7 +851,7 @@ function ExamReportPanel({
 						<li
 							key={item.key}
 							data-testid={`exam-report-item-${idx}`}
-							className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
+							className="py-4 first:pt-0 last:pb-0"
 						>
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<span className="text-xs font-medium text-[var(--text-secondary)]">
@@ -903,25 +877,35 @@ function ExamReportPanel({
 							</p>
 
 							{attempt ? (
-								<div className="mt-3 space-y-1.5 border-t border-[var(--border-hairline)] pt-3 text-sm text-[var(--text-secondary)]">
+								<div className="mt-3 space-y-1.5 text-sm text-[var(--text-secondary)]">
 									<p>
 										我的答案：
 										<span className="font-mono font-semibold text-[var(--text-primary)]">
 											{formatOptionLetter(attempt.choice)}
-										</span>{" "}
-										{item.question.options[attempt.choice] ?? ""} · 正确答案：
+										</span>
+										{item.question.options[attempt.choice] ? ` · ${item.question.options[attempt.choice]}` : ""}
+										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
+									</p>
+									<p>
+										正确答案：
 										<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
 											{formatOptionLetter(attempt.answer)}
-										</span>{" "}
-										{item.question.options[attempt.answer] ?? ""}（{ASSISTANCE_LABEL[attempt.assistance]}）
+										</span>
+										{item.question.options[attempt.answer] ? ` · ${item.question.options[attempt.answer]}` : ""}
 									</p>
 									{attempt.reasoning && (
 										<p>我的思路：{attempt.reasoning}</p>
 									)}
 									{attempt.error && (
-										<p className="text-[var(--semantic-stuck)]">错误原因：{attempt.error}</p>
+										<p className="text-base leading-relaxed text-[var(--semantic-stuck)]">
+											<span className="font-semibold">错误原因：</span>
+											{attempt.error}
+										</p>
 									)}
-									<p className="text-[var(--text-primary)]">正确解法：{attempt.explanation}</p>
+									<p className="text-base leading-relaxed text-[var(--text-primary)]">
+										<span className="font-semibold">正确解法：</span>
+										{attempt.explanation}
+									</p>
 								</div>
 							) : (
 								<p className="mt-2 text-xs text-[var(--text-muted)]">
@@ -933,5 +917,36 @@ function ExamReportPanel({
 				})}
 			</ol>
 		</section>
+	);
+}
+
+function ReviewStatsStrip({ stats }: { stats: LearningSnapshot["stats"] }) {
+	return (
+		<dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
+			<div className="flex items-baseline gap-1.5">
+				<dt>待复习</dt>
+				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">{stats.due}</dd>
+			</div>
+			<div className="flex items-baseline gap-1.5">
+				<dt>今日掌握</dt>
+				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-mastered)]">
+					{stats.masteredToday}
+				</dd>
+			</div>
+			<div className="flex items-baseline gap-1.5">
+				<dt>今日订正</dt>
+				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">
+					{stats.correctedToday}
+				</dd>
+			</div>
+			<div className="flex items-baseline gap-1.5">
+				<dt>未解决错题</dt>
+				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-stuck)]">
+					<Link href="/mistakes" className="hover:underline">
+						{stats.openErrors}
+					</Link>
+				</dd>
+			</div>
+		</dl>
 	);
 }

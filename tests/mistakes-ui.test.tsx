@@ -220,6 +220,8 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 			document.querySelector('[data-testid="mistakes-goto-demo"]')?.getAttribute("href"),
 			"/demo",
 		);
+		assert.ok(!document.body.textContent!.includes("沉淀"), "空态不重复营销文案与功能教导");
+		assert.ok(!document.body.textContent!.includes("每道答错的题都会带着"));
 	});
 
 	it("未主动展开前严格不泄题；点击展开后呈现我的答案/思路、错误原因、正确解法与复习历史", async () => {
@@ -243,6 +245,10 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		// 反例：未主动展开前，DOM 中严禁出现解析、错因、正确选项字母提示、我的思路和历史面板
 		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
 		assert.equal(document.querySelector('[data-testid="mistake-history-panel-mq1"]'), null);
+		assert.match(
+			document.querySelector('[data-testid="mistake-spoiler-guard-mq1"]')?.textContent ?? "",
+			/已收起/,
+		);
 		assert.ok(
 			!document.body.textContent!.includes("保密解析_保号性依据极限"),
 			"未主动展开前绝不得在 DOM 中泄露正确解法",
@@ -258,8 +264,13 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 
 		// 主动展开错因与解法
 		await click('[data-testid="mistake-toggle-solution-mq1"]');
-		const solutionPanel = document.querySelector('[data-testid="mistake-solution-panel-mq1"]');
+		const solutionPanel = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq1"]');
 		assert.ok(solutionPanel, "点击后应展开错因与正确解法");
+		assert.ok(!solutionPanel.className.includes("rounded-xl"), "展开区直接附在卡片内，不再套一层浮卡");
+		assert.ok(
+			document.querySelector<HTMLElement>('[data-testid="mistake-error-reason-mq1"]')?.className.includes("text-base"),
+			"错误原因使用正文可读字号",
+		);
 		assert.match(solutionPanel.textContent ?? "", /我觉得没连续就不能保证符号一致/);
 		assert.match(solutionPanel.textContent ?? "", /混淆了极限定义与连续定义/);
 		assert.match(solutionPanel.textContent ?? "", /正确答案：A/);
@@ -267,10 +278,34 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 
 		// 主动展开复习历史
 		await click('[data-testid="mistake-toggle-history-mq2"]');
-		const historyPanel = document.querySelector('[data-testid="mistake-history-panel-mq2"]');
+		const historyPanel = document.querySelector<HTMLElement>('[data-testid="mistake-history-panel-mq2"]');
 		assert.ok(historyPanel, "点击后应展开复习历史");
+		assert.ok(!historyPanel.className.includes("rounded-xl"), "历史记录平铺在卡片内，不堆叠嵌套卡片");
 		assert.match(historyPanel.textContent ?? "", /共 2 次记录/);
 		assert.match(historyPanel.textContent ?? "", /可逆等价于满秩/);
+	});
+
+	it("手机布局下错题列表先于筛选栏，关键操作保留 44px 触控高度", async () => {
+		const fetchMock: typeof fetch = async () => Response.json(makeMistakeSnapshot());
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		const list = document.querySelector<HTMLElement>('[data-testid="mistakes-list"]');
+		const filters = document.querySelector<HTMLElement>('aside[aria-label="错题筛选"]');
+		assert.ok(list && filters);
+		const grid = filters.parentElement;
+		assert.ok(grid);
+		assert.ok(
+			grid.firstElementChild?.contains(list),
+			"错题列表应在筛选栏之前，手机上先看到题目而不是筛选卡片",
+		);
+		assert.ok(
+			document.querySelector<HTMLElement>('[data-testid="mistakes-filter-open"]')?.className.includes("min-h-11"),
+			"状态筛选保留 44px 触控高度",
+		);
+		assert.ok(
+			document.querySelector<HTMLElement>('[data-testid="mistake-retry-btn-mq1"]')?.className.includes("min-h-11"),
+			"立即重练保留 44px 触控高度",
+		);
 	});
 
 	it("按待解决 / 已解决状态筛选正常工作", async () => {
@@ -330,6 +365,11 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 			"进入立即重练时应自动收起正确解法防止泄题",
 		);
 		assert.ok(document.querySelector('[data-testid="mistake-inline-practice-mq1"]'));
+		const embeddedPractice = document.querySelector<HTMLElement>(
+			'[data-testid="mistake-inline-practice-mq1"] [data-testid="review-practice-card"]',
+		);
+		assert.equal(embeddedPractice?.getAttribute("data-embedded"), "true");
+		assert.ok(!embeddedPractice?.className.includes("rounded-xl"), "页内重练不再卡片套卡片");
 
 		await click('[data-testid="practice-option-0"]');
 		await click('[data-testid="practice-submit-btn"]');

@@ -51,6 +51,8 @@ export interface ReviewPracticeCardProps {
 	generatingVariant?: boolean;
 	/** 允许测试注入自定义 fetch，默认使用全局 fetch。 */
 	fetchImpl?: typeof fetch;
+	/** 嵌入已有卡片（如错题本条目）时去掉自身边框与内边距，避免卡片套卡片。 */
+	embedded?: boolean;
 }
 
 /**
@@ -77,6 +79,7 @@ export function ReviewPracticeCard({
 	onGenerateVariant,
 	generatingVariant = false,
 	fetchImpl,
+	embedded = false,
 }: ReviewPracticeCardProps) {
 	const [sessionId, setSessionId] = useState<string | null>(null);
 	const [starting, setStarting] = useState<boolean>(!lockedAttempt);
@@ -210,10 +213,13 @@ export function ReviewPracticeCard({
 			data-testid="review-practice-card"
 			data-question-id={question.id}
 			data-locked={locked ? "true" : "false"}
-			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
+			data-embedded={embedded ? "true" : "false"}
+			className={cn(
+				!embedded && "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6",
+			)}
 		>
 			{/* 题次元信息栏 */}
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-4">
+			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
 					{taskLabel && (
 						<StatusBadge
@@ -353,13 +359,14 @@ export function ReviewPracticeCard({
 				})}
 			</div>
 
-			{/* 可选思路输入框：帮助记录推导过程，错题本会回显 */}
+			{/* 可选思路输入框：帮助记录推导过程，错题本会回显；提交后若本来没写就不再占位 */}
+			{(!locked || reasoning.trim().length > 0) && (
 			<div className="mt-4">
 				<label
 					htmlFor={`reasoning-${question.id}`}
 					className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
 				>
-					写下你的思路（可选，方便复盘错因）
+					思路记录（可选）
 				</label>
 				<Textarea
 					id={`reasoning-${question.id}`}
@@ -372,12 +379,13 @@ export function ReviewPracticeCard({
 					className="min-h-16 text-sm"
 				/>
 			</div>
+			)}
 
 			{/* 提示与解法展示区（仅常规模式可见，模拟考试模式严禁显示） */}
 			{!examMode && hintText && (
 				<div
 					data-testid="practice-hint-box"
-					className="mt-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-sm text-[var(--text-primary)]"
+					className="mt-4 rounded-lg bg-[var(--bg-elevated)] p-4 text-sm text-[var(--text-primary)]"
 				>
 					<div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
 						<LightbulbIcon className="size-3.5 text-[var(--accent-primary)]" />
@@ -390,7 +398,7 @@ export function ReviewPracticeCard({
 			{!examMode && solution && !locked && (
 				<div
 					data-testid="practice-solution-box"
-					className="mt-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 text-sm text-[var(--text-primary)]"
+					className="mt-4 rounded-lg bg-[var(--bg-elevated)] p-4 text-sm text-[var(--text-primary)]"
 				>
 					<div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-secondary)]">
 						<span className="inline-flex items-center gap-1.5">
@@ -418,7 +426,7 @@ export function ReviewPracticeCard({
 
 			{/* 未提交时的操作条 */}
 			{!locked && (
-				<div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
+				<div className="mt-5 flex flex-col-reverse gap-3 border-t border-[var(--border-hairline)] pt-4 sm:flex-row sm:items-center sm:justify-between">
 					<div className="flex flex-wrap items-center gap-2">
 						{!examMode && question.hasHint && (
 							<Button
@@ -452,7 +460,7 @@ export function ReviewPracticeCard({
 					<Button
 						type="button"
 						data-testid="practice-submit-btn"
-						className="min-h-11 sm:min-h-9"
+						className="min-h-11 w-full sm:min-h-9 sm:w-auto"
 						disabled={!sessionId || selectedChoice === null || submitting || starting}
 						onClick={() => void handleSubmit()}
 					>
@@ -462,53 +470,51 @@ export function ReviewPracticeCard({
 				</div>
 			)}
 
-			{/* 常规模式：提交后的逐题即时反馈 */}
+			{/* 常规模式：提交后的逐题即时反馈。用左侧语义色条而非再套一层卡片，正误同时由图标和文字表达。 */}
 			{showImmediateFeedback && (
 				<section
 					data-testid="practice-feedback"
 					aria-live="polite"
 					className={cn(
-						"mt-5 rounded-xl border p-4",
-						attempt.correct
-							? "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)]"
-							: "border-[var(--semantic-stuck)] bg-[var(--semantic-stuck-bg)]",
+						"mt-5 border-l-2 pl-4",
+						attempt.correct ? "border-[var(--semantic-mastered)]" : "border-[var(--semantic-stuck)]",
 					)}
 				>
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<div className="flex items-center gap-2 text-sm font-semibold">
-							{attempt.correct ? (
-								<>
-									<CheckCircle2Icon className="size-4 text-[var(--semantic-mastered)]" />
-									<span className="text-[var(--semantic-mastered)]">回答正确</span>
-								</>
-							) : (
-								<>
-									<XCircleIcon className="size-4 text-[var(--semantic-stuck)]" />
-									<span className="text-[var(--semantic-stuck)]">这题答错了</span>
-								</>
-							)}
-						</div>
-						<span className="text-xs text-[var(--text-secondary)]">
-							{ASSISTANCE_LABEL[attempt.assistance]} · 你的选择 {formatOptionLetter(attempt.choice)} / 正确答案{" "}
-							<span className="font-mono font-semibold text-[var(--text-primary)]">
-								{formatOptionLetter(attempt.answer)}
-							</span>
-						</span>
+					<div className="flex items-center gap-2 text-base font-semibold">
+						{attempt.correct ? (
+							<>
+								<CheckCircle2Icon className="size-4 text-[var(--semantic-mastered)]" />
+								<span className="text-[var(--semantic-mastered)]">回答正确</span>
+							</>
+						) : (
+							<>
+								<XCircleIcon className="size-4 text-[var(--semantic-stuck)]" />
+								<span className="text-[var(--semantic-stuck)]">这题答错了</span>
+							</>
+						)}
 					</div>
+					<p className="mt-1 text-sm text-[var(--text-secondary)]">
+						你选了{" "}
+						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.choice)}</span>
+						，正确答案是{" "}
+						<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
+						<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
+					</p>
 
 					{attempt.error && (
-						<p className="mt-2.5 text-sm leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
+						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
 							<span className="font-semibold">错因提示：</span>
 							{attempt.error}
 						</p>
 					)}
 
-					<p className="mt-2 text-sm leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
+					<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
 						<span className="font-semibold">解析：</span>
 						{attempt.explanation}
 					</p>
 
-					<div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-3">
+					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
+					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
 						<div className="flex flex-wrap items-center gap-2">
 							{onGenerateVariant && (
 								<Button
@@ -531,9 +537,9 @@ export function ReviewPracticeCard({
 							{!attempt.correct && (
 								<Link
 									href="/mistakes"
-									className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline sm:min-h-9"
+									className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-[var(--text-secondary)] underline underline-offset-4 hover:text-[var(--text-primary)] sm:min-h-9"
 								>
-									已记入错题本
+									去错题本重练
 								</Link>
 							)}
 						</div>
@@ -541,7 +547,7 @@ export function ReviewPracticeCard({
 							<Button
 								type="button"
 								data-testid="practice-continue-btn"
-								className="min-h-11 sm:min-h-9"
+								className="min-h-11 w-full sm:min-h-9 sm:w-auto"
 								onClick={onContinue}
 							>
 								{nextButtonText} <ArrowRightIcon className="size-4" />
@@ -556,7 +562,7 @@ export function ReviewPracticeCard({
 				<section
 					data-testid="exam-locked-notice"
 					aria-live="polite"
-					className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
+					className="mt-5 flex flex-col gap-3 rounded-lg bg-[var(--bg-elevated)] p-4 sm:flex-row sm:items-center sm:justify-between"
 				>
 					<div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
 						<LockIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
@@ -568,7 +574,7 @@ export function ReviewPracticeCard({
 						<Button
 							type="button"
 							data-testid="exam-next-btn"
-							className="min-h-11 sm:min-h-9"
+							className="min-h-11 w-full sm:min-h-9 sm:w-auto"
 							onClick={onContinue}
 						>
 							{nextButtonText} <ArrowRightIcon className="size-4" />

@@ -49,7 +49,7 @@ function StageIcon({ stage }: { stage: LearningStage }) {
 	}
 }
 
-/** 当前课程的知识点列表：展示前置关系、真实作答证据、阶段理由与练习/按需出题入口。 */
+/** 当前课程的知识点列表：展示前置关系、作答记录、阶段理由与练习/按需出题入口。 */
 export function CourseTopicList({
 	topics,
 	allTopics,
@@ -124,11 +124,11 @@ export function CourseTopicList({
 			<div className="flex flex-wrap items-end justify-between gap-3 pb-4">
 				<div>
 					<h3 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
-						知识点与前置关系
+						知识点
 					</h3>
 					<p className="lh-tabular mt-1 text-sm text-[var(--text-secondary)]">
-						共 <span className="font-mono">{topics.length}</span> 个知识点 ·{" "}
-						<span className="font-mono">{totalQuestions}</span> 道可用练习题
+						<span className="font-mono">{topics.length}</span> 个知识点 ·{" "}
+						<span className="font-mono">{totalQuestions}</span> 道练习题
 					</p>
 				</div>
 
@@ -141,8 +141,8 @@ export function CourseTopicList({
 						{(
 							[
 								{ key: "all", label: "全部", count: counts.all },
-								{ key: "attention", label: "待复习或有错题", count: counts.attention },
-								{ key: "mastered", label: "稳定掌握", count: counts.mastered },
+								{ key: "attention", label: "待处理", count: counts.attention },
+								{ key: "mastered", label: "已掌握", count: counts.mastered },
 							] as const
 						).map((tab) => {
 							const active = filter === tab.key;
@@ -170,9 +170,9 @@ export function CourseTopicList({
 
 			{topics.length === 0 ? (
 				<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-6 py-10 text-center">
-					<p className="text-sm font-medium text-[var(--text-primary)]">这门课程还没有知识点</p>
+					<p className="text-sm font-medium text-[var(--text-primary)]">还没有知识点</p>
 					<p className="mt-1.5 text-sm text-[var(--text-secondary)]">
-						可以在新建课程时按行录入知识点，或通过课程包导入带前置关系的知识点。
+						新建课程时按行录入，或导入带知识点的课程包。
 					</p>
 				</div>
 			) : visibleTopics.length === 0 ? (
@@ -261,7 +261,7 @@ export function CourseTopicList({
 													}}
 												>
 													<AlertTriangleIcon aria-hidden="true" className="size-3" />
-													<span>待修错题 {topic.activeErrors}</span>
+													<span>错题 {topic.activeErrors}</span>
 												</span>
 											)}
 										</div>
@@ -273,12 +273,12 @@ export function CourseTopicList({
 											{topic.reason}
 										</p>
 
-										<div className="lh-tabular mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--text-muted)]">
-											<span>作答 {topic.attempts} 次</span>
-											<span>独立答对 {topic.independentCorrect} 次</span>
-											<span>题库 {questionCount} 题</span>
-											{dueDate && !due && <span>下次复习 {dueDate}</span>}
-											{masteredDate && <span>掌握于 {masteredDate}</span>}
+										<div className="lh-tabular mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs text-[var(--text-muted)]">
+											<span>已答 {topic.attempts} 次</span>
+											<span>· 独立答对 {topic.independentCorrect} 次</span>
+											<span>· {questionCount} 道题</span>
+											{dueDate && !due && <span>· 下次复习 {dueDate}</span>}
+											{masteredDate && <span>· 掌握于 {masteredDate}</span>}
 										</div>
 
 										{resolvedPrereqs.length > 0 && (
@@ -390,7 +390,7 @@ export function CourseTopicList({
 													<span>{generating ? "正在生成题目…" : "按需生成题目"}</span>
 												</Button>
 												<span className="text-xs text-[var(--text-muted)]">
-													暂无题目，生成后可开始练习
+													暂无题目
 												</span>
 											</>
 										)}

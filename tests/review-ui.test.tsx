@@ -274,6 +274,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 			document.querySelector('[data-testid="empty-goto-demo"]')?.getAttribute("href"),
 			"/demo",
 		);
+		assert.ok(!document.body.textContent!.includes("模型密钥"), "空态只给下一步，不重复功能教导");
 	});
 
 	it("支持缩短时间与按课程筛选并真实带 query 请求 GET /api/huoran/learning", async () => {
@@ -352,6 +353,11 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		};
 
 		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		// 手机上题目卡片先于队列出现，便于第一屏直接作答
+		const practiceCard = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]');
+		const queueList = document.querySelector<HTMLElement>('[data-testid="review-queue-list"]');
+		assert.ok(practiceCard && queueList);
+		assert.ok((practiceCard.compareDocumentPosition(queueList) & 4) !== 0, "题目卡片应在队列列表之前");
 		// 验证移动端 44px 触控高度类与无障碍 role
 		const opt1 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')!;
 		assert.equal(opt1.getAttribute("role"), "radio");
@@ -384,7 +390,17 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 			"提交后思路输入框必须锁定",
 		);
 		assert.ok(document.querySelector('[data-testid="practice-locked-badge"]'));
-		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /这题答错了/);
+		const feedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
+		assert.match(feedback?.textContent ?? "", /这题答错了/);
+		assert.ok(!feedback?.className.includes("rounded-xl"), "逐题反馈用色条提示，不再套一层浮卡");
+		assert.match(
+			document.querySelector('[data-testid="practice-feedback-error"]')?.textContent ?? "",
+			/把导函数连续与原函数连续混在一起了/,
+		);
+		assert.match(
+			document.querySelector('[data-testid="practice-feedback-explanation"]')?.textContent ?? "",
+			/可导必连续/,
+		);
 
 		// 继续第 2 题并答对
 		await click('[data-testid="practice-continue-btn"]');
@@ -508,6 +524,81 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(report, "交卷后应展示模拟考试成绩单与解析");
 		assert.ok(report.textContent!.includes(secretExplanation), "交卷后应公布完整解析");
 		assert.ok(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), "有错题时应提供错题复做入口");
+	});
+
+	it("模拟考试跳答时先回到未答题，全部答完直接交卷且已交卷不可重答", async () => {
+		const snapshot = makeRichSnapshot();
+		const secretExplanation = "绝密考试解析_跳答场景不得提前泄露";
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `exam-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				const qId = cmd.sessionId.replace("exam-", "");
+				const attempt: GradedAttempt = {
+					id: `exam-att-${qId}`,
+					at: 1700000900000,
+					questionId: qId,
+					topicId: qId === "q1" ? "t1" : "t2",
+					choice: cmd.choice,
+					answer: 0,
+					correct: cmd.choice === 0,
+					assistance: "none",
+					kind: "review",
+					explanation: secretExplanation,
+					error: cmd.choice === 0 ? undefined : "概念条件理解偏差",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.ok(!document.body.textContent!.includes("未解决错题"), "考试期间不显示会随作答变化的统计");
+
+		// 先跳到第 2 题作答，第 1 题仍漏答。
+		await click('[data-testid="queue-item-1"]');
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(
+			document.querySelector('[data-testid="exam-next-btn"]')?.textContent ?? "",
+			/继续下一道未答题/,
+			"有漏题时继续按钮只能引导补答，不能直接交卷",
+		);
+		assert.ok(!document.body.textContent!.includes(secretExplanation), "补答前不得泄露解析");
+
+		await click('[data-testid="exam-next-btn"]');
+		assert.equal(document.querySelector('[data-testid="queue-item-0"]')?.getAttribute("aria-current"), "step");
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+
+		await click('[data-testid="practice-option-1"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(
+			document.querySelector('[data-testid="exam-next-btn"]')?.textContent ?? "",
+			/交卷并查看解析/,
+			"全部作答后即使不在末题也应直接交卷",
+		);
+		await click('[data-testid="exam-next-btn"]');
+
+		const report = document.querySelector('[data-testid="exam-report-panel"]');
+		assert.ok(report, "全部作答后进入成绩单");
+		assert.match(report.textContent ?? "", /共 2 题 · 已答 2 题 · 答对 1 题 · 正确率 50%/);
+		assert.ok(report.textContent!.includes(secretExplanation));
+
+		// 已交卷后点击队列或再次操作都不能重答或重复交卷。
+		await click('[data-testid="queue-item-1"]');
+		assert.ok(document.querySelector('[data-testid="exam-report-panel"]'));
+		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null);
+
+		// 重新开考才清空锁定，恢复为未作答卡片。
+		await click('[data-testid="exam-retake-btn"]');
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"false",
+		);
 	});
 
 	it("提交失败时保留选项与思路草稿不锁定；答题后点击生成变式先 generate 再 start", async () => {

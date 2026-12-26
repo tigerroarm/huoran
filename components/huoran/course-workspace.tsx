@@ -382,11 +382,9 @@ export function CourseWorkspace({
 	const isEditingSelected = Boolean(selectedCourse && editingCourseId === selectedCourse.id && editDraft);
 
 	const headerSummary = useMemo(() => {
-		if (!snapshot) return "按真实作答证据组织知识点、前置关系与复习节奏。";
-		if (snapshot.courses.length === 0) {
-			return "把整门课拆成知识点清单，按真实作答证据推进掌握，也可以免配置直接体验内置导数课程。";
-		}
-		return `共 ${snapshot.courses.length} 门课程 · 今日到期 ${snapshot.stats.due} 个知识点 · 待修错题 ${snapshot.stats.openErrors} 道`;
+		if (!snapshot) return "正在读取课程…";
+		if (snapshot.courses.length === 0) return "还没有课程";
+		return `共 ${snapshot.courses.length} 门课程 · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道`;
 	}, [snapshot]);
 
 	return (
@@ -394,8 +392,7 @@ export function CourseWorkspace({
 			{/* 顶部标题与操作栏：与主内容区共享同一左右对齐线 */}
 			<header className="flex flex-col gap-5 border-b border-[var(--border-hairline)] pb-6 lg:flex-row lg:items-end lg:justify-between">
 				<div className="min-w-0 max-w-2xl">
-					<p className="text-xs font-medium text-[var(--text-muted)]">课程与学习路径</p>
-					<h1 className="mt-1.5 font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
+					<h1 className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
 						课程
 					</h1>
 					<p className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -435,21 +432,24 @@ export function CourseWorkspace({
 						<span>导入课程包</span>
 					</Button>
 
-					<Button
-						type="button"
-						variant="outline"
-						data-testid="course-start-calculus-header"
-						disabled={calculusBusy}
-						onClick={() => void handleStartCalculus()}
-						className="min-h-11 sm:min-h-9"
-					>
-						{calculusBusy ? (
-							<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
-						) : (
-							<BookOpenIcon aria-hidden="true" className="size-4" />
-						)}
-						<span>{calculusBusy ? "载入中…" : "内置导数课程"}</span>
-					</Button>
+					{/* 空态时由下方唯一主行动载入内置课程，避免同一屏重复两个相同入口 */}
+					{courses.length > 0 && (
+						<Button
+							type="button"
+							variant="outline"
+							data-testid="course-start-calculus-header"
+							disabled={calculusBusy}
+							onClick={() => void handleStartCalculus()}
+							className="min-h-11 sm:min-h-9"
+						>
+							{calculusBusy ? (
+								<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
+							) : (
+								<BookOpenIcon aria-hidden="true" className="size-4" />
+							)}
+							<span>{calculusBusy ? "载入中…" : "内置导数课程"}</span>
+						</Button>
+					)}
 				</div>
 			</header>
 
@@ -564,13 +564,13 @@ export function CourseWorkspace({
 				<section
 					aria-label="开始第一门课程"
 					data-testid="course-empty-state"
-					className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6 shadow-[var(--shadow-card)] md:p-8"
+					className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
 				>
-					<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有课程</h2>
+					<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">开始第一门课程</h2>
 					<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
-						无需配置模型密钥，就可以先载入内置的导数课程体验知识点前置关系与做题推进；也可以手动创建自己的课程或导入他人分享的 JSON 课程包。
+						先载入内置导数课程；也可以从上方新建课程或导入课程包。
 					</p>
-					<div className="mt-5 flex flex-wrap items-center gap-3">
+					<div className="mt-4 flex flex-wrap items-center gap-3">
 						<Button
 							type="button"
 							data-testid="course-empty-start-calculus"
@@ -583,33 +583,7 @@ export function CourseWorkspace({
 							) : (
 								<BookOpenIcon aria-hidden="true" className="size-4" />
 							)}
-							<span>{calculusBusy ? "正在载入…" : "免配置开始内置导数课程"}</span>
-						</Button>
-
-						<Button
-							type="button"
-							variant="outline"
-							onClick={() => {
-								setCreateError(null);
-								setOpenPanel("create");
-							}}
-							className="min-h-11 sm:min-h-9"
-						>
-							<PlusIcon aria-hidden="true" className="size-4" />
-							<span>手动新建课程</span>
-						</Button>
-
-						<Button
-							type="button"
-							variant="outline"
-							onClick={() => {
-								setImportError(null);
-								setOpenPanel("import");
-							}}
-							className="min-h-11 sm:min-h-9"
-						>
-							<UploadIcon aria-hidden="true" className="size-4" />
-							<span>导入课程包 JSON</span>
+							<span>{calculusBusy ? "正在载入…" : "载入内置导数课程"}</span>
 						</Button>
 					</div>
 				</section>
@@ -726,7 +700,7 @@ export function CourseWorkspace({
 												data-testid="course-exam-link"
 											>
 												<ClipboardCheckIcon aria-hidden="true" className="size-4" />
-												<span>课程模拟测验</span>
+												<span>模拟考试</span>
 											</Link>
 										</Button>
 
@@ -769,7 +743,7 @@ export function CourseWorkspace({
 								{/* 真实进度与计划参数（克制行内事实，不堆砌指标卡） */}
 								<dl className="mt-5 grid gap-3 border-t border-[var(--border-hairline)] pt-4 text-sm sm:grid-cols-2 xl:grid-cols-4">
 									<div className="space-y-1">
-										<dt className="text-xs text-[var(--text-muted)]">稳定掌握</dt>
+										<dt className="text-xs text-[var(--text-muted)]">掌握进度</dt>
 										<dd
 											data-testid="course-detail-progress"
 											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
@@ -781,7 +755,7 @@ export function CourseWorkspace({
 									<div className="space-y-1">
 										<dt className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
 											<ClockIcon aria-hidden="true" className="size-3.5" />
-											<span>每日学习时长</span>
+											<span>每日时长</span>
 										</dt>
 										<dd
 											data-testid="course-detail-minutes"
@@ -794,7 +768,7 @@ export function CourseWorkspace({
 									<div className="space-y-1">
 										<dt className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
 											<CalendarIcon aria-hidden="true" className="size-3.5" />
-											<span>考试或目标日期</span>
+											<span>目标日期</span>
 										</dt>
 										<dd
 											data-testid="course-detail-exam-date"
@@ -805,7 +779,7 @@ export function CourseWorkspace({
 									</div>
 
 									<div className="space-y-1">
-										<dt className="text-xs text-[var(--text-muted)]">待处理任务</dt>
+										<dt className="text-xs text-[var(--text-muted)]">待处理</dt>
 										<dd className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]">
 											到期 {selectedSummary.dueCount} · 错题 {selectedSummary.openErrorCount}
 										</dd>

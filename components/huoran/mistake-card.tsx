@@ -17,7 +17,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
-import { cn } from "@/lib/utils";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
@@ -163,9 +162,9 @@ export function MistakeCard({
 					{question.options.map((optionText, idx) => (
 						<li
 							key={`${question.id}-preview-${idx}`}
-							className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--text-primary)]"
+							className="flex items-start gap-2.5 text-sm text-[var(--text-primary)]"
 						>
-							<span className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-secondary)]">
+							<span className="mt-0.5 w-4 shrink-0 font-mono text-xs font-semibold text-[var(--text-secondary)]">
 								{formatOptionLetter(idx)}.
 							</span>
 							<span className="min-w-0 flex-1 leading-relaxed">{optionText}</span>
@@ -180,7 +179,7 @@ export function MistakeCard({
 					data-testid={`mistake-spoiler-guard-${question.id}`}
 					className="mt-3 text-xs text-[var(--text-muted)]"
 				>
-					已默认隐藏你的上次作答、错因、正确解法与复习历史，避免重练前泄题；可先直接重练，或按需展开复盘。
+					上次作答与解析已收起。
 				</p>
 			)}
 
@@ -228,7 +227,7 @@ export function MistakeCard({
 						onClick={() => setDetailsOpen((open) => !open)}
 					>
 						{detailsOpen ? <ChevronUpIcon className="size-3.5" /> : <ChevronDownIcon className="size-3.5" />}
-						{detailsOpen ? "收起错因与解法" : "展开错因与解法"}
+						{detailsOpen ? "收起错因与解法" : "查看错因与解法"}
 					</Button>
 					<Button
 						type="button"
@@ -258,12 +257,12 @@ export function MistakeCard({
 				</div>
 			)}
 
-			{/* 主动展开后的完整复盘区：我的答案/思路、错误原因、正确解法 */}
+			{/* 主动展开后的完整复盘区：我的答案/思路、错误原因、正确解法；直接展开在卡片内，不再套一层浮卡 */}
 			{detailsOpen && (
 				<section
 					data-testid={`mistake-solution-panel-${question.id}`}
 					aria-label="错因与正确解法"
-					className="mt-4 space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-sm"
+					className="mt-4 space-y-3 border-t border-[var(--border-hairline)] pt-4 text-sm"
 				>
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
@@ -284,21 +283,21 @@ export function MistakeCard({
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
 						<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">错误原因</h3>
-						<p className="mt-1 leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+						<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
 							{attempt.error || "与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。"}
 						</p>
 					</div>
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
 						<h3 className="text-xs font-semibold text-[var(--semantic-mastered)]">正确解法</h3>
-						<p className="mt-1 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
+						<p className="mt-1.5 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
 							正确答案：
 							<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
 								{correctLetter}
 							</span>
 							{correctText ? ` · ${correctText}` : ""}
 						</p>
-						<p className="mt-1.5 leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
+						<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
 							{attempt.explanation}
 						</p>
 					</div>
@@ -310,7 +309,7 @@ export function MistakeCard({
 				<section
 					data-testid={`mistake-history-panel-${question.id}`}
 					aria-label="复习历史"
-					className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
+					className="mt-4 border-t border-[var(--border-hairline)] pt-4"
 				>
 					<h3 className="text-xs font-semibold text-[var(--text-secondary)]">
 						复习历史（共 {orderedHistory.length} 次记录）
@@ -318,11 +317,11 @@ export function MistakeCard({
 					{orderedHistory.length === 0 ? (
 						<p className="mt-2 text-xs text-[var(--text-muted)]">暂无历史记录。</p>
 					) : (
-						<ol className="mt-3 space-y-2.5">
+						<ol className="mt-2 divide-y divide-[var(--border-hairline)]">
 							{orderedHistory.map((entry) => (
 								<li
 									key={entry.id}
-									className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
+									className="py-2.5 text-xs first:pt-0 last:pb-0"
 								>
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<div className="flex items-center gap-2">
@@ -360,9 +359,9 @@ export function MistakeCard({
 			{activePractice && (
 				<div
 					data-testid={`mistake-inline-practice-${question.id}`}
-					className={cn("mt-4 border-t border-[var(--border-hairline)] pt-4")}
+					className="mt-4 border-t border-[var(--border-hairline)] pt-4"
 				>
-					<div className="mb-3 flex items-center justify-between gap-2">
+					<div className="mb-2 flex items-center justify-between gap-2">
 						<span className="text-xs font-semibold text-[var(--text-secondary)]">
 							{activePractice.kind === "variant" ? "变式题即时检验" : "原题立即重练"}
 						</span>
@@ -370,6 +369,7 @@ export function MistakeCard({
 							type="button"
 							variant="ghost"
 							size="xs"
+							className="min-h-11 sm:min-h-7"
 							onClick={() => setActivePractice(null)}
 						>
 							收起练习区
@@ -386,6 +386,7 @@ export function MistakeCard({
 						onContinue={() => setActivePractice(null)}
 						continueLabel="完成并收起"
 						fetchImpl={fetchImpl}
+						embedded
 					/>
 				</div>
 			)}

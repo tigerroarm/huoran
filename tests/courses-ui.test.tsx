@@ -412,6 +412,10 @@ describe("CourseWorkspace UI interactions", () => {
 
 		assert.equal(getUrls[0], "/api/huoran/learning?timeZone=Asia%2FShanghai");
 		assert.ok(queryTestId("course-empty-state"));
+		assert.match(document.body.textContent ?? "", /还没有课程/);
+		assert.ok(!document.body.textContent!.includes("真实作答证据"));
+		assert.ok(!document.body.textContent!.includes("把整门课拆成知识点清单"));
+		assert.equal(document.querySelectorAll('[data-testid="course-empty-start-calculus"]').length, 1);
 		// 链接资料 /materials、讲义、地图、记忆均应就绪。
 		assert.equal(byTestId("course-link-materials").getAttribute("href"), "/materials");
 		assert.equal(byTestId("course-link-handbooks").getAttribute("href"), "/handbooks");
@@ -432,6 +436,14 @@ describe("CourseWorkspace UI interactions", () => {
 
 		await mountWorkspace({ initialCourseId: "course-b" });
 
+		assert.equal(document.body.querySelector("h1")?.textContent, "课程");
+		assert.ok(
+			document.body.textContent!.includes("共 2 门课程 · 今日到期 1 个知识点 · 未解决错题 1 道"),
+			"页头应直接显示实际学习状态",
+		);
+		assert.ok(!document.body.textContent!.includes("真实作答证据"));
+		assert.ok(!document.body.textContent!.includes("课程与学习路径"));
+		assert.ok(!document.body.textContent!.includes("知识点与前置关系"));
 		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
 		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
 		assert.equal(byTestId("course-detail-progress").textContent, "1 / 3 个知识点");
