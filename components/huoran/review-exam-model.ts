@@ -40,10 +40,19 @@ export function buildExamReviewUrl(courseId: string, examId?: string | null): st
 	return `/review?${parts.join("&")}`;
 }
 
-/** 离开考试回今日复习时清除 mode=exam 与 exam，仅保留当前课程筛选。 */
-export function buildReviewUrl(courseId?: string | null): string {
+/**
+ * 构造日常复习可分享地址：同步 course（选全部移除）与有效 minutes，
+ * 始终清除上一门课的 topic、question、exam、mode，避免刷新回跳旧课或旧焦点。
+ */
+export function buildReviewUrl(courseId?: string | null, minutes?: number | null): string {
+	const parts: string[] = [];
 	const trimmed = courseId?.trim();
-	return trimmed ? `/review?course=${encodeURIComponent(trimmed)}` : "/review";
+	if (trimmed) parts.push(`course=${encodeURIComponent(trimmed)}`);
+	if (typeof minutes === "number" && Number.isFinite(minutes)) {
+		const normalized = Math.trunc(minutes);
+		if (normalized > 0) parts.push(`minutes=${normalized}`);
+	}
+	return parts.length > 0 ? `/review?${parts.join("&")}` : "/review";
 }
 
 /** 只替换地址栏，不触发服务端导航或重新挂载当前作答界面。 */
@@ -52,7 +61,7 @@ export function replaceReviewUrl(next: string): void {
 	try {
 		const current = new URL(window.location.href);
 		if (current.protocol !== "http:" && current.protocol !== "https:") return;
-		if (`${current.pathname}${current.search}` === next) return;
+		if (`${current.pathname}${current.search}${current.hash}` === next) return;
 		window.history.replaceState(null, "", next);
 	} catch {
 		// 受限或非标准地址环境下跳过同步，不影响考试本身。

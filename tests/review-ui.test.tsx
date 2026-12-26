@@ -144,7 +144,14 @@ async function setSelectValue(selector: string, value: string) {
 	const el = document.querySelector<HTMLSelectElement>(selector);
 	assert.ok(el, `期望找到下拉框: ${selector}`);
 	await act(async () => {
-		Object.defineProperty(el, "value", { configurable: true, writable: true, value });
+		const options = [...el.options];
+		const matched = options.find((option) => option.value === value);
+		if (matched) {
+			// 仅设置目标 option.selected = true，保留 linkedom 原生 value getter（给其它项赋 false 会清空选中态）。
+			matched.selected = true;
+		} else {
+			Object.defineProperty(el, "value", { configurable: true, writable: true, value });
+		}
 		el.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
 		await new Promise((resolve) => setTimeout(resolve, 15));
 	});
@@ -383,6 +390,13 @@ describe("review-model 纯逻辑契约", () => {
 		assert.equal(buildExamReviewUrl("c1"), "/review?mode=exam&course=c1");
 		assert.equal(buildReviewUrl("c1"), "/review?course=c1");
 		assert.equal(buildReviewUrl(), "/review");
+		assert.equal(buildReviewUrl("c1", 25), "/review?course=c1&minutes=25");
+		assert.equal(buildReviewUrl("", 25), "/review?minutes=25");
+		assert.equal(buildReviewUrl(undefined, 15), "/review?minutes=15");
+		assert.equal(buildReviewUrl("c 1", 20), "/review?course=c%201&minutes=20");
+		assert.equal(buildReviewUrl("c1", 0), "/review?course=c1");
+		assert.equal(buildReviewUrl("", -5), "/review");
+		assert.equal(buildReviewUrl("c1", Number.NaN), "/review?course=c1");
 		assert.equal(
 			buildExamHistoryUrl("c 1", 10, 10),
 			"/api/huoran/learning/exams?courseId=c%201&offset=10&limit=10",
@@ -3077,14 +3091,39 @@ describe("ReviewWorkspace 冻结本轮与迟到请求", () => {
 
 		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		// 切课请求在途时不提前改写课程筛选、队列或地址栏，避免旧课内容被显示成新课。
 		await setSelectValue('[data-testid="review-course-select"]', "c2");
-		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
-		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.equal(
+			document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value,
+			"",
+			"c2 请求未返回前下拉框仍应保持当前已生效课程",
+		);
+		assert.equal(currentHref, "http://localhost:3000/review", "c2 请求未返回前不得提前改写地址栏");
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+
+		// 后一次选择 c1 成功返回后立即应用 c1 的队列、下拉框与地址栏。
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.equal(
+			document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value,
+			"c1",
+		);
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+
 		await act(async () => {
 			releaseC2?.(Response.json(lateC2));
 			await new Promise((resolve) => setTimeout(resolve, 15));
 		});
+		assert.equal(
+			document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value,
+			"c1",
+			"旧课程迟到响应不得重置后一次课程选择",
+		);
+		assert.equal(
+			currentHref,
+			"http://localhost:3000/review?course=c1",
+			"旧课程迟到响应不得覆盖后一次选择对应的地址栏",
+		);
 		assert.match(
 			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
 			/函数 f\(x\)/,
@@ -4443,6 +4482,468 @@ describe("复习投影接入与陈旧课程恢复", () => {
 		assert.equal(document.querySelector('a[href="/mistakes"]')?.textContent?.trim(), "查看错题本");
 		assert.equal(document.querySelector('[data-testid="minutes-15"]'), null, "考试页不得残留复习时长条");
 		assert.equal(document.querySelectorAll('[data-testid="review-course-select"]').length, 1, "考试页只保留考场自身切课器");
+	});
+});
+
+describe("复习地址同步、焦点清除与异步切课边界", () => {
+	function parseCurrentHrefQuery() {
+		const url = new URL(currentHref);
+		const raw: Record<string, string> = {};
+		for (const [key, value] of url.searchParams.entries()) raw[key] = value;
+		return parseReviewQuery(raw);
+	}
+
+	async function remountFromCurrentHref(fetchMock: typeof fetch) {
+		await act(async () => {
+			root?.unmount();
+		});
+		host?.remove();
+		root = undefined;
+		host = undefined;
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+	}
+
+	it("id 指定课切其它课与全部课程会同步地址、清除旧课参数并保留 minutes，刷新不回跳且不卸载组件", async () => {
+		const fullPlan = [
+			...makeRichSnapshot().plan,
+			{
+				topicId: "t3",
+				title: "线性无关",
+				kind: "review" as const,
+				reason: "c2 到期复习",
+				minutes: 4,
+				questionId: "q3",
+			},
+		];
+		const courseOptions = [
+			{ id: "c1", title: "微积分基础" },
+			{ id: "c2", title: "线性代数" },
+		];
+		const getUrls: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = String(input);
+				getUrls.push(url);
+				const parsed = new URL(url, "http://localhost");
+				const cid = parsed.searchParams.get("courseId") ?? undefined;
+				const mins = Number(parsed.searchParams.get("minutes") ?? "10");
+				const snap = makeReviewSnapshot({
+					...(cid ? { courseId: cid } : {}),
+					plan: fullPlan,
+					courseOptions,
+				});
+				return Response.json({
+					...snap,
+					minutes: mins,
+					stats: cid === "c2"
+						? { ...snap.stats, due: 1, openErrors: 0 }
+						: cid === "c1"
+							? { ...snap.stats, due: 2, openErrors: 1 }
+							: { ...snap.stats, due: 3, openErrors: 1 },
+				});
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		// 从带完整旧参数的地址进入 c1（含 topic、question、exam、mode、minutes）
+		setWindowUrl("/review?course=c1&topic=t1&question=q1&exam=old-exam&mode=review&minutes=25");
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+		const mountedWrapper = host?.firstElementChild;
+		assert.ok(mountedWrapper);
+		assert.ok(document.querySelector('[data-testid="clear-focus-btn"]'), "初始带 topic/question 时应显示清焦点按钮");
+
+		// 切到 c2：同步 course=c2、保留 minutes=25、清除上一门课的 topic/question/exam/mode，且组件不卸载
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.equal(host?.firstElementChild, mountedWrapper, "地址同步只替换 history，不得重新挂载组件");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c2&minutes=25");
+		assert.equal(document.querySelector('[data-testid="clear-focus-btn"]'), null, "切课后应清除旧课焦点");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+
+		// 模拟浏览器刷新：按当前地址重进，停留在 c2 与 25 分钟，不得悄悄切回 c1
+		await remountFromCurrentHref(fetchMock);
+		const afterRefreshC2Url = new URL(getUrls.at(-1)!, "http://localhost");
+		assert.equal(afterRefreshC2Url.searchParams.get("courseId"), "c2");
+		assert.equal(afterRefreshC2Url.searchParams.get("minutes"), "25");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c2");
+		assert.equal(document.querySelector('[data-testid="minutes-25"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+
+		// 选「全部课程」：移除 course，仍保留 minutes=25
+		await setSelectValue('[data-testid="review-course-select"]', "");
+		assert.equal(currentHref, "http://localhost:3000/review?minutes=25");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "");
+
+		// 再次刷新仍停留在全部课程与 25 分钟
+		await remountFromCurrentHref(fetchMock);
+		const afterRefreshAllUrl = new URL(getUrls.at(-1)!, "http://localhost");
+		assert.equal(afterRefreshAllUrl.searchParams.get("courseId"), null);
+		assert.equal(afterRefreshAllUrl.searchParams.get("minutes"), "25");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "");
+	});
+
+	it("清空指定题目按钮同步清除地址中的 topic/question/exam/mode 并保留 course 与 minutes，刷新不再回到旧焦点", async () => {
+		const snapC1 = makeReviewSnapshot({ courseId: "c1" });
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const mins = Number(new URL(String(input), "http://localhost").searchParams.get("minutes") ?? "10");
+				return Response.json({ ...snapC1, minutes: mins });
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		// 聚焦 c1 的第二题 q2，并携带多余的 exam/mode/minutes
+		setWindowUrl("/review?course=c1&topic=t2&question=q2&exam=stale-exam&mode=review&minutes=25");
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+		assert.ok(document.querySelector('[data-testid="clear-focus-btn"]'));
+
+		await click('[data-testid="clear-focus-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=25");
+		assert.equal(document.querySelector('[data-testid="clear-focus-btn"]'), null);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+
+		// 刷新后不再回到旧的 q2 焦点，仍保持 c1 与 25 分钟
+		await remountFromCurrentHref(fetchMock);
+		assert.equal(document.querySelector('[data-testid="clear-focus-btn"]'), null);
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c1");
+		assert.equal(document.querySelector('[data-testid="minutes-25"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+
+		// 反例：无 course 无 minutes 的独立焦点链接清焦点后回到干净 /review
+		setWindowUrl("/review?topic=t2&question=q2");
+		await remountFromCurrentHref(fetchMock);
+		assert.ok(document.querySelector('[data-testid="clear-focus-btn"]'));
+		await click('[data-testid="clear-focus-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review");
+	});
+
+	it("退出考试与错题复做保留上次复习时间，同时保持既有考试地址、历史查看语义及组件不卸载", async () => {
+		const base = makeRichSnapshot();
+		const activeExam = makeExam({ id: "exam-active-min", courseId: "c1", questionIds: ["q1"] });
+		const historyReport = makeExam({
+			id: "hist-min-1",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001100000,
+			attempts: [{
+				id: "att-hist-min-1",
+				at: 1700001100000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 1,
+				answer: 0,
+				correct: false,
+				assistance: "none",
+				kind: "review",
+				explanation: "历史错题解析",
+				error: "需要复做",
+			}],
+		});
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					return Response.json({
+						exams: [{
+							id: "hist-min-1",
+							courseId: "c1",
+							startedAt: 1700001090000,
+							submittedAt: 1700001100000,
+							total: 1,
+							answered: 1,
+							correct: 0,
+						}],
+						nextOffset: null,
+					});
+				}
+				const mins = Number(new URL(url, "http://localhost").searchParams.get("minutes") ?? "10");
+				return Response.json({ ...base, minutes: mins });
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "exam-start") return Response.json({ exam: activeExam });
+			if (cmd.action === "exam-get") return Response.json({ exam: historyReport });
+			if (cmd.action === "exam-save") {
+				return Response.json({
+					exam: { ...activeExam, answers: [{ questionId: cmd.questionId, choice: cmd.choice }] },
+				});
+			}
+			if (cmd.action === "exam-submit") {
+				return Response.json({
+					exam: {
+						...activeExam,
+						answers: [{ questionId: "q1", choice: 1 }],
+						submittedAt: 1700001200000,
+						attempts: historyReport.attempts,
+					},
+				});
+			}
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?course=c1");
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+		await click('[data-testid="minutes-20"]');
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=20");
+
+		// 进入考试：保持原考试地址语义（不附带 minutes），并验证历史查看地址语义不变
+		await click('[data-testid="mode-exam-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1");
+		await click('[data-testid="exam-history-toggle"]');
+		await click('[data-testid="exam-history-item-hist-min-1"]');
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1&exam=hist-min-1");
+
+		// 从历史报告退出考试回到今日复习：恢复上次选择的 20 分钟并清除 mode/exam
+		await click('[data-testid="mode-review-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=20");
+		assert.equal(document.querySelector('[data-testid="minutes-20"]')?.getAttribute("aria-pressed"), "true");
+
+		// 再次进入考试、答错交卷后点「错题复做」：同样清除 mode/exam 并保留上次复习时间 20 分钟
+		await click('[data-testid="mode-exam-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1");
+		await click('[data-testid="practice-option-1"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="exam-finish-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1&exam=exam-active-min");
+		await click('[data-testid="exam-redo-wrong-btn"]');
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=20");
+		assert.equal(document.querySelector('[data-testid="minutes-20"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(document.querySelector("aside h2")?.textContent ?? "", /错题复做/);
+	});
+
+	it("异步切课失败不把旧课题目、上一门课统计或过时反馈显示为新课，不致误提交且可重试恢复", async () => {
+		const fullPlan = [
+			...makeRichSnapshot().plan,
+			{
+				topicId: "t3",
+				title: "线性无关",
+				kind: "review" as const,
+				reason: "c2 到期复习",
+				minutes: 4,
+				questionId: "q3",
+			},
+		];
+		const courseOptions = [
+			{ id: "c1", title: "微积分基础" },
+			{ id: "c2", title: "线性代数" },
+		];
+		const snapC1: ReviewLearningSnapshot = {
+			...makeReviewSnapshot({ courseId: "c1", plan: fullPlan, courseOptions }),
+			minutes: 25,
+			stats: {
+				masteredToday: 4,
+				masteredWeek: 9,
+				correctedToday: 2,
+				due: 7,
+				openErrors: 3,
+				delayedCorrect: 2,
+				delayedTotal: 3,
+			},
+		};
+		const snapC2: ReviewLearningSnapshot = {
+			...makeReviewSnapshot({ courseId: "c2", plan: fullPlan, courseOptions }),
+			minutes: 25,
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 1,
+				openErrors: 0,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		};
+		let failC2Once = true;
+		let failC1Once = true;
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const cid = new URL(String(input), "http://localhost").searchParams.get("courseId");
+				if (cid === "c2") {
+					if (failC2Once) {
+						failC2Once = false;
+						return Response.json({ error: "切课服务暂时不可用" }, { status: 503 });
+					}
+					return Response.json(snapC2);
+				}
+				if (cid === "c1" && !failC2Once && failC1Once) {
+					failC1Once = false;
+					return Response.json({ error: "切回微积分失败" }, { status: 503 });
+				}
+				return Response.json(snapC1);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				return Response.json({
+					attempt: {
+						id: "att-c1-ok",
+						at: 1700001300000,
+						questionId: "q1",
+						topicId: "t1",
+						choice: cmd.choice,
+						answer: 0,
+						correct: true,
+						assistance: "none",
+						kind: "review",
+						explanation: "微积分旧课反馈解析",
+					},
+				});
+			}
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?course=c1&minutes=25");
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+		// 先在 c1 完成一道题，让页面存在旧课反馈与旧课统计
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /微积分旧课反馈解析/);
+
+		// 切到 c2 失败：下拉框、地址、统计、题目与反馈全部保持在 c1，不挂在 c2 名下
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.equal(
+			document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value,
+			"c1",
+			"切课失败时下拉框不得切到新课",
+		);
+		assert.equal(
+			currentHref,
+			"http://localhost:3000/review?course=c1&minutes=25",
+			"切课失败时地址不得切到新课",
+		);
+		assert.match(document.body.textContent ?? "", /切课服务暂时不可用/);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /微积分旧课反馈解析/);
+		assert.match(document.querySelector("dl")?.textContent ?? "", /待复习7/);
+
+		// 重试选择 c2 成功：清除错误与旧课反馈，原子切换到 c2 的题目、统计与地址
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c2");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c2&minutes=25");
+		assert.doesNotMatch(document.body.textContent ?? "", /切课服务暂时不可用/);
+		assert.equal(document.querySelector('[data-testid="practice-feedback"]'), null, "切课成功后不得残留上一门课反馈");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.match(document.querySelector("dl")?.textContent ?? "", /待复习1/);
+
+		// 未作答状态下切课失败：同样不把 c2 题目显示成 c1，防止误提交，重试后成功切回 c1
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c2");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c2&minutes=25");
+		assert.match(document.body.textContent ?? "", /切回微积分失败/);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c1");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=25");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+	});
+
+	it("切课响应晚到不能抹去在途作答，也不能覆盖后一次选择或弹出过期错误", async () => {
+		const fullPlan = [
+			...makeRichSnapshot().plan,
+			{
+				topicId: "t3",
+				title: "线性无关",
+				kind: "review" as const,
+				reason: "c2 到期复习",
+				minutes: 4,
+				questionId: "q3",
+			},
+		];
+		const courseOptions = [
+			{ id: "c1", title: "微积分基础" },
+			{ id: "c2", title: "线性代数" },
+		];
+		const snapC1 = makeReviewSnapshot({ courseId: "c1", plan: fullPlan, courseOptions });
+		const snapC2 = makeReviewSnapshot({ courseId: "c2", plan: fullPlan, courseOptions });
+		const snapAll = makeReviewSnapshot({ plan: fullPlan, courseOptions });
+
+		let releaseLateC2ForAnswer: ((response: Response) => void) | undefined;
+		let releaseLateC2Failure: ((response: Response) => void) | undefined;
+		let c2RequestCount = 0;
+
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const cid = new URL(String(input), "http://localhost").searchParams.get("courseId");
+				if (cid === "c2") {
+					c2RequestCount += 1;
+					if (c2RequestCount === 1) {
+						return await new Promise<Response>((resolve) => {
+							releaseLateC2ForAnswer = resolve;
+						});
+					}
+					return await new Promise<Response>((resolve) => {
+						releaseLateC2Failure = resolve;
+					});
+				}
+				if (cid === "c1") return Response.json(snapC1);
+				return Response.json(snapAll);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				return Response.json({
+					attempt: {
+						id: "att-in-flight-answer",
+						at: 1700001400000,
+						questionId: "q1",
+						topicId: "t1",
+						choice: cmd.choice,
+						answer: 0,
+						correct: true,
+						assistance: "none",
+						kind: "review",
+						explanation: "切课在途期间已提交的作答解析",
+					},
+				});
+			}
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?course=c1&minutes=15");
+		await mount(<ReviewWorkspace initialQuery={parseCurrentHrefQuery()} fetchImpl={fetchMock} />);
+
+		// 场景 1：切到 c2 在途时，用户在原课 c1 上完成作答；c2 响应晚到绝不能抹去作答或改写地址
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.ok(releaseLateC2ForAnswer, "c2 请求应在途");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c1");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=15");
+
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /切课在途期间已提交的作答解析/);
+
+		await act(async () => {
+			releaseLateC2ForAnswer?.(Response.json(snapC2));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "c1");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=15");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+			"晚到的切课响应不得解锁或抹去已完成作答",
+		);
+		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /切课在途期间已提交的作答解析/);
+
+		// 场景 2：切到 c2 在途时，用户又改选「全部课程」并成功；晚到的 c2 失败响应不得重置后一次选择或弹出过时报错
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.ok(releaseLateC2Failure, "第二次 c2 请求应在途");
+		await setSelectValue('[data-testid="review-course-select"]', "");
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "");
+		assert.equal(currentHref, "http://localhost:3000/review?minutes=15");
+
+		await act(async () => {
+			releaseLateC2Failure?.(Response.json({ error: "过期 c2 失败提示" }, { status: 503 }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "");
+		assert.equal(currentHref, "http://localhost:3000/review?minutes=15");
+		assert.doesNotMatch(document.body.textContent ?? "", /过期 c2 失败提示/);
 	});
 });
 
