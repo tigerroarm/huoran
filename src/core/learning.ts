@@ -27,6 +27,13 @@ export interface LearningCourse {
 	archivedAt?: number;
 }
 
+export interface MaterialReference {
+	id: string;
+	line: number;
+	page?: number;
+	revision: string;
+}
+
 export interface LearningTopic {
 	id: string;
 	courseId: string;
@@ -42,6 +49,8 @@ export interface LearningTopic {
 	activeErrors: number;
 	reason: string;
 	prerequisites: string[];
+	/** 服务端核对过的本地教材定位；只在资料仍匹配时使用。 */
+	materialRef?: MaterialReference;
 }
 
 export interface PracticeQuestion {
@@ -52,6 +61,7 @@ export interface PracticeQuestion {
 	source: "course" | "handbook" | "chat" | "generated";
 	citation?: string;
 	hasHint: boolean;
+	materialRef?: MaterialReference;
 }
 
 /** 只有提交后才发送标准答案。选项一律从 0 编号。 */
@@ -121,6 +131,8 @@ export interface LearningCourseInput {
 	minutes?: number;
 	topics: string[];
 	sourceId?: string;
+	/** 仅绑定资料的新课可从提纲带入原始标题/行号；服务端会重新核对。 */
+	topicAnchors?: { title: string; line: number }[];
 }
 
 /** 客户端只提交选择，不能提交分数、掌握状态、是否属于变式或复习日期。 */

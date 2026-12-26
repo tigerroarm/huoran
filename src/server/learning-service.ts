@@ -5,10 +5,9 @@ import { learningGuidance } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse } from "./learning-courses.ts";
-import { generatePracticeQuestion } from "./learning-generation.ts";
+import { assertGeneratedMaterialCurrent, generatePracticeQuestion } from "./learning-generation.ts";
 import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { actOnSession, getHelp, LearningError, required, startPractice, submitPractice } from "./learning-session.ts";
-import { readLearningMaterial } from "./learning-materials.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
 
 export function withLedger<T>(work: (store: LearningLedger) => T, write = false): T {
@@ -33,10 +32,8 @@ export function evidencePrompt(query: string, topics: LearningTopic[]) {
 
 export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCommand, {action:"generate"}>, now: number): LearningResult {
 	switch (input.action) {
-		case "create": {
-			if (input.course.sourceId && !readLearningMaterial(input.course.sourceId)) throw new LearningError("找不到指定资料。", 404);
+		case "create":
 			return { courseId: createLearningCourse(store, input.course, now).id };
-		}
 		case "update": {
 			const course = required(store.course(input.courseId), "找不到这门课程。");
 			store.saveCourse({ ...course, title: input.title, goal: input.goal, examDate: input.examDate || undefined, minutes: input.minutes });
@@ -82,6 +79,7 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 	});
 	const question = await generatePracticeQuestion(course, topic, original?.prompt, signal);
 	return withLedger(store => {
+		if (course.sourceId) assertGeneratedMaterialCurrent(course.sourceId, question.materialRef);
 		const existing = store.questions(course.id).find(q => q.prompt.normalize("NFKC") === question.prompt.normalize("NFKC"));
 		if (existing) throw new LearningError("模型重复了已有题目，请换一道。", 409);
 		return { questionId: addPracticeQuestion(store, topic.id, question, "generated").id };

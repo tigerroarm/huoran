@@ -6,7 +6,8 @@ import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
 /** 发给未交卷学生的选项不包含答案、误区、解析或尚未领取的提示。 */
 export function studentQuestion(q: StoredQuestion): PracticeQuestion {
 	return { id: q.id, topicId: q.topicId, prompt: q.prompt, options: q.options,
-		source: q.source, hasHint: q.hasHint, ...(q.citation && { citation: q.citation }) };
+		source: q.source, hasHint: q.hasHint, ...(q.citation && { citation: q.citation }),
+		...(q.materialRef && { materialRef: { ...q.materialRef } }) };
 }
 
 export interface SnapshotOptions {

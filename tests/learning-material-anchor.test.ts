@@ -1,0 +1,484 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, beforeEach, test } from "node:test";
+import type { LearningCourse, LearningTopic, MaterialReference } from "../src/core/index.ts";
+
+// 在加载服务端模块前隔离数据目录、模型凭据与配置；全过程离线。
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "huoran-material-anchor-"));
+const dataDir = path.join(root, "data");
+const materialsDir = path.join(dataDir, "huoran", "materials");
+const envKeys = ["LH_DATA_DIR", "LH_AUTH_FILE", "LH_PUBLIC_DEMO", "LH_IGNORE_ENV_KEYS", "OPENAI_API_KEY"] as const;
+const previousEnv = new Map<string, string | undefined>();
+for (const key of envKeys) previousEnv.set(key, process.env[key]);
+process.env.LH_DATA_DIR = dataDir;
+process.env.LH_AUTH_FILE = path.join(root, "auth.json");
+process.env.LH_IGNORE_ENV_KEYS = "1";
+delete process.env.LH_PUBLIC_DEMO;
+process.env.OPENAI_API_KEY = "offline-anchor-test-key";
+
+const originalFetch = globalThis.fetch;
+let networkCalls = 0;
+globalThis.fetch = async () => {
+	networkCalls++;
+	throw new Error("Unexpected network in material anchor tests");
+};
+
+const {
+	deleteLearningMaterial,
+	importLearningMaterial,
+	proofreadLearningMaterial,
+	readLearningMaterial,
+} = await import("../src/server/learning-materials.ts");
+const { learningPost } = await import("../src/server/learning-http.ts");
+const { runLearningCommand } = await import("../src/server/learning-service.ts");
+const { questionSource } = await import("../src/server/learning-generation.ts");
+const { exportCourse, materialRevision } = await import("../src/server/learning-courses.ts");
+const { learningSnapshot } = await import("../src/server/learning-snapshot.ts");
+const { LearningLedger, learningFile } = await import("../src/store/learning.ts");
+const { writeSettings } = await import("../src/store/settings.ts");
+const { LearningError } = await import("../src/server/learning-session.ts");
+const { OCR_REVIEW_NOTICE } = await import("../src/server/material-media.ts");
+
+after(() => {
+	globalThis.fetch = originalFetch;
+	for (const [key, value] of previousEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	fs.rmSync(root, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+	globalThis.fetch = async () => {
+		networkCalls++;
+		throw new Error("Unexpected network in material anchor tests");
+	};
+	writeSettings({ version: 1 });
+});
+
+function addMaterial(name: string, text: string) {
+	return importLearningMaterial(new File([new TextEncoder().encode(text)], name));
+}
+
+async function postCourse(course: Record<string, unknown>) {
+	const response = await learningPost(new Request("http://localhost/api/huoran/learning", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ action: "create", course }),
+	}));
+	const body = await response.json() as { courseId?: string; error?: string };
+	return { status: response.status, body };
+}
+
+function storedCourse(courseId: string) {
+	const ledger = new LearningLedger(learningFile());
+	try {
+		return { course: ledger.course(courseId)!, topics: ledger.topics(courseId), questions: ledger.questions(courseId) };
+	} finally {
+		ledger.close();
+	}
+}
+
+let seedSeq = 0;
+function seedImage(text: string) {
+	seedSeq += 1;
+	const id = `mat_${seedSeq.toString(16).padStart(24, "0")}`;
+	const directory = path.join(materialsDir, id);
+	fs.mkdirSync(directory, { recursive: true });
+	const revision = `rev_${"a".repeat(24)}`;
+	const original = Buffer.from([1, 2, 3]);
+	fs.writeFileSync(path.join(directory, "meta.json"), JSON.stringify({
+		version: 1,
+		id,
+		title: "板书照片",
+		fileName: "board.png",
+		kind: "image",
+		size: original.length,
+		createdAt: "2026-12-01T00:00:00.000Z",
+		sections: [{ title: "板书照片", line: 1 }],
+		revision,
+	}));
+	fs.writeFileSync(path.join(directory, "text.md"), text);
+	fs.writeFileSync(path.join(directory, "original"), original);
+	return { id, revision, directory };
+}
+
+function modelJson(prompt: string) {
+	return JSON.stringify({
+		prompt,
+		options: ["选项甲", "选项乙", "选项丙"],
+		answer: 1,
+		explanation: "完整解法不应提前出现在学生 DTO。",
+		hint: "先回顾定义。",
+		errors: ["误区甲", "", "误区丙"],
+		citation: "模型伪造 p.99 L999",
+	});
+}
+
+function fakeModelResponse(json: string): Response {
+	const item = {
+		type: "message",
+		id: "msg_anchor",
+		role: "assistant",
+		status: "completed",
+		content: [{ type: "output_text", text: json, annotations: [] }],
+	};
+	const events = [
+		{ type: "response.created", response: { id: "resp_anchor", status: "in_progress" } },
+		{ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+		{ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: json },
+		{ type: "response.output_item.done", output_index: 0, item },
+		{
+			type: "response.completed",
+			response: { id: "resp_anchor", status: "completed", output: [item], usage: { input_tokens: 4, output_tokens: 4, total_tokens: 8 } },
+		},
+	];
+	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+		headers: { "content-type": "text/event-stream" },
+	});
+}
+
+function stubModel(json: string, capture?: (payload: string) => void): void {
+	globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init);
+		const body = await request.text();
+		capture?.(body);
+		assert.match(request.url, /^https:\/\/api\.openai\.com\//);
+		assert.match(body, /excerpt/);
+		return fakeModelResponse(json);
+	};
+}
+
+function generateSettings() {
+	writeSettings({
+		version: 1,
+		models: { strong: { model: { provider: "openai", id: "gpt-4o-mini" }, thinkingLevel: "minimal" } },
+	});
+}
+
+test("绑定课程只接受唯一合法提纲定位，忽略伪造元数据，手写知识点共用书内检索", async () => {
+	const material = await addMaterial("定位笔记.md", [
+		"# 定位笔记",
+		"",
+		"--- Page 2 ---",
+		"## 函数",
+		"函数是映射关系。",
+		"## 导数",
+		"导数描述瞬时变化率。",
+		"--- Page 3 ---",
+		"## 导数",
+		"第二段导数补充说明。",
+		"## 极限",
+		"极限描述无限逼近。",
+		"## 算法",
+		"算法是有限步骤的求解方法。",
+	].join("\n"));
+	const materialRecord = readLearningMaterial(material.id)!;
+	const expectedRevision = materialRevision(materialRecord.material, materialRecord.text);
+	const created = await postCourse({
+		title: "资料定位课程",
+		goal: "核对定位",
+		minutes: 25,
+		sourceId: material.id,
+		topics: ["函数", "导数", "极限", "算法", "冲突甲", "冲突乙", "坏锚点"],
+		topicAnchors: [
+			{ title: " 函数 ", line: 4, page: 99, revision: "伪造版本", id: "mat_fake" },
+			{ title: "导数", line: 6 },
+			{ title: "导数", line: 9 },
+			{ title: "极限", line: 999 },
+			{ title: "冲突甲", line: 6 },
+			{ title: "冲突乙", line: 6 },
+			{ title: "坏锚点", line: 2 },
+		],
+	});
+	assert.equal(created.status, 200, created.body.error);
+	const stored = storedCourse(created.body.courseId!);
+	const byTitle = new Map(stored.topics.map((topic) => [topic.title, topic]));
+	const fn = byTitle.get("函数")!;
+	assert.deepEqual(fn.materialRef, {
+		id: material.id,
+		line: 4,
+		page: 2,
+		revision: expectedRevision,
+	} satisfies MaterialReference);
+	for (const title of ["导数", "极限", "冲突甲", "冲突乙", "坏锚点"]) {
+		assert.equal(byTitle.get(title)?.materialRef, undefined, `${title} 的冲突或失效锚点不得挂载`);
+	}
+	const algorithm = byTitle.get("算法")!;
+	assert.ok(algorithm.materialRef, "无提纲的手动知识点通过书内检索定位");
+	assert.equal(algorithm.materialRef.id, material.id);
+	assert.equal(algorithm.materialRef.line, 13);
+	assert.equal(algorithm.materialRef.page, 3);
+	assert.equal(algorithm.materialRef.revision, fn.materialRef.revision);
+
+	const unbound = await postCourse({
+		title: "未绑定课程",
+		topics: ["函数"],
+		topicAnchors: [{ title: "函数", line: 4 }],
+	});
+	assert.equal(unbound.status, 200, unbound.body.error);
+	assert.equal(storedCourse(unbound.body.courseId!).topics[0]!.materialRef, undefined);
+});
+
+test("定位出题按真实行号截断标题/页标/重名章节并限制长度，失效回退同书 BM25 且不混用", async () => {
+	const long = "长正文".repeat(1800);
+	const material = await addMaterial("出题定位.md", [
+		"# 标题行",
+		"标题后的正文。",
+		"--- Page 2 ---",
+		"## 重名",
+		"第一节正文。",
+		"## 重名",
+		"第二节正文。",
+		"## 长节",
+		long,
+		"## 无关章节",
+		"无关正文不能混入。",
+	].join("\n"));
+	const imported = readLearningMaterial(material.id)!;
+	const expectedRevision = materialRevision(imported.material, imported.text);
+	const created = await postCourse({
+		title: "出题课程",
+		goal: "按原文出题",
+		minutes: 25,
+		sourceId: material.id,
+		topics: ["标题行", "重名", "长节", "无关章节"],
+		topicAnchors: [
+			{ title: "标题行", line: 1 },
+			{ title: "重名", line: 4 },
+			{ title: "长节", line: 8 },
+		],
+	});
+	assert.equal(created.status, 200, created.body.error);
+	const { course, topics } = storedCourse(created.body.courseId!);
+	const byTitle = new Map(topics.map((topic) => [topic.title, topic]));
+	const titleTopic = byTitle.get("标题行")!;
+	const located = questionSource(course, titleTopic)!;
+	assert.match(located.excerpt, /^# 标题行\n标题后的正文。$/);
+	assert.doesNotMatch(located.excerpt, /Page 2|重名/);
+	assert.deepEqual(located.materialRef, titleTopic.materialRef);
+	assert.match(located.citation, /标题行/);
+	assert.match(located.citation, /L1–L2/);
+	assert.doesNotMatch(located.citation, /p\./);
+	const duplicate = questionSource(course, byTitle.get("重名")!)!;
+	assert.match(duplicate.excerpt, /^## 重名\n第一节正文。$/);
+	assert.doesNotMatch(duplicate.excerpt, /第二节正文/);
+	const longSource = questionSource(course, byTitle.get("长节")!)!;
+	assert.ok(longSource.excerpt.length <= 5000);
+	assert.equal(longSource.materialRef?.line, 8);
+
+	const stale = questionSource(course, {
+		...byTitle.get("无关章节")!,
+		title: "无关正文",
+		materialRef: { id: material.id, line: 11, revision: "rev_stale" },
+	})!;
+	assert.match(stale.excerpt, /无关正文不能混入/);
+	assert.equal(stale.materialRef?.revision, expectedRevision);
+	assert.notEqual(stale.materialRef?.revision, "rev_stale");
+
+	const missing = await addMaterial("缺失定位.md", "# 只有标题\n\n--- Page 2 ---\n后续页内容。\n");
+	const insufficient = await postCourse({
+		title: "内容不足",
+		topics: ["只有标题"],
+		sourceId: missing.id,
+		topicAnchors: [{ title: "只有标题", line: 1 }],
+	});
+	assert.equal(insufficient.status, 200, insufficient.body.error);
+	const insufficientStored = storedCourse(insufficient.body.courseId!);
+	assert.throws(
+		() => questionSource(insufficientStored.course, insufficientStored.topics[0]!),
+		(error: unknown) => error instanceof LearningError && error.status === 422 && /没有可用于出题/.test(error.message),
+	);
+	assert.equal(deleteLearningMaterial(missing.id), true);
+	assert.throws(
+		() => questionSource(insufficientStored.course, insufficientStored.topics[0]!),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && /资料已移除/.test(error.message),
+	);
+});
+
+test("未校对板书拒绝出题，校对后旧定位过期并回退新正文；结构定位同步进入学生 DTO", async () => {
+	const image = seedImage(`${OCR_REVIEW_NOTICE}\n\n旧板书术语甲`);
+	const created = await postCourse({
+		title: "板书课程",
+		goal: "核对板书",
+		minutes: 25,
+		sourceId: image.id,
+		topics: ["旧板书术语甲"],
+		topicAnchors: [{ title: "旧板书术语甲", line: 3 }],
+	});
+	assert.equal(created.status, 200, created.body.error);
+	const before = storedCourse(created.body.courseId!);
+	assert.throws(
+		() => questionSource(before.course, before.topics[0]!),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && /核对/.test(error.message),
+	);
+	const reviewedText = "# 新板书\n\n新板书术语乙：用来核对更新后的正文。\n";
+	const reviewed = proofreadLearningMaterial({ id: image.id, revision: image.revision, text: reviewedText });
+	const after = storedCourse(created.body.courseId!);
+	const located = questionSource(after.course, after.topics[0]!)!;
+	assert.match(located.excerpt, /新板书术语乙/);
+	assert.doesNotMatch(located.excerpt, /旧板书术语甲/);
+	assert.equal(located.materialRef?.id, image.id);
+	assert.equal(located.materialRef?.revision, reviewed.material.revision);
+	assert.equal(located.materialRef?.page, undefined);
+
+	generateSettings();
+	stubModel(modelJson("新板书术语乙对应哪项？"));
+	const generated = await runLearningCommand({ action: "generate", topicId: after.topics[0]!.id }, new AbortController().signal);
+	const question = storedCourse(created.body.courseId!).questions.find((item) => item.id === generated.questionId)!;
+	assert.deepEqual(question.materialRef, located.materialRef);
+	assert.match(question.citation ?? "", /板书照片/);
+	const snapshot = learningSnapshot(new LearningLedger(learningFile(), { readOnly: true }), {
+		now: Date.now(), timeZone: "Asia/Shanghai", minutes: 20, courseId: created.body.courseId!,
+	});
+	const dto = snapshot.questions.find((item) => item.id === question.id)!;
+	assert.deepEqual(dto.materialRef, located.materialRef);
+	for (const key of ["answer", "explanation", "hint", "errors", "materialRef"]) {
+		if (key === "materialRef") assert.ok(key in dto);
+		else assert.equal(key in dto, false, `学生 DTO 不得提前泄露 ${key}`);
+	}
+});
+
+test("异步生成期间材料被改写或删除时拒绝入库，完整课包导出剥离本地定位与隐私", async () => {
+	const material = await addMaterial("异步课程.md", [
+		"# 异步课程",
+		"",
+		"## 牛顿第二定律",
+		"力等于质量乘加速度，公式 F=ma。",
+		"## 无关章节",
+		"这里的内容不能进入选段。",
+	].join("\n"));
+	const created = await postCourse({
+		title: "异步课程",
+		goal: "理解定律",
+		minutes: 25,
+		sourceId: material.id,
+		topics: ["牛顿第二定律"],
+		topicAnchors: [{ title: "牛顿第二定律", line: 3 }],
+	});
+	assert.equal(created.status, 200, created.body.error);
+	const courseId = created.body.courseId!;
+	const { topics } = storedCourse(courseId);
+	generateSettings();
+
+	let capturedPayload = "";
+	stubModel(modelJson("关于牛顿第二定律，下列哪项正确？"), (payload) => { capturedPayload = payload; });
+	const generated = await runLearningCommand({ action: "generate", topicId: topics[0]!.id }, new AbortController().signal);
+	assert.match(capturedPayload, /F=ma/);
+	assert.doesNotMatch(capturedPayload, /不能进入选段/);
+	const firstStored = storedCourse(courseId);
+	const firstQuestion = firstStored.questions.find((item) => item.id === generated.questionId)!;
+	assert.deepEqual(firstQuestion.materialRef, firstStored.topics[0]!.materialRef);
+	assert.match(firstQuestion.citation ?? "", /L3–L4/);
+	assert.doesNotMatch(firstQuestion.citation ?? "", /伪造/);
+
+	stubModel(modelJson("变换情境考查牛顿第二定律？"));
+	const variant = await runLearningCommand(
+		{ action: "generate", topicId: topics[0]!.id, variantOf: firstQuestion.id },
+		new AbortController().signal,
+	);
+	const variantQuestion = storedCourse(courseId).questions.find((item) => item.id === variant.questionId)!;
+	assert.deepEqual(variantQuestion.materialRef, firstStored.topics[0]!.materialRef);
+
+	// 提交带私人思路的错误作答，确认导出不带学生隐私和本地定位。
+	const session = (await runLearningCommand({ action: "start", questionId: variantQuestion.id }, new AbortController().signal)).sessionId!;
+	const wrongChoice = (variantQuestion.answer + 1) % variantQuestion.options.length;
+	await runLearningCommand({ action: "answer", sessionId: session, choice: wrongChoice, reasoning: "我的私人思路" }, new AbortController().signal);
+	const snapshot = learningSnapshot(new LearningLedger(learningFile(), { readOnly: true }), {
+		now: Date.now(), timeZone: "Asia/Shanghai", minutes: 20, courseId,
+	});
+	assert.deepEqual(snapshot.topics[0]!.materialRef, firstStored.topics[0]!.materialRef);
+	assert.deepEqual(snapshot.mistakes[0]!.question.materialRef, firstStored.topics[0]!.materialRef);
+	for (const key of ["answer", "explanation", "hint", "errors"]) assert.equal(key in snapshot.mistakes[0]!.question, false);
+	const exported = exportCourse(new LearningLedger(learningFile(), { readOnly: true }), courseId);
+	const serialized = JSON.stringify(exported);
+	assert.equal(serialized.includes(material.id), false);
+	assert.equal(serialized.includes(firstStored.topics[0]!.materialRef!.revision), false);
+	assert.equal(serialized.includes("materialRef"), false);
+	assert.equal(serialized.includes("私人思路"), false);
+	assert.equal(serialized.includes("L3"), false);
+	assert.equal(serialized.includes("p."), false);
+	assert.equal(serialized.includes("模型伪造"), false);
+
+	const rawImport = {
+		version: 1,
+		title: "带伪造定位的旧包",
+		topics: [{
+			title: "旧知识点",
+			questions: [{
+				prompt: "旧题", options: ["甲", "乙"], answer: 0, explanation: "旧解析",
+				materialRef: { id: material.id, line: 1, revision: "rev_old" },
+			}],
+		}],
+	};
+	const invalidImport = await runLearningCommand({ action: "import", pack: rawImport }, new AbortController().signal)
+		.then(() => null, (error: unknown) => error);
+	assert.ok(invalidImport instanceof LearningError, "导入包不能携带服务端定位字段");
+	const oldPack = {
+		version: 1,
+		title: "旧课",
+		topics: [{ title: "旧章节", questions: [{ prompt: "旧题", options: ["甲", "乙"], answer: 0, explanation: "旧解析", citation: "旧引用" }] }],
+	};
+	const imported = await runLearningCommand({ action: "import", pack: oldPack }, new AbortController().signal);
+	const oldStored = storedCourse(imported.courseId!);
+	assert.equal(oldStored.topics[0]!.materialRef, undefined);
+	assert.equal(oldStored.questions[0]!.materialRef, undefined);
+	assert.equal(exportCourse(new LearningLedger(learningFile(), { readOnly: true }), imported.courseId!).topics[0]!.questions[0]!.citation, "旧引用");
+
+	// 异步生成等待期间材料被改写。
+	generateSettings();
+	let releaseFirst!: () => void;
+	const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+	let startedFirst!: () => void;
+	const firstStarted = new Promise<void>((resolve) => { startedFirst = resolve; });
+	globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init);
+		await request.text();
+		startedFirst();
+		await firstGate;
+		return fakeModelResponse(modelJson("修改后的模型题？"));
+	};
+	const modifiedPending = runLearningCommand({ action: "generate", topicId: topics[0]!.id }, new AbortController().signal);
+	await firstStarted;
+	fs.writeFileSync(path.join(materialsDir, material.id, "text.md"), "# 改写\n\n改写正文不应入库。\n");
+	releaseFirst();
+	await assert.rejects(
+		modifiedPending,
+		(error: unknown) => error instanceof LearningError && error.status === 409 && /更新/.test(error.message),
+	);
+	assert.equal(storedCourse(courseId).questions.length, 2, "改写期间返回的题目不得入库");
+
+	// 异步生成等待期间材料被删除。
+	const deletionMaterial = await addMaterial("待删除课程.md", "# 待删除\n\n## 删除主题\n\n正文仍在等待模型。\n");
+	const deletionCourse = await postCourse({
+		title: "待删除课程",
+		topics: ["删除主题"],
+		sourceId: deletionMaterial.id,
+		topicAnchors: [{ title: "删除主题", line: 3 }],
+	});
+	assert.equal(deletionCourse.status, 200, deletionCourse.body.error);
+	const deletionTopic = storedCourse(deletionCourse.body.courseId!).topics[0]!;
+	let releaseSecond!: () => void;
+	const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+	let startedSecond!: () => void;
+	const secondStarted = new Promise<void>((resolve) => { startedSecond = resolve; });
+	globalThis.fetch = async (input, init) => {
+		const request = new Request(input, init);
+		await request.text();
+		startedSecond();
+		await secondGate;
+		return fakeModelResponse(modelJson("删除后的模型题？"));
+	};
+	const deletedPending = runLearningCommand({ action: "generate", topicId: deletionTopic.id }, new AbortController().signal);
+	await secondStarted;
+	assert.equal(deleteLearningMaterial(deletionMaterial.id), true);
+	releaseSecond();
+	await assert.rejects(
+		deletedPending,
+		(error: unknown) => error instanceof LearningError && error.status === 409 && /资料已移除/.test(error.message),
+	);
+	assert.equal(storedCourse(deletionCourse.body.courseId!).questions.length, 0);
+	assert.equal(networkCalls, 0);
+});
