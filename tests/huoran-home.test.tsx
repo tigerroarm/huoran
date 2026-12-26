@@ -227,6 +227,7 @@ async function withMountedHome(
 		document: Document;
 		fetchedUrls: string[];
 		pushedUrls: string[];
+		chatCreationBodies: unknown[];
 		flush: () => Promise<void>;
 		speech: FakeSpeechRecognition[];
 	}) => Promise<void>,
@@ -236,6 +237,8 @@ async function withMountedHome(
 	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	const fetchedUrls: string[] = [];
 	const pushedUrls: string[] = [];
+	const chatCreationBodies: unknown[] = [];
+	const sessionData = new Map<string, string>();
 
 	const win = dom.window as unknown as Record<string, unknown>;
 	win.isSecureContext = true;
@@ -280,11 +283,16 @@ async function withMountedHome(
 		getComputedStyle: style,
 		navigator: { maxTouchPoints: 0, userAgent: "fixture" },
 		localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+		sessionStorage: {
+			getItem: (key: string) => sessionData.get(key) ?? null,
+			setItem: (key: string, value: string) => { sessionData.set(key, value); },
+			removeItem: (key: string) => { sessionData.delete(key); },
+		},
 		requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
 		cancelAnimationFrame: () => {},
 		ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
 		IS_REACT_ACT_ENVIRONMENT: true,
-		fetch: async (input: unknown) => {
+		fetch: async (input: unknown, init?: RequestInit) => {
 			const url = String(input);
 			fetchedUrls.push(url);
 			if (url === "/api/models") {
@@ -306,6 +314,10 @@ async function withMountedHome(
 			if (url.startsWith("/api/huoran/dashboard")) {
 				if (options.dashboardResponse) return options.dashboardResponse(url);
 				return new Response("Not Found", { status: 404 });
+			}
+			if (url === "/api/chats" && init?.method === "POST") {
+				chatCreationBodies.push(JSON.parse(String(init.body)));
+				return Response.json({ id: `chat_home_${chatCreationBodies.length}` });
 			}
 			if (url.startsWith("/api/chats") || url.startsWith("/api/huoran/memory") || url.startsWith("/api/sources")) {
 				return Response.json({ chats: [], memory: { entries: [] }, sources: [] });
@@ -367,6 +379,7 @@ async function withMountedHome(
 			document: dom.document as unknown as Document,
 			fetchedUrls,
 			pushedUrls,
+			chatCreationBodies,
 			flush,
 			speech: FakeSpeechRecognition.instances,
 		});
@@ -491,6 +504,19 @@ describe("home-state pure contracts", () => {
 			pickStarterSuggestions("teach", -1),
 			pickStarterSuggestions("teach", STARTER_SUGGESTIONS.teach.length - 1),
 		);
+	});
+
+	it("keeps course starter suggestions distinct from direct Q&A and practice pools", () => {
+		assert.equal(STARTER_SUGGESTIONS.course.length, 6);
+		const course0 = pickStarterSuggestions("course", 0);
+		assert.equal(course0.length, 3);
+		assert.ok(course0.every((item) => STARTER_SUGGESTIONS.course.includes(item)));
+		assert.ok(
+			STARTER_SUGGESTIONS.course.every(
+				(item) => !STARTER_SUGGESTIONS.teach.includes(item) && !STARTER_SUGGESTIONS.practice.includes(item),
+			),
+		);
+		assert.ok(STARTER_SUGGESTIONS.teach.every((item) => !STARTER_SUGGESTIONS.practice.includes(item)));
 	});
 
 	it("detects local vs network speech support and maps honest error messages", async () => {
@@ -782,6 +808,102 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(texts.every((text) => STARTER_SUGGESTIONS.practice.includes(text)));
 			},
 		);
+	});
+
+	it("defaults to 问答 with three compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document }) => {
+				const group = document.querySelector('[role="radiogroup"][aria-label="学习方式"]');
+				assert.ok(group);
+				const options = [...group.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "系统课", "刷题"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false"]);
+				assert.ok(
+					options.every((el) => el.className.includes("min-h-11") && el.className.includes("whitespace-nowrap")),
+					"mode options keep 44px targets and unwrapped labels",
+				);
+				const suggestions = () =>
+					[...document.querySelectorAll('[data-testid="home-suggestion"]')].map(
+						(el) => el.textContent?.trim() ?? "",
+					);
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.teach.includes(text)));
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始问答");
+
+				const first = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => {
+					first.click();
+				});
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				assert.ok(draft.length > 0);
+
+				await act(async () => {
+					options[1]!.click();
+				});
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false"]);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始学习");
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.course.includes(text)));
+
+				await act(async () => {
+					options[2]!.click();
+				});
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始刷题");
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.practice.includes(text)));
+
+				await act(async () => {
+					options[0]!.click();
+				});
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.teach.includes(text)));
+			},
+		);
+	});
+
+	it("posts the exact creation body for 问答, 系统课 and 刷题 submissions", async () => {
+		const cases = [
+			{ label: "问答", pool: STARTER_SUGGESTIONS.teach },
+			{ label: "系统课", pool: STARTER_SUGGESTIONS.course },
+			{ label: "刷题", pool: STARTER_SUGGESTIONS.practice },
+		] as const;
+		for (const item of cases) {
+			await withMountedHome(
+				{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+				async ({ document, flush, chatCreationBodies, pushedUrls }) => {
+					if (item.label !== "问答") {
+						const option = [...document.querySelectorAll('[role="radio"]')].find(
+							(el) => el.textContent?.trim() === item.label,
+						) as HTMLButtonElement | undefined;
+						assert.ok(option, `${item.label} option exists`);
+						await act(async () => {
+							option.click();
+						});
+					}
+					const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+					assert.ok(suggestion, `${item.label} suggestion exists`);
+					const title = suggestion.textContent?.trim() ?? "";
+					assert.ok((item.pool as readonly string[]).includes(title));
+					await act(async () => {
+						suggestion.click();
+					});
+					const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+					assert.equal(submit.disabled, false);
+					await act(async () => {
+						submit.click();
+					});
+					await flush();
+					const expected =
+						item.label === "问答"
+							? { title, direct: true }
+							: item.label === "系统课"
+								? { title }
+								: { title, kind: "practice" };
+					assert.deepEqual(chatCreationBodies, [expected]);
+					assert.equal(pushedUrls.at(-1), "/chat/chat_home_1");
+				},
+			);
+		}
 	});
 
 	it("voice input: uses native browser SpeechRecognition without calling server probe", async () => {

@@ -363,8 +363,11 @@ export function deriveHomeView(
 	};
 }
 
-/** 首屏示例提问池：按「问答/刷题」题型分开，每类 6 条，渲染时轮换其中 3 条。 */
-export const STARTER_SUGGESTIONS: Record<"teach" | "practice", readonly string[]> = {
+/** 首屏示例提问池：按「问答/系统课/刷题」题型分开，每类 6 条，渲染时轮换其中 3 条。 */
+export type StarterSuggestionKind = "teach" | "course" | "practice";
+
+export const STARTER_SUGGESTIONS: Record<StarterSuggestionKind, readonly string[]> = {
+	// `teach` 键沿用既有示例池契约，对应首页默认的“问答”模式。
 	teach: [
 		"为什么导数表示瞬时速度？",
 		"注意力机制 QKV 在算什么",
@@ -372,6 +375,14 @@ export const STARTER_SUGGESTIONS: Record<"teach" | "practice", readonly string[]
 		"梯度下降为什么会收敛",
 		"楞次定律怎么判断电流方向",
 		"条件概率和贝叶斯公式怎么区分",
+	],
+	course: [
+		"带我系统学一遍导数与微分",
+		"从零梳理概率论核心概念",
+		"系统学习电磁感应定律",
+		"完整讲解一元函数积分",
+		"安排线性代数矩阵专题课",
+		"从基础开始系统学化学平衡",
 	],
 	practice: [
 		"三道电磁感应判断题",
@@ -389,7 +400,7 @@ export const STARTER_SUGGESTIONS: Record<"teach" | "practice", readonly string[]
  * 剔除后不足 3 条则退回完整池，保证始终展示 3 条。
  */
 export function pickStarterSuggestions(
-	kind: "teach" | "practice",
+	kind: StarterSuggestionKind,
 	rotation: number,
 	knownTitles: readonly string[] = [],
 	count = 3,

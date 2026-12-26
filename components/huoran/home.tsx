@@ -73,6 +73,20 @@ import {
 
 type VoiceCapability = "unavailable" | SpeechMode;
 
+type ComposerMode = "ask" | "course" | "practice";
+
+const COMPOSER_MODE_OPTIONS = [
+	{ value: "ask", label: "问答" },
+	{ value: "course", label: "系统课" },
+	{ value: "practice", label: "刷题" },
+] as const satisfies readonly { value: ComposerMode; label: string }[];
+
+const COMPOSER_STARTER_KIND = {
+	ask: "teach",
+	course: "course",
+	practice: "practice",
+} as const satisfies Record<ComposerMode, "teach" | "course" | "practice">;
+
 export function HuoranHome({
 	initialConfigured,
 	dashboard: initialDashboard,
@@ -95,7 +109,7 @@ export function HuoranHome({
 	const [planRefreshError, setPlanRefreshError] = useState<string | null>(null);
 	const [scopeError, setScopeError] = useState<string | null>(null);
 
-	const [mode, setMode] = useState<"teach" | "practice">("teach");
+	const [mode, setMode] = useState<ComposerMode>("ask");
 	const [topic, setTopic] = useState("");
 	const [images, setImages] = useState<HomeOpeningImage[]>([]);
 	const [draggingImage, setDraggingImage] = useState(false);
@@ -458,8 +472,13 @@ export function HuoranHome({
 		setDraftNotice(null);
 		try {
 			const title = text || "图片题目讲解";
+			// 创建会话契约：问答直接答疑 { title, direct: true }；系统课保持 { title }；刷题带 kind。
 			const target = await starter.current.start(
-				{ title, ...(mode === "practice" ? { kind: "practice" as const } : {}) },
+				{
+					title,
+					...(mode === "ask" ? { direct: true as const } : {}),
+					...(mode === "practice" ? { kind: "practice" as const } : {}),
+				},
 				fetch,
 				JSON.stringify(catalog?.slots.strong),
 			);
@@ -488,7 +507,7 @@ export function HuoranHome({
 		[dashboard.recentCanvases, dashboard.stuckPoints, learning],
 	);
 	const starterSuggestions = useMemo(
-		() => pickStarterSuggestions(mode, suggestionRotation, knownTitles),
+		() => pickStarterSuggestions(COMPOSER_STARTER_KIND[mode], suggestionRotation, knownTitles),
 		[mode, suggestionRotation, knownTitles],
 	);
 
@@ -564,30 +583,30 @@ export function HuoranHome({
 				</div>
 			)}
 
-			{/* 学习方式切换（Enter 提交、Shift+Enter 换行为通用输入习惯，不再占首屏文字） */}
-			<div className="flex items-center gap-3 px-4 pt-3.5 pb-1 sm:px-5">
+			{/* 学习方式切换（问答默认；系统课保留完整课程；Enter 提交、Shift+Enter 换行为通用输入习惯） */}
+			<div className="flex min-w-0 items-center gap-3 px-4 pt-3.5 pb-1 sm:px-5">
 				<div
 					role="radiogroup"
 					aria-label="学习方式"
-					className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-hover)] p-1"
+					className="inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--bg-hover)] p-1"
 				>
-					{(["teach", "practice"] as const).map((item) => {
-						const active = mode === item;
+					{COMPOSER_MODE_OPTIONS.map(({ value, label }) => {
+						const active = mode === value;
 						return (
 							<button
-								key={item}
+								key={value}
 								type="button"
 								role="radio"
 								aria-checked={active}
-								onClick={() => setMode(item)}
+								onClick={() => setMode(value)}
 								className={cn(
-									"inline-flex min-h-11 cursor-pointer items-center rounded-full px-4 font-ui text-sm font-medium transition-colors duration-150 sm:min-h-8",
+									"inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 font-ui text-sm font-medium transition-colors duration-150 sm:min-h-8 sm:px-4",
 									active
 										? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs"
 										: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
 								)}
 							>
-								{item === "teach" ? "问答" : "刷题"}
+								{label}
 							</button>
 						);
 					})}
@@ -641,7 +660,9 @@ export function HuoranHome({
 				placeholder={
 					mode === "practice"
 						? "输入想练的章节或题型，或拖入 / 拍照上传一道题…"
-						: "输入一道题、概念或课件片段，也可以直接把图片拖进来…"
+						: mode === "course"
+							? "输入想系统学习的内容或课件片段，也可以直接拖入课件图片…"
+							: "输入一道题或概念，也可以直接把图片拖进来…"
 				}
 				className="w-full resize-none bg-transparent px-4 py-3 font-ui text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:px-5"
 			/>
@@ -716,7 +737,9 @@ export function HuoranHome({
 						<Loader2Icon className="size-4 animate-spin" />
 					) : (
 						<>
-							<span>{mode === "practice" ? "开始刷题" : "开始学习"}</span>
+							<span>
+								{mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答"}
+							</span>
 							<ArrowRightIcon className="size-4" />
 						</>
 					)}
