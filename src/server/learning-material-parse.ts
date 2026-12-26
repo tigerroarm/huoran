@@ -1,10 +1,11 @@
 /**
- * 本地学习资料的结构化提取（不调用模型、不联网、不写盘）。
+ * 本地学习资料的结构化提取（不调用模型、不联网）。
  *
  * PDF 复用仓库已有的 pdfjs 转换；Office 文档在内存里按受限 ZIP 读取，
  * 拒绝多卷、加密、ZIP64、路径穿越、重复条目和超量解压；HTML 用
- * linkedom + Turndown 转成 Markdown。所有分页/行号都来自实际提取出的
- * 文本，找不到真实分页标记时绝不补造页码。
+ * linkedom + Turndown 转成 Markdown；板书图片和视频只交给 material-media
+ * 的本机受限工具处理。所有分页/行号都来自实际提取出的文本，找不到真实
+ * 分页标记时绝不补造页码。
  */
 
 import { crc32, inflateRawSync } from "node:zlib";
@@ -12,6 +13,16 @@ import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { convertPdf } from "../agent/subagents/pdf-ops.ts";
 import { joinPages } from "../agent/subagents/pdf-markdown.ts";
+import {
+	MaterialMediaError,
+	OCR_REVIEW_NOTICE,
+	TRANSCRIPT_REVIEW_NOTICE,
+	detectImageFormat,
+	extractMaterialVideo,
+	isSupportedVideoSignature,
+	recognizeMaterialImage,
+	type MaterialVideoFormat,
+} from "./material-media.ts";
 
 /** 上传原始文件的硬上限（25 MiB），与现有资料导入保持一致。 */
 export const MAX_MATERIAL_FILE_BYTES = 25 * 1024 * 1024;
@@ -25,7 +36,7 @@ const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 const utf8Name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const turndown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 
-export type LearningMaterialKind = "pdf" | "markdown" | "text" | "srt" | "vtt" | "html" | "docx" | "pptx";
+export type LearningMaterialKind = "pdf" | "markdown" | "text" | "srt" | "vtt" | "html" | "docx" | "pptx" | "image" | "video";
 
 export interface LearningMaterialSection {
 	title: string;
@@ -157,7 +168,7 @@ export function deriveMaterialTitle(fileName: string, text: string, preferred?: 
 		}
 	}
 	const base = fileName.replace(/\\/g, "/").split("/").pop() || fileName;
-	const stem = base.replace(/\.(?:pdf|md|markdown|txt|srt|vtt|html?|docx|pptx)$/i, "");
+	const stem = base.replace(/\.(?:pdf|md|markdown|txt|srt|vtt|html?|docx|pptx|png|jpe?g|webp|mp4|mov|webm|mkv)$/i, "");
 	return sanitizeTitleText(stem) || "未命名资料";
 }
 
@@ -740,10 +751,46 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
 	return { kind: "pdf", text };
 }
 
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const VIDEO_EXTENSIONS: Record<string, MaterialVideoFormat> = {
+	".mp4": "mp4",
+	".mov": "mov",
+	".webm": "webm",
+	".mkv": "mkv",
+};
+
 function fileExtension(name: string): string {
 	const lower = name.toLowerCase();
 	const dot = lower.lastIndexOf(".");
 	return dot >= 0 ? lower.slice(dot) : "";
+}
+
+function failMediaError(error: unknown): never {
+	if (error instanceof MaterialMediaError) fail(error.message, error.status);
+	throw error;
+}
+
+async function parseImage(format: Parameters<typeof recognizeMaterialImage>[1], bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+	try {
+		const { text } = await recognizeMaterialImage(bytes, format);
+		return { kind: "image", text: `${OCR_REVIEW_NOTICE}\n\n${text}` };
+	} catch (error) {
+		return failMediaError(error);
+	}
+}
+
+async function parseVideo(format: MaterialVideoFormat, bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+	try {
+		const extracted = await extractMaterialVideo(bytes, format);
+		const cues = parseSubtitleCues(extracted.srt, "srt");
+		if (cues.length === 0) fail("视频中没有找到可提取的字幕内容。请导入 SRT/VTT 字幕文件（长视频建议直接导入 SRT/VTT）。");
+		const body = cues.join("\n\n");
+		// 只有本机语音转写需要待核对；内嵌文本字幕是原文提取，不额外标注。
+		const text = extracted.origin === "whisper" ? `${TRANSCRIPT_REVIEW_NOTICE}\n\n${body}` : body;
+		return { kind: "video", text };
+	} catch (error) {
+		return failMediaError(error);
+	}
 }
 
 /** 按字节头 + 扩展名识别并提取资料，所有转换都在本机进程内完成。 */
@@ -762,5 +809,15 @@ export async function parseLearningMaterialFile(fileName: string, bytes: Uint8Ar
 	if (ext === ".vtt" || isVtt) return parseSubtitles("vtt", bytes);
 	if (ext === ".md" || ext === ".markdown") return parsePlain("markdown", bytes);
 	if (ext === ".txt") return parsePlain("text", bytes);
-	return fail("不支持这种文件格式。支持 PDF、Markdown、TXT、SRT、VTT、HTML、DOCX、PPTX。");
+	const videoFormat = VIDEO_EXTENSIONS[ext];
+	if (videoFormat) {
+		if (!isSupportedVideoSignature(videoFormat, bytes)) {
+			fail("不是有效的 MP4/MOV/WebM/MKV 视频，或扩展名与文件内容不符。");
+		}
+		return parseVideo(videoFormat, bytes);
+	}
+	const imageFormat = detectImageFormat(bytes);
+	if (imageFormat) return parseImage(imageFormat, bytes);
+	if (IMAGE_EXTENSIONS.has(ext)) fail("图片文件格式无效或已损坏，仅支持 PNG、JPG/JPEG 和 WEBP。");
+	return fail("不支持这种文件格式。支持 PDF、Markdown、TXT、SRT、VTT、HTML、DOCX、PPTX、PNG/JPG/JPEG/WEBP 图片及 MP4/MOV/WebM/MKV 视频。");
 }

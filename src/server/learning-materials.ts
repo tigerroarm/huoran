@@ -55,7 +55,7 @@ const META_FILE = "meta.json";
 const TEXT_FILE = "text.md";
 const ORIGINAL_FILE = "original";
 const OWNED_FILES = [META_FILE, TEXT_FILE, ORIGINAL_FILE] as const;
-const KINDS: readonly LearningMaterialKind[] = ["pdf", "markdown", "text", "srt", "vtt", "html", "docx", "pptx"];
+const KINDS: readonly LearningMaterialKind[] = ["pdf", "markdown", "text", "srt", "vtt", "html", "docx", "pptx", "image", "video"];
 
 export function isValidLearningMaterialId(id: string): boolean {
 	return MATERIAL_ID.test(id);
