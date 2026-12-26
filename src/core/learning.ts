@@ -1,0 +1,123 @@
+/** 单个学习空间的公开契约。所有时间戳均为服务器记录的 Unix 毫秒数，考试日期按学习者当地日历计算。 */
+export type LearningStage = "new" | "exploring" | "guided" | "independent" | "transfer" | "mastered";
+export const LEARNING_STAGE_LABEL: Record<LearningStage, string> = {
+	new: "尚未学习", exploring: "开始理解", guided: "引导下完成", independent: "独立答对",
+	transfer: "变式答对", mastered: "稳定掌握",
+};
+
+export interface LearningCourse {
+	id: string;
+	title: string;
+	goal: string;
+	examDate?: string;
+	minutes: number;
+	createdAt: number;
+	sourceId?: string;
+}
+
+export interface LearningTopic {
+	id: string;
+	courseId: string;
+	title: string;
+	stage: LearningStage;
+	dueAt?: number;
+	lastAt?: number;
+	masteredAt?: number;
+	attempts: number;
+	independentCorrect: number;
+	activeErrors: number;
+	reason: string;
+	prerequisites: string[];
+}
+
+export interface PracticeQuestion {
+	id: string;
+	topicId: string;
+	prompt: string;
+	options: string[];
+	source: "course" | "handbook" | "chat" | "generated";
+	citation?: string;
+	hasHint: boolean;
+}
+
+/** 只有提交后才发送标准答案。选项一律从 0 编号。 */
+export interface GradedAttempt {
+	id: string;
+	at: number;
+	questionId: string;
+	topicId: string;
+	choice: number;
+	answer: number;
+	correct: boolean;
+	assistance: "none" | "hint" | "solution";
+	kind: "practice" | "variant" | "review";
+	reasoning?: string;
+	explanation: string;
+	error?: string;
+}
+
+export interface LearningMistake {
+	question: PracticeQuestion;
+	attempt: GradedAttempt;
+	history: GradedAttempt[];
+	resolvedAt?: number;
+}
+
+export interface StudyTask {
+	topicId: string;
+	title: string;
+	kind: "review" | "repair" | "learn" | "variant" | "check";
+	reason: string;
+	minutes: number;
+	questionId?: string;
+}
+
+export interface LearningSnapshot {
+	courses: LearningCourse[];
+	topics: LearningTopic[];
+	questions: PracticeQuestion[];
+	mistakes: LearningMistake[];
+	plan: StudyTask[];
+	minutes: number;
+	date: string;
+	stats: {
+		masteredToday: number;
+		masteredWeek: number;
+		correctedToday: number;
+		due: number;
+		openErrors: number;
+		/** 距上次独立作答至少七天的复习。 */
+		delayedCorrect: number;
+		delayedTotal: number;
+	};
+}
+
+export interface LearningCourseInput {
+	title: string;
+	goal?: string;
+	examDate?: string;
+	minutes?: number;
+	topics: string[];
+	sourceId?: string;
+}
+
+/** 客户端只提交选择，不能提交分数、掌握状态、是否属于变式或复习日期。 */
+export type LearningCommand =
+	| { action: "create"; course: LearningCourseInput }
+	| { action: "update"; courseId: string; title: string; goal: string; examDate?: string; minutes: number }
+	| { action: "start"; questionId: string }
+	| { action: "hint" | "solution"; sessionId: string }
+	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }
+	| { action: "understood"; topicId: string }
+	| { action: "generate"; topicId: string; variantOf?: string }
+	| { action: "import"; pack: unknown };
+
+export interface LearningResult {
+	courseId?: string;
+	questionId?: string;
+	sessionId?: string;
+	hint?: string;
+	solution?: { answer: number; explanation: string };
+	attempt?: GradedAttempt;
+}
+
