@@ -1,5 +1,5 @@
 import {
-	DEMO_EXPLORER_BLOCK,
+	DEMO_INITIAL_DT,
 	DEMO_PRACTICE_QUESTIONS,
 	DEMO_PREDICTION_OPTIONS,
 	isDemoDtConverged,
@@ -13,8 +13,9 @@ import {
  * 1. 逐题提交即锁定：submitted === true 后不可更改所选答案，防止看解析后悄悄改答案。
  * 2. 提示与参考答案严格分离：展开提示不泄露答案，展开答案有独立状态位；且一旦展开即永久记账，
  *    收起面板不会抹除 usedHint / usedAnswer。
- * 3. 诚实掌握判定：任何题目只要看过提示（usedHint）或看过参考答案（usedAnswer），或存在未独立通过的错题，
- *    均绝不能宣称「已掌握」（mastered === false）。
+ * 3. 严格区分「完成本课」与「长期掌握」：本示范课仅有单次即时练习，不含延迟复习证据，
+ *    绝不宣称「已掌握」（claimsLongTermMastery 恒为 false）；三题无辅助独立答对时仅给出
+ *    `independent_completed` 与「本节 3 题均独立答对」的诚实反馈。
  * 4. 数据仅存于当前浏览器 localStorage，支持显式清空，绝不写入服务器或真实学习记录。
  */
 
@@ -62,12 +63,15 @@ export interface DemoLessonState {
 	retryAttempts: Record<string, DemoQuestionAttempt>;
 }
 
-export type DemoMasteryStatus =
+/**
+ * 示范课完成状态（仅刻画本节即时练习情况，绝不使用「mastered」暗示长期掌握）。
+ */
+export type DemoCompletionStatus =
 	| "incomplete"
 	| "needs_review"
 	| "assisted_only"
 	| "recovered_needs_fresh_run"
-	| "mastered";
+	| "independent_completed";
 
 export interface DemoLessonSummary {
 	totalQuestions: number;
@@ -79,9 +83,11 @@ export interface DemoLessonSummary {
 	wrongQuestionIds: string[];
 	retryIndependentPassedIds: string[];
 	unresolvedWrongIds: string[];
-	/** 仅当全部主测题均独立答对（未看提示、未看参考答案、零错题）时为 true。 */
-	mastered: boolean;
-	status: DemoMasteryStatus;
+	/** 仅当全部主测题无提示、无参考答案独立答对时为 true（只代表本节即时完成）。 */
+	completedIndependently: boolean;
+	/** 示范课不含延迟复习证据，永远不得宣称长期掌握。 */
+	claimsLongTermMastery: false;
+	status: DemoCompletionStatus;
 	headline: string;
 	detail: string;
 }
@@ -118,12 +124,11 @@ export function createInitialDemoState(initialStep: DemoStep = "predict"): DemoL
 		attempts[question.id] = createEmptyAttempt();
 		retryAttempts[question.id] = createEmptyAttempt();
 	}
-	const initialDt = typeof DEMO_EXPLORER_BLOCK.initial === "number" ? DEMO_EXPLORER_BLOCK.initial : 1.0;
 	return {
 		version: 1,
 		currentStep: initialStep,
 		predictionId: null,
-		observedDt: initialDt,
+		observedDt: DEMO_INITIAL_DT,
 		hasAdjustedExplorer: false,
 		hasObservedConvergence: false,
 		attempts,
@@ -139,33 +144,34 @@ export function getAttemptOutcome(attempt: DemoQuestionAttempt): DemoQuestionOut
 	return "independent_correct";
 }
 
-function findPrimaryQuestion(questionId: string): DemoQuestionItem | undefined {
-	return DEMO_PRACTICE_QUESTIONS.find((q) => q.id === questionId);
+type AttemptBucket = "attempts" | "retryAttempts";
+
+function findQuestion(bucket: AttemptBucket, questionId: string): DemoQuestionItem | undefined {
+	const item = DEMO_PRACTICE_QUESTIONS.find((q) => q.id === questionId);
+	return bucket === "attempts" ? item : item?.retry;
 }
 
-function findRetryQuestion(questionId: string): DemoQuestionItem | undefined {
-	return DEMO_PRACTICE_QUESTIONS.find((q) => q.id === questionId)?.retry;
-}
-
-function updateAttemptMap(
-	map: Record<string, DemoQuestionAttempt>,
+function patchAttempt(
+	state: DemoLessonState,
+	bucket: AttemptBucket,
 	questionId: string,
-	updater: (current: DemoQuestionAttempt) => DemoQuestionAttempt,
-): Record<string, DemoQuestionAttempt> {
+	updater: (current: DemoQuestionAttempt, question: DemoQuestionItem) => DemoQuestionAttempt,
+): DemoLessonState {
+	const question = findQuestion(bucket, questionId);
+	if (!question) return state;
+	const map = state[bucket];
 	const current = map[questionId] ?? createEmptyAttempt();
-	const next = updater(current);
-	if (next === current) return map;
-	return { ...map, [questionId]: next };
+	const next = updater(current, question);
+	if (next === current) return state;
+	return { ...state, [bucket]: { ...map, [questionId]: next } };
 }
 
 export function setDemoStep(state: DemoLessonState, step: DemoStep): DemoLessonState {
-	if (state.currentStep === step) return state;
-	return { ...state, currentStep: step };
+	return state.currentStep === step ? state : { ...state, currentStep: step };
 }
 
 export function selectPrediction(state: DemoLessonState, predictionId: string): DemoLessonState {
-	if (!DEMO_PREDICTION_OPTIONS.some((option) => option.id === predictionId)) return state;
-	return { ...state, predictionId };
+	return DEMO_PREDICTION_OPTIONS.some((o) => o.id === predictionId) ? { ...state, predictionId } : state;
 }
 
 export function recordExplorerDt(state: DemoLessonState, dt: number): DemoLessonState {
@@ -175,117 +181,61 @@ export function recordExplorerDt(state: DemoLessonState, dt: number): DemoLesson
 	if (state.observedDt === rounded && state.hasAdjustedExplorer && state.hasObservedConvergence === converged) {
 		return state;
 	}
-	return {
-		...state,
-		observedDt: rounded,
-		hasAdjustedExplorer: true,
-		hasObservedConvergence: converged,
-	};
+	return { ...state, observedDt: rounded, hasAdjustedExplorer: true, hasObservedConvergence: converged };
 }
 
-function applySelectOption(
-	attempt: DemoQuestionAttempt,
-	question: DemoQuestionItem | undefined,
-	optionId: string,
-): DemoQuestionAttempt {
+function applySelect(attempt: DemoQuestionAttempt, question: DemoQuestionItem, optionId: string): DemoQuestionAttempt {
 	// 提交后锁定：禁止更改选项。
-	if (attempt.submitted || !question) return attempt;
-	if (!question.options.some((option) => option.id === optionId)) return attempt;
-	if (attempt.selectedOptionId === optionId) return attempt;
+	if (attempt.submitted || attempt.selectedOptionId === optionId) return attempt;
+	if (!question.options.some((o) => o.id === optionId)) return attempt;
 	return { ...attempt, selectedOptionId: optionId };
 }
 
-function applyToggleHint(attempt: DemoQuestionAttempt): DemoQuestionAttempt {
-	// 提交后已展示完整批改解释，不再变更提交前提示记账；提交前打开提示即永久记录 usedHint。
+function applyToggle(attempt: DemoQuestionAttempt, field: "hint" | "answer"): DemoQuestionAttempt {
+	// 提交后已展示完整解析，不再变更提交前辅助记账；提示与参考答案严格独立且永久记账。
 	if (attempt.submitted) return attempt;
-	const nextOpen = !attempt.hintOpen;
-	return {
-		...attempt,
-		hintOpen: nextOpen,
-		usedHint: attempt.usedHint || nextOpen,
-	};
+	if (field === "hint") {
+		const hintOpen = !attempt.hintOpen;
+		return { ...attempt, hintOpen, usedHint: attempt.usedHint || hintOpen };
+	}
+	const answerOpen = !attempt.answerOpen;
+	return { ...attempt, answerOpen, usedAnswer: attempt.usedAnswer || answerOpen };
 }
 
-function applyToggleAnswer(attempt: DemoQuestionAttempt): DemoQuestionAttempt {
-	// 与提示严格独立：打开参考答案不触碰 hintOpen/usedHint，并永久记录 usedAnswer。
-	if (attempt.submitted) return attempt;
-	const nextOpen = !attempt.answerOpen;
-	return {
-		...attempt,
-		answerOpen: nextOpen,
-		usedAnswer: attempt.usedAnswer || nextOpen,
-	};
+function applySubmit(attempt: DemoQuestionAttempt, question: DemoQuestionItem): DemoQuestionAttempt {
+	if (attempt.submitted || !attempt.selectedOptionId) return attempt;
+	return { ...attempt, submitted: true, isCorrect: attempt.selectedOptionId === question.correctOptionId };
 }
 
-function applySubmit(attempt: DemoQuestionAttempt, question: DemoQuestionItem | undefined): DemoQuestionAttempt {
-	if (attempt.submitted || !question || !attempt.selectedOptionId) return attempt;
-	return {
-		...attempt,
-		submitted: true,
-		isCorrect: attempt.selectedOptionId === question.correctOptionId,
-	};
-}
+export const selectQuestionOption = (state: DemoLessonState, questionId: string, optionId: string) =>
+	patchAttempt(state, "attempts", questionId, (a, q) => applySelect(a, q, optionId));
+export const toggleQuestionHint = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "attempts", questionId, (a) => applyToggle(a, "hint"));
+export const toggleQuestionAnswer = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "attempts", questionId, (a) => applyToggle(a, "answer"));
+export const submitQuestion = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "attempts", questionId, applySubmit);
 
-export function selectQuestionOption(state: DemoLessonState, questionId: string, optionId: string): DemoLessonState {
-	const question = findPrimaryQuestion(questionId);
-	const attempts = updateAttemptMap(state.attempts, questionId, (a) => applySelectOption(a, question, optionId));
-	return attempts === state.attempts ? state : { ...state, attempts };
-}
+export const selectRetryOption = (state: DemoLessonState, questionId: string, optionId: string) =>
+	patchAttempt(state, "retryAttempts", questionId, (a, q) => applySelect(a, q, optionId));
+export const toggleRetryHint = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "retryAttempts", questionId, (a) => applyToggle(a, "hint"));
+export const toggleRetryAnswer = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "retryAttempts", questionId, (a) => applyToggle(a, "answer"));
+export const submitRetryQuestion = (state: DemoLessonState, questionId: string) =>
+	patchAttempt(state, "retryAttempts", questionId, applySubmit);
 
-export function toggleQuestionHint(state: DemoLessonState, questionId: string): DemoLessonState {
-	if (!findPrimaryQuestion(questionId)) return state;
-	const attempts = updateAttemptMap(state.attempts, questionId, applyToggleHint);
-	return attempts === state.attempts ? state : { ...state, attempts };
-}
-
-export function toggleQuestionAnswer(state: DemoLessonState, questionId: string): DemoLessonState {
-	if (!findPrimaryQuestion(questionId)) return state;
-	const attempts = updateAttemptMap(state.attempts, questionId, applyToggleAnswer);
-	return attempts === state.attempts ? state : { ...state, attempts };
-}
-
-export function submitQuestion(state: DemoLessonState, questionId: string): DemoLessonState {
-	const question = findPrimaryQuestion(questionId);
-	const attempts = updateAttemptMap(state.attempts, questionId, (a) => applySubmit(a, question));
-	return attempts === state.attempts ? state : { ...state, attempts };
-}
-
-export function selectRetryOption(state: DemoLessonState, questionId: string, optionId: string): DemoLessonState {
-	const question = findRetryQuestion(questionId);
-	const retryAttempts = updateAttemptMap(state.retryAttempts, questionId, (a) => applySelectOption(a, question, optionId));
-	return retryAttempts === state.retryAttempts ? state : { ...state, retryAttempts };
-}
-
-export function toggleRetryHint(state: DemoLessonState, questionId: string): DemoLessonState {
-	if (!findRetryQuestion(questionId)) return state;
-	const retryAttempts = updateAttemptMap(state.retryAttempts, questionId, applyToggleHint);
-	return retryAttempts === state.retryAttempts ? state : { ...state, retryAttempts };
-}
-
-export function toggleRetryAnswer(state: DemoLessonState, questionId: string): DemoLessonState {
-	if (!findRetryQuestion(questionId)) return state;
-	const retryAttempts = updateAttemptMap(state.retryAttempts, questionId, applyToggleAnswer);
-	return retryAttempts === state.retryAttempts ? state : { ...state, retryAttempts };
-}
-
-export function submitRetryQuestion(state: DemoLessonState, questionId: string): DemoLessonState {
-	const question = findRetryQuestion(questionId);
-	const retryAttempts = updateAttemptMap(state.retryAttempts, questionId, (a) => applySubmit(a, question));
-	return retryAttempts === state.retryAttempts ? state : { ...state, retryAttempts };
-}
-
-/** 仅重做练习与复练（保留预测与探索记录，方便「只重练题」）。 */
+/** 仅重做练习与复练（保留预测与探索记录，方便「只重做练习题」）。 */
 export function resetPracticeOnly(state: DemoLessonState): DemoLessonState {
 	const fresh = createInitialDemoState("practice");
-	return {
-		...state,
-		currentStep: "practice",
-		attempts: fresh.attempts,
-		retryAttempts: fresh.retryAttempts,
-	};
+	return { ...state, currentStep: "practice", attempts: fresh.attempts, retryAttempts: fresh.retryAttempts };
 }
 
-/** 诚实评估本轮示范课结果：严禁因看过提示或参考答案就宣称已掌握。 */
+/**
+ * 诚实评估本轮示范课完成情况：
+ * - 任何题目看过提示、看过参考答案或存在错题，都不能记为本节独立完成；
+ * - 即使全部独立答对，也只反馈本节即时答对结果，明确说明无延迟复习证据，不宣称长期掌握。
+ */
 export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 	const totalQuestions = DEMO_PRACTICE_QUESTIONS.length;
 	let submittedCount = 0;
@@ -303,96 +253,18 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 		if (outcome === "unanswered") continue;
 		submittedCount++;
 		if (attempt.isCorrect) correctCount++;
-		if (outcome === "independent_correct") {
-			independentCorrectCount++;
-		} else if (outcome === "assisted_correct") {
-			hintAssistedCount++;
-		} else if (outcome === "answer_revealed") {
-			answerRevealedCount++;
-		} else if (outcome === "incorrect") {
+		if (outcome === "independent_correct") independentCorrectCount++;
+		else if (outcome === "assisted_correct") hintAssistedCount++;
+		else if (outcome === "answer_revealed") answerRevealedCount++;
+		else if (outcome === "incorrect") {
 			wrongQuestionIds.push(question.id);
 			const retryAttempt = state.retryAttempts[question.id] ?? createEmptyAttempt();
-			if (getAttemptOutcome(retryAttempt) === "independent_correct") {
-				retryIndependentPassedIds.push(question.id);
-			} else {
-				unresolvedWrongIds.push(question.id);
-			}
+			if (getAttemptOutcome(retryAttempt) === "independent_correct") retryIndependentPassedIds.push(question.id);
+			else unresolvedWrongIds.push(question.id);
 		}
 	}
 
-	if (submittedCount < totalQuestions) {
-		return {
-			totalQuestions,
-			submittedCount,
-			correctCount,
-			independentCorrectCount,
-			hintAssistedCount,
-			answerRevealedCount,
-			wrongQuestionIds,
-			retryIndependentPassedIds,
-			unresolvedWrongIds,
-			mastered: false,
-			status: "incomplete",
-			headline: `已完成 ${submittedCount} / ${totalQuestions} 题，继续完成全部练习`,
-			detail: "每道题提交后才会锁定并计入本节小结；提示与参考答案都可按需查看，但不会算作独立掌握。",
-		};
-	}
-
-	if (unresolvedWrongIds.length > 0) {
-		return {
-			totalQuestions,
-			submittedCount,
-			correctCount,
-			independentCorrectCount,
-			hintAssistedCount,
-			answerRevealedCount,
-			wrongQuestionIds,
-			retryIndependentPassedIds,
-			unresolvedWrongIds,
-			mastered: false,
-			status: "needs_review",
-			headline: `还有 ${unresolvedWrongIds.length} 道错题待独立复练`,
-			detail: "先在下方错题区看清错因，再独立完成同类变式复练（不看提示与参考答案），补齐卡点后再重测一遍。",
-		};
-	}
-
-	if (wrongQuestionIds.length > 0) {
-		return {
-			totalQuestions,
-			submittedCount,
-			correctCount,
-			independentCorrectCount,
-			hintAssistedCount,
-			answerRevealedCount,
-			wrongQuestionIds,
-			retryIndependentPassedIds,
-			unresolvedWrongIds,
-			mastered: false,
-			status: "recovered_needs_fresh_run",
-			headline: "错题复练已独立通过，暂不标记为一次掌握",
-			detail: "你已经通过同类变式复练补上了刚暴露的卡点；因为本轮包含错题或借助辅助，建议点击「再来一次」不看提示独立通做一遍，确认真正掌握。",
-		};
-	}
-
-	if (hintAssistedCount > 0 || answerRevealedCount > 0) {
-		return {
-			totalQuestions,
-			submittedCount,
-			correctCount,
-			independentCorrectCount,
-			hintAssistedCount,
-			answerRevealedCount,
-			wrongQuestionIds,
-			retryIndependentPassedIds,
-			unresolvedWrongIds,
-			mastered: false,
-			status: "assisted_only",
-			headline: "全部答对，但过程中看过提示或参考答案，暂不记为已掌握",
-			detail: `本轮独立答对 ${independentCorrectCount} / ${totalQuestions} 题（借助提示 ${hintAssistedCount} 题、看过参考答案 ${answerRevealedCount} 题）。看懂答案不等于独立会做，建议点「再来一次」合上提示独立完成。`,
-		};
-	}
-
-	return {
+	const base = {
 		totalQuestions,
 		submittedCount,
 		correctCount,
@@ -402,10 +274,55 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 		wrongQuestionIds,
 		retryIndependentPassedIds,
 		unresolvedWrongIds,
-		mastered: true,
-		status: "mastered",
-		headline: "已独立掌握本节核心",
-		detail: `你未查看提示与参考答案，独立答对全部 ${totalQuestions} 道概念与变式题。`,
+		claimsLongTermMastery: false as const,
+	};
+
+	if (submittedCount < totalQuestions) {
+		return {
+			...base,
+			completedIndependently: false,
+			status: "incomplete",
+			headline: `已完成 ${submittedCount} / ${totalQuestions} 题，继续完成本节练习`,
+			detail: "每道题提交后锁定并计入本节小结；提示与参考答案可按需查看，但不会计入独立答对。",
+		};
+	}
+
+	if (unresolvedWrongIds.length > 0) {
+		return {
+			...base,
+			completedIndependently: false,
+			status: "needs_review",
+			headline: `还有 ${unresolvedWrongIds.length} 道错题待独立复练`,
+			detail: "先在下方错题区看清错因，再不看提示与参考答案独立完成同类变式复练，补齐本节卡点。",
+		};
+	}
+
+	if (wrongQuestionIds.length > 0) {
+		return {
+			...base,
+			completedIndependently: false,
+			status: "recovered_needs_fresh_run",
+			headline: "错题复练已独立通过，本轮非一次独立完成",
+			detail: "你已通过同类变式复练补上刚才暴露的卡点；建议点「再来一次」合上提示重测一遍。长期掌握仍需后续延迟复习验证。",
+		};
+	}
+
+	if (hintAssistedCount > 0 || answerRevealedCount > 0) {
+		return {
+			...base,
+			completedIndependently: false,
+			status: "assisted_only",
+			headline: `本节 ${totalQuestions} 题均答对，但过程中看过提示或参考答案`,
+			detail: `本轮独立答对 ${independentCorrectCount} / ${totalQuestions} 题（借助提示 ${hintAssistedCount} 题、看过参考答案 ${answerRevealedCount} 题）。看懂解析不等于独立会做，建议点「再来一次」不看提示重做。`,
+		};
+	}
+
+	return {
+		...base,
+		completedIndependently: true,
+		status: "independent_completed",
+		headline: `本节 ${totalQuestions} 题均独立答对`,
+		detail: `你未查看提示与参考答案，独立完成了本节全部 ${totalQuestions} 道概念与变式题。当前仅代表本节即时练习通过，示范课不含延迟复习证据，不代表长期掌握。`,
 	};
 }
 
@@ -417,19 +334,16 @@ function sanitizeAttempt(raw: unknown, question: DemoQuestionItem): DemoQuestion
 			? r.selectedOptionId
 			: null;
 	const submitted = r.submitted === true && selectedOptionId !== null;
-	const isCorrect = submitted && selectedOptionId === question.correctOptionId;
 	const hintOpen = r.hintOpen === true;
 	const answerOpen = r.answerOpen === true;
-	const usedHint = r.usedHint === true || hintOpen;
-	const usedAnswer = r.usedAnswer === true || answerOpen;
 	return {
 		selectedOptionId,
 		submitted,
-		isCorrect,
+		isCorrect: submitted && selectedOptionId === question.correctOptionId,
 		hintOpen: submitted ? false : hintOpen,
 		answerOpen: submitted ? false : answerOpen,
-		usedHint,
-		usedAnswer,
+		usedHint: r.usedHint === true || hintOpen,
+		usedAnswer: r.usedAnswer === true || answerOpen,
 	};
 }
 
@@ -451,9 +365,10 @@ export function deserializeDemoState(raw: string | null | undefined, overrideSte
 			typeof r.predictionId === "string" && DEMO_PREDICTION_OPTIONS.some((o) => o.id === r.predictionId)
 				? r.predictionId
 				: null;
-		const rawDt = typeof r.observedDt === "number" && Number.isFinite(r.observedDt) && r.observedDt >= 0.05 && r.observedDt <= 1.5
-			? Number(r.observedDt.toFixed(4))
-			: fallback.observedDt;
+		const rawDt =
+			typeof r.observedDt === "number" && Number.isFinite(r.observedDt) && r.observedDt >= 0.05 && r.observedDt <= 1.5
+				? Number(r.observedDt.toFixed(4))
+				: fallback.observedDt;
 		const hasAdjustedExplorer = r.hasAdjustedExplorer === true;
 		const hasObservedConvergence = r.hasObservedConvergence === true || (hasAdjustedExplorer && isDemoDtConverged(rawDt));
 

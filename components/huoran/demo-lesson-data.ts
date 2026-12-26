@@ -10,10 +10,12 @@ import type { StudyUiBlock } from "@/src/core";
  */
 
 export const DEMO_LESSON_TITLE = "为什么导数能表示瞬时速度？";
-export const DEMO_LESSON_SUBTITLE = "无需配置模型密钥，离线 1 分钟走完「预测 → 拖动观察 → 独立检验 → 错题复练」完整学习闭环。";
+export const DEMO_LESSON_SUBTITLE =
+	"无需配置模型密钥，离线 1 分钟走完「预测 → 拖动观察 → 独立检验 → 错题复练」本节练习流程。";
 
 /** 与 components/artifacts/explorer-widget.tsx 中 secant-tangent 保持同一函数真值。 */
 export const DEMO_ANCHOR_T0 = 1.0;
+export const DEMO_INITIAL_DT = 1.0;
 export const DEMO_CONVERGENCE_EPSILON = 0.1;
 
 export function demoDisplacement(t: number): number {
@@ -30,14 +32,14 @@ export function demoAverageVelocity(t0: number, dt: number): number {
 }
 
 export function isDemoDtConverged(dt: number): boolean {
-	const error = Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, dt) - demoInstantVelocity(DEMO_ANCHOR_T0));
-	return error <= DEMO_CONVERGENCE_EPSILON + 1e-6;
+	return Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, dt) - demoInstantVelocity(DEMO_ANCHOR_T0)) <=
+		DEMO_CONVERGENCE_EPSILON + 1e-6;
 }
 
 /**
  * 传给既有 ExplorerWidget 的标准 block：
  * 初始 Δt = 1.00（对应 [1, 2] 平均速度 3.00 m/s），与第 1 步预测情境直接衔接；
- * caption 文案与 ExplorerWidget 内置收敛替换句式对齐，且不含 $ 符号以保持纯文本零开销。
+ * caption 与 ExplorerWidget 内置收敛替换句式对齐，且不含 $ 符号以保持纯文本零开销。
  */
 export const DEMO_EXPLORER_BLOCK: StudyUiBlock = {
 	type: "explorer",
@@ -47,7 +49,7 @@ export const DEMO_EXPLORER_BLOCK: StudyUiBlock = {
 	min: 0.05,
 	max: 1.5,
 	step: 0.05,
-	initial: 1.0,
+	initial: DEMO_INITIAL_DT,
 	caption: "随着时间间隔 Δt 不断缩小，赤陶橙割线逐渐与钴蓝切线重合，平均速度 Δs/Δt 从 3.00 m/s 逼近 2.00 m/s。",
 };
 
@@ -119,26 +121,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 		tag: "概念辨析",
 		stem: "小车位移为 s(t) = t²（米）。求 t = 1 s 的瞬时速度时，为什么不能直接把 Δt = 0 代入平均速度 Δs / Δt，而要观察 Δt → 0 的趋势？",
 		options: [
-			{
-				id: "a",
-				letter: "A",
-				label: "直接代 Δt = 0 会得到无意义的 0/0；先在 Δt ≠ 0 时化简为 2 + Δt，再让 Δt → 0 才能锁定 2 m/s",
-			},
-			{
-				id: "b",
-				letter: "B",
-				label: "因为 t = 1 s 那一刻小车暂时静止，只有经过一段时间后才有速度",
-			},
-			{
-				id: "c",
-				letter: "C",
-				label: "因为把位移 s(1) 除以 1 s 得 1 m/s 就已经是瞬时速度，不需要 Δt",
-			},
-			{
-				id: "d",
-				letter: "D",
-				label: "因为割线斜率永远固定不变，所以无论 Δt 取多少结果都相同",
-			},
+			{ id: "a", letter: "A", label: "直接代 Δt = 0 会得到无意义的 0/0；先在 Δt ≠ 0 时化简为 2 + Δt，再让 Δt → 0 才能锁定 2 m/s" },
+			{ id: "b", letter: "B", label: "因为 t = 1 s 那一刻小车暂时静止，只有经过一段时间后才有速度" },
+			{ id: "c", letter: "C", label: "因为把位移 s(1) 除以 1 s 得 1 m/s 就已经是瞬时速度，不需要 Δt" },
+			{ id: "d", letter: "D", label: "因为割线斜率永远固定不变，所以无论 Δt 取多少结果都相同" },
 		],
 		correctOptionId: "a",
 		hint: "先想想分母为 0 时除法有没有意义，再把分子 (1 + Δt)² − 1 展开，看看消去 Δt 后平均速度变成了什么式子。",
@@ -150,26 +136,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 			tag: "错题复练 · 概念",
 			stem: "对 s(t) = t²，在 [1, 1 + Δt] 上的平均速度是 2 + Δt。当 Δt 依次缩小为 1.0、0.5、0.2、0.05 s 时，下面哪项描述正确？",
 			options: [
-				{
-					id: "a",
-					letter: "A",
-					label: "平均速度依次为 3.00、2.50、2.20、2.05 m/s，割线逐步逼近斜率为 2.00 的切线",
-				},
-				{
-					id: "b",
-					letter: "B",
-					label: "随着 Δt 越来越小，平均速度会一路降到 0 m/s",
-				},
-				{
-					id: "c",
-					letter: "C",
-					label: "平均速度始终保持 3.00 m/s，不会随 Δt 变化",
-				},
-				{
-					id: "d",
-					letter: "D",
-					label: "当 Δt = 0.05 s 时平均速度等于 1.05 m/s",
-				},
+				{ id: "a", letter: "A", label: "平均速度依次为 3.00、2.50、2.20、2.05 m/s，割线逐步逼近斜率为 2.00 的切线" },
+				{ id: "b", letter: "B", label: "随着 Δt 越来越小，平均速度会一路降到 0 m/s" },
+				{ id: "c", letter: "C", label: "平均速度始终保持 3.00 m/s，不会随 Δt 变化" },
+				{ id: "d", letter: "D", label: "当 Δt = 0.05 s 时平均速度等于 1.05 m/s" },
 			],
 			correctOptionId: "a",
 			hint: "把 Δt = 1.0、0.5、0.2、0.05 依次代入 2 + Δt，观察数列往哪个极限值靠拢。",
@@ -182,26 +152,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 		tag: "数值变式",
 		stem: "同一辆小车仍满足 s(t) = t²（米）。把观察时刻换到 t₀ = 2 s：它在 [2, 2.5] 这 0.5 s 内的平均速度，与 t = 2 s 时的瞬时速度分别是多少？",
 		options: [
-			{
-				id: "a",
-				letter: "A",
-				label: "平均速度 4.00 m/s，瞬时速度 4.00 m/s",
-			},
-			{
-				id: "b",
-				letter: "B",
-				label: "平均速度 4.50 m/s，瞬时速度 4.00 m/s",
-			},
-			{
-				id: "c",
-				letter: "C",
-				label: "平均速度 4.50 m/s，瞬时速度 2.00 m/s",
-			},
-			{
-				id: "d",
-				letter: "D",
-				label: "平均速度 2.25 m/s，瞬时速度 4.00 m/s",
-			},
+			{ id: "a", letter: "A", label: "平均速度 4.00 m/s，瞬时速度 4.00 m/s" },
+			{ id: "b", letter: "B", label: "平均速度 4.50 m/s，瞬时速度 4.00 m/s" },
+			{ id: "c", letter: "C", label: "平均速度 4.50 m/s，瞬时速度 2.00 m/s" },
+			{ id: "d", letter: "D", label: "平均速度 2.25 m/s，瞬时速度 4.00 m/s" },
 		],
 		correctOptionId: "b",
 		hint: "先算位移差 Δs = s(2.5) − s(2)，别忘了除以 Δt = 0.5；瞬时速度则把 t = 2 代入导数 s'(t) = 2t，不要沿用 t = 1 的数值。",
@@ -213,26 +167,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 			tag: "错题复练 · 换时刻",
 			stem: "仍对 s(t) = t²（米），把观察时刻换到 t₀ = 3 s：小车在 [3, 3.5] 内的平均速度与 t = 3 s 时的瞬时速度分别是多少？",
 			options: [
-				{
-					id: "a",
-					letter: "A",
-					label: "平均速度 3.25 m/s，瞬时速度 6.00 m/s",
-				},
-				{
-					id: "b",
-					letter: "B",
-					label: "平均速度 6.00 m/s，瞬时速度 6.00 m/s",
-				},
-				{
-					id: "c",
-					letter: "C",
-					label: "平均速度 6.50 m/s，瞬时速度 6.00 m/s",
-				},
-				{
-					id: "d",
-					letter: "D",
-					label: "平均速度 6.50 m/s，瞬时速度 9.00 m/s",
-				},
+				{ id: "a", letter: "A", label: "平均速度 3.25 m/s，瞬时速度 6.00 m/s" },
+				{ id: "b", letter: "B", label: "平均速度 6.00 m/s，瞬时速度 6.00 m/s" },
+				{ id: "c", letter: "C", label: "平均速度 6.50 m/s，瞬时速度 6.00 m/s" },
+				{ id: "d", letter: "D", label: "平均速度 6.50 m/s，瞬时速度 9.00 m/s" },
 			],
 			correctOptionId: "c",
 			hint: "先算 s(3.5) = 12.25 与 s(3) = 9 的差值，再除以 Δt = 0.5；瞬时速度用导数 s'(t) = 2t 在 t = 3 处求值。",
@@ -245,26 +183,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 		tag: "函数变式",
 		stem: "现在换一辆加速度更大的小车，位移公式变为 s(t) = 3t²（米）。那么它在 t = 1 s 时的瞬时速度是多少？",
 		options: [
-			{
-				id: "a",
-				letter: "A",
-				label: "3 m/s",
-			},
-			{
-				id: "b",
-				letter: "B",
-				label: "6 m/s",
-			},
-			{
-				id: "c",
-				letter: "C",
-				label: "9 m/s",
-			},
-			{
-				id: "d",
-				letter: "D",
-				label: "12 m/s",
-			},
+			{ id: "a", letter: "A", label: "3 m/s" },
+			{ id: "b", letter: "B", label: "6 m/s" },
+			{ id: "c", letter: "C", label: "9 m/s" },
+			{ id: "d", letter: "D", label: "12 m/s" },
 		],
 		correctOptionId: "b",
 		hint: "照样写出区间 [1, 1 + Δt] 的平均速度 [3(1 + Δt)² − 3] / Δt，展开消去 Δt 后看 Δt → 0 的极限。",
@@ -276,26 +198,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 			tag: "错题复练 · 换函数",
 			stem: "如果小车位移公式改为 s(t) = 4t²（米），它在 t = 1 s 时的瞬时速度是多少？",
 			options: [
-				{
-					id: "a",
-					letter: "A",
-					label: "4 m/s",
-				},
-				{
-					id: "b",
-					letter: "B",
-					label: "6 m/s",
-				},
-				{
-					id: "c",
-					letter: "C",
-					label: "8 m/s",
-				},
-				{
-					id: "d",
-					letter: "D",
-					label: "16 m/s",
-				},
+				{ id: "a", letter: "A", label: "4 m/s" },
+				{ id: "b", letter: "B", label: "6 m/s" },
+				{ id: "c", letter: "C", label: "8 m/s" },
+				{ id: "d", letter: "D", label: "16 m/s" },
 			],
 			correctOptionId: "c",
 			hint: "化简 [4(1 + Δt)² − 4] / Δt，消去分母的 Δt 后再令 Δt → 0。",

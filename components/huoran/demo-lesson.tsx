@@ -20,6 +20,7 @@ import { DemoCarTrack } from "./demo-car-track";
 import { DemoQuestionCard } from "./demo-question-card";
 import {
 	DEMO_EXPLORER_BLOCK,
+	DEMO_INITIAL_DT,
 	DEMO_LESSON_SUBTITLE,
 	DEMO_LESSON_TITLE,
 	DEMO_PRACTICE_QUESTIONS,
@@ -55,17 +56,27 @@ import {
 export interface DemoLessonProps {
 	/** 初始步骤（例如由 /demo?step=practice 传入 "practice"）。 */
 	initialStep?: DemoStep;
-	/** 页眉与页脚返回首页链接；公开独立版可传入自定义链接或 null 隐藏。 */
+	/** 页眉与页脚返回首页链接；公开独立版传 null 隐藏，避免无效跳转。 */
 	homeHref?: string | null;
-	/** 是否渲染内置页眉（含品牌与返回首页），默认 true。 */
+	/** 演示结束后进入课程继续练习的私人环境链接（如 "/courses"）；公开版必须为 null/不传。 */
+	coursesHref?: string | null;
+	/** 是否渲染内置页眉（公开版由上层 layout 提供页眉时传 false）。 */
 	showHeader?: boolean;
-	/** 是否在内置页眉中显示豁然字标，默认 true；当宿主侧栏已展开时可传 false 避免重复。 */
+	/** 是否在内置页眉中显示豁然字标；宿主侧栏已展开时可传 false 避免重复。 */
 	showBrand?: boolean;
-	/** 宿主可选插槽（例如应用内全局侧栏展开按钮），DemoLesson 本身不依赖任何全局上下文。 */
+	/** 宿主可选插槽（如应用内侧栏开关），DemoLesson 本体不依赖任何全局上下文。 */
 	headerLeading?: ReactNode;
 	/** 本地保存键名，仅存于当前浏览器 localStorage。 */
 	storageKey?: string;
 }
+
+const SURFACE_CARD = "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]";
+const BTN_TOUCH = "min-h-11 sm:min-h-9";
+const TIME_SNAPSHOTS = [
+	{ t: "t = 0 s", s: "s = 0 m", highlight: false },
+	{ t: "t = 1 s（观察点）", s: "s = 1 m", highlight: true },
+	{ t: "t = 2 s", s: "s = 4 m", highlight: false },
+] as const;
 
 function getBrowserStorage(): Storage | null {
 	if (typeof window === "undefined") return null;
@@ -85,36 +96,38 @@ function parseExplorerDt(container: HTMLElement | null): number | null {
 	}
 	const badge = container.querySelector('[data-testid="explorer-dt-value"]');
 	const match = badge?.textContent?.match(/([0-9]+(?:\.[0-9]+)?)/);
-	if (match) {
-		const n = Number(match[1]);
-		if (Number.isFinite(n) && n > 0) return n;
-	}
-	return null;
+	const parsed = match ? Number(match[1]) : Number.NaN;
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
 /**
  * 离线示范课主组件：「为什么导数能表示瞬时速度？」。
  *
  * 对外契约：
- * - 命名导出 `DemoLesson`，不依赖 Sidebar / Settings / Appearance / ServerEvents 上下文，可直接用于公开版。
- * - 全程零模型调用、零网络请求；示范进度仅存当前浏览器 localStorage，支持显式清空。
+ * - 命名导出 `DemoLesson`，零 Sidebar / Settings / Appearance / ServerEvents 上下文依赖，公开版可直接挂载。
+ * - 全程零模型调用、零网络请求；示范进度仅存当前浏览器 localStorage，支持二次确认清空。
+ * - 严格区分本节完成与长期掌握，绝不宣称已掌握；私有功能链接仅由显式 props 注入。
  */
 export function DemoLesson({
 	initialStep,
 	homeHref = "/",
+	coursesHref = null,
 	showHeader = true,
 	showBrand = true,
 	headerLeading,
 	storageKey = DEMO_STORAGE_KEY,
 }: DemoLessonProps) {
-	// 首帧严格基于 initialStep 生成确定性状态，保证 SSR 与客户端水合一致；挂载后再读取 localStorage。
+	// 首帧严格由 initialStep 确定，保证 SSR 与客户端水合一致；挂载后再读取 localStorage。
 	const [state, setState] = useState<DemoLessonState>(() => createInitialDemoState(initialStep ?? "predict"));
 	const [hydrated, setHydrated] = useState(false);
+	// 仅在恢复、重开、清空或切回探索步时更新初始 Δt，避免拖动或自动逼近动画期间打断 ExplorerWidget。
+	const [explorerInitialDt, setExplorerInitialDt] = useState<number>(DEMO_INITIAL_DT);
 	const [explorerResetKey, setExplorerResetKey] = useState(0);
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [clearNotice, setClearNotice] = useState<string | null>(null);
 	const explorerWrapRef = useRef<HTMLDivElement | null>(null);
-	// 显式清空后跳过紧随其后的一次持久化写入，确保 localStorage 中该键真正为空，直到用户再次交互。
+	const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
+	// 清空后跳过紧随其后的一次持久化写入，保证 localStorage 键真正保持清空直到再次交互。
 	const skipNextPersistRef = useRef(true);
 
 	useEffect(() => {
@@ -123,6 +136,7 @@ export function DemoLesson({
 		const restored = readLocalDemoState(storage, initialStep, storageKey);
 		skipNextPersistRef.current = !hasExisting;
 		setState(restored);
+		setExplorerInitialDt(restored.observedDt);
 		setHydrated(true);
 	}, [initialStep, storageKey]);
 
@@ -135,52 +149,61 @@ export function DemoLesson({
 		writeLocalDemoState(getBrowserStorage(), state, storageKey);
 	}, [hydrated, state, storageKey]);
 
+	const closeClearConfirm = useCallback(() => {
+		setConfirmClearOpen(false);
+		queueMicrotask(() => clearTriggerRef.current?.focus());
+	}, []);
+
 	useEffect(() => {
 		if (!confirmClearOpen) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.stopPropagation();
-				setConfirmClearOpen(false);
+				closeClearConfirm();
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [confirmClearOpen]);
+	}, [confirmClearOpen, closeClearConfirm]);
 
-	// 与既有 ExplorerWidget（secant-tangent）保持实时同步：监听滑块变更与 Δt 文本节点变化（含动画与快照按钮）。
 	const syncExplorerDt = useCallback(() => {
 		const dt = parseExplorerDt(explorerWrapRef.current);
-		if (dt !== null) {
-			setState((prev) => recordExplorerDt(prev, dt));
-		}
+		if (dt !== null) setState((prev) => recordExplorerDt(prev, dt));
 	}, []);
 
 	useEffect(() => {
 		if (state.currentStep !== "explore") return;
-		const container = explorerWrapRef.current;
-		if (!container || typeof MutationObserver === "undefined") return;
-		const dtNode = container.querySelector('[data-testid="explorer-dt-value"]');
-		if (!dtNode) return;
-		const observer = new MutationObserver(() => {
-			syncExplorerDt();
-		});
+		const dtNode = explorerWrapRef.current?.querySelector('[data-testid="explorer-dt-value"]');
+		if (!dtNode || typeof MutationObserver === "undefined") return;
+		const observer = new MutationObserver(() => syncExplorerDt());
 		observer.observe(dtNode, { characterData: true, childList: true, subtree: true });
 		return () => observer.disconnect();
 	}, [state.currentStep, explorerResetKey, syncExplorerDt]);
 
+	const goToStep = (step: DemoStep) => {
+		setClearNotice(null);
+		if (step === "explore") setExplorerInitialDt(state.observedDt);
+		setState((prev) => setDemoStep(prev, step));
+	};
+
+	const explorerBlock = useMemo(
+		() => ({ ...DEMO_EXPLORER_BLOCK, initial: explorerInitialDt }),
+		[explorerInitialDt],
+	);
 	const summary = useMemo(() => computeDemoSummary(state), [state]);
 	const selectedPrediction = useMemo(
-		() => DEMO_PREDICTION_OPTIONS.find((option) => option.id === state.predictionId) ?? null,
+		() => DEMO_PREDICTION_OPTIONS.find((o) => o.id === state.predictionId) ?? null,
 		[state.predictionId],
 	);
 	const wrongQuestions = useMemo(
-		() => DEMO_PRACTICE_QUESTIONS.filter((question) => summary.wrongQuestionIds.includes(question.id)),
+		() => DEMO_PRACTICE_QUESTIONS.filter((q) => summary.wrongQuestionIds.includes(q.id)),
 		[summary.wrongQuestionIds],
 	);
 
 	const handleRestartLesson = () => {
 		setConfirmClearOpen(false);
 		setClearNotice(null);
+		setExplorerInitialDt(DEMO_INITIAL_DT);
 		setExplorerResetKey((prev) => prev + 1);
 		setState(createInitialDemoState("predict"));
 	};
@@ -195,9 +218,11 @@ export function DemoLesson({
 		skipNextPersistRef.current = true;
 		clearLocalDemoState(getBrowserStorage(), storageKey);
 		setConfirmClearOpen(false);
+		setExplorerInitialDt(DEMO_INITIAL_DT);
 		setExplorerResetKey((prev) => prev + 1);
 		setState(createInitialDemoState("predict"));
 		setClearNotice("已清空当前浏览器的本地示范记录。");
+		queueMicrotask(() => clearTriggerRef.current?.focus());
 	};
 
 	const renderWrongReviewSection = (sectionId: string) => {
@@ -218,7 +243,7 @@ export function DemoLesson({
 						</span>
 					</div>
 					<p className="text-sm text-[var(--text-secondary)]">
-						先对照刚才的错选看清卡点，再用换了数值的同类变式题复练一次；复练同样遵守提交锁定与不看提示原则。
+						先对照原错选看清卡点，再用换了数值的同类变式题复练一次；复练同样遵守提交锁定与不看提示原则。
 					</p>
 				</div>
 
@@ -227,8 +252,6 @@ export function DemoLesson({
 						const originalAttempt = state.attempts[question.id] ?? createEmptyAttempt();
 						const originalChoice = question.options.find((o) => o.id === originalAttempt.selectedOptionId);
 						const correctChoice = question.options.find((o) => o.id === question.correctOptionId);
-						const retryAttempt = state.retryAttempts[question.id] ?? createEmptyAttempt();
-
 						return (
 							<div
 								key={question.id}
@@ -258,7 +281,7 @@ export function DemoLesson({
 								<DemoQuestionCard
 									question={question.retry}
 									indexLabel={`复练 #${idx + 1}`}
-									attempt={retryAttempt}
+									attempt={state.retryAttempts[question.id] ?? createEmptyAttempt()}
 									testIdPrefix={`demo-retry-${question.id}`}
 									onSelect={(optionId) => setState((prev) => selectRetryOption(prev, question.id, optionId))}
 									onToggleHint={() => setState((prev) => toggleRetryHint(prev, question.id))}
@@ -273,56 +296,17 @@ export function DemoLesson({
 		);
 	};
 
-	const renderClearLocalControl = (compact = false) => {
-		if (!confirmClearOpen) {
-			return (
-				<Button
-					type="button"
-					variant="ghost"
-					size={compact ? "sm" : "default"}
-					data-testid="demo-clear-local-trigger"
-					onClick={() => {
-						setClearNotice(null);
-						setConfirmClearOpen(true);
-					}}
-					className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-				>
-					<Trash2Icon className="size-4" aria-hidden="true" />
-					<span>清空本地数据</span>
-				</Button>
-			);
-		}
-		return (
-			<div
-				role="group"
-				aria-label="确认清空本地示范数据"
-				data-testid="demo-clear-local-confirm"
-				className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5"
-			>
-				<span className="text-xs text-[var(--text-secondary)]">清空本机示范进度？</span>
-				<Button
-					type="button"
-					variant="destructive"
-					size="sm"
-					data-testid="demo-clear-local-accept"
-					onClick={handleConfirmClearLocal}
-					className="min-h-11 sm:min-h-8"
-				>
-					确认清空
-				</Button>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					data-testid="demo-clear-local-cancel"
-					onClick={() => setConfirmClearOpen(false)}
-					className="min-h-11 sm:min-h-8"
-				>
-					取消
-				</Button>
-			</div>
-		);
-	};
+	const summaryStats = [
+		{ label: "独立答对", value: `${summary.independentCorrectCount} / ${summary.totalQuestions}`, tone: "text-[var(--semantic-mastered)]" },
+		{ label: "借助提示", value: `${summary.hintAssistedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
+		{ label: "看过答案", value: `${summary.answerRevealedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
+		{ label: "待复练错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
+	] as const;
+
+	// 私人环境在完成本节练习（无未复练错题）后，把进入 /courses 继续练习作为主行动；其余场景以重练为主行动。
+	const preferCoursesPrimary = Boolean(coursesHref) &&
+		summary.submittedCount === summary.totalQuestions &&
+		summary.unresolvedWrongIds.length === 0;
 
 	return (
 		<div
@@ -341,26 +325,22 @@ export function DemoLesson({
 									<span aria-hidden="true" className="h-4 w-px bg-[var(--border-hairline)]" />
 								</>
 							)}
-							<span className="truncate text-sm font-medium text-[var(--text-primary)]">
-								离线示范课
-							</span>
+							<span className="truncate text-sm font-medium text-[var(--text-primary)]">离线示范课</span>
 						</div>
-						<div className="flex shrink-0 items-center gap-2">
-							{homeHref && (
-								<Button asChild variant="outline" size="sm" className="min-h-11 sm:min-h-8">
-									<Link href={homeHref}>
-										<ArrowLeftIcon className="size-4" aria-hidden="true" />
-										<span>返回首页</span>
-									</Link>
-								</Button>
-							)}
-						</div>
+						{homeHref && (
+							<Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 sm:min-h-8">
+								<Link href={homeHref}>
+									<ArrowLeftIcon className="size-4" aria-hidden="true" />
+									<span>返回首页</span>
+								</Link>
+							</Button>
+						)}
 					</div>
 				</header>
 			)}
 
 			<main className="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-				{/* 顶部标题与步骤条 */}
+				{/* 顶部标题与步骤导航 */}
 				<section className="space-y-4 border-b border-[var(--border-hairline)] pb-6">
 					<div className="space-y-2">
 						<div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -384,19 +364,16 @@ export function DemoLesson({
 								(step === "predict" && state.predictionId !== null) ||
 								(step === "explore" && state.hasObservedConvergence) ||
 								(step === "practice" && summary.submittedCount === summary.totalQuestions) ||
-								(step === "summary" && summary.mastered);
+								(step === "summary" && summary.completedIndependently);
 							return (
 								<button
 									key={step}
 									type="button"
 									data-testid={`demo-step-tab-${step}`}
 									aria-current={active ? "step" : undefined}
-									onClick={() => {
-										setClearNotice(null);
-										setState((prev) => setDemoStep(prev, step));
-									}}
+									onClick={() => goToStep(step)}
 									className={cn(
-										"flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm font-medium transition-colors",
+										"flex min-h-11 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm font-medium transition-colors",
 										active
 											? "border-[var(--accent-primary)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
 											: "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
@@ -404,10 +381,7 @@ export function DemoLesson({
 								>
 									<span className="truncate">{DEMO_STEP_LABELS[step]}</span>
 									{completed && (
-										<CheckCircle2Icon
-											className="size-4 shrink-0 text-[var(--semantic-mastered)]"
-											aria-label="已完成"
-										/>
+										<CheckCircle2Icon className="size-4 shrink-0 text-[var(--semantic-mastered)]" aria-label="已完成" />
 									)}
 								</button>
 							);
@@ -429,33 +403,30 @@ export function DemoLesson({
 
 				{/* 步骤 1：引导预测 */}
 				{state.currentStep === "predict" && (
-					<section
-						data-testid="demo-stage-predict"
-						aria-labelledby="demo-predict-heading"
-						className="space-y-5"
-					>
-						<div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-6">
+					<section data-testid="demo-stage-predict" aria-labelledby="demo-predict-heading" className="space-y-5">
+						<div className={cn(SURFACE_CARD, "space-y-3 p-4 sm:p-6")}>
 							<p className="text-xs font-medium text-[var(--text-muted)]">第 1 步 · 先凭直觉预测</p>
 							<h2 id="demo-predict-heading" className="text-xl font-semibold text-[var(--text-primary)]">
 								一辆匀加速小车，t = 1 s 那一刻的速度是多少？
 							</h2>
 							<p className="text-base leading-relaxed text-[var(--text-secondary)]">
-								小车从静止出发，位置随时间满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（单位：米，秒）。
-								先看三个整秒时刻的位置记录：
+								小车从静止出发，位置随时间满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（单位：米，秒）。先看三个整秒时刻的位置记录：
 							</p>
-							<div className="grid grid-cols-3 gap-2 font-mono text-xs sm:text-sm lh-tabular">
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5">
-									<div className="text-[var(--text-muted)]">t = 0 s</div>
-									<div className="mt-0.5 font-semibold text-[var(--text-primary)]">s = 0 m</div>
-								</div>
-								<div className="rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--accent-primary)]/10 px-3 py-2.5">
-									<div className="text-[var(--accent-primary)]">t = 1 s（观察点）</div>
-									<div className="mt-0.5 font-semibold text-[var(--text-primary)]">s = 1 m</div>
-								</div>
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5">
-									<div className="text-[var(--text-muted)]">t = 2 s</div>
-									<div className="mt-0.5 font-semibold text-[var(--text-primary)]">s = 4 m</div>
-								</div>
+							<div className="grid grid-cols-1 gap-2 font-mono text-xs sm:grid-cols-3 sm:text-sm lh-tabular">
+								{TIME_SNAPSHOTS.map((snap) => (
+									<div
+										key={snap.t}
+										className={cn(
+											"flex items-center justify-between rounded-lg border px-3 py-2.5 sm:block",
+											snap.highlight
+												? "border-[var(--accent-primary)]/40 bg-[var(--accent-primary)]/10"
+												: "border-[var(--border-hairline)] bg-[var(--bg-elevated)]",
+										)}
+									>
+										<div className={snap.highlight ? "text-[var(--accent-primary)]" : "text-[var(--text-muted)]"}>{snap.t}</div>
+										<div className="font-semibold text-[var(--text-primary)] sm:mt-0.5">{snap.s}</div>
+									</div>
+								))}
 							</div>
 							<p className="text-sm leading-relaxed text-[var(--text-secondary)]">
 								在 <span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 到{" "}
@@ -494,14 +465,8 @@ export function DemoLesson({
 												{option.letter}
 											</span>
 											<span className="min-w-0 flex-1 space-y-0.5">
-												<span className="block text-sm font-medium text-[var(--text-primary)]">
-													{option.label}
-												</span>
-												{option.detail && (
-													<span className="block text-xs text-[var(--text-secondary)]">
-														{option.detail}
-													</span>
-												)}
+												<span className="block text-sm font-medium text-[var(--text-primary)]">{option.label}</span>
+												{option.detail && <span className="block text-xs text-[var(--text-secondary)]">{option.detail}</span>}
 											</span>
 										</button>
 									);
@@ -510,20 +475,10 @@ export function DemoLesson({
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-3">
-							<Button
-								type="button"
-								variant="ghost"
-								onClick={() => setState((prev) => setDemoStep(prev, "practice"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" variant="ghost" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								直接去做题练习
 							</Button>
-							<Button
-								type="button"
-								data-testid="demo-next-to-explore"
-								onClick={() => setState((prev) => setDemoStep(prev, "explore"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" data-testid="demo-next-to-explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<span>{selectedPrediction ? "带着猜测去拖动验证" : "去拖动图解观察"}</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -533,11 +488,7 @@ export function DemoLesson({
 
 				{/* 步骤 2：拖动观察加速小车 + 割线逼近切线 */}
 				{state.currentStep === "explore" && (
-					<section
-						data-testid="demo-stage-explore"
-						aria-labelledby="demo-explore-heading"
-						className="space-y-5"
-					>
+					<section data-testid="demo-stage-explore" aria-labelledby="demo-explore-heading" className="space-y-5">
 						<div className="space-y-2">
 							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 拖动滑块缩小时间间隔</p>
 							<h2 id="demo-explore-heading" className="text-xl font-semibold text-[var(--text-primary)]">
@@ -554,19 +505,14 @@ export function DemoLesson({
 							ref={explorerWrapRef}
 							onChange={syncExplorerDt}
 							onInput={syncExplorerDt}
-							onClick={() => {
-								queueMicrotask(syncExplorerDt);
-							}}
-							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5"
+							onClick={() => queueMicrotask(syncExplorerDt)}
+							className={cn(SURFACE_CARD, "p-4 sm:p-5")}
 						>
-							<ExplorerWidget key={explorerResetKey} block={DEMO_EXPLORER_BLOCK} />
+							<ExplorerWidget key={explorerResetKey} block={explorerBlock} />
 						</div>
 
 						{selectedPrediction && (
-							<div
-								data-testid="demo-prediction-reflection"
-								className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]"
-							>
+							<div data-testid="demo-prediction-reflection" className={cn(SURFACE_CARD, "p-4 text-sm leading-relaxed text-[var(--text-secondary)]")}>
 								<div className="text-xs font-medium text-[var(--text-primary)]">
 									对照你刚才的预测：{selectedPrediction.letter}. {selectedPrediction.label}
 								</div>
@@ -574,7 +520,7 @@ export function DemoLesson({
 							</div>
 						)}
 
-						<div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+						<div className={cn(SURFACE_CARD, "space-y-2 p-4")}>
 							<h3 className="text-sm font-semibold text-[var(--text-primary)]">一句话推导</h3>
 							<ul className="space-y-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
 								<li>
@@ -592,21 +538,11 @@ export function DemoLesson({
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-3">
-							<Button
-								type="button"
-								variant="outline"
-								onClick={() => setState((prev) => setDemoStep(prev, "predict"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" variant="outline" onClick={() => goToStep("predict")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到预测</span>
 							</Button>
-							<Button
-								type="button"
-								data-testid="demo-next-to-practice"
-								onClick={() => setState((prev) => setDemoStep(prev, "practice"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" data-testid="demo-next-to-practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								<span>进入独立练习（{DEMO_PRACTICE_QUESTIONS.length} 题）</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -614,13 +550,9 @@ export function DemoLesson({
 					</section>
 				)}
 
-				{/* 步骤 3：独立选择题与变式（逐题提交锁定 + 提示与答案分开） */}
+				{/* 步骤 3：独立选择题与变式 */}
 				{state.currentStep === "practice" && (
-					<section
-						data-testid="demo-stage-practice"
-						aria-labelledby="demo-practice-heading"
-						className="space-y-5"
-					>
+					<section data-testid="demo-stage-practice" aria-labelledby="demo-practice-heading" className="space-y-5">
 						<div className="flex flex-wrap items-end justify-between gap-3">
 							<div className="space-y-1">
 								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与变式检验</p>
@@ -628,13 +560,10 @@ export function DemoLesson({
 									独立完成 {DEMO_PRACTICE_QUESTIONS.length} 道小题
 								</h2>
 								<p className="text-sm text-[var(--text-secondary)]">
-									每题提交后立即批改并锁定。若卡住可先看提示或单独查看参考答案，但借助提示/答案的题目不会计入独立掌握。
+									每题提交后立即批改并锁定。若卡住可先看提示或单独查看参考答案，但借助提示/答案的题目不会计入独立答对。
 								</p>
 							</div>
-							<span
-								data-testid="demo-practice-progress"
-								className="font-mono text-xs text-[var(--text-muted)] lh-tabular"
-							>
+							<span data-testid="demo-practice-progress" className="font-mono text-xs text-[var(--text-muted)] lh-tabular">
 								已提交 {summary.submittedCount} / {summary.totalQuestions}
 							</span>
 						</div>
@@ -658,21 +587,11 @@ export function DemoLesson({
 						{summary.submittedCount === summary.totalQuestions && renderWrongReviewSection("demo-practice-wrong-heading")}
 
 						<div className="flex flex-wrap items-center justify-between gap-3">
-							<Button
-								type="button"
-								variant="outline"
-								onClick={() => setState((prev) => setDemoStep(prev, "explore"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" variant="outline" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到拖动图解</span>
 							</Button>
-							<Button
-								type="button"
-								data-testid="demo-next-to-summary"
-								onClick={() => setState((prev) => setDemoStep(prev, "summary"))}
-								className="min-h-11 sm:min-h-9"
-							>
+							<Button type="button" data-testid="demo-next-to-summary" onClick={() => goToStep("summary")} className={BTN_TOUCH}>
 								<span>查看结束摘要</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -680,20 +599,17 @@ export function DemoLesson({
 					</section>
 				)}
 
-				{/* 步骤 4：错题复练与结束摘要 */}
+				{/* 步骤 4：错题复练与诚实完成摘要 */}
 				{state.currentStep === "summary" && (
-					<section
-						data-testid="demo-stage-summary"
-						aria-labelledby="demo-summary-heading"
-						className="space-y-5"
-					>
+					<section data-testid="demo-stage-summary" aria-labelledby="demo-summary-heading" className="space-y-5">
 						<div
 							data-testid="demo-summary-verdict"
-							data-mastered={summary.mastered ? "true" : "false"}
+							data-completed-independently={summary.completedIndependently ? "true" : "false"}
+							data-claims-mastery="false"
 							data-status={summary.status}
 							className={cn(
 								"space-y-3 rounded-xl border p-5",
-								summary.mastered
+								summary.completedIndependently
 									? "border-[var(--semantic-mastered)]/40 bg-[var(--semantic-mastered-bg)]"
 									: summary.status === "needs_review"
 										? "border-destructive/40 bg-destructive/10"
@@ -701,7 +617,7 @@ export function DemoLesson({
 							)}
 						>
 							<div className="flex items-start gap-3">
-								{summary.mastered ? (
+								{summary.completedIndependently ? (
 									<CheckCircle2Icon className="mt-0.5 size-5 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
 								) : summary.status === "needs_review" ? (
 									<AlertCircleIcon className="mt-0.5 size-5 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
@@ -709,54 +625,32 @@ export function DemoLesson({
 									<InfoIcon className="mt-0.5 size-5 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
 								)}
 								<div className="min-w-0 flex-1 space-y-1">
-									<p className="text-xs font-medium text-[var(--text-muted)]">本节完成摘要</p>
+									<p className="text-xs font-medium text-[var(--text-muted)]">本节完成摘要（不含延迟复习证据）</p>
 									<h2 id="demo-summary-heading" className="text-xl font-semibold text-[var(--text-primary)]">
 										{summary.headline}
 									</h2>
-									<p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-										{summary.detail}
-									</p>
+									<p className="text-sm leading-relaxed text-[var(--text-secondary)]">{summary.detail}</p>
 								</div>
 							</div>
 
 							<div className="grid grid-cols-2 gap-2 pt-2 font-mono text-xs sm:grid-cols-4 lh-tabular">
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-									<div className="font-sans text-[var(--text-muted)]">独立答对</div>
-									<div className="mt-0.5 text-base font-semibold text-[var(--semantic-mastered)]">
-										{summary.independentCorrectCount} / {summary.totalQuestions}
+								{summaryStats.map((stat) => (
+									<div key={stat.label} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
+										<div className="font-sans text-[var(--text-muted)]">{stat.label}</div>
+										<div className={cn("mt-0.5 text-base font-semibold", stat.tone)}>{stat.value}</div>
 									</div>
-								</div>
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-									<div className="font-sans text-[var(--text-muted)]">借助提示</div>
-									<div className="mt-0.5 text-base font-semibold text-[var(--semantic-stuck)]">
-										{summary.hintAssistedCount} 题
-									</div>
-								</div>
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-									<div className="font-sans text-[var(--text-muted)]">看过答案</div>
-									<div className="mt-0.5 text-base font-semibold text-[var(--semantic-stuck)]">
-										{summary.answerRevealedCount} 题
-									</div>
-								</div>
-								<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-									<div className="font-sans text-[var(--text-muted)]">待复练错题</div>
-									<div className="mt-0.5 text-base font-semibold text-[var(--text-primary)]">
-										{summary.unresolvedWrongIds.length} 题
-									</div>
-								</div>
+								))}
 							</div>
 						</div>
 
 						{renderWrongReviewSection("demo-summary-wrong-heading")}
 
-						<div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5">
+						<div className={cn(SURFACE_CARD, "space-y-2.5 p-4 sm:p-5")}>
 							<h3 className="text-sm font-semibold text-[var(--text-primary)]">带走三条核心要点</h3>
 							<ol className="space-y-2 text-sm leading-relaxed text-[var(--text-secondary)]">
 								{DEMO_TAKEAWAYS.map((point, index) => (
 									<li key={point} className="flex gap-2.5">
-										<span className="font-mono text-xs font-medium text-[var(--text-muted)] lh-tabular">
-											0{index + 1}
-										</span>
+										<span className="font-mono text-xs font-medium text-[var(--text-muted)] lh-tabular">0{index + 1}</span>
 										<span>{point}</span>
 									</li>
 								))}
@@ -765,11 +659,24 @@ export function DemoLesson({
 
 						<div className="flex flex-wrap items-center justify-between gap-3">
 							<div className="flex flex-wrap items-center gap-2">
+								{coursesHref && (
+									<Button
+										asChild
+										variant={preferCoursesPrimary ? "default" : "outline"}
+										className={BTN_TOUCH}
+									>
+										<Link href={coursesHref} data-testid="demo-continue-courses">
+											<span>进入课程继续练习</span>
+											<ArrowRightIcon className="size-4" aria-hidden="true" />
+										</Link>
+									</Button>
+								)}
 								<Button
 									type="button"
+									variant={preferCoursesPrimary ? "outline" : "default"}
 									data-testid="demo-restart-lesson"
 									onClick={handleRestartLesson}
-									className="min-h-11 sm:min-h-9"
+									className={BTN_TOUCH}
 								>
 									<RotateCcwIcon className="size-4" aria-hidden="true" />
 									<span>再来一次</span>
@@ -779,14 +686,14 @@ export function DemoLesson({
 									variant="outline"
 									data-testid="demo-retry-practice"
 									onClick={handleRetryPracticeOnly}
-									className="min-h-11 sm:min-h-9"
+									className={BTN_TOUCH}
 								>
 									<RefreshCwIcon className="size-4" aria-hidden="true" />
 									<span>只重做练习题</span>
 								</Button>
 							</div>
 							{homeHref && (
-								<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
+								<Button asChild variant="ghost" className={BTN_TOUCH}>
 									<Link href={homeHref}>
 										<ArrowLeftIcon className="size-4" aria-hidden="true" />
 										<span>返回工作台</span>
@@ -799,9 +706,54 @@ export function DemoLesson({
 			</main>
 
 			<footer className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-4 py-5 text-xs text-[var(--text-muted)] sm:px-6">
-				<span>示范数据仅保存在当前浏览器本地，不会写入服务器或你的真实学习记录。</span>
+				<span>示范数据仅保存在当前浏览器本地，不会写入服务器或真实学习记录。</span>
 				<div className="flex flex-wrap items-center gap-2">
-					{renderClearLocalControl(true)}
+					{!confirmClearOpen ? (
+						<Button
+							ref={clearTriggerRef}
+							type="button"
+							variant="ghost"
+							size="sm"
+							data-testid="demo-clear-local-trigger"
+							onClick={() => {
+								setClearNotice(null);
+								setConfirmClearOpen(true);
+							}}
+							className={cn(BTN_TOUCH, "text-[var(--text-secondary)]")}
+						>
+							<Trash2Icon className="size-4" aria-hidden="true" />
+							<span>清空本地数据</span>
+						</Button>
+					) : (
+						<div
+							role="group"
+							aria-label="确认清空本地示范数据"
+							data-testid="demo-clear-local-confirm"
+							className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5"
+						>
+							<span className="text-xs text-[var(--text-secondary)]">清空本机示范进度？</span>
+							<Button
+								type="button"
+								variant="destructive"
+								size="sm"
+								data-testid="demo-clear-local-accept"
+								onClick={handleConfirmClearLocal}
+								className="min-h-11 sm:min-h-8"
+							>
+								确认清空
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="demo-clear-local-cancel"
+								onClick={closeClearConfirm}
+								className="min-h-11 sm:min-h-8"
+							>
+								取消
+							</Button>
+						</div>
+					)}
 					{homeHref && (
 						<Link
 							href={homeHref}

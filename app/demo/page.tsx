@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { DemoPageChrome } from "@/components/huoran/demo-page-chrome";
+import * as server from "@/src/server";
+import { DemoLesson } from "@/components/huoran/demo-lesson";
 import { parseDemoStep } from "@/components/huoran/demo-lesson-state";
 
 export const metadata: Metadata = {
@@ -8,8 +9,20 @@ export const metadata: Metadata = {
 };
 
 /**
+ * 兼容读取 `@/src/server` 导出的 `isPublicDemo()`：
+ * 同事分支合并后服务端 barrel 将直接提供该函数；合并前若尚未导出，默认按私人环境处理，
+ * 避免在本分支修改 `src/server/index.ts` 造成冲突。
+ */
+function readIsPublicDemo(): boolean {
+	const check = (server as { isPublicDemo?: () => boolean }).isPublicDemo;
+	return typeof check === "function" ? Boolean(check()) : false;
+}
+
+/**
  * 离线示范课入口页：支持 `/demo` 与 `/demo?step=practice` 等步骤直达。
- * 遵循 Next.js 16 约定通过 async `searchParams` 读取查询参数。
+ * - 公开模式：仅渲染零全局依赖的 `DemoLesson`，页眉由上层 layout 提供，不加载侧栏/Appearance chrome，
+ *   也不展示无效返回首页或私有 `/courses` 链接。
+ * - 私人模式：按需加载 `DemoPageChrome` 接入侧栏、返回首页与进入 `/courses` 继续练习入口。
  */
 export default async function DemoPage({
 	searchParams,
@@ -18,5 +31,18 @@ export default async function DemoPage({
 }) {
 	const params = await searchParams;
 	const initialStep = parseDemoStep(params?.step);
+
+	if (readIsPublicDemo()) {
+		return (
+			<DemoLesson
+				initialStep={initialStep}
+				showHeader={false}
+				homeHref={null}
+				coursesHref={null}
+			/>
+		);
+	}
+
+	const { DemoPageChrome } = await import("@/components/huoran/demo-page-chrome");
 	return <DemoPageChrome initialStep={initialStep} />;
 }

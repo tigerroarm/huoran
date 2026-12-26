@@ -1,6 +1,7 @@
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createRoot } from "react-dom/client";
 import { parseHTML } from "linkedom";
@@ -55,9 +56,9 @@ class MemoryStorage implements StorageLike {
 	}
 }
 
-function setupDom() {
+function setupDom(existingStorage?: MemoryStorage) {
 	const dom = parseHTML("<!doctype html><html><body></body></html>");
-	const storage = new MemoryStorage();
+	const storage = existingStorage ?? new MemoryStorage();
 	Object.assign(dom.window, { localStorage: storage });
 	Object.assign(globalThis, {
 		window: dom.window,
@@ -106,14 +107,14 @@ describe("demo lesson math and explorer alignment", () => {
 		for (const question of DEMO_PRACTICE_QUESTIONS) {
 			assert.ok(question.options.some((o) => o.id === question.correctOptionId));
 			assert.ok(question.retry.options.some((o) => o.id === question.retry.correctOptionId));
-			// 提示不得直接泄露「选 A/B/C/D」答案字母。
+			// 提示不得直接泄露「选 A/B/C/D」答案字母或参考答案。
 			assert.doesNotMatch(question.hint, /选\s*[ABCD]|参考答案/);
 			assert.doesNotMatch(question.retry.hint, /选\s*[ABCD]|参考答案/);
 		}
 	});
 });
 
-describe("demo lesson state machine and honest mastery contract", () => {
+describe("demo lesson state machine and completion-vs-mastery contract", () => {
 	it("locks each question after submit and keeps hint and answer strictly separated", () => {
 		let state = createInitialDemoState("practice");
 
@@ -128,7 +129,7 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		assert.equal(state.attempts.q1?.answerOpen, false);
 		assert.equal(state.attempts.q1?.usedAnswer, false);
 
-		// 收起提示后 usedHint 依然保留，防偷看后合上伪装独立掌握。
+		// 收起提示后 usedHint 依然保留，防偷看后合上伪装独立答对。
 		state = toggleQuestionHint(state, "q1");
 		assert.equal(state.attempts.q1?.hintOpen, false);
 		assert.equal(state.attempts.q1?.usedHint, true);
@@ -148,7 +149,7 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		assert.equal(afterLockAttempt.attempts.q1?.selectedOptionId, "a");
 	});
 
-	it("counterexample: never claims mastery when any question used a hint", () => {
+	it("counterexample: never marks independent completion or mastery when any question used a hint", () => {
 		let state = createInitialDemoState("practice");
 		// q1 看提示后答对，q2/q3 独立答对。
 		state = toggleQuestionHint(state, "q1");
@@ -162,12 +163,13 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		assert.equal(summary.correctCount, 3);
 		assert.equal(summary.independentCorrectCount, 2);
 		assert.equal(summary.hintAssistedCount, 1);
-		assert.equal(summary.mastered, false);
+		assert.equal(summary.completedIndependently, false);
+		assert.equal(summary.claimsLongTermMastery, false);
 		assert.equal(summary.status, "assisted_only");
-		assert.doesNotMatch(summary.headline, /已独立掌握/);
+		assert.doesNotMatch(summary.headline, /均独立答对|已掌握|已独立掌握/);
 	});
 
-	it("counterexample: never claims mastery when any question revealed the reference answer", () => {
+	it("counterexample: never marks independent completion or mastery when any question revealed the reference answer", () => {
 		let state = createInitialDemoState("practice");
 		state = toggleQuestionAnswer(state, "q3");
 		state = submitQuestion(selectQuestionOption(state, "q1", "a"), "q1");
@@ -177,11 +179,13 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		assert.equal(getAttemptOutcome(state.attempts.q3!), "answer_revealed");
 		const summary = computeDemoSummary(state);
 		assert.equal(summary.answerRevealedCount, 1);
-		assert.equal(summary.mastered, false);
+		assert.equal(summary.completedIndependently, false);
+		assert.equal(summary.claimsLongTermMastery, false);
 		assert.equal(summary.status, "assisted_only");
+		assert.doesNotMatch(summary.headline, /均独立答对|已掌握|已独立掌握/);
 	});
 
-	it("tracks wrong questions, retry anti-cheating, and recovery without false first-pass mastery", () => {
+	it("tracks wrong questions, retry anti-cheating, and recovery without claiming first-pass completion or mastery", () => {
 		let state = createInitialDemoState("practice");
 		state = submitQuestion(selectQuestionOption(state, "q1", "a"), "q1");
 		state = submitQuestion(selectQuestionOption(state, "q2", "d"), "q2"); // 错选 2.25 m/s
@@ -190,7 +194,8 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		let summary = computeDemoSummary(state);
 		assert.deepEqual(summary.wrongQuestionIds, ["q2"]);
 		assert.deepEqual(summary.unresolvedWrongIds, ["q2"]);
-		assert.equal(summary.mastered, false);
+		assert.equal(summary.completedIndependently, false);
+		assert.equal(summary.claimsLongTermMastery, false);
 		assert.equal(summary.status, "needs_review");
 
 		// 反例：复练题若看了参考答案再选对，不能算独立复练通过。
@@ -203,16 +208,18 @@ describe("demo lesson state machine and honest mastery contract", () => {
 		hintedRetry = submitRetryQuestion(selectRetryOption(hintedRetry, "q2", "c"), "q2");
 		assert.deepEqual(computeDemoSummary(hintedRetry).unresolvedWrongIds, ["q2"]);
 
-		// 正例：不看提示与答案独立答对复练题，进入 recovered_needs_fresh_run，仍不虚报 mastered。
+		// 正例：不看提示与答案独立答对复练题，进入 recovered_needs_fresh_run，仍不宣称独立完成或长期掌握。
 		state = submitRetryQuestion(selectRetryOption(state, "q2", "c"), "q2");
 		summary = computeDemoSummary(state);
 		assert.deepEqual(summary.unresolvedWrongIds, []);
 		assert.deepEqual(summary.retryIndependentPassedIds, ["q2"]);
 		assert.equal(summary.status, "recovered_needs_fresh_run");
-		assert.equal(summary.mastered, false);
+		assert.equal(summary.completedIndependently, false);
+		assert.equal(summary.claimsLongTermMastery, false);
+		assert.doesNotMatch(summary.headline, /已掌握|一次掌握/);
 	});
 
-	it("awards mastery only when all primary questions are answered independently and correctly", () => {
+	it("reports honest completion when all 3 questions are answered independently, and never claims long-term mastery", () => {
 		let state = createInitialDemoState("practice");
 		state = submitQuestion(selectQuestionOption(state, "q1", "a"), "q1");
 		state = submitQuestion(selectQuestionOption(state, "q2", "b"), "q2");
@@ -220,8 +227,15 @@ describe("demo lesson state machine and honest mastery contract", () => {
 
 		const summary = computeDemoSummary(state);
 		assert.equal(summary.independentCorrectCount, 3);
-		assert.equal(summary.mastered, true);
-		assert.equal(summary.status, "mastered");
+		assert.equal(summary.completedIndependently, true);
+		assert.equal(summary.claimsLongTermMastery, false);
+		assert.equal(summary.status, "independent_completed");
+		assert.equal(summary.headline, "本节 3 题均独立答对");
+		assert.match(summary.detail, /延迟复习/);
+		assert.match(summary.detail, /不代表长期掌握/);
+		// 反例约束：即便全部独立答对，示范课也不得宣称「已掌握」或「已独立掌握」。
+		assert.doesNotMatch(summary.headline, /已独立掌握|已掌握/);
+		assert.doesNotMatch(summary.detail, /已独立掌握|已掌握/);
 	});
 
 	it("persists to local storage only, honors URL step override, and clears cleanly", () => {
@@ -254,7 +268,7 @@ describe("demo lesson state machine and honest mastery contract", () => {
 	});
 });
 
-describe("DemoLesson standalone UI and /demo route integration", () => {
+describe("DemoLesson standalone UI, public/private modes, and /demo route contract", () => {
 	it("runs standalone without Sidebar/Settings providers, makes zero network calls, and supports full practice/retry/clear flow", async () => {
 		const { storage } = setupDom();
 		const originalFetch = globalThis.fetch;
@@ -269,7 +283,6 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 		const root = createRoot(host);
 
 		try {
-			// 直接以 /demo?step=practice 的等效参数挂载独立 DemoLesson（零上下文依赖）。
 			await act(async () => {
 				root.render(<DemoLesson initialStep="practice" />);
 			});
@@ -284,7 +297,7 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 			assert.ok(host.querySelector('[data-testid="demo-q-q1-hint-panel"]'));
 			assert.equal(host.querySelector('[data-testid="demo-q-q1-answer-panel"]'), null);
 
-			// 选中正确项 A 并提交，验证锁定且不计为独立掌握。
+			// 选中正确项 A 并提交，验证锁定且未计入独立答对。
 			await act(async () => {
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-q-q1-option-a"]')?.click();
 			});
@@ -325,12 +338,13 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 			assert.ok(host.querySelector('[data-testid="demo-wrong-review"]'));
 			assert.ok(host.querySelector('[data-testid="demo-wrong-item-q2"]'));
 
-			// 切换到摘要步骤，验证诚实评估绝不宣称已掌握。
+			// 切换到摘要步骤，验证诚实评估绝不宣称独立完成或已掌握。
 			await act(async () => {
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
 			});
 			const verdict = host.querySelector('[data-testid="demo-summary-verdict"]')!;
-			assert.equal(verdict.getAttribute("data-mastered"), "false");
+			assert.equal(verdict.getAttribute("data-completed-independently"), "false");
+			assert.equal(verdict.getAttribute("data-claims-mastery"), "false");
 			assert.equal(verdict.getAttribute("data-status"), "needs_review");
 
 			// 切换到探索步骤，验证复用既有 ExplorerWidget（secant-tangent）并同步加速小车平均速度。
@@ -343,17 +357,25 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 			await act(async () => {
 				setRangeValue(slider, "0.05");
 			});
-			assert.match(
-				host.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "",
-				/2\.05 m\/s/,
-			);
+			assert.match(host.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "", /2\.05 m\/s/);
 
-			// 显式清空本地数据：点击触发 → 确认清空 → localStorage 移除并回到预测步骤。
+			// 清空确认支持 Esc 取消，不误删本地数据。
 			assert.ok(storage.getItem(DEMO_STORAGE_KEY));
 			await act(async () => {
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-trigger"]')?.click();
 			});
 			assert.ok(host.querySelector('[data-testid="demo-clear-local-confirm"]'));
+			await act(async () => {
+				const esc = Object.assign(new Event("keydown", { bubbles: true }), { key: "Escape" });
+				window.dispatchEvent(esc);
+			});
+			assert.equal(host.querySelector('[data-testid="demo-clear-local-confirm"]'), null);
+			assert.ok(storage.getItem(DEMO_STORAGE_KEY));
+
+			// 再次触发并确认清空 → localStorage 移除并回到预测步骤。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-trigger"]')?.click();
+			});
 			await act(async () => {
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-accept"]')?.click();
 			});
@@ -361,7 +383,6 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 			assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "predict");
 			assert.ok(host.querySelector('[data-testid="demo-clear-notice"]'));
 
-			// 整个离线示范课零网络请求。
 			assert.equal(fetchCalls, 0);
 		} finally {
 			globalThis.fetch = originalFetch;
@@ -370,11 +391,150 @@ describe("DemoLesson standalone UI and /demo route integration", () => {
 		}
 	});
 
-	it("app/demo/page.tsx resolves async searchParams for /demo?step=practice", async () => {
+	it("shows honest 3/3 independent completion without claiming mastery and exposes /courses link in private mode", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="practice" homeHref="/" coursesHref="/courses" showHeader />);
+			});
+
+			for (const [qid, opt] of [
+				["q1", "a"],
+				["q2", "b"],
+				["q3", "b"],
+			] as const) {
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${qid}-option-${opt}"]`)?.click();
+				});
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>(`[data-testid="demo-q-${qid}-submit"]`)?.click();
+				});
+			}
+
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+
+			const verdict = host.querySelector('[data-testid="demo-summary-verdict"]')!;
+			assert.equal(verdict.getAttribute("data-completed-independently"), "true");
+			assert.equal(verdict.getAttribute("data-claims-mastery"), "false");
+			assert.equal(verdict.getAttribute("data-status"), "independent_completed");
+			assert.match(verdict.textContent ?? "", /本节 3 题均独立答对/);
+			assert.match(verdict.textContent ?? "", /延迟复习/);
+			// 反例：整页文本不得把本节独立答对宣称为「已掌握」。
+			assert.doesNotMatch(host.textContent ?? "", /已独立掌握|已掌握/);
+
+			// 私人环境演示结束后提供进入 /courses 的继续练习链接。
+			const coursesLink = host.querySelector<HTMLAnchorElement>('[data-testid="demo-continue-courses"]');
+			assert.ok(coursesLink);
+			assert.equal(coursesLink.getAttribute("href"), "/courses");
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("public mode renders without header, home link, or private /courses link while keeping local clear usable", async () => {
+		const { storage } = setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(
+					<DemoLesson
+						initialStep="summary"
+						showHeader={false}
+						homeHref={null}
+						coursesHref={null}
+					/>,
+				);
+			});
+
+			// 公开版页眉由上层 layout 提供，DemoLesson 自身不渲染 header、返回首页或私有课程链接。
+			assert.equal(host.querySelector("header"), null);
+			assert.equal(host.querySelector('a[href="/"]'), null);
+			assert.equal(host.querySelector('a[href="/courses"]'), null);
+			assert.equal(host.querySelector('[data-testid="demo-continue-courses"]'), null);
+			assert.ok(host.querySelector('[data-testid="demo-clear-local-trigger"]'));
+
+			// 验证在公开模式下依然可切换到探索步并持久化，再通过清空恢复初始状态。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-step-tab-explore"]')?.click();
+			});
+			assert.ok(storage.getItem(DEMO_STORAGE_KEY));
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-trigger"]')?.click();
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-accept"]')?.click();
+			});
+			assert.equal(storage.getItem(DEMO_STORAGE_KEY), null);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("keeps DemoCarTrack and ExplorerWidget synchronized after reload", async () => {
+		const storage = new MemoryStorage();
+		setupDom(storage);
+
+		const host1 = document.createElement("div");
+		document.body.append(host1);
+		const root1 = createRoot(host1);
+		try {
+			await act(async () => {
+				root1.render(<DemoLesson initialStep="explore" showHeader={false} homeHref={null} />);
+			});
+			const slider1 = host1.querySelector<HTMLInputElement>('[data-testid="explorer-slider"]')!;
+			await act(async () => {
+				setRangeValue(slider1, "0.2");
+			});
+			assert.match(host1.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "", /2\.20 m\/s/);
+		} finally {
+			await act(async () => root1.unmount());
+			host1.remove();
+		}
+
+		// 模拟刷新页面：重新挂载后小车与下方 ExplorerWidget 必须保持同一 Δt = 0.20。
+		const host2 = document.createElement("div");
+		document.body.append(host2);
+		const root2 = createRoot(host2);
+		try {
+			await act(async () => {
+				root2.render(<DemoLesson showHeader={false} homeHref={null} />);
+			});
+			assert.equal(host2.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "explore");
+			assert.match(host2.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "", /2\.20 m\/s/);
+			const slider2 = host2.querySelector<HTMLInputElement>('[data-testid="explorer-slider"]')!;
+			assert.equal(Number(slider2.value), 0.2);
+		} finally {
+			await act(async () => root2.unmount());
+			host2.remove();
+		}
+	});
+
+	it("app/demo/page.tsx resolves async searchParams and isolates public mode from Sidebar/Appearance chrome", async () => {
 		const element = await DemoPage({ searchParams: Promise.resolve({ step: "practice" }) });
 		assert.equal(element.props.initialStep, "practice");
 
 		const fallbackElement = await DemoPage({ searchParams: Promise.resolve({ step: "unknown" }) });
 		assert.equal(fallbackElement.props.initialStep, undefined);
+
+		// 源码隔离契约：使用 @/src/server 的 isPublicDemo，且顶层不静态引用依赖 Sidebar/Appearance 的 chrome。
+		const source = readFileSync(new URL("../app/demo/page.tsx", import.meta.url), "utf8");
+		assert.match(source, /from\s+["']@\/src\/server["']/);
+		assert.match(source, /isPublicDemo/);
+		assert.doesNotMatch(source, /^\s*import\s+.*demo-page-chrome/m);
+		assert.doesNotMatch(source, /components\/sidebar|components\/settings\/appearance/);
+		assert.match(source, /showHeader=\{false\}/);
+		assert.match(source, /homeHref=\{null\}/);
+		assert.match(source, /coursesHref=\{null\}/);
 	});
 });
