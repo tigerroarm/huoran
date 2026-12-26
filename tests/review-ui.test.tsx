@@ -17,6 +17,7 @@ import { ReviewWorkspace } from "../components/huoran/review-workspace.tsx";
 
 type TestLearningCommand =
 	| LearningCommand
+	| { action: "reference"; sessionId: string }
 	| { action: "exam-start"; courseId: string }
 	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
 	| { action: "exam-submit"; examId: string }
@@ -280,6 +281,28 @@ function makeExam(overrides: Partial<LearningExam> = {}): LearningExam {
 		questionIds: ["q1", "q2"],
 		answers: [],
 		...overrides,
+	};
+}
+
+function makeReferenceDetail() {
+	return {
+		material: {
+			id: "mat-calc",
+			title: "微积分讲义",
+			sections: [{ title: "导数", line: 1 }],
+			size: 128,
+			revision: "rev_calc_2",
+		},
+		text: [
+			"第 1 行：极限的定义",
+			"第 2 行：连续的定义",
+			"第 3 行：导数的引入",
+			"第 4 行：平均变化率",
+			"第 5 行：瞬时变化率",
+			"第 6 行：函数在某点可导则在该点连续",
+			"第 7 行：导函数不一定连续",
+			"第 8 行：反例说明",
+		].join("\n"),
 	};
 }
 
@@ -816,11 +839,127 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际序列: ${trace.join(" -> ")}`);
 	});
 
-	it("普通练习仅凭可信 materialRef 显示看原文链接并保留原纯文本出处，旧题无链接", async () => {
+	it("普通练习未交卷显示计为提示的查原文按钮，成功后同页展开原文片段并在提交后恢复普通看原文链接", async () => {
 		const snapshot = makeRichSnapshot();
-		Object.assign(snapshot.questions[0]!, {
-			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
-		});
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		const commands: TestLearningCommand[] = [];
+		const materialGets: string[] = [];
+		let referenceCalls = 0;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets.push(url);
+					return Response.json(makeReferenceDetail());
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				referenceCalls += 1;
+				assert.equal(cmd.sessionId, "sess-q1");
+				assert.deepEqual(Object.keys(cmd).sort(), ["action", "sessionId"]);
+				return Response.json({ materialRef });
+			}
+			if (cmd.action === "answer") {
+				return Response.json({
+					attempt: {
+						id: "att-ref",
+						at: 1700000500000,
+						questionId: "q1",
+						topicId: "t1",
+						choice: cmd.choice,
+						answer: 0,
+						correct: false,
+						assistance: "hint",
+						kind: "review",
+						reasoning: cmd.reasoning,
+						explanation: "可导必连续。",
+					} satisfies GradedAttempt,
+				});
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+
+		const card = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]')!;
+		const trigger = document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]');
+		assert.ok(trigger, "可信 materialRef 应渲染查原文入口");
+		assert.equal(trigger.tagName, "BUTTON");
+		assert.match(trigger.textContent ?? "", /查原文（计为提示）/);
+		assert.equal(trigger.getAttribute("href"), null);
+		assert.equal(trigger.className.includes("min-h-11"), true, "查原文按钮保留移动端 44px 触控高度");
+		assert.match(card.textContent ?? "", /出处：微积分第 2 章/, "原纯文本出处必须保留");
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q1"]'), null);
+		assert.equal(card.querySelector('a[href^="/materials"]'), null, "未记提示前不得提供绕过帮助记录的直达链接");
+
+		// 先选择选项并填写思路，查原文后必须原样保留。
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "先保留我的推导草稿");
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.equal(referenceCalls, 1);
+		assert.deepEqual(materialGets, ["/api/huoran/materials?id=mat-calc"]);
+		assert.match(
+			document.querySelector('[data-testid="practice-material-link-q1"]')?.textContent ?? "",
+			/已查原文（计为提示）/,
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]')?.disabled,
+			true,
+		);
+		const panel = document.querySelector<HTMLElement>('[data-testid="practice-reference-panel-q1"]');
+		assert.ok(panel, "成功才展开同页原文片段");
+		assert.match(panel.textContent ?? "", /第 2 页，第 6 行/);
+		assert.ok(document.querySelector('[data-testid="practice-reference-line-6"]'));
+		assert.match(panel.textContent ?? "", /函数在某点可导则在该点连续/);
+		const fullLink = panel.querySelector<HTMLAnchorElement>('[data-testid="practice-reference-full-link-q1"]');
+		assert.ok(fullLink, "片段区必须提供完整原文链接");
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.equal(fullLink.getAttribute("target"), null, "完整原文与片段都在同 tab 打开，不弹窗");
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+			"查原文不得丢失已选选项",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"先保留我的推导草稿",
+			"查原文不得丢失思路草稿",
+		);
+
+		// 重复点击不得重复记录提示或覆盖状态。
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.equal(referenceCalls, 1);
+
+		// 折叠片段后保留完整原文入口，可再次展开。
+		await click('[data-testid="practice-reference-toggle-q1"]');
+		assert.equal(
+			document.querySelector('[data-testid="practice-reference-toggle-q1"]')?.getAttribute("aria-expanded"),
+			"false",
+		);
+		assert.equal(document.querySelector('[data-testid="practice-reference-line-6"]'), null);
+		assert.ok(document.querySelector('[data-testid="practice-reference-full-link-q1"]'));
+		await click('[data-testid="practice-reference-toggle-q1"]');
+		assert.ok(document.querySelector('[data-testid="practice-reference-line-6"]'));
+
+		// 提交后恢复普通“看原文”链接，不再提供计提示按钮或原文片段面板。
+		await click('[data-testid="practice-submit-btn"]');
+		const lockedLink = document.querySelector<HTMLAnchorElement>('[data-testid="practice-material-link-q1"]');
+		assert.ok(lockedLink);
+		assert.equal(lockedLink.tagName, "A");
+		assert.match(lockedLink.textContent ?? "", /看原文/);
+		assert.equal(lockedLink.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.equal(lockedLink.getAttribute("target"), null);
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q1"]'), null);
+		assert.match(card.textContent ?? "", /使用过提示/);
+		assert.equal(referenceCalls, 1, "提交后的普通看原文链接不再增加帮助");
+	});
+
+	it("缺少 revision 或结构非法的 materialRef 不渲染原文入口，也不从 citation 猜链接", async () => {
+		const snapshot = makeRichSnapshot();
 		Object.assign(snapshot.questions[1]!, {
 			materialRef: { id: "mat-calc", line: 9 },
 		});
@@ -830,28 +969,302 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
 			return Response.json({});
 		};
-		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
-
-		const card = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]')!;
-		const link = document.querySelector<HTMLAnchorElement>('[data-testid="practice-material-link-q1"]');
-		assert.ok(link, "可信 materialRef 应渲染看原文入口");
-		assert.equal(link.tagName, "A");
-		assert.match(link.textContent ?? "", /看原文/);
-		assert.equal(link.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
-		assert.match(card.textContent ?? "", /出处：微积分第 2 章/, "原纯文本出处必须保留");
-
-		// 反例：缺少 revision 的结构化字段不生成链接，也不从 citation 猜链接。
-		await act(async () => {
-			root?.unmount();
-		});
-		host?.remove();
-		root = undefined;
-		host = undefined;
-		await mount(
-			<ReviewWorkspace initialQuery={{ question: "q2" }} fetchImpl={fetchMock} />,
-		);
+		await mount(<ReviewWorkspace initialQuery={{ question: "q2" }} fetchImpl={fetchMock} />);
 		assert.equal(document.querySelector('[data-testid="practice-material-link-q2"]'), null);
 		assert.equal(document.querySelector<HTMLElement>('[data-testid="review-practice-card"] a[href^="/materials"]'), null);
+		assert.ok(!(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "").includes("计为提示"));
+	});
+
+	it("服务端回传的原文锚点与当前题不一致时不打开资料，修正后可重试", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		let mismatch = true;
+		let referenceCalls = 0;
+		let materialGets = 0;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets += 1;
+					return Response.json(makeReferenceDetail());
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				referenceCalls += 1;
+				return Response.json({
+					materialRef: mismatch ? { ...materialRef, line: 7 } : materialRef,
+				});
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "保留选择与思路");
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.equal(referenceCalls, 1);
+		assert.equal(materialGets, 0, "锚点不一致时绝不再读取或打开资料");
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-error-q1"]')?.textContent ?? "",
+			/不一致.*未打开原文/,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q1"]'), null);
+		const triggerAfterFailure = document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]');
+		assert.ok(triggerAfterFailure);
+		assert.equal(triggerAfterFailure.disabled, false);
+		assert.match(triggerAfterFailure.textContent ?? "", /查原文（计为提示）/);
+		assert.ok(!triggerAfterFailure.textContent!.includes("已查"));
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"保留选择与思路",
+		);
+
+		mismatch = false;
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.equal(referenceCalls, 2, "失败后可重试");
+		assert.equal(materialGets, 1);
+		assert.ok(document.querySelector('[data-testid="practice-reference-panel-q1"]'));
+		assert.equal(document.querySelector('[data-testid="practice-reference-error-q1"]'), null);
+	});
+
+	it("查原文命令失败时忠实报错且不宣称已查，保留选择与思路草稿", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.questions[0]!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		let materialGets = 0;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) materialGets += 1;
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				return Response.json({ error: "原文查阅记录失败，请稍后重试" }, { status: 503 });
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "失败也保留草稿");
+		await click('[data-testid="practice-material-link-q1"]');
+		assert.equal(materialGets, 0);
+		assert.match(
+			document.querySelector('[data-testid="practice-reference-error-q1"]')?.textContent ?? "",
+			/原文查阅记录失败/,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q1"]'), null);
+		const trigger = document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]');
+		assert.ok(trigger);
+		assert.equal(trigger.disabled, false);
+		assert.match(trigger.textContent ?? "", /查原文（计为提示）/);
+		assert.ok(!trigger.textContent!.includes("已查"));
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"失败也保留草稿",
+		);
+	});
+
+	it("查原文进行中禁用提交且重复点击只记录一次，提交进行中禁用查原文", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		let referenceCalls = 0;
+		let answerCalls = 0;
+		let resolveReference!: (response: Response) => void;
+		const pendingReference = new Promise<Response>((resolve) => {
+			resolveReference = resolve;
+		});
+		let resolveAnswer!: (response: Response) => void;
+		const pendingAnswer = new Promise<Response>((resolve) => {
+			resolveAnswer = resolve;
+		});
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) return Response.json(makeReferenceDetail());
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				referenceCalls += 1;
+				return pendingReference;
+			}
+			if (cmd.action === "answer") {
+				answerCalls += 1;
+				return pendingAnswer;
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		const trigger = document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]')!;
+		await act(async () => {
+			// 同一事件循环内连续点击两次，验证 ref 级去重而非只依赖按钮 disabled。
+			trigger.click();
+			trigger.click();
+		});
+		assert.equal(referenceCalls, 1);
+		assert.match(trigger.textContent ?? "", /正在查原文/);
+		const submitDuringReference = document.querySelector<HTMLButtonElement>('[data-testid="practice-submit-btn"]')!;
+		assert.equal(submitDuringReference.disabled, true, "查原文未返回前不得提交答案造成记提示竞态");
+		await act(async () => {
+			submitDuringReference.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(answerCalls, 0);
+
+		await act(async () => {
+			resolveReference(Response.json({ materialRef }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(document.querySelector('[data-testid="practice-reference-panel-q1"]'));
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-submit-btn"]')?.disabled,
+			false,
+		);
+
+		// 提交进行中必须禁用查原文入口（已完成查阅后按钮本身也已锁定）。
+		await act(async () => {
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-submit-btn"]')!.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(answerCalls, 1);
+		await act(async () => {
+			resolveAnswer(Response.json({
+				attempt: {
+					id: "att-race",
+					at: 1700000500000,
+					questionId: "q1",
+					topicId: "t1",
+					choice: 1,
+					answer: 0,
+					correct: false,
+					assistance: "hint",
+					kind: "review",
+					explanation: "可导必连续。",
+				} satisfies GradedAttempt,
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="practice-material-link-q1"]')?.tagName, "A");
+	});
+
+	it("提交进行中禁用未查原文的入口，避免提交与查原文并发", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.questions[0]!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		let referenceCalls = 0;
+		let resolveAnswer!: (response: Response) => void;
+		const pendingAnswer = new Promise<Response>((resolve) => {
+			resolveAnswer = resolve;
+		});
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				referenceCalls += 1;
+				return Response.json({});
+			}
+			if (cmd.action === "answer") return pendingAnswer;
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await act(async () => {
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-submit-btn"]')!.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		const trigger = document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]')!;
+		assert.equal(trigger.disabled, true, "提交进行中不得发起查原文");
+		await act(async () => {
+			trigger.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(referenceCalls, 0);
+		await act(async () => {
+			resolveAnswer(Response.json({
+				attempt: {
+					id: "att-submit-race",
+					at: 1700000500000,
+					questionId: "q1",
+					topicId: "t1",
+					choice: 0,
+					answer: 0,
+					correct: true,
+					assistance: "none",
+					kind: "review",
+					explanation: "可导必连续。",
+				} satisfies GradedAttempt,
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="practice-material-link-q1"]')?.tagName, "A");
+	});
+
+	it("切换下一题后，上一题迟到的查原文响应不打开资料或污染新题", async () => {
+		const snapshot = makeRichSnapshot();
+		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
+		Object.assign(snapshot.questions[0]!, { materialRef });
+		let referenceCalls = 0;
+		let materialGets = 0;
+		let resolveReference!: (response: Response) => void;
+		const pendingReference = new Promise<Response>((resolve) => {
+			resolveReference = resolve;
+		});
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets += 1;
+					return Response.json(makeReferenceDetail());
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "reference") {
+				referenceCalls += 1;
+				return pendingReference;
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		await act(async () => {
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-material-link-q1"]')!.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(referenceCalls, 1);
+		await click('[data-testid="queue-item-1"]');
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+		await act(async () => {
+			resolveReference(Response.json({ materialRef }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(materialGets, 0, "迟到响应不得补查上一题原文");
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q1"]'), null);
+		assert.equal(document.querySelector('[data-testid="practice-reference-panel-q2"]'), null);
+		assert.equal(document.querySelector('[data-testid="practice-reference-error-q2"]'), null);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q2",
+		);
 	});
 
 	it("未交卷模拟考试绝不因 materialRef 引入看原文入口，保持锁题防泄题", async () => {
@@ -872,6 +1285,8 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.equal(document.querySelector('[data-testid^="practice-material-link-"]'), null);
 		assert.equal(card.querySelector('a[href^="/materials"]'), null);
 		assert.ok(!card.textContent!.includes("看原文"));
+		assert.ok(!card.textContent!.includes("查原文"));
+		assert.ok(!card.textContent!.includes("计为提示"));
 	});
 
 	it("模拟考试按服务端试卷逐题保存并锁定，全程不泄露答案，交卷后才公布真实解析与错题复做", async () => {

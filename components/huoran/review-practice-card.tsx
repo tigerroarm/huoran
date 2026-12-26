@@ -6,6 +6,8 @@ import {
 	ArrowRightIcon,
 	BookOpenIcon,
 	CheckCircle2Icon,
+	ChevronDownIcon,
+	ChevronRightIcon,
 	EyeIcon,
 	LightbulbIcon,
 	Loader2Icon,
@@ -20,13 +22,39 @@ import { Textarea } from "@/components/ui/textarea";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
-import { readMaterialRef } from "./material-types";
+import {
+	buildMaterialRefUrl,
+	clampLine,
+	isMaterialRevisionTrusted,
+	parseMaterialDocument,
+	readMaterialRef,
+	type MaterialDetailResponse,
+	type MaterialReference,
+} from "./material-types";
 import { sendLearningCommand } from "./review-api";
 import {
 	ASSISTANCE_LABEL,
 	QUESTION_SOURCE_LABEL,
 	formatOptionLetter,
 } from "./review-model";
+
+function isSameMaterialReference(a: MaterialReference, b: MaterialReference): boolean {
+	return a.id === b.id
+		&& a.line === b.line
+		&& a.revision === b.revision
+		&& (a.page ?? null) === (b.page ?? null);
+}
+
+function formatMaterialLocation(reference: MaterialReference): string {
+	return reference.page !== undefined
+		? `第 ${reference.page} 页，第 ${reference.line} 行`
+		: `第 ${reference.line} 行`;
+}
+
+interface ReferenceExcerpt {
+	title: string;
+	lines: Array<{ lineNo: number; content: string }>;
+}
 
 export interface ReviewPracticeCardProps {
 	question: PracticeQuestion;
@@ -102,11 +130,28 @@ export function ReviewPracticeCard({
 	const [attempt, setAttempt] = useState<GradedAttempt | null>(lockedAttempt ?? null);
 	const [actionError, setActionError] = useState<string | null>(null);
 
+	const [referenceLoading, setReferenceLoading] = useState(false);
+	const [referenceRecorded, setReferenceRecorded] = useState(false);
+	const [referenceError, setReferenceError] = useState<string | null>(null);
+	const [referenceExcerpt, setReferenceExcerpt] = useState<ReferenceExcerpt | null>(null);
+	const [referenceExcerptLoading, setReferenceExcerptLoading] = useState(false);
+	const [referenceExcerptError, setReferenceExcerptError] = useState<string | null>(null);
+	const [referencePanelOpen, setReferencePanelOpen] = useState(true);
+
 	const startSeqRef = useRef(0);
 	const submittingRef = useRef(false);
 	const usedHintRef = useRef(false);
 	const viewedSolutionRef = useRef(false);
+	const referenceSeqRef = useRef(0);
+	const referenceInFlightRef = useRef(false);
+	const referenceDoneRef = useRef(false);
 	const locked = attempt !== null;
+	const questionRef = useRef(question);
+	questionRef.current = question;
+	const lockedRef = useRef(locked);
+	lockedRef.current = locked;
+	// 未交卷模拟考试绝不添加原文入口，防止借出处提前核对答案。
+	const materialRef = examMode ? null : readMaterialRef(question);
 
 	// 题目切换或本轮重开时清空本地辅助标记；同题换轮由父组件 key 重新挂载。
 	useEffect(() => {
@@ -137,7 +182,7 @@ export function ReviewPracticeCard({
 		}
 	};
 
-	// 切换题目时重置局部作答草稿，并按是否已锁定决定是否立刻发起 start
+	// 切换题目时重置局部作答草稿与原文查阅状态，并按是否已锁定决定是否立刻发起 start
 	useEffect(() => {
 		setSelectedChoice(lockedAttempt ? lockedAttempt.choice : null);
 		setReasoning(lockedAttempt?.reasoning ?? "");
@@ -146,14 +191,37 @@ export function ReviewPracticeCard({
 		setActionError(null);
 		setAttempt(lockedAttempt ?? null);
 		setSessionId(null);
+		referenceSeqRef.current += 1;
+		referenceInFlightRef.current = false;
+		referenceDoneRef.current = false;
+		setReferenceLoading(false);
+		setReferenceRecorded(false);
+		setReferenceError(null);
+		setReferenceExcerpt(null);
+		setReferenceExcerptLoading(false);
+		setReferenceExcerptError(null);
+		setReferencePanelOpen(true);
 		if (lockedAttempt) {
 			startSeqRef.current += 1;
 			setStarting(false);
 			setStartError(null);
-			return;
+		} else {
+			void startSession(question.id);
 		}
-		void startSession(question.id);
+		return () => {
+			// 卸载或题目/锁定状态切换后，迟到的原文响应一律丢弃。
+			referenceSeqRef.current += 1;
+			referenceInFlightRef.current = false;
+		};
 	}, [question.id, lockedAttempt?.id]);
+
+	// 本地提交成功后立即让仍在途的原文请求失效，避免锁定后回填或误宣称已查原文。
+	useEffect(() => {
+		if (!locked) return;
+		referenceSeqRef.current += 1;
+		referenceInFlightRef.current = false;
+		setReferenceLoading(false);
+	}, [locked]);
 
 	const handleHint = async () => {
 		if (!sessionId || locked || loadingHint || examMode) return;
@@ -189,8 +257,90 @@ export function ReviewPracticeCard({
 		}
 	};
 
+	const loadReferenceExcerpt = async (seq: number, reference: MaterialReference) => {
+		setReferenceExcerpt(null);
+		setReferenceExcerptError(null);
+		setReferenceExcerptLoading(true);
+		try {
+			const fetchFn = fetchImpl ?? fetch;
+			const response = await fetchFn(`/api/huoran/materials?id=${encodeURIComponent(reference.id)}`);
+			if (seq !== referenceSeqRef.current) return;
+			const data = (await response.json().catch(() => null)) as
+				| (Partial<MaterialDetailResponse> & { error?: unknown })
+				| null;
+			if (seq !== referenceSeqRef.current) return;
+			if (!response.ok || !data?.material || data.material.id !== reference.id || typeof data.text !== "string") {
+				const reason = typeof data?.error === "string" ? data.error.trim() : "";
+				setReferenceExcerptError(reason ? `${reason} 可打开完整原文查看。` : "未能读取原文片段，可打开完整原文查看。");
+				return;
+			}
+			if (!isMaterialRevisionTrusted(data.material, reference.revision)) {
+				setReferenceExcerptError("资料内容已更新，无法按当前引用显示原文片段，请打开完整原文核对。");
+				return;
+			}
+			const parsed = parseMaterialDocument(data.text, data.material.sections ?? []);
+			if (parsed.totalLines === 0) {
+				setReferenceExcerptError("原文内容为空，请打开完整原文查看。");
+				return;
+			}
+			const targetLine = clampLine(reference.line, parsed.totalLines);
+			const startLine = Math.max(1, targetLine - 2);
+			const endLine = Math.min(parsed.totalLines, targetLine + 2);
+			const lines: ReferenceExcerpt["lines"] = [];
+			for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
+				lines.push({ lineNo, content: parsed.lines[lineNo - 1] ?? "" });
+			}
+			setReferenceExcerpt({ title: data.material.title, lines });
+		} catch {
+			if (seq !== referenceSeqRef.current) return;
+			setReferenceExcerptError("读取原文片段失败，可打开完整原文查看。");
+		} finally {
+			if (seq === referenceSeqRef.current) setReferenceExcerptLoading(false);
+		}
+	};
+
+	const handleReference = async () => {
+		const expectedRef = materialRef;
+		if (!expectedRef || !sessionId || lockedRef.current || examMode) return;
+		if (submittingRef.current || starting) return;
+		if (referenceInFlightRef.current || referenceDoneRef.current) return;
+		const seq = ++referenceSeqRef.current;
+		referenceInFlightRef.current = true;
+		setReferenceLoading(true);
+		setReferenceError(null);
+		try {
+			const result = await sendLearningCommand({ action: "reference", sessionId }, fetchImpl);
+			if (seq !== referenceSeqRef.current) return;
+			// 只信任服务端回传且与当前题引用逐字段一致的原文锚点，结构非法或位置变化都不打开资料。
+			const returnedRef = readMaterialRef(result);
+			const currentRef = readMaterialRef(questionRef.current);
+			if (
+				!returnedRef
+				|| !currentRef
+				|| !isSameMaterialReference(returnedRef, expectedRef)
+				|| !isSameMaterialReference(currentRef, expectedRef)
+			) {
+				setReferenceError("服务端返回的原文位置与当前题不一致，未打开原文。");
+				return;
+			}
+			if (lockedRef.current) return;
+			referenceDoneRef.current = true;
+			setReferenceRecorded(true);
+			setReferencePanelOpen(true);
+			void loadReferenceExcerpt(seq, returnedRef);
+		} catch (error) {
+			if (seq !== referenceSeqRef.current) return;
+			setReferenceError(error instanceof Error ? error.message : "原文查阅未记录成功，请重试。");
+		} finally {
+			if (seq === referenceSeqRef.current) {
+				referenceInFlightRef.current = false;
+				setReferenceLoading(false);
+			}
+		}
+	};
+
 	const handleSubmit = async () => {
-		if (!sessionId || selectedChoice === null || locked || submittingRef.current) return;
+		if (!sessionId || selectedChoice === null || locked || submittingRef.current || referenceInFlightRef.current) return;
 		submittingRef.current = true;
 		setSubmitting(true);
 		setActionError(null);
@@ -231,8 +381,6 @@ export function ReviewPracticeCard({
 					? "repeat"
 					: "none";
 	const nextButtonText = continueLabel ?? (hasNext ? "继续下一题" : "查看本轮小结");
-	// 未交卷模拟考试绝不添加原文入口，防止借出处提前核对答案。
-	const materialRef = examMode ? null : readMaterialRef(question);
 
 	return (
 		<article
@@ -295,12 +443,124 @@ export function ReviewPracticeCard({
 						</p>
 					)}
 					{materialRef && (
-						<MaterialSourceLink
-							materialRef={materialRef}
-							testId={`practice-material-link-${question.id}`}
-						/>
+						locked ? (
+							<MaterialSourceLink
+								materialRef={materialRef}
+								testId={`practice-material-link-${question.id}`}
+							/>
+						) : (
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								data-testid={`practice-material-link-${question.id}`}
+								title={`原文位置：${formatMaterialLocation(materialRef)}`}
+								aria-busy={referenceLoading || undefined}
+								disabled={!sessionId || starting || submitting || referenceLoading || referenceRecorded}
+								onClick={() => void handleReference()}
+								className="min-h-11 gap-1 px-2 text-xs font-medium text-[var(--accent-primary)] sm:min-h-8"
+							>
+								{referenceLoading ? (
+									<Loader2Icon className="size-3.5 animate-spin" />
+								) : (
+									<BookOpenIcon className="size-3.5" />
+								)}
+								{referenceLoading ? "正在查原文…" : referenceRecorded ? "已查原文（计为提示）" : "查原文（计为提示）"}
+							</Button>
+						)
 					)}
 				</div>
+			)}
+
+			{!locked && materialRef && referenceError && (
+				<div
+					role="alert"
+					data-testid={`practice-reference-error-${question.id}`}
+					className="mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2 text-sm text-[var(--semantic-stuck)]"
+				>
+					{referenceError}
+				</div>
+			)}
+
+			{!locked && materialRef && referenceRecorded && (
+				<section
+					aria-label="原文片段"
+					data-testid={`practice-reference-panel-${question.id}`}
+					className="mt-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+				>
+					<div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+						<button
+							type="button"
+							data-testid={`practice-reference-toggle-${question.id}`}
+							aria-expanded={referencePanelOpen}
+							aria-controls={`practice-reference-excerpt-${question.id}`}
+							onClick={() => setReferencePanelOpen((open) => !open)}
+							className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-left text-xs font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8"
+						>
+							{referencePanelOpen ? (
+								<ChevronDownIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+							) : (
+								<ChevronRightIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+							)}
+							<BookOpenIcon className="size-3.5 shrink-0 text-[var(--accent-primary)]" />
+							<span>原文片段</span>
+							<span className="font-normal text-[var(--text-muted)]">
+								{formatMaterialLocation(materialRef)}
+							</span>
+						</button>
+						<Link
+							href={buildMaterialRefUrl(materialRef)}
+							data-testid={`practice-reference-full-link-${question.id}`}
+							className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--accent-primary)] underline underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8"
+						>
+							查看完整原文
+						</Link>
+					</div>
+					{referencePanelOpen && (
+						<div
+							id={`practice-reference-excerpt-${question.id}`}
+							className="border-t border-[var(--border-hairline)] px-3 py-2.5"
+						>
+							{referenceExcerptLoading ? (
+								<div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]" role="status">
+									<Loader2Icon className="size-3.5 animate-spin" />
+									<span>正在读取原文片段…</span>
+								</div>
+							) : referenceExcerptError ? (
+								<p
+									role="alert"
+									data-testid={`practice-reference-excerpt-error-${question.id}`}
+									className="text-xs leading-relaxed text-[var(--semantic-stuck)]"
+								>
+									{referenceExcerptError}
+								</p>
+							) : referenceExcerpt ? (
+								<>
+									<p className="mb-1.5 text-xs text-[var(--text-muted)]">{referenceExcerpt.title}</p>
+									<ol className="space-y-0.5 text-sm leading-relaxed">
+										{referenceExcerpt.lines.map((line) => (
+											<li
+												key={line.lineNo}
+												data-testid={`practice-reference-line-${line.lineNo}`}
+												className={cn(
+													"grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded px-1 py-0.5",
+													line.lineNo === materialRef.line
+														? "bg-[var(--bg-canvas)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+														: "text-[var(--text-secondary)]",
+												)}
+											>
+												<span className="select-none font-mono text-xs text-[var(--text-muted)]">
+													{line.lineNo}
+												</span>
+												<span className="whitespace-pre-wrap break-words">{line.content || " "}</span>
+											</li>
+										))}
+									</ol>
+								</>
+							) : null}
+						</div>
+					)}
+				</section>
 			)}
 
 			{/* 启动作答会话状态提示 */}
@@ -497,7 +757,7 @@ export function ReviewPracticeCard({
 						type="button"
 						data-testid="practice-submit-btn"
 						className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-						disabled={!sessionId || selectedChoice === null || submitting || starting}
+						disabled={!sessionId || selectedChoice === null || submitting || starting || referenceLoading}
 						onClick={() => void handleSubmit()}
 					>
 						{submitting && <Loader2Icon className="size-4 animate-spin" />}
