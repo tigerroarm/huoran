@@ -1,0 +1,455 @@
+/**
+ * 学习计划的纯算法层：证据评估、日计划与 AI 教学提示。
+ * 不读写存储、不依赖当前时间；同一输入必须得到同一输出。
+ */
+import {
+	LEARNING_STAGE_LABEL,
+	type GradedAttempt,
+	type LearningCourse,
+	type LearningStage,
+	type LearningTopic,
+	type PracticeQuestion,
+	type StudyTask,
+} from "./learning.ts";
+
+const DAY_MS = 86_400_000;
+
+/** 稳定掌握要求延迟复习距上一次独立作答至少 7 天。 */
+export const LEARNING_DELAYED_REVIEW_DAYS = 7;
+
+/** 现阶段允许的默认任务时长（分钟）；时间不够时最后一个任务会收缩到剩余预算。 */
+const DEFAULT_TASK_MINUTES: Record<StudyTask["kind"], number> = {
+	review: 5,
+	repair: 5,
+	variant: 5,
+	learn: 15,
+	check: 5,
+};
+
+/** 前置知识点至少达到“独立答对”，才允许安排新课。 */
+const DEFAULT_PREREQUISITE_STAGES: LearningStage[] = ["independent", "transfer", "mastered"];
+
+export interface LearningPolicy {
+	/** 按任务类型覆盖默认时长；未覆盖的类型使用内置默认值。 */
+	taskMinutes?: Partial<Record<StudyTask["kind"], number>>;
+	/** 考前几天进入考试冲刺（含考试当天），默认 7 天。 */
+	examSprintDays?: number;
+	/** 单次计划最多任务数；默认只受总时长约束。 */
+	maxTasks?: number;
+	/** 允许开始新课的前置阶段，默认独立答对及以上。 */
+	prerequisiteStages?: LearningStage[];
+}
+
+function chronologically(attempts: GradedAttempt[]): GradedAttempt[] {
+	return attempts
+		.map((attempt, index) => ({ attempt, index }))
+		.sort((a, b) => a.attempt.at - b.attempt.at || a.index - b.index)
+		.map((entry) => entry.attempt);
+}
+
+/**
+ * 按真实时序从单个知识点的全部历史重算证据状态。
+ * dueAt 由外部的间隔复习算法维护，这里原样保留，只重算掌握证据。
+ */
+export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]): LearningTopic {
+	const ordered = chronologically(attempts.filter((attempt) => attempt.topicId === topic.id));
+
+	let stage: LearningStage = "new";
+	let independentCorrect = 0;
+	let masteredAt: number | undefined;
+	let hadCorrect = false;
+	let mastered = false;
+	const openErrors = new Set<string>();
+	// 只统计“最近一次失误之后”的独立通过，之前的迁移证据不能沿用。
+	const independentQuestions = new Set<string>();
+	let hasIndependentVariant = false;
+	let lastIndependentAt: number | undefined;
+
+	for (const attempt of ordered) {
+		const independent = attempt.correct && attempt.assistance === "none";
+		if (!attempt.correct) {
+			openErrors.add(attempt.questionId);
+			independentQuestions.clear();
+			hasIndependentVariant = false;
+			lastIndependentAt = undefined;
+			mastered = false;
+			masteredAt = undefined;
+			// 失误回退：有学习基础退到“引导下完成”，否则只算“开始理解”。
+			stage = hadCorrect ? "guided" : "exploring";
+			continue;
+		}
+		hadCorrect = true;
+		if (!independent) {
+			// 提示、看答案都不算独立；但也不能把已经独立通过的状态降级。
+			if (!mastered && independentQuestions.size === 0) stage = "guided";
+			continue;
+		}
+
+		independentCorrect += 1;
+		openErrors.delete(attempt.questionId);
+		const previousIndependentAt = lastIndependentAt;
+		const distinctBefore = independentQuestions.size;
+		independentQuestions.add(attempt.questionId);
+		// 变式必须在至少一次独立通过之后出现，才算迁移证据。
+		if (attempt.kind === "variant" && distinctBefore >= 1) hasIndependentVariant = true;
+		const delayedReview = attempt.kind === "review"
+			&& previousIndependentAt !== undefined
+			&& attempt.at - previousIndependentAt >= LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
+		lastIndependentAt = attempt.at;
+
+		if (mastered) continue;
+		if (delayedReview && hasIndependentVariant && independentQuestions.size >= 2) {
+			mastered = true;
+			masteredAt = attempt.at;
+			stage = "mastered";
+			// 掌握时清空历史错题；之后再错会重新打开。
+			openErrors.clear();
+		} else if (independentQuestions.size >= 2) {
+			// 必须是无提示的不同题独立通过，同一题重复答对不算变式迁移。
+			stage = "transfer";
+		} else {
+			stage = "independent";
+		}
+	}
+
+	const activeErrors = openErrors.size;
+	const last = ordered[ordered.length - 1];
+	let reason: string;
+	if (ordered.length === 0) {
+		reason = "还没有作答记录，尚未开始学习";
+	} else if (stage === "mastered") {
+		reason = "已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握";
+	} else {
+		const parts: string[] = [];
+		if (activeErrors > 0) parts.push(`有 ${activeErrors} 道错题待独立订正`);
+		if (stage === "transfer") {
+			parts.push(hasIndependentVariant
+				? "已独立答对不同题目和变式，等待至少7天后的独立延迟复习"
+				: "已独立答对不同题目，下一步用变式题验证迁移");
+		} else if (stage === "independent") {
+			parts.push("已独立答对，下一步用不同题目或变式验证迁移");
+		} else if (stage === "guided") {
+			parts.push("在提示或答案帮助下答对，尚未独立通过");
+		} else {
+			parts.push("已开始作答，尚未通过检查");
+		}
+		if (last && last.correct && last.assistance !== "none") {
+			parts.push("最近一次使用了提示或答案，不计入独立证据");
+		} else if (last && !last.correct) {
+			parts.push("最近一次作答答错，错题已重新打开");
+		}
+		reason = parts.join("；");
+	}
+
+	return {
+		...topic,
+		stage,
+		lastAt: last?.at,
+		masteredAt,
+		attempts: ordered.length,
+		independentCorrect,
+		activeErrors,
+		reason,
+	};
+}
+
+function dateStamp(date: string): number | undefined {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+	if (!match) return undefined;
+	const year = Number(match[1] ?? "");
+	const month = Number(match[2] ?? "");
+	const day = Number(match[3] ?? "");
+	if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return undefined;
+	const stamp = Date.UTC(year, month - 1, day);
+	const check = new Date(stamp);
+	if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return undefined;
+	return Math.floor(stamp / DAY_MS);
+}
+
+function taskMinutesFor(kind: StudyTask["kind"], policy?: LearningPolicy): number {
+	const configured = policy?.taskMinutes?.[kind];
+	if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) return configured;
+	return DEFAULT_TASK_MINUTES[kind];
+}
+
+/** 找出知识点当前仍未独立订正的错题题号，最近的排前面。 */
+function openErrorQuestionIds(topicId: string, attempts: GradedAttempt[]): string[] {
+	const open = new Set<string>();
+	const latestWrongAt = new Map<string, number>();
+	for (const attempt of chronologically(attempts.filter((entry) => entry.topicId === topicId))) {
+		if (!attempt.correct) {
+			open.add(attempt.questionId);
+			latestWrongAt.set(attempt.questionId, attempt.at);
+		} else if (attempt.assistance === "none") {
+			open.delete(attempt.questionId);
+		}
+	}
+	return [...open].sort((a, b) => (latestWrongAt.get(b) ?? 0) - (latestWrongAt.get(a) ?? 0));
+}
+
+function pickQuestion(
+	questions: PracticeQuestion[],
+	seen: Set<string>,
+	used: Set<string>,
+	preferredIds: string[],
+): PracticeQuestion | undefined {
+	if (questions.length === 0) return undefined;
+	// 订正错题时优先回到原错题，其余情况尽量匹配没见过的题。
+	for (const id of preferredIds) {
+		const match = questions.find((question) => question.id === id && !used.has(question.id));
+		if (match) return match;
+	}
+	const unseen = questions.find((question) => !seen.has(question.id) && !used.has(question.id));
+	if (unseen) return unseen;
+	return questions.find((question) => !used.has(question.id));
+}
+
+function planReason(kind: StudyTask["kind"], topic: LearningTopic, sprint: boolean): string {
+	const suffix = sprint ? "（考试冲刺）" : "";
+	switch (kind) {
+		case "review":
+			return `已到复习时间，先完成到期复习${suffix}`;
+		case "repair":
+			return `有 ${topic.activeErrors} 道未解决的错题，先独立订正${suffix}`;
+		case "variant":
+			return `已能独立答对，用变式题检验迁移${suffix}`;
+		case "learn":
+			return `前置知识已具备，开始学习新知识点${suffix}`;
+		case "check":
+			return `检查当前知识点的独立掌握情况${suffix}`;
+	}
+}
+
+interface PlanCandidate {
+	topic: LearningTopic;
+	courseId: string;
+	courseIndex: number;
+	topicIndex: number;
+	kind: StudyTask["kind"];
+	// 数字越小越优先：到期、错题、变式、新课、检查。
+	rank: number;
+	sprint: boolean;
+}
+
+export interface PlanLearningInput {
+	courses: LearningCourse[];
+	topics: LearningTopic[];
+	questions: PracticeQuestion[];
+	attempts: GradedAttempt[];
+	minutes: number;
+	now: number;
+	date: string;
+}
+
+/**
+ * 生成确定性的当日学习计划。
+ * courses 可由调用方预筛；date 为学习者当地 YYYY-MM-DD，考试冲刺按该日期计算。
+ */
+export function planLearning(input: PlanLearningInput, policy?: LearningPolicy): StudyTask[] {
+	if (!Number.isFinite(input.minutes) || input.minutes <= 0) return [];
+	const maxTasks = policy?.maxTasks !== undefined && Number.isFinite(policy.maxTasks)
+		? Math.max(0, Math.floor(policy.maxTasks))
+		: Number.POSITIVE_INFINITY;
+	if (maxTasks === 0) return [];
+
+	const courseById = new Map<string, { course: LearningCourse; index: number }>();
+	input.courses.forEach((course, index) => {
+		if (!courseById.has(course.id)) courseById.set(course.id, { course, index });
+	});
+	if (courseById.size === 0) return [];
+
+	const topicById = new Map<string, LearningTopic>();
+	for (const topic of input.topics) {
+		if (!topicById.has(topic.id)) topicById.set(topic.id, topic);
+	}
+
+	const prerequisiteStages = new Set<LearningStage>(
+		policy?.prerequisiteStages ?? DEFAULT_PREREQUISITE_STAGES,
+	);
+	const sprintDays = Math.max(0, Math.floor(policy?.examSprintDays ?? 7));
+	const today = dateStamp(input.date);
+	const sprintCourses = new Set<string>();
+	if (today !== undefined) {
+		for (const course of input.courses) {
+			if (!course.examDate) continue;
+			const exam = dateStamp(course.examDate);
+			if (exam === undefined) continue;
+			const daysLeft = exam - today;
+			if (daysLeft >= 0 && daysLeft <= sprintDays) sprintCourses.add(course.id);
+		}
+	}
+
+	const questionsByTopic = new Map<string, PracticeQuestion[]>();
+	for (const question of input.questions) {
+		const list = questionsByTopic.get(question.topicId);
+		if (list) list.push(question);
+		else questionsByTopic.set(question.topicId, [question]);
+	}
+	const seenQuestions = new Set(input.attempts.map((attempt) => attempt.questionId));
+	const usedQuestions = new Set<string>();
+
+	const candidates: PlanCandidate[] = [];
+	input.topics.forEach((topic, topicIndex) => {
+		const courseEntry = courseById.get(topic.courseId);
+		if (!courseEntry) return;
+		const prerequisitesMet = topic.prerequisites.every((id) => {
+			if (id === topic.id) return false;
+			const prerequisite = topicById.get(id);
+			return prerequisite !== undefined && prerequisiteStages.has(prerequisite.stage);
+		});
+
+		let kind: StudyTask["kind"] | undefined;
+		let rank = 0;
+		if (topic.dueAt !== undefined && topic.dueAt <= input.now) {
+			kind = "review";
+			rank = 0;
+		} else if (topic.activeErrors > 0) {
+			kind = "repair";
+			rank = 1;
+		} else if (topic.stage === "independent") {
+			kind = "variant";
+			rank = 2;
+		} else if (topic.stage === "new" && prerequisitesMet) {
+			kind = "learn";
+			rank = 3;
+		} else if (topic.stage === "new") {
+			// 前置未满足的新课暂不安排。
+			return;
+		} else if (topic.stage === "exploring" || topic.stage === "guided" || topic.stage === "transfer") {
+			kind = "check";
+			rank = 4;
+		} else {
+			// 已掌握且未到期的知识点不重复刷。
+			return;
+		}
+
+		candidates.push({
+			topic,
+			courseId: topic.courseId,
+			courseIndex: courseEntry.index,
+			topicIndex,
+			kind,
+			rank,
+			sprint: sprintCourses.has(topic.courseId),
+		});
+	});
+
+	candidates.sort((a, b) => {
+		// 考试冲刺期间，近期考试课程全部提到其他课程前面；同课程内仍遵守优先级。
+		if (a.sprint !== b.sprint) return a.sprint ? -1 : 1;
+		if (a.rank !== b.rank) return a.rank - b.rank;
+		if (a.rank === 0) {
+			const dueDelta = (a.topic.dueAt ?? 0) - (b.topic.dueAt ?? 0);
+			if (dueDelta !== 0) return dueDelta;
+		}
+		if (a.courseIndex !== b.courseIndex) return a.courseIndex - b.courseIndex;
+		return a.topicIndex - b.topicIndex;
+	});
+
+	let remaining = input.minutes;
+	const courseRemaining = new Map<string, number>();
+	for (const { course } of courseById.values()) {
+		courseRemaining.set(course.id, Number.isFinite(course.minutes) ? Math.max(0, course.minutes) : input.minutes);
+	}
+
+	const plannedTopics = new Set<string>();
+	const tasks: StudyTask[] = [];
+
+	for (const candidate of candidates) {
+		if (remaining <= 0 || tasks.length >= maxTasks) break;
+		if (plannedTopics.has(candidate.topic.id)) continue;
+		const courseBudget = courseRemaining.get(candidate.courseId) ?? 0;
+		if (courseBudget <= 0) continue;
+
+		const wanted = taskMinutesFor(candidate.kind, policy);
+		const minutes = Math.min(wanted, remaining, courseBudget);
+		if (minutes <= 0) continue;
+
+		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
+		const preferredIds = candidate.kind === "repair"
+			? openErrorQuestionIds(candidate.topic.id, input.attempts)
+			: [];
+		const question = pickQuestion(topicQuestions, seenQuestions, usedQuestions, preferredIds);
+
+		const task: StudyTask = {
+			topicId: candidate.topic.id,
+			title: candidate.topic.title,
+			kind: candidate.kind,
+			reason: planReason(candidate.kind, candidate.topic, candidate.sprint),
+			minutes,
+		};
+		// 题库没有对应题目时允许不带 questionId，计划仍可执行。
+		if (question) {
+			task.questionId = question.id;
+			usedQuestions.add(question.id);
+		}
+
+		tasks.push(task);
+		plannedTopics.add(candidate.topic.id);
+		remaining -= minutes;
+		courseRemaining.set(candidate.courseId, courseBudget - minutes);
+	}
+
+	return tasks;
+}
+
+function nextStepFor(topic: LearningTopic): string {
+	if (topic.activeErrors > 0) return "先独立订正错题，提示或看答案不算通过";
+	if (topic.stage === "new") return "确认前置知识后开始学习，并用检查题验证";
+	if (topic.stage === "exploring" || topic.stage === "guided") return "用无提示的检查题独立完成一次";
+	if (topic.stage === "independent") return "用不同题目或变式题验证迁移";
+	if (topic.stage === "transfer") return "安排至少7天后的独立延迟复习";
+	return "按到期时间复习即可";
+}
+
+/**
+ * 给 AI 的精简教学上下文：只陈述已记录证据和下一步，并明确禁止虚报掌握。
+ */
+export function learningGuidance(topics: LearningTopic[], query: string): string {
+	const normalized = query.trim().toLowerCase();
+	const terms = normalized.split(/[\s,，。；;、/\\|]+/u).filter(Boolean);
+	const maxTopics = 3;
+
+	let related: LearningTopic[];
+	if (topics.length === 0) {
+		related = [];
+	} else if (normalized.length === 0) {
+		related = topics.slice(0, maxTopics);
+	} else {
+		const scored = topics.map((topic, index) => {
+			const title = topic.title.toLowerCase();
+			const reason = topic.reason.toLowerCase();
+			const id = topic.id.toLowerCase();
+			const courseId = topic.courseId.toLowerCase();
+			let score = 0;
+			for (const term of terms) {
+				if (title.includes(term)) score += 4;
+				if (reason.includes(term)) score += 1;
+				if (id.includes(term) || courseId.includes(term)) score += 2;
+			}
+			if (title && (normalized.includes(title) || title.includes(normalized))) score += 4;
+			return { topic, index, score };
+		}).filter((entry) => entry.score > 0)
+			.sort((a, b) => b.score - a.score || a.index - b.index)
+			.slice(0, maxTopics);
+		related = scored.map((entry) => entry.topic);
+	}
+
+	const lines: string[] = ["当前学习证据（只来自已记录作答）："];
+	if (related.length === 0) {
+		const shownQuery = query.trim().slice(0, 60);
+		lines.push(shownQuery
+			? `- 没有找到与“${shownQuery}”相关的学习记录。下一步：先确认对应知识点并收集作答证据。`
+			: "- 暂无学习记录。下一步：先确认学习目标并收集作答证据。");
+	} else {
+		for (const topic of related) {
+			const label = LEARNING_STAGE_LABEL[topic.stage];
+			const counts = `作答${topic.attempts}次，独立答对${topic.independentCorrect}次`
+				+ (topic.activeErrors > 0 ? `，待订正错题${topic.activeErrors}道` : "");
+			const evidence = topic.reason || "暂无更多证据";
+			lines.push(`- ${topic.title}（${label}，${counts}）：${evidence}。下一步：${nextStepFor(topic)}。`);
+		}
+	}
+	lines.push("约束：只能依据以上已验证证据描述进度；提示、看答案或学生说懂都不算独立通过，不得宣称未经验证的掌握。");
+	return lines.join("\n");
+}
