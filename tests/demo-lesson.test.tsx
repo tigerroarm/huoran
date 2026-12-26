@@ -280,6 +280,169 @@ describe("demo lesson state machine and completion-vs-mastery contract", () => {
 		assert.match(computeDemoSummary(independent).detail, /过几天/);
 	});
 
+	it("regression: audits every summary branch copy for accuracy, non-repetition, phrasing rules, and real action names", () => {
+		const incompleteZero = createInitialDemoState("practice");
+		const incompleteClean = submitQuestion(selectQuestionOption(createInitialDemoState("practice"), "q1", "a"), "q1");
+		const incompleteWithWrong = submitQuestion(selectQuestionOption(createInitialDemoState("practice"), "q2", "d"), "q2");
+
+		let needsReviewOpen = createInitialDemoState("practice");
+		needsReviewOpen = submitQuestion(selectQuestionOption(needsReviewOpen, "q1", "a"), "q1");
+		needsReviewOpen = submitQuestion(selectQuestionOption(needsReviewOpen, "q2", "d"), "q2");
+		needsReviewOpen = submitQuestion(selectQuestionOption(needsReviewOpen, "q3", "b"), "q3");
+
+		let needsReviewMixed = createInitialDemoState("practice");
+		needsReviewMixed = submitQuestion(selectQuestionOption(needsReviewMixed, "q1", "b"), "q1"); // 错选
+		needsReviewMixed = submitQuestion(selectQuestionOption(needsReviewMixed, "q2", "d"), "q2"); // 错选
+		needsReviewMixed = submitQuestion(selectQuestionOption(needsReviewMixed, "q3", "b"), "q3");
+		needsReviewMixed = submitRetryQuestion(selectRetryOption(needsReviewMixed, "q1", "b"), "q1"); // q1 复练答错锁定，q2 复练未交
+
+		const needsReviewLockedHint = submitRetryQuestion(
+			selectRetryOption(toggleRetryHint(needsReviewOpen, "q2"), "q2", "c"),
+			"q2",
+		);
+		const needsReviewLockedAnswer = submitRetryQuestion(
+			selectRetryOption(toggleRetryAnswer(needsReviewOpen, "q2"), "q2", "c"),
+			"q2",
+		);
+		const needsReviewLockedBoth = submitRetryQuestion(
+			selectRetryOption(toggleRetryAnswer(toggleRetryHint(needsReviewOpen, "q2"), "q2"), "q2", "c"),
+			"q2",
+		);
+		const needsReviewLockedWrong = submitRetryQuestion(selectRetryOption(needsReviewOpen, "q2", "a"), "q2");
+
+		const recoveredClean = submitRetryQuestion(selectRetryOption(needsReviewOpen, "q2", "c"), "q2");
+		let recoveredWithMainHint = createInitialDemoState("practice");
+		recoveredWithMainHint = submitQuestion(selectQuestionOption(toggleQuestionHint(recoveredWithMainHint, "q1"), "q1", "a"), "q1");
+		recoveredWithMainHint = submitQuestion(selectQuestionOption(recoveredWithMainHint, "q2", "d"), "q2");
+		recoveredWithMainHint = submitQuestion(selectQuestionOption(recoveredWithMainHint, "q3", "b"), "q3");
+		recoveredWithMainHint = submitRetryQuestion(selectRetryOption(recoveredWithMainHint, "q2", "c"), "q2");
+
+		let assistedHintOnly = createInitialDemoState("practice");
+		assistedHintOnly = submitQuestion(selectQuestionOption(toggleQuestionHint(assistedHintOnly, "q1"), "q1", "a"), "q1");
+		assistedHintOnly = submitQuestion(selectQuestionOption(assistedHintOnly, "q2", "b"), "q2");
+		assistedHintOnly = submitQuestion(selectQuestionOption(assistedHintOnly, "q3", "b"), "q3");
+
+		let assistedAnswerOnly = createInitialDemoState("practice");
+		assistedAnswerOnly = submitQuestion(selectQuestionOption(assistedAnswerOnly, "q1", "a"), "q1");
+		assistedAnswerOnly = submitQuestion(selectQuestionOption(toggleQuestionAnswer(assistedAnswerOnly, "q2"), "q2", "b"), "q2");
+		assistedAnswerOnly = submitQuestion(selectQuestionOption(assistedAnswerOnly, "q3", "b"), "q3");
+
+		let assistedBoth = createInitialDemoState("practice");
+		assistedBoth = submitQuestion(selectQuestionOption(toggleQuestionHint(assistedBoth, "q1"), "q1", "a"), "q1");
+		assistedBoth = submitQuestion(selectQuestionOption(toggleQuestionAnswer(assistedBoth, "q2"), "q2", "b"), "q2");
+		assistedBoth = submitQuestion(selectQuestionOption(assistedBoth, "q3", "b"), "q3");
+
+		let independent = createInitialDemoState("practice");
+		independent = submitQuestion(selectQuestionOption(independent, "q1", "a"), "q1");
+		independent = submitQuestion(selectQuestionOption(independent, "q2", "b"), "q2");
+		independent = submitQuestion(selectQuestionOption(independent, "q3", "b"), "q3");
+
+		const cases = [
+			{ name: "incomplete-zero", state: incompleteZero, status: "incomplete" },
+			{ name: "incomplete-clean", state: incompleteClean, status: "incomplete" },
+			{ name: "incomplete-with-wrong", state: incompleteWithWrong, status: "incomplete" },
+			{ name: "needs-review-open", state: needsReviewOpen, status: "needs_review" },
+			{ name: "needs-review-mixed", state: needsReviewMixed, status: "needs_review" },
+			{ name: "needs-review-locked-hint", state: needsReviewLockedHint, status: "needs_review" },
+			{ name: "needs-review-locked-answer", state: needsReviewLockedAnswer, status: "needs_review" },
+			{ name: "needs-review-locked-both", state: needsReviewLockedBoth, status: "needs_review" },
+			{ name: "needs-review-locked-wrong", state: needsReviewLockedWrong, status: "needs_review" },
+			{ name: "recovered-clean", state: recoveredClean, status: "recovered_needs_fresh_run" },
+			{ name: "recovered-with-main-hint", state: recoveredWithMainHint, status: "recovered_needs_fresh_run" },
+			{ name: "assisted-hint-only", state: assistedHintOnly, status: "assisted_only" },
+			{ name: "assisted-answer-only", state: assistedAnswerOnly, status: "assisted_only" },
+			{ name: "assisted-both", state: assistedBoth, status: "assisted_only" },
+			{ name: "independent", state: independent, status: "independent_completed" },
+		] as const;
+
+		const allowedActionNames = new Set(["继续本节练习", "重做三道题", "重学整节课"]);
+		for (const item of cases) {
+			const summary = computeDemoSummary(item.state);
+			assert.equal(summary.status, item.status, item.name);
+			assert.equal(summary.claimsLongTermMastery, false, item.name);
+			const fullCopy = `${summary.headline}${summary.detail}`;
+
+			// 反例：禁止旧按钮引用与公开模式不存在的私人控件名。
+			assert.doesNotMatch(
+				fullCopy,
+				/再来一次|只重做练习题|返回工作台|去课程页选课|接着学导数|去选课/,
+				`${item.name} 不得引用废弃按钮或仅私人环境存在的控件`,
+			);
+			// 反例：禁止冒号与「不是……而是……」句式。
+			assert.doesNotMatch(fullCopy, /[:：]/, `${item.name} 小结不得使用冒号`);
+			assert.doesNotMatch(fullCopy, /不是.*而是|并非.*而是/, `${item.name} 小结不得使用「不是……而是……」`);
+			// 反例：禁止声称长期掌握或已写入正式个人档案。
+			assert.doesNotMatch(
+				fullCopy,
+				/已掌握|已独立掌握|一次掌握|写入正式|正式档案|个人档案|同步到课程|延迟复习证据|本节完成摘要|不含延迟复习/,
+				`${item.name} 小结不得声称掌握或写入正式档案`,
+			);
+			// 反例：detail 不重复下方统计条数字。
+			assert.doesNotMatch(
+				summary.detail,
+				/\d+\s*\/\s*\d+|看了提示\s*\d+|看了参考答案\s*\d+|还有\s*\d+\s*道|全部\s*3\s*道/,
+				`${item.name} detail 不应重复下方统计条数字`,
+			);
+			// 所有「...」动作名必须属于当前页面真实且全模式存在的控件集合。
+			for (const match of fullCopy.matchAll(/「([^」]+)」/g)) {
+				assert.ok(allowedActionNames.has(match[1]!), `${item.name} 引用了未知控件「${match[1]}」`);
+			}
+		}
+
+		// 各分支语义准确性核对：
+		// 1. incomplete 明确指向「继续本节练习」，有错题时同步提示下方错因。
+		assert.match(computeDemoSummary(incompleteZero).detail, /「继续本节练习」/);
+		assert.match(computeDemoSummary(incompleteWithWrong).detail, /错因/);
+
+		// 2. needs_review 区分未提交复练题与已锁定未通过复练题，不引导学生操作已锁定题卡。
+		assert.match(computeDemoSummary(needsReviewOpen).detail, /错因/);
+		assert.match(computeDemoSummary(needsReviewOpen).detail, /同类变式题/);
+		assert.match(computeDemoSummary(needsReviewLockedHint).headline, /提示/);
+		assert.doesNotMatch(computeDemoSummary(needsReviewLockedHint).headline, /参考答案/);
+		assert.match(computeDemoSummary(needsReviewLockedHint).detail, /已锁定/);
+		assert.match(computeDemoSummary(needsReviewLockedHint).detail, /「重做三道题」/);
+		assert.match(computeDemoSummary(needsReviewLockedHint).detail, /「重学整节课」/);
+		assert.match(computeDemoSummary(needsReviewLockedAnswer).headline, /参考答案/);
+		assert.doesNotMatch(computeDemoSummary(needsReviewLockedAnswer).headline, /提示/);
+		assert.match(computeDemoSummary(needsReviewLockedBoth).headline, /提示和参考答案/);
+		assert.match(computeDemoSummary(needsReviewLockedWrong).detail, /已锁定/);
+		assert.match(computeDemoSummary(needsReviewLockedWrong).detail, /错因和解析/);
+		assert.match(computeDemoSummary(needsReviewLockedWrong).detail, /「重做三道题」/);
+
+		// 3. recovered_needs_fresh_run 明确错因、解析、不算独立答对与新按钮动作。
+		const recoveredSummary = computeDemoSummary(recoveredClean);
+		assert.match(recoveredSummary.detail, /错因和解析/);
+		assert.match(recoveredSummary.detail, /不算独立答对/);
+		assert.match(recoveredSummary.detail, /「重做三道题」/);
+		assert.match(recoveredSummary.detail, /「重学整节课」/);
+		assert.match(computeDemoSummary(recoveredWithMainHint).detail, /看过提示/);
+
+		// 4. assisted_only 按实际辅助方式精准提示，区分仅提示 / 仅参考答案 / 两者皆看。
+		const hintOnlySummary = computeDemoSummary(assistedHintOnly);
+		assert.match(hintOnlySummary.headline, /看过提示/);
+		assert.doesNotMatch(hintOnlySummary.headline, /参考答案/);
+		assert.match(hintOnlySummary.detail, /不算独立答对/);
+		assert.match(hintOnlySummary.detail, /「重做三道题」/);
+		assert.match(hintOnlySummary.detail, /「重学整节课」/);
+
+		const answerOnlySummary = computeDemoSummary(assistedAnswerOnly);
+		assert.match(answerOnlySummary.headline, /看过参考答案/);
+		assert.doesNotMatch(answerOnlySummary.headline, /提示/);
+		assert.match(answerOnlySummary.detail, /解析/);
+		assert.match(answerOnlySummary.detail, /「重做三道题」/);
+
+		const bothSummary = computeDemoSummary(assistedBoth);
+		assert.match(bothSummary.headline, /提示和参考答案/);
+		assert.match(bothSummary.detail, /解析/);
+
+		// 5. independent_completed 明确独立完成、不代表长期掌握与下一步真实动作。
+		const independentSummary = computeDemoSummary(independent);
+		assert.equal(independentSummary.headline, "本节 3 题均独立答对");
+		assert.match(independentSummary.detail, /不代表长期掌握/);
+		assert.match(independentSummary.detail, /「重学整节课」/);
+		assert.match(independentSummary.detail, /「重做三道题」/);
+	});
+
 	it("persists to local storage only, honors URL step override, and clears cleanly", () => {
 		const storage = new MemoryStorage();
 		let state = createInitialDemoState("predict");
@@ -1375,6 +1538,176 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 		} finally {
 			await act(async () => root.unmount());
 			host.remove();
+		}
+	});
+
+	it("regression: every 「button」 referenced in summary copy matches a visible enabled control in both public and private modes", async () => {
+		const scenarios = [
+			{
+				name: "incomplete",
+				expectedStatus: "incomplete",
+				prepare: async () => {},
+			},
+			{
+				name: "needs_review_open",
+				expectedStatus: "needs_review",
+				prepare: async (host: HTMLElement) => {
+					await answerDemoPractice(host, [
+						{ qid: "q1", opt: "a" },
+						{ qid: "q2", opt: "d" },
+						{ qid: "q3", opt: "b" },
+					]);
+				},
+			},
+			{
+				name: "needs_review_locked_hint",
+				expectedStatus: "needs_review",
+				prepare: async (host: HTMLElement) => {
+					await answerDemoPractice(host, [
+						{ qid: "q1", opt: "a" },
+						{ qid: "q2", opt: "d" },
+						{ qid: "q3", opt: "b" },
+					]);
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-hint-btn"]')?.click();
+					});
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-option-c"]')?.click();
+					});
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-submit"]')?.click();
+					});
+				},
+			},
+			{
+				name: "recovered_needs_fresh_run",
+				expectedStatus: "recovered_needs_fresh_run",
+				prepare: async (host: HTMLElement) => {
+					await answerDemoPractice(host, [
+						{ qid: "q1", opt: "a" },
+						{ qid: "q2", opt: "d" },
+						{ qid: "q3", opt: "b" },
+					]);
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-option-c"]')?.click();
+					});
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-submit"]')?.click();
+					});
+				},
+			},
+			{
+				name: "assisted_only",
+				expectedStatus: "assisted_only",
+				prepare: async (host: HTMLElement) => {
+					await answerDemoPractice(host, [
+						{ qid: "q1", opt: "a", hint: true },
+						{ qid: "q2", opt: "b", answer: true },
+						{ qid: "q3", opt: "b" },
+					]);
+				},
+			},
+			{
+				name: "independent_completed",
+				expectedStatus: "independent_completed",
+				prepare: async (host: HTMLElement) => {
+					await answerDemoPractice(host, [
+						{ qid: "q1", opt: "a" },
+						{ qid: "q2", opt: "b" },
+						{ qid: "q3", opt: "b" },
+					]);
+				},
+			},
+		] as const;
+
+		const modes = [
+			{ name: "public", props: { showHeader: false, homeHref: null, coursesHref: null } },
+			{ name: "private", props: { showHeader: true, homeHref: "/", coursesHref: "/courses" } },
+		] as const;
+
+		for (const mode of modes) {
+			for (const scenario of scenarios) {
+				setupDom();
+				const host = document.createElement("div");
+				document.body.append(host);
+				const root = createRoot(host);
+				try {
+					await act(async () => {
+						root.render(<DemoLesson initialStep="practice" {...mode.props} />);
+					});
+					await scenario.prepare(host);
+					await act(async () => {
+						host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+					});
+
+					const verdict = host.querySelector('[data-testid="demo-summary-verdict"]')!;
+					assert.equal(verdict.getAttribute("data-status"), scenario.expectedStatus, `${mode.name}/${scenario.name}`);
+					const headingText = verdict.querySelector("h2")?.textContent ?? "";
+					const detailText = verdict.querySelectorAll("p")[1]?.textContent ?? "";
+					const summaryCopy = `${headingText}${detailText}`;
+
+					// 反例：任何分支都不得再出现旧按钮「再来一次」或冒号、「不是……而是……」。
+					assert.doesNotMatch(summaryCopy, /再来一次|只重做练习题|返回工作台|去课程页选课/, `${mode.name}/${scenario.name}`);
+					assert.doesNotMatch(summaryCopy, /[:：]/, `${mode.name}/${scenario.name}`);
+					assert.doesNotMatch(summaryCopy, /不是.*而是|并非.*而是/, `${mode.name}/${scenario.name}`);
+
+					// 校验小结正文引用的每个「按钮名」都在下方真实可见且可点击。
+					const actionButtons = Array.from(
+						host.querySelectorAll<HTMLButtonElement>('[data-testid="demo-summary-actions"] button'),
+					);
+					const enabledLabels = new Set(
+						actionButtons.filter((btn) => !btn.disabled).map((btn) => btn.textContent?.trim() ?? ""),
+					);
+					const referenced = Array.from(summaryCopy.matchAll(/「([^」]+)」/g), (m) => m[1]!);
+					if (scenario.name !== "needs_review_open") {
+						assert.ok(referenced.length > 0, `${mode.name}/${scenario.name} 应明确给出可执行按钮名`);
+					}
+					for (const label of referenced) {
+						assert.ok(
+							enabledLabels.has(label),
+							`${mode.name}/${scenario.name} 小结引用了「${label}」，实际可见按钮为 [${Array.from(enabledLabels).join(", ")}]`,
+						);
+					}
+				} finally {
+					await act(async () => root.unmount());
+					host.remove();
+				}
+			}
+		}
+
+		// 验证从 assisted_only 小结按正文指引点击「重做三道题」和「重学整节课」都能立即生效。
+		for (const [label, expectedStep] of [
+			["重做三道题", "practice"],
+			["重学整节课", "predict"],
+		] as const) {
+			setupDom();
+			const host = document.createElement("div");
+			document.body.append(host);
+			const root = createRoot(host);
+			try {
+				await act(async () => {
+					root.render(<DemoLesson initialStep="practice" showHeader={false} homeHref={null} coursesHref={null} />);
+				});
+				await answerDemoPractice(host, [
+					{ qid: "q1", opt: "a", hint: true },
+					{ qid: "q2", opt: "b" },
+					{ qid: "q3", opt: "b" },
+				]);
+				await act(async () => {
+					host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+				});
+				const targetBtn = Array.from(
+					host.querySelectorAll<HTMLButtonElement>('[data-testid="demo-summary-actions"] button'),
+				).find((btn) => btn.textContent?.trim() === label);
+				assert.ok(targetBtn, `小结应提供「${label}」按钮`);
+				await act(async () => {
+					targetBtn.click();
+				});
+				assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), expectedStep);
+			} finally {
+				await act(async () => root.unmount());
+				host.remove();
+			}
 		}
 	});
 });

@@ -225,16 +225,27 @@ export const toggleRetryAnswer = (state: DemoLessonState, questionId: string) =>
 export const submitRetryQuestion = (state: DemoLessonState, questionId: string) =>
 	patchAttempt(state, "retryAttempts", questionId, applySubmit);
 
-/** 仅重做练习与复练（保留预测与探索记录，方便「只重做练习题」）。 */
+/** 仅重做练习与复练（保留预测与探索记录，对应摘要页「重做三道题」）。 */
 export function resetPracticeOnly(state: DemoLessonState): DemoLessonState {
 	const fresh = createInitialDemoState("practice");
 	return { ...state, currentStep: "practice", attempts: fresh.attempts, retryAttempts: fresh.retryAttempts };
 }
 
+/** 按实际触发过的辅助类型生成简短中文短语，与下方统计条保持一致。 */
+function formatAssistanceLabel(usedHint: boolean, usedAnswer: boolean): string | null {
+	if (usedHint && usedAnswer) return "提示和参考答案";
+	if (usedHint) return "提示";
+	if (usedAnswer) return "参考答案";
+	return null;
+}
+
 /**
- * 诚实评估本轮示范课完成情况：
+ * 诚实评估本轮示范课完成情况（不改判题逻辑，仅生成状态统计与学生可读小结）：
  * - 任何题目看过提示、看过参考答案或存在错题，都不能记为本节独立完成；
- * - 即使全部独立答对，也只反馈本节即时答对结果，明确说明无延迟复习证据，不宣称长期掌握。
+ * - 小结文案与当前界面真实可见控件严格一致，只引导公开与私人模式均存在的按钮
+ *   （「继续本节练习」「重做三道题」「重学整节课」）及下方错题复练区，禁止引用旧按钮或无效控件；
+ * - 下方统计条已展示各项题数，正文不重复罗列统计，不使用冒号与「不是……而是……」句式；
+ * - 即使全部独立答对，也只反馈本节独立完成，绝不宣称长期掌握或已写入正式个人档案。
  */
 export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 	const totalQuestions = DEMO_PRACTICE_QUESTIONS.length;
@@ -278,42 +289,102 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 	};
 
 	if (submittedCount < totalQuestions) {
+		const hasOpenRetry = unresolvedWrongIds.some((id) => !(state.retryAttempts[id]?.submitted));
+		const incompleteDetail =
+			submittedCount === 0
+				? "点「继续本节练习」开始做题。每题提交后会锁定，看提示或参考答案不算独立答对。"
+				: hasOpenRetry
+					? "点「继续本节练习」做完剩下的题，下方错题可先看错因并独立复练。看提示或参考答案不算独立答对。"
+					: unresolvedWrongIds.length > 0
+						? "点「继续本节练习」做完剩下的题，下方错题可先看错因。看提示或参考答案不算独立答对。"
+						: "点「继续本节练习」做完剩下的题。每题提交后会锁定，看提示或参考答案不算独立答对。";
 		return {
 			...base,
 			completedIndependently: false,
 			status: "incomplete",
-			headline: `已完成 ${submittedCount} / ${totalQuestions} 题，继续完成本节练习`,
-			detail: "每题提交后会锁定，对错都记入本节结果；看提示或参考答案可以继续，但不会算作独立答对。",
+			headline: `已完成 ${submittedCount} / ${totalQuestions} 题，先做完本节练习`,
+			detail: incompleteDetail,
 		};
 	}
 
 	if (unresolvedWrongIds.length > 0) {
+		// 复练题提交即锁定；区分「仍有未提交复练题」与「复练题已全部锁定但未独立通过」，避免引导学生操作已锁定题卡。
+		let hasUnsubmittedRetry = false;
+		let hasWrongRetry = false;
+		let retryUsedHint = false;
+		let retryUsedAnswer = false;
+		for (const id of unresolvedWrongIds) {
+			const retryAttempt = state.retryAttempts[id] ?? createEmptyAttempt();
+			const retryOutcome = getAttemptOutcome(retryAttempt);
+			if (retryOutcome === "unanswered") hasUnsubmittedRetry = true;
+			else if (retryOutcome === "incorrect") hasWrongRetry = true;
+			else if (retryOutcome === "assisted_correct") retryUsedHint = true;
+			else if (retryOutcome === "answer_revealed") {
+				retryUsedAnswer = true;
+				if (retryAttempt.usedHint) retryUsedHint = true;
+			}
+		}
+
+		if (hasUnsubmittedRetry) {
+			const hasLockedRetry = hasWrongRetry || retryUsedHint || retryUsedAnswer;
+			return {
+				...base,
+				completedIndependently: false,
+				status: "needs_review",
+				headline: "还有错题待独立复练",
+				detail: hasLockedRetry
+					? "先完成下方未提交的同类变式题，不看提示和参考答案。已锁定未通过的题看清错因后，点「重做三道题」再独立检验。"
+					: "先看下方错因回顾，再不看提示和参考答案，独立做对同类变式题。",
+			};
+		}
+
+		const retryAssistLabel = formatAssistanceLabel(retryUsedHint, retryUsedAnswer);
+		if (!hasWrongRetry && retryAssistLabel) {
+			return {
+				...base,
+				completedIndependently: false,
+				status: "needs_review",
+				headline: `错题复练看过${retryAssistLabel}，还需独立重做`,
+				detail: `复练题提交前看过${retryAssistLabel}，不算独立通过且已锁定。先看清下方错因，点「重做三道题」不看提示和答案重测，或点「重学整节课」重看图解。`,
+			};
+		}
+
 		return {
 			...base,
 			completedIndependently: false,
 			status: "needs_review",
-			headline: `还有 ${unresolvedWrongIds.length} 道错题待独立复练`,
-			detail: "先看清下面错在哪里，再不看提示、不翻答案，独立做对同类变式题。",
+			headline: "错题复练未独立通过，还需重新练习",
+			detail: "下方同类变式题已锁定。先对照错因和解析理顺思路，再点「重做三道题」独立检验，或点「重学整节课」重看图解。",
 		};
 	}
+
+	const mainAssistLabel = formatAssistanceLabel(hintAssistedCount > 0, answerRevealedCount > 0);
 
 	if (wrongQuestionIds.length > 0) {
 		return {
 			...base,
 			completedIndependently: false,
 			status: "recovered_needs_fresh_run",
-			headline: "错题已通过复练，但这次不算一次独立完成",
-			detail: "你借着错因讲解做对了同类变式题。建议点「再来一次」合上提示独立重做整节；过几天再独立做一次，才能看出是否真的记住。",
+			headline: "错题已通过复练，但本轮不算独立完成",
+			detail: mainAssistLabel
+				? `你对照错因和解析做对了同类变式题，但原题出过错且有题看过${mainAssistLabel}，还不算独立答对。点「重做三道题」不看提示和答案重测，或点「重学整节课」重看图解。过几天再独立做一次，才看得出是否记住。`
+				: "你对照错因和解析做对了同类变式题，但原题出过错，还不算独立答对。点「重做三道题」不看提示和答案重测，或点「重学整节课」重看图解。过几天再独立做一次，才看得出是否记住。",
 		};
 	}
 
-	if (hintAssistedCount > 0 || answerRevealedCount > 0) {
+	if (mainAssistLabel) {
+		const assistedDetail =
+			hintAssistedCount > 0 && answerRevealedCount > 0
+				? "看过提示、参考答案和解析，还不算独立答对。点「重做三道题」不看提示和答案重测，或点「重学整节课」重看图解。过几天再独立做一次，才看得出是否记住。"
+				: hintAssistedCount > 0
+					? "借助提示答对还不算独立答对。点「重做三道题」不看提示重测，或点「重学整节课」重看图解。过几天再独立做一次，才看得出是否记住。"
+					: "看过参考答案和解析，还不算独立答对。点「重做三道题」不看答案重测，或点「重学整节课」重看图解。过几天再独立做一次，才看得出是否记住。";
 		return {
 			...base,
 			completedIndependently: false,
 			status: "assisted_only",
-			headline: `本节 ${totalQuestions} 题均答对，但过程中看过提示或参考答案`,
-			detail: `本轮独立答对 ${independentCorrectCount} / ${totalQuestions} 题（看了提示 ${hintAssistedCount} 题、看了参考答案 ${answerRevealedCount} 题）。看懂解析不等于能独立做题，建议点「再来一次」不看提示重做；过几天再独立做一次，才能看出是否真的记住。`,
+			headline: `本节题目都答对了，但过程里看过${mainAssistLabel}`,
+			detail: assistedDetail,
 		};
 	}
 
@@ -322,7 +393,7 @@ export function computeDemoSummary(state: DemoLessonState): DemoLessonSummary {
 		completedIndependently: true,
 		status: "independent_completed",
 		headline: `本节 ${totalQuestions} 题均独立答对`,
-		detail: `你这次没有看提示或参考答案，独立答对了本节全部 ${totalQuestions} 道概念与变式题。这只说明本节独立完成，不代表长期掌握——过几天再独立重做一次，才能看出是否真的记住。`,
+		detail: "这次没看提示和参考答案，本节算独立完成，但不代表长期掌握。想回看推导可点「重学整节课」，过几天再点「重做三道题」检验是否真记住。",
 	};
 }
 
