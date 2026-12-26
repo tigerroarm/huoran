@@ -13,6 +13,7 @@ import type {
 	LearningCommand,
 	LearningResult,
 	LearningSnapshot,
+	ReasoningReview,
 	ReviewLearningSnapshot,
 	StudyTask,
 } from "../core/learning.ts";
@@ -83,6 +84,11 @@ export interface LearningExamGetOptions extends LearningRequestOptions {
 	openReport?: true;
 }
 
+export interface LearningReasoningReviewResult {
+	review: ReasoningReview;
+	cached: boolean;
+}
+
 export interface LearningClientOptions extends LearningRequestOptions {
 	/**
 	 * 省略时使用同源相对路径；显式地址只允许 localhost/127.0.0.1/[::1]
@@ -120,6 +126,24 @@ function isReviewLearningSnapshot(value: unknown): boolean {
 			&& Array.isArray(q.options) && !("answer" in q) && !("explanation" in q) && !("reasoning" in q))
 		&& Array.isArray(value.courseOptions) && value.courseOptions.every(c => isRecord(c)
 			&& typeof c.id === "string" && typeof c.title === "string" && Object.keys(c).length === 2);
+}
+
+function isReasoningReview(value: unknown): value is ReasoningReview {
+	if (!isRecord(value)) return false;
+	const keys = Object.keys(value);
+	if (keys.length !== 3 || !keys.every((key) => key === "judgment" || key === "feedback" || key === "nextStep")) {
+		return false;
+	}
+	return (value.judgment === "sound" || value.judgment === "concept"
+			|| value.judgment === "calculation" || value.judgment === "insufficient")
+		&& typeof value.feedback === "string" && value.feedback.trim().length > 0 && value.feedback.length <= 240
+		&& typeof value.nextStep === "string" && value.nextStep.trim().length > 0 && value.nextStep.length <= 120;
+}
+
+function isReasoningReviewResult(payload: Record<string, unknown>): boolean {
+	const keys = Object.keys(payload);
+	return keys.length === 2 && "review" in payload && "cached" in payload
+		&& isReasoningReview(payload.review) && typeof payload.cached === "boolean";
 }
 
 function extractErrorMessage(payload: unknown): string | undefined {
@@ -423,6 +447,28 @@ export class LearningClient {
 	/** 记录错题本解法或历史查看；是否记 hint/solution 与时间完全由服务端判定。 */
 	viewMistake(questionId: string, section: "solution" | "history", options: LearningRequestOptions = {}): Promise<LearningResult> {
 		return this.send({ action: "view-mistake", questionId, section }, options);
+	}
+
+	/** 主动请求批阅某次已判分作答的思路；只提交作答编号，原文与评语由服务端处理。 */
+	async reviewReasoning(attemptId: string, options: LearningRequestOptions = {}): Promise<LearningReasoningReviewResult> {
+		const id = attemptId.trim();
+		if (!id) throw new LearningClientError("请指定要批阅的作答。", 400);
+		const payload = await this.requestJson(
+			`${this.baseUrl}${LEARNING_API_PATH}/reasoning`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ attemptId: id }),
+			},
+			options,
+			"未能批阅作答思路。",
+			isReasoningReviewResult,
+		);
+		const review = payload.review as ReasoningReview;
+		return {
+			review: { judgment: review.judgment, feedback: review.feedback, nextStep: review.nextStep },
+			cached: payload.cached as boolean,
+		};
 	}
 
 	/** 导出可分享课程包，对应 GET /api/huoran/learning/pack?courseId=...。 */

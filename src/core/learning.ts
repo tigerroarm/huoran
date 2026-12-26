@@ -83,6 +83,15 @@ export interface PracticeQuestion {
 	materialRef?: MaterialReference;
 }
 
+export type ReasoningJudgment = "sound" | "concept" | "calculation" | "insufficient";
+
+/** 学生主动请求的思路批阅；只作反馈，不改成绩、掌握、排期或原思路。 */
+export interface ReasoningReview {
+	judgment: ReasoningJudgment;
+	feedback: string;
+	nextStep: string;
+}
+
 /** 只有提交后才发送标准答案。选项一律从 0 编号。 */
 export interface GradedAttempt {
 	id: string;
@@ -99,6 +108,8 @@ export interface GradedAttempt {
 	error?: string;
 	/** 仅答错且所选错误选项带结构化错因标签时记录，供后续定向变式参考。 */
 	errorPattern?: string;
+	/** 已请求并成功批阅时的持久结果；未批阅或失败不写部分字段。 */
+	reasoningReview?: ReasoningReview;
 }
 
 export type LearningMistakeSection = "solution" | "history";

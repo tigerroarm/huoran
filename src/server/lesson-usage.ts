@@ -1,5 +1,5 @@
 /**
- * 独立模型调用的本地只读统计来源：出题、模型提纲、讲义目录/章节。
+ * 独立模型调用的本地只读统计来源：出题、思路批阅、模型提纲、讲义目录/章节。
  *
  * 每调用只追加一行到 workspace 的 data/huoran/model-usage.jsonl；记录字段
  * 严格限制为随机调用 ID、时间、操作类型、规范化安全模型 ID 与 CallUsage
@@ -14,7 +14,7 @@ import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
 import type { CallUsage } from "../core/contracts.ts";
 import { PATHS } from "../../config.ts";
 
-export type LessonUsageOperation = "practice_question" | "material_outline" | "handbook_outline" | "handbook_chapter";
+export type LessonUsageOperation = "practice_question" | "reasoning_review" | "material_outline" | "handbook_outline" | "handbook_chapter";
 
 export interface LessonUsageTracker {
 	/** 观察流事件；终态事件立即落一行，之后 finish() 幂等。 */

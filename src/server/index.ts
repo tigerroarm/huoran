@@ -39,6 +39,7 @@ export * from "./huoran-wiki.ts";
 export * from "./learning-materials.ts";
 export * from "./learning-http.ts";
 export * from "./learning-exams.ts";
+export * from "./learning-reasoning.ts";
 export * from "./exam-agenda.ts";
 export * from "./practice-reflections.ts";
 export * from "./course-coaching.ts";

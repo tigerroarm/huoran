@@ -466,6 +466,42 @@ describe("策略与计划导出", () => {
 	});
 });
 
+describe("作答思路批阅封装", () => {
+	it("reviewReasoning 只提交作答编号并校验响应，拒绝空编号与畸形评语", async () => {
+		const review = { judgment: "concept" as const, feedback: "概念用错了。", nextStep: "先复述定义再重做。" };
+		const { calls, fetchImpl } = makeJsonFetch({ review, cached: true });
+		const client = createLearningClient({ fetch: fetchImpl });
+		const controller = new AbortController();
+		assert.deepEqual(await client.reviewReasoning(" a1 ", { signal: controller.signal }), { review, cached: true });
+		assert.equal(calls[0]?.url, "/api/huoran/learning/reasoning");
+		assert.equal(calls[0]?.init?.method, "POST");
+		assert.deepEqual(calls[0]?.init?.headers, { "content-type": "application/json" });
+		assert.equal(calls[0]?.init?.signal, controller.signal);
+		assert.equal(calls[0]?.init?.credentials, undefined);
+		assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { attemptId: "a1" });
+
+		await assert.rejects(client.reviewReasoning("   "), { status: 400 });
+		assert.equal(calls.length, 1);
+		for (const payload of [
+			{ review, cached: "yes" },
+			{ review: { ...review, judgment: "correct" }, cached: false },
+			{ review: { ...review, feedback: "字".repeat(241) }, cached: false },
+			{ review: { ...review, extra: 1 }, cached: false },
+		]) {
+			await assert.rejects(
+				createLearningClient({ fetch: makeJsonFetch(payload).fetchImpl }).reviewReasoning("a1"),
+				(error: unknown) => error instanceof LearningClientError && error.status === 502,
+			);
+		}
+		const failed = makeJsonFetch({ error: "找不到这次已批改的作答。" }, { status: 404 });
+		await assert.rejects(
+			createLearningClient({ fetch: failed.fetchImpl }).reviewReasoning("a1"),
+			(error: unknown) => error instanceof LearningClientError && error.status === 404
+				&& error.message === "找不到这次已批改的作答。",
+		);
+	});
+});
+
 describe("错题与报告查看封装", () => {
 	it("view-mistake 与 exam-get openReport 走同一 POST 契约且默认查询不附加字段", async () => {
 		const bodies: LearningCommand[] = [];
