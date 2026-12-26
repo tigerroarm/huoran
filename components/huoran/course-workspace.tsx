@@ -49,6 +49,7 @@ import {
 	syncCourseIdToUrl,
 } from "./course-helpers";
 import { ArchiveConfirmPanel, ArchivedCourseList } from "./course-archive";
+import { ExamAgenda } from "./exam-agenda";
 import {
 	CourseCreateForm,
 	CourseEditForm,
@@ -1199,6 +1200,26 @@ export function CourseWorkspace({
 										</dd>
 									</div>
 								</dl>
+
+								{selectedCourse.examDate && validStudyDate(selectedCourse.examDate) && (
+									<div className="mt-4 min-w-0">
+										<ExamAgenda
+											courseId={selectedCourse.id}
+											examDate={selectedCourse.examDate}
+											courseMinutes={selectedCourse.minutes}
+											minutes={selectedCourse.minutes}
+											timeZone={timeZone}
+											archived={isSelectedArchived}
+											onChangeTarget={() => {
+												if (editingCourseId === selectedCourse.id) return;
+												setEditingCourseId(selectedCourse.id);
+												setEditDraft(courseEditDraftFrom(selectedCourse));
+												setEditError(null);
+												setEditExamSuggestion(null);
+											}}
+										/>
+									</div>
+								)}
 
 								{selectedCourse.sourceId && (
 									<div className="mt-4 flex items-center gap-2 border-t border-[var(--border-hairline)] pt-3 text-xs text-[var(--text-secondary)]">

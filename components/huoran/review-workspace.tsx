@@ -16,8 +16,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import type { GradedAttempt, LearningSnapshot, PracticeQuestion } from "@/src/core";
+import { validStudyDate, type GradedAttempt, type LearningSnapshot, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
+import { isCourseArchived } from "./course-helpers";
+import { ExamAgenda } from "./exam-agenda";
 import {
 	fetchLearningSnapshot,
 	resolveClientTimeZone,
@@ -105,6 +107,7 @@ export function ReviewWorkspace({
 	const [snapshot, setSnapshot] = useState<LearningSnapshot | null>(initialSnapshot ?? null);
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const [agendaRefreshKey, setAgendaRefreshKey] = useState(0);
 
 	const [activeIndex, setActiveIndex] = useState<number>(0);
 
@@ -255,6 +258,7 @@ export function ReviewWorkspace({
 			{ showLoading: true },
 		);
 		if (result.status !== "ok" || version !== contextVersionRef.current) return;
+		setAgendaRefreshKey((key) => key + 1);
 		if (mode === "exam") return;
 		const built = buildQueueForContext(result.data, {
 			mode,
@@ -386,6 +390,8 @@ export function ReviewWorkspace({
 		};
 		touchedRef.current = true;
 		setRecordsByKey(recordsRef.current);
+		// 答题证据已落库，展开中的考前安排按最新记录静默刷新，不移动焦点。
+		setAgendaRefreshKey((key) => key + 1);
 		// 后台刷新快照只用于统计或下一轮；当前轮队列与反馈保持冻结。
 		const requestSeq = ++snapshotSeqRef.current;
 		// 与初始筛选保持一致取快照；考试队列本身已冻结在本课程，不依赖这次响应过滤。
@@ -493,6 +499,7 @@ export function ReviewWorkspace({
 			{ silentError: false },
 		);
 		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
+		setAgendaRefreshKey((key) => key + 1);
 		const built = buildQueueForContext(result.data, {
 			mode,
 			courseId: refreshCourseId ?? "",
@@ -654,6 +661,10 @@ export function ReviewWorkspace({
 		) ?? null
 		: null;
 	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
+	const agendaCourse = courseId
+		? snapshot.courses.find((course) => course.id === courseId) ?? null
+		: null;
+	const agendaExamDate = agendaCourse?.examDate;
 
 	return (
 		<div className="mt-6 space-y-4">
@@ -754,6 +765,19 @@ export function ReviewWorkspace({
 						</select>
 					</div>
 				</div>
+
+				{agendaCourse && agendaExamDate && validStudyDate(agendaExamDate) && (
+					<ExamAgenda
+						courseId={agendaCourse.id}
+						examDate={agendaExamDate}
+						courseMinutes={agendaCourse.minutes}
+						minutes={minutes}
+						timeZone={timeZone}
+						archived={isCourseArchived(agendaCourse)}
+						refreshKey={agendaRefreshKey}
+						fetchImpl={fetchImpl}
+					/>
+				)}
 
 				{loadError && (
 					<p role="alert" className="text-xs text-[var(--semantic-stuck)]">
