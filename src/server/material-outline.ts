@@ -3,17 +3,21 @@
  *
  * 两种模式：
  * - local：零模型。按资料真实章节标题和正文切块整理知识点，标题尽量保留
- *   原文可检索的词，行号/页码只取原文真实位置；重复标题抑制。
- * - model：仅在明确请求时调用已配置的 strong 模型。只发送限额内的原文
+ *   原文可检索的词，行号/页码只取原文真实位置；重复标题、目录页条目与
+ *   唯一书名 H1 不占章节，单章/并列 H1/无标题正文仍保留。条目上限与课程
+ *   创建一致，只有真正超出上限或正文截断时才标 partial。
+ * - model：仅在明确请求时调用已配置的 strong 模型一次。只发送限额内的原文
  *   摘录与可选 goal，不发送文件名、sourceId、记忆、聊天或密钥；摘录中的
- *   常见个人联系方式先脱敏。模型输出只是待校验数据，必须落在实际发送
- *   过的行号上，不接受其自报页码；超过分块/总字数/输出条数限额时 partial
- *   显式标出，不能伪装成全文覆盖。
+ *   常见个人联系方式先脱敏。长文按全书章节均匀抽样并优先保留 goal 相关行，
+ *   不增加原有分块/总字数/输出限额。模型输出只是待校验数据，必须落在实际
+ *   发送过的行号上，不接受其自报页码；抽样或超限时 partial 显式标出，不能
+ *   伪装成全文覆盖。
  */
 
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
+import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { tokenizeQuery } from "../core/kb-search.ts";
 import type { LearningMaterial } from "./learning-materials.ts";
 import { readLearningMaterial } from "./learning-materials.ts";
@@ -53,7 +57,8 @@ export const MATERIAL_OUTLINE_LIMITS = Object.freeze({
 	maxBodyBytes: 16 * 1024,
 	maxGoalChars: 2000,
 	maxTopicTitleChars: 120,
-	maxLocalTopics: 24,
+	// 本地整理与课程创建共用同一知识点上限，避免预览给出课程无法保存的条目。
+	maxLocalTopics: MAX_COURSE_TOPICS,
 	maxModelTopics: 30,
 	maxModelChunks: 16,
 	maxModelChunkChars: 1600,
@@ -126,6 +131,8 @@ const FENCE_LINE = /^\s{0,3}(?:`{3,}|~{3,})/;
 const HORIZONTAL_RULE = /^\s*(?:[-*_]\s*){3,}$/;
 const TIMESTAMP_LINE = /^\s*\[[^\]]*-->\s*[^\]]*\]\s*$/;
 const SENTENCE_END = /[。！？!?；;.]\s*$/u;
+const CHAPTER_LINE_PREFIX = /^(?:第\s*[0-9零〇一二三四五六七八九十百千万两]+\s*[章节回讲课编部篇单元]|(?:chapter|unit|lesson|part|lecture|section)\s+[0-9ivxlcdm]+(?:\b|[\s:：.、-]))/i;
+const TOC_LEADER_TAIL = /(?:\.{2,}|…{2,}|·{2,}|-{3,})\s*\d+\s*$/u;
 
 interface ScannedLine {
 	line: number;
@@ -238,6 +245,27 @@ function titleKey(title: string): string {
 	return title.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
 }
 
+/** 目录页里的章节行常带点线或尾部页码，不能被当成真正的正文章节定位。 */
+function looksLikeTocEntry(raw: string): boolean {
+	const trimmed = raw.trim();
+	if (!trimmed) return false;
+	if (TOC_LEADER_TAIL.test(trimmed)) return true;
+	if (MARKDOWN_HEADING.test(raw)) return false;
+	const body = trimmed.replace(/^(?:[-*+•]|\d+[.)、])\s+/, "");
+	if (!CHAPTER_LINE_PREFIX.test(body)) return false;
+	return /\s+\d+\s*$/u.test(body);
+}
+
+function isAuxiliaryHeadingTitle(title: string): boolean {
+	const key = titleKey(title);
+	return key === "目录" || key === "contents" || key === "封面" || key === "cover";
+}
+
+function markdownHeadingLevel(raw: string): number | undefined {
+	const match = MARKDOWN_HEADING.exec(raw);
+	return match ? Array.from(match[1] ?? "").length : undefined;
+}
+
 function isUsefulTopicTitle(title: string): boolean {
 	if (!title || Array.from(title).length < 2) return false;
 	if (!/\p{L}/u.test(title)) return false;
@@ -257,6 +285,8 @@ interface OutlineCandidate {
 interface LocalHeading {
 	candidate: OutlineCandidate;
 	key: string;
+	line: number;
+	level?: number;
 }
 
 interface LocalStructure {
@@ -280,42 +310,79 @@ function lookLikeStoredHeading(line: ScannedLine, title: string): boolean {
 }
 
 function analyzeLocalStructure(scan: MaterialScan, material: LearningMaterial): LocalStructure {
-	const validHeadings: Array<LocalHeading & { line: number }> = [];
+	const found: LocalHeading[] = [];
 	const allHeadingLines = new Set<number>();
 	const allHeadingLineNumbers: number[] = [];
-	const seenKeys = new Set<string>();
-	const duplicateLines: number[] = [];
 
 	for (const section of material.sections) {
 		if (!Number.isSafeInteger(section.line) || section.line < 1 || section.line > scan.totalLines) continue;
+		const scanned = scan.lines[section.line - 1];
+		if (!scanned || looksLikeTocEntry(scanned.raw)) continue;
 		const title = cleanTopicTitle(section.title);
 		if (!title || !isUsefulTopicTitle(title)) continue;
-		const scanned = scan.lines[section.line - 1];
-		if (!scanned || !lookLikeStoredHeading(scanned, title)) continue;
+		if (!lookLikeStoredHeading(scanned, title)) continue;
 		allHeadingLines.add(section.line);
 		allHeadingLineNumbers.push(section.line);
 		const key = titleKey(title);
 		if (!key) continue;
-		if (seenKeys.has(key)) {
-			duplicateLines.push(section.line);
-			continue;
-		}
-		seenKeys.add(key);
 		const page = pageForLine(scan, section.line);
-		validHeadings.push({
+		const level = markdownHeadingLevel(scanned.raw);
+		found.push({
 			candidate: { title, line: section.line, ...(page !== undefined ? { page } : {}) },
 			key,
 			line: section.line,
+			...(level !== undefined ? { level } : {}),
 		});
+	}
+	found.sort((a, b) => a.line - b.line);
+	allHeadingLineNumbers.sort((a, b) => a - b);
+
+	const seenKeys = new Set<string>();
+	const validHeadings: LocalHeading[] = [];
+	const duplicateEntries: Array<{ line: number; key: string }> = [];
+	for (const heading of found) {
+		if (seenKeys.has(heading.key)) {
+			duplicateEntries.push({ line: heading.line, key: heading.key });
+			continue;
+		}
+		seenKeys.add(heading.key);
+		validHeadings.push(heading);
+	}
+
+	// 唯一的开头书名 H1 同时带多个 H2 章标题时，书名只是整书标题，不应再占一条知识点；
+	// 单章资料、多个并列 H1 都不会满足这个条件，仍保留各自的标题。
+	const h1Headings = validHeadings.filter((heading) => heading.level === 1 && !isAuxiliaryHeadingTitle(heading.candidate.title));
+	const chapterH2 = validHeadings.filter((heading) => heading.level === 2 && !isAuxiliaryHeadingTitle(heading.candidate.title));
+	let bookTitleKey: string | undefined;
+	if (h1Headings.length === 1 && chapterH2.length >= 2) {
+		const onlyH1 = h1Headings[0]!;
+		const firstChapterLine = Math.min(...chapterH2.map((heading) => heading.line));
+		const materialTitleKey = titleKey(cleanOutlineTitle(material.title, ""));
+		if (materialTitleKey === onlyH1.key && onlyH1.line < firstChapterLine) bookTitleKey = onlyH1.key;
+	}
+
+	// 有真正章节时，跳过目录/封面这类辅助标题与目录页条目，避免挤占整书章节名额。
+	const realHeadings = validHeadings.filter(
+		(heading) => !isAuxiliaryHeadingTitle(heading.candidate.title) && heading.key !== bookTitleKey,
+	);
+	const suppressedKeys = new Set<string>();
+	if (bookTitleKey) suppressedKeys.add(bookTitleKey);
+	if (realHeadings.length > 0) {
+		for (const heading of validHeadings) {
+			if (isAuxiliaryHeadingTitle(heading.candidate.title)) suppressedKeys.add(heading.key);
+		}
 	}
 
 	const headingByLine = new Map<number, OutlineCandidate>();
-	for (const heading of validHeadings) headingByLine.set(heading.line, heading.candidate);
-	allHeadingLineNumbers.sort((a, b) => a - b);
+	for (const heading of validHeadings) {
+		if (!suppressedKeys.has(heading.key)) headingByLine.set(heading.line, heading.candidate);
+	}
+
 	const duplicateRanges: Array<[number, number]> = [];
-	for (const line of [...new Set(duplicateLines)].sort((a, b) => a - b)) {
-		const next = allHeadingLineNumbers.find((candidateLine) => candidateLine > line) ?? scan.totalLines + 1;
-		duplicateRanges.push([line, next - 1]);
+	for (const duplicate of duplicateEntries.sort((a, b) => a.line - b.line)) {
+		if (suppressedKeys.has(duplicate.key)) continue;
+		const next = allHeadingLineNumbers.find((candidateLine) => candidateLine > duplicate.line) ?? scan.totalLines + 1;
+		duplicateRanges.push([duplicate.line, next - 1]);
 	}
 	return {
 		headingByLine,
@@ -473,7 +540,7 @@ const MODEL_OUTLINE_SYSTEM = [
 	"2. 每个 topic 的 line 必须是 chunks 里某个 lines 条目的真实 line 行号，且该行原文确实支撑该知识点；禁止编造行号、页码、章节或出处。",
 	`3. title 尽量使用资料原文中可检索的词，标题不超过 ${MATERIAL_OUTLINE_LIMITS.maxTopicTitleChars} 个字符；不要输出 page、sourceId 或额外字段。`,
 	"4. 如果提供了 goal，只用来取舍和排序，不改变事实依据；不得因 goal 编造资料里没有的内容。",
-	`5. 最多输出 ${MATERIAL_OUTLINE_LIMITS.maxModelTopics} 个 topics；只使用提供的内容，内容不完整时只列有依据的知识点。`,
+	`5. chunks 可能是按全书章节均匀抽取或按 goal 选取的原文摘录，行与行未必连续；只依据实际给出的行，内容不完整时只列有依据的知识点，最多输出 ${MATERIAL_OUTLINE_LIMITS.maxModelTopics} 个 topics。`,
 ].join("\n");
 
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
@@ -509,66 +576,340 @@ interface ModelChunk {
 
 // 行号元数据也占用请求预算，按保守开销计入，避免大量短行撑大外发 payload。
 const MODEL_LINE_OVERHEAD_CHARS = 24;
+const MODEL_LINE_MAX_TEXT = Math.max(1, MATERIAL_OUTLINE_LIMITS.maxModelChunkChars - MODEL_LINE_OVERHEAD_CHARS);
 
-function* iterateModelChunks(scan: MaterialScan, signal: AbortSignal): Generator<ModelChunk> {
-	let current: Array<{ line: number; text: string }> = [];
-	let currentChars = 0;
-	const maxTextChars = Math.max(1, MATERIAL_OUTLINE_LIMITS.maxModelChunkChars - MODEL_LINE_OVERHEAD_CHARS);
+interface OutgoingEntry {
+	line: number;
+	text: string;
+	cost: number;
+	toc: boolean;
+}
 
-	function* flush(): Generator<ModelChunk> {
-		if (current.length === 0) return;
-		const chunk = { lines: current };
-		current = [];
-		currentChars = 0;
-		yield chunk;
-	}
-
+function collectOutgoingEntries(scan: MaterialScan, signal: AbortSignal): OutgoingEntry[] {
+	const entries: OutgoingEntry[] = [];
 	for (const line of scan.lines) {
 		if (signal.aborted) throw new MaterialOutlineError("大纲生成已中止。", 499);
 		if (isNonContentLine(line) || HORIZONTAL_RULE.test(line.trimmed)) continue;
 		const text = redactOutgoingText(line.raw.trim());
 		if (!text) continue;
-		if (text.length > maxTextChars) {
-			yield* flush();
-			for (const piece of splitOutgoingLine(text, maxTextChars)) {
-				yield { lines: [{ line: line.line, text: piece }] };
+		const toc = looksLikeTocEntry(line.raw);
+		if (text.length > MODEL_LINE_MAX_TEXT) {
+			for (const piece of splitOutgoingLine(text, MODEL_LINE_MAX_TEXT)) {
+				entries.push({ line: line.line, text: piece, cost: piece.length + MODEL_LINE_OVERHEAD_CHARS, toc });
 			}
 			continue;
 		}
-		const lineCost = text.length + MODEL_LINE_OVERHEAD_CHARS;
-		if (current.length > 0 && currentChars + lineCost > MATERIAL_OUTLINE_LIMITS.maxModelChunkChars) {
-			yield* flush();
-		}
-		current.push({ line: line.line, text });
-		currentChars += lineCost;
-		if (currentChars >= MATERIAL_OUTLINE_LIMITS.maxModelChunkChars) yield* flush();
+		entries.push({ line: line.line, text, cost: text.length + MODEL_LINE_OVERHEAD_CHARS, toc });
 	}
-	yield* flush();
+	return entries;
 }
 
-function selectModelChunks(scan: MaterialScan, signal: AbortSignal): {
+function packOutgoingEntries(entries: readonly OutgoingEntry[]): {
 	chunks: ModelChunk[];
-	sentLines: Set<number>;
-	partial: boolean;
+	totalCost: number;
+	complete: boolean;
 } {
 	const chunks: ModelChunk[] = [];
-	const sentLines = new Set<number>();
-	let totalChars = 0;
-	let partial = false;
-	for (const chunk of iterateModelChunks(scan, signal)) {
-		const chunkChars = chunk.lines.reduce((sum, line) => sum + line.text.length + MODEL_LINE_OVERHEAD_CHARS, 0);
+	let current: Array<{ line: number; text: string }> = [];
+	let currentCost = 0;
+	let totalCost = 0;
+	let complete = true;
+	const flush = () => {
+		if (current.length === 0) return;
+		chunks.push({ lines: current });
+		current = [];
+		currentCost = 0;
+	};
+	for (const entry of entries) {
 		if (
 			chunks.length >= MATERIAL_OUTLINE_LIMITS.maxModelChunks
-			|| totalChars + chunkChars > MATERIAL_OUTLINE_LIMITS.maxModelTotalChars
+			|| totalCost + entry.cost > MATERIAL_OUTLINE_LIMITS.maxModelTotalChars
 		) {
-			partial = true;
+			complete = false;
 			break;
 		}
-		chunks.push(chunk);
-		totalChars += chunkChars;
+		if (current.length > 0 && currentCost + entry.cost > MATERIAL_OUTLINE_LIMITS.maxModelChunkChars) flush();
+		if (chunks.length >= MATERIAL_OUTLINE_LIMITS.maxModelChunks) {
+			complete = false;
+			break;
+		}
+		current.push({ line: entry.line, text: entry.text });
+		currentCost += entry.cost;
+		totalCost += entry.cost;
+		if (currentCost >= MATERIAL_OUTLINE_LIMITS.maxModelChunkChars) flush();
+	}
+	flush();
+	return { chunks, totalCost, complete };
+}
+
+function modelSentLines(chunks: readonly ModelChunk[]): Set<number> {
+	const sentLines = new Set<number>();
+	for (const chunk of chunks) {
 		for (const line of chunk.lines) sentLines.add(line.line);
 	}
-	return { chunks, sentLines, partial };
+	return sentLines;
+}
+
+function evenlyPick<T>(items: readonly T[], count: number): T[] {
+	if (count <= 0 || items.length === 0) return [];
+	if (count >= items.length) return items.slice();
+	if (count === 1) return [items[0]!];
+	const picked: T[] = [];
+	let previous = -1;
+	for (let i = 0; i < count; i++) {
+		const index = Math.round((i * (items.length - 1)) / (count - 1));
+		if (index === previous) continue;
+		picked.push(items[index]!);
+		previous = index;
+	}
+	return picked;
+}
+
+function scoreGoalEntry(text: string, query: ReturnType<typeof tokenizeQuery>): number {
+	const norm = text.normalize("NFKC").toLowerCase();
+	let score = 0;
+	for (const phrase of query.phrases) {
+		if (phrase.length >= 2 && norm.includes(phrase.toLowerCase())) score += 6 + phrase.length;
+	}
+	for (const term of query.mathTerms) {
+		if (term.length >= 2 && norm.includes(term.toLowerCase())) score += 4;
+	}
+	for (const term of query.primary) {
+		if (term.length >= 2 && norm.includes(term.toLowerCase())) score += 2;
+	}
+	return score;
+}
+
+function sliceAroundGoal(text: string, maxChars: number, query: ReturnType<typeof tokenizeQuery>): string {
+	if (text.length <= maxChars) return text;
+	const lower = text.toLowerCase();
+	let hit = -1;
+	for (const term of [...query.phrases, ...query.primary, ...query.mathTerms]) {
+		if (term.length < 2) continue;
+		const index = lower.indexOf(term.toLowerCase());
+		if (index >= 0 && (hit < 0 || index < hit)) hit = index;
+	}
+	let start = hit < 0 ? 0 : Math.max(0, hit - Math.floor(maxChars / 3));
+	if (start + maxChars > text.length) start = Math.max(0, text.length - maxChars);
+	return text.slice(start, start + maxChars);
+}
+
+function selectSampledEntries(
+	entries: readonly OutgoingEntry[],
+	structure: LocalStructure,
+	goal: string | undefined,
+): { chunks: ModelChunk[]; sentLines: Set<number>; partial: boolean } {
+	const maxTotal = MATERIAL_OUTLINE_LIMITS.maxModelTotalChars;
+	const overhead = MODEL_LINE_OVERHEAD_CHARS;
+	const minEntryCost = overhead + 8;
+	const chosen = new Map<number, OutgoingEntry>();
+	let totalCost = 0;
+
+	const candidateIndices: number[] = [];
+	for (let index = 0; index < entries.length; index++) {
+		if (!entries[index]!.toc) candidateIndices.push(index);
+	}
+	const selectableIndices = candidateIndices.length > 0 ? candidateIndices : entries.map((_, index) => index);
+	const firstByLine = new Map<number, number>();
+	for (const index of selectableIndices) {
+		const entry = entries[index]!;
+		if (!firstByLine.has(entry.line)) firstByLine.set(entry.line, index);
+	}
+
+	const headings = [...structure.headingByLine.values()].sort((a, b) => a.line - b.line);
+	const headingEntries: Array<{ index: number; entry: OutgoingEntry }> = [];
+	for (const heading of headings) {
+		const index = firstByLine.get(heading.line);
+		if (index === undefined) continue;
+		headingEntries.push({ index, entry: entries[index]! });
+	}
+
+	// 先保留全书章节标题（允许时全部保留，过多时按位置均匀抽样），再补目标相关正文。
+	const headingBudget = Math.floor(maxTotal * 0.5);
+	let pickedHeadings = headingEntries;
+	const headingCost = (items: readonly { entry: OutgoingEntry }[]) =>
+		items.reduce((sum, item) => sum + item.entry.cost, 0);
+	if (headingCost(headingEntries) > headingBudget) {
+		let lo = 1;
+		let hi = headingEntries.length;
+		let best: typeof headingEntries = [];
+		while (lo <= hi) {
+			const mid = Math.floor((lo + hi) / 2);
+			const subset = evenlyPick(headingEntries, mid);
+			if (headingCost(subset) <= headingBudget) {
+				best = subset;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		pickedHeadings = best;
+	}
+	for (const item of pickedHeadings) {
+		if (totalCost + item.entry.cost > maxTotal) break;
+		chosen.set(item.index, item.entry);
+		totalCost += item.entry.cost;
+	}
+
+	const goalQuery = goal ? tokenizeQuery(redactOutgoingText(goal)) : null;
+	if (goalQuery && goalQuery.allTerms.length > 0) {
+		const goalBudget = Math.min(2400, Math.floor(maxTotal * 0.25));
+		let goalUsed = 0;
+		const scored = selectableIndices
+			.filter((index) => !chosen.has(index))
+			.map((index) => ({ index, score: scoreGoalEntry(entries[index]!.text, goalQuery) }))
+			.filter((item) => item.score > 0)
+			.sort((a, b) => b.score - a.score || a.index - b.index);
+		for (const { index } of scored) {
+			if (goalUsed >= goalBudget || totalCost >= maxTotal) break;
+			const entry = entries[index]!;
+			const allowance = Math.min(goalBudget - goalUsed, maxTotal - totalCost);
+			if (allowance < minEntryCost) break;
+			if (entry.cost <= allowance) {
+				chosen.set(index, entry);
+				totalCost += entry.cost;
+				goalUsed += entry.cost;
+				continue;
+			}
+			const maxText = Math.floor(allowance - overhead);
+			if (maxText < 8) break;
+			const text = sliceAroundGoal(entry.text, maxText, goalQuery);
+			if (!text) continue;
+			const cost = text.length + overhead;
+			chosen.set(index, { ...entry, text, cost });
+			totalCost += cost;
+			goalUsed += cost;
+		}
+	}
+
+	if (headings.length >= 2) {
+		const segments: number[][] = headings.map(() => []);
+		let segmentIndex = 0;
+		for (const index of selectableIndices) {
+			const line = entries[index]!.line;
+			if (line < headings[0]!.line) continue;
+			while (segmentIndex < headings.length - 1 && line >= headings[segmentIndex + 1]!.line) segmentIndex++;
+			segments[segmentIndex]!.push(index);
+		}
+		const share = Math.floor((maxTotal - totalCost) / Math.max(1, segments.length));
+		if (share >= minEntryCost) {
+			// 余下预算按章节均分，每章至少给一段可见正文，整书不会只覆盖开头几章。
+			for (const segment of segments) {
+				let allowance = share;
+				for (const index of segment) {
+					if (allowance < minEntryCost) break;
+					if (chosen.has(index)) continue;
+					const left = maxTotal - totalCost;
+					if (left < minEntryCost) break;
+					const budget = Math.min(allowance, left);
+					const entry = entries[index]!;
+					if (entry.cost <= budget) {
+						chosen.set(index, entry);
+						totalCost += entry.cost;
+						allowance -= entry.cost;
+						continue;
+					}
+					const maxText = Math.floor(budget - overhead);
+					if (maxText < 8) break;
+					const text = entry.text.slice(0, maxText);
+					const cost = text.length + overhead;
+					chosen.set(index, { ...entry, text, cost });
+					totalCost += cost;
+					allowance -= cost;
+					break;
+				}
+			}
+			// 第一轮均分后的零头继续按章节轮转补齐，避免较短章节浪费预算。
+			const cursors = segments.map(() => 0);
+			let progress = true;
+			while (progress && maxTotal - totalCost >= minEntryCost) {
+				progress = false;
+				for (let s = 0; s < segments.length; s++) {
+					if (maxTotal - totalCost < minEntryCost) break;
+					const segment = segments[s]!;
+					let cursor = cursors[s] ?? 0;
+					while (cursor < segment.length && chosen.has(segment[cursor]!)) cursor++;
+					cursors[s] = cursor;
+					if (cursor >= segment.length) continue;
+					const index = segment[cursor]!;
+					const entry = entries[index]!;
+					const left = maxTotal - totalCost;
+					if (entry.cost <= left) {
+						chosen.set(index, entry);
+						totalCost += entry.cost;
+						cursors[s] = cursor + 1;
+						progress = true;
+						continue;
+					}
+					const maxText = Math.floor(left - overhead);
+					if (maxText < 8) continue;
+					const text = entry.text.slice(0, maxText);
+					const cost = text.length + overhead;
+					chosen.set(index, { ...entry, text, cost });
+					totalCost += cost;
+					cursors[s] = cursor + 1;
+					progress = true;
+				}
+			}
+		}
+	} else {
+		const pool = selectableIndices.filter((index) => !chosen.has(index));
+		const left = maxTotal - totalCost;
+		if (pool.length > 0 && left >= minEntryCost) {
+			const totalFor = (indices: readonly number[]) =>
+				indices.reduce((sum, index) => sum + entries[index]!.cost, 0);
+			// 无章节结构的长文按全文位置均匀抽样，首尾都保留，而不是只截取开头。
+			let lo = 1;
+			let hi = pool.length;
+			let best: number[] = [];
+			while (lo <= hi) {
+				const mid = Math.floor((lo + hi) / 2);
+				const subset = evenlyPick(pool, mid);
+				if (totalFor(subset) <= left) {
+					best = subset;
+					lo = mid + 1;
+				} else {
+					hi = mid - 1;
+				}
+			}
+			if (best.length === 0) {
+				const index = pool[Math.floor((pool.length - 1) / 2)]!;
+				const entry = entries[index]!;
+				const maxText = Math.floor(left - overhead);
+				if (maxText >= 8) {
+					const text = entry.text.slice(0, maxText);
+					const cost = text.length + overhead;
+					chosen.set(index, { ...entry, text, cost });
+					totalCost += cost;
+				}
+			} else {
+				for (const index of best) {
+					const entry = entries[index]!;
+					chosen.set(index, entry);
+					totalCost += entry.cost;
+				}
+			}
+		}
+	}
+
+	const selectedEntries = [...chosen.entries()].sort((a, b) => a[0] - b[0]).map(([, entry]) => entry);
+	const packed = packOutgoingEntries(selectedEntries);
+	return { chunks: packed.chunks, sentLines: modelSentLines(packed.chunks), partial: true };
+}
+
+function selectModelChunks(
+	material: LearningMaterial,
+	scan: MaterialScan,
+	goal: string | undefined,
+	signal: AbortSignal,
+): { chunks: ModelChunk[]; sentLines: Set<number>; partial: boolean } {
+	const entries = collectOutgoingEntries(scan, signal);
+	const full = packOutgoingEntries(entries);
+	if (full.complete) {
+		return { chunks: full.chunks, sentLines: modelSentLines(full.chunks), partial: false };
+	}
+	const structure = analyzeLocalStructure(scan, material);
+	return selectSampledEntries(entries, structure, goal);
 }
 
 function buildModelPayload(goal: string | undefined, chunks: readonly ModelChunk[]): string {
@@ -694,7 +1035,7 @@ export async function generateMaterialOutline(
 	throwIfAborted(signal);
 	if (!strong) throw new MaterialOutlineError("生成课程大纲需要先配置可用的文字模型。", 503);
 
-	const { chunks, sentLines, partial: coveragePartial } = selectModelChunks(scan, signal);
+	const { chunks, sentLines, partial: coveragePartial } = selectModelChunks(record.material, scan, request.goal, signal);
 	throwIfAborted(signal);
 	if (chunks.length === 0) throw new MaterialOutlineError("资料中没有可提取的正文。", 422);
 

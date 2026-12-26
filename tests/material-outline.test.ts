@@ -27,6 +27,7 @@ const { POST } = await import("../app/api/huoran/materials/outline/route.ts");
 const { generateMaterialOutline, MaterialOutlineError, MATERIAL_OUTLINE_LIMITS } = await import(
 	"../src/server/material-outline.ts"
 );
+const { MAX_COURSE_TOPICS } = await import("../src/core/course-pack.ts");
 const {
 	deleteLearningMaterial,
 	importLearningMaterial,
@@ -87,6 +88,43 @@ function pageMapForText(text: string): Array<number | undefined> {
 		}
 		return page;
 	});
+}
+
+/** 合成长教材：封面 H1、目录页、重复 H1、百章正文，且目标短语只放在第 87 章行尾。 */
+function buildSyntheticTextbook(chapterCount: number) {
+	const lines: string[] = [];
+	const chapterHeadingLines: Record<number, number> = {};
+	const chapterBodyLines: Record<number, number> = {};
+	const chapterExtraLines: Record<number, number> = {};
+	const goalPhrase = "梯度流守恒";
+	lines.push("# 合成教材：百章数学", "");
+	lines.push("封面：作者、版次与出版信息，只用于回归验证。");
+	lines.push("--- Page 1 ---");
+	lines.push("## 目录");
+	for (let chapter = 1; chapter <= chapterCount; chapter++) {
+		lines.push(`第${chapter}章 章节主题${chapter} ........ ${chapter}`);
+	}
+	lines.push("--- Page 2 ---");
+	lines.push("# 合成教材：百章数学", "");
+	for (let chapter = 1; chapter <= chapterCount; chapter++) {
+		lines.push(`--- Page ${chapter + 2} ---`);
+		lines.push(`## 第${chapter}章 章节主题${chapter}`);
+		chapterHeadingLines[chapter] = lines.length;
+		const filler = "概念说明与例题推导用于拉长大段正文。".repeat(12);
+		const suffix = chapter === 87 ? `本章重点包含${goalPhrase}。` : `本章小结标记${chapter}。`;
+		lines.push(`第${chapter}章正文要点${chapter}：围绕主题${chapter}说明核心定义、推导步骤与典型应用。${filler}${suffix}`);
+		chapterBodyLines[chapter] = lines.length;
+		lines.push(`第${chapter}章补充说明：复述关键条件与常见误区。`);
+		chapterExtraLines[chapter] = lines.length;
+	}
+	return {
+		text: lines.join("\n"),
+		lines,
+		chapterHeadingLines,
+		chapterBodyLines,
+		chapterExtraLines,
+		goalPhrase,
+	};
 }
 
 test("本地模式按真实章节与文字切块生成去重大纲，零模型且不写入其他文件", async () => {
@@ -176,11 +214,14 @@ test("无标题资料按有用文字切块，仅使用原文真实页码并保�
 	assert.equal(outline.topics.find((topic) => topic.line === 7)?.page, 5);
 });
 
-test("本地长文档超过知识点上限时显式 partial", async () => {
-	const paragraphs = Array.from({ length: 40 }, (_, index) =>
+test("本地长文档达到课程上限后显式 partial，并保留单章资料与并列 H1", async () => {
+	assert.equal(MATERIAL_OUTLINE_LIMITS.maxLocalTopics, MAX_COURSE_TOPICS);
+	const paragraphs = Array.from({ length: MATERIAL_OUTLINE_LIMITS.maxLocalTopics + 40 }, (_, index) =>
 		`知识点${index + 1}：第${index + 1}个概念用于计算数值变化并说明原因。`
 	);
-	const material = await addMaterial("长文档.txt", paragraphs.join("\n\n"));
+	const longText = paragraphs.join("\n\n");
+	const material = await addMaterial("长文档.txt", longText);
+	const longLines = longText.split("\n");
 	const { response, body } = await postOutline({ sourceId: material.id, mode: "local" });
 	assert.equal(response.status, 200);
 	const outline = body as Required<OutlineBody>;
@@ -188,6 +229,59 @@ test("本地长文档超过知识点上限时显式 partial", async () => {
 	assert.equal(outline.partial, true);
 	assert.equal(outline.topics.length, MATERIAL_OUTLINE_LIMITS.maxLocalTopics);
 	assert.equal(new Set(outline.topics.map((topic) => topic.title)).size, outline.topics.length);
+	for (const topic of outline.topics) {
+		assert.ok(longLines[topic.line - 1]!.includes(topic.title));
+	}
+
+	const singleTitle = await addMaterial("单章.md", "# 单章标题\n\n单章正文说明核心概念。");
+	const singleOutline = (await postOutline({ sourceId: singleTitle.id, mode: "local" })).body as Required<OutlineBody>;
+	assert.equal(singleOutline.partial, false);
+	assert.ok(singleOutline.topics.some((topic) => topic.title === "单章标题"));
+
+	const singleChapter = await addMaterial("单章两标题.md", "# 书名标题\n\n## 唯一章节\n\n唯一章节正文。");
+	const chapterOutline = (await postOutline({ sourceId: singleChapter.id, mode: "local" })).body as Required<OutlineBody>;
+	assert.deepEqual(chapterOutline.topics.map((topic) => topic.title), ["书名标题", "唯一章节"]);
+
+	const parallel = await addMaterial(
+		"并列章节.md",
+		"# 第一章 函数\n\n函数是映射关系。\n\n# 第二章 极限\n\n极限描述逼近过程。",
+	);
+	const parallelOutline = (await postOutline({ sourceId: parallel.id, mode: "local" })).body as Required<OutlineBody>;
+	assert.deepEqual(parallelOutline.topics.map((topic) => topic.title), ["第一章 函数", "第二章 极限"]);
+});
+
+test("本地大纲去掉书名 H1 重复但覆盖完整百章目录并保留真实定位", async () => {
+	const book = buildSyntheticTextbook(100);
+	const material = await addMaterial("合成教材.md", book.text);
+	const { response, body } = await postOutline({ sourceId: material.id, mode: "local" });
+	assert.equal(response.status, 200);
+	const outline = body as Required<OutlineBody>;
+	assert.equal(outline.mode, "local");
+	assert.equal(outline.partial, false);
+	assert.equal(outline.title, material.title);
+	assert.equal(outline.topics.length, 100);
+	assert.equal(outline.topics.some((topic) => topic.title === material.title), false);
+	assert.equal(outline.topics.some((topic) => /目录|封面|合成教材/.test(topic.title)), false);
+	assert.equal(new Set(outline.topics.map((topic) => topic.title)).size, 100);
+	for (let chapter = 1; chapter <= 100; chapter++) {
+		const expectedTitle = `第${chapter}章 章节主题${chapter}`;
+		const topic = outline.topics.find((item) => item.title === expectedTitle);
+		assert.ok(topic, `缺少第${chapter}章`);
+		assert.equal(topic.line, book.chapterHeadingLines[chapter]);
+		assert.equal(topic.page, chapter + 2);
+		assert.ok(book.lines[topic.line - 1]!.includes(expectedTitle));
+		assert.equal(book.lines[topic.line - 1]!.includes("........"), false);
+	}
+
+	const overflow = buildSyntheticTextbook(MATERIAL_OUTLINE_LIMITS.maxLocalTopics + 5);
+	const overflowMaterial = await addMaterial("超限教材.md", overflow.text);
+	const overflowOutline = (await postOutline({ sourceId: overflowMaterial.id, mode: "local" })).body as Required<OutlineBody>;
+	assert.equal(overflowOutline.partial, true);
+	assert.equal(overflowOutline.topics.length, MATERIAL_OUTLINE_LIMITS.maxLocalTopics);
+	assert.equal(overflowOutline.topics.some((topic) => topic.title === overflowMaterial.title), false);
+	for (const topic of overflowOutline.topics) {
+		assert.ok(overflow.lines[topic.line - 1]!.includes(topic.title));
+	}
 });
 
 test("本地大纲可直接创建课程，且每个知识点都能被 questionSource 的 BM25 定位", async () => {
@@ -409,8 +503,8 @@ test("模型模式严格限制分块/全文覆盖、格式错误与中止", asyn
 	const sentTexts = partialPayload.chunks.flatMap((chunk) => chunk.lines.map((line) => line.text));
 	assert.ok(sentTexts.join("").length <= MATERIAL_OUTLINE_LIMITS.maxModelTotalChars);
 	assert.ok(sentTexts.some((text) => text.includes("第1段")));
-	assert.equal(sentTexts.some((text) => text.includes("末尾锚点50")), false);
-	assert.equal(capturedUser.includes("末尾锚点50"), false);
+	assert.ok(sentTexts.some((text) => text.includes("末尾锚点50")), "长文档不能只采开头");
+	assert.equal(capturedUser.includes("末尾锚点50"), true);
 
 	const smallMaterial = await addMaterial("格式测试.md", "# 格式测试\n\n## 正文\n\n这是有效正文。");
 	for (const badOutput of [
@@ -456,6 +550,76 @@ test("模型模式严格限制分块/全文覆盖、格式错误与中止", asyn
 		pending,
 		(error: unknown) => error instanceof MaterialOutlineError && error.status === 499 && /中止/.test(error.message),
 	);
+});
+
+test("模型模式长教材在单次调用与原预算内均匀覆盖全书并保留目标内容和真实行号", async () => {
+	writeSettings({ version: 1 });
+	const book = buildSyntheticTextbook(100);
+	const material = await addMaterial("合成教材.md", book.text);
+	let calls = 0;
+	let capturedUser = "";
+	let unsentLine = 0;
+	const result = await generateMaterialOutline(
+		{ sourceId: material.id, mode: "model", goal: `重点理解第87章的${book.goalPhrase}` },
+		undefined,
+		{
+			resolveStrong: () => ({ provider: "fixture", id: "strong" }),
+			completeStrong: async (_spec, _system, user) => {
+				calls += 1;
+				capturedUser = user;
+				const payload = JSON.parse(user) as {
+					chunks: Array<{ lines: Array<{ line: number; text: string }> }>;
+				};
+				const sent = new Set(payload.chunks.flatMap((chunk) => chunk.lines.map((line) => line.line)));
+				unsentLine = Object.values(book.chapterExtraLines).find((line) => !sent.has(line)) ?? 0;
+				return JSON.stringify({
+					title: "百章数学大纲",
+					topics: [
+						{ title: "第1章 章节主题1", line: book.chapterHeadingLines[1] },
+						{ title: "第50章 章节主题50", line: book.chapterHeadingLines[50] },
+						{ title: "第100章 章节主题100", line: book.chapterHeadingLines[100] },
+						{ title: "目标章节", line: book.chapterBodyLines[87] },
+						{ title: "未发送的正文", line: unsentLine },
+					],
+				});
+			},
+		},
+	);
+	assert.equal(calls, 1, "单次明确操作只调用一次模型");
+	assert.equal(result.mode, "model");
+	assert.equal(result.partial, true);
+	assert.equal(unsentLine > 0, true, "合成长教材应存在未发送的正文行");
+	assert.deepEqual(result.topics.map((topic) => topic.title), [
+		"第1章 章节主题1",
+		"第50章 章节主题50",
+		"第100章 章节主题100",
+		"目标章节",
+	]);
+	assert.equal(result.topics.find((topic) => topic.title === "未发送的正文"), undefined);
+	const payload = JSON.parse(capturedUser) as {
+		goal?: string;
+		chunks: Array<{ lines: Array<{ line: number; text: string }> }>;
+	};
+	assert.equal(payload.goal, `重点理解第87章的${book.goalPhrase}`);
+	assert.ok(payload.chunks.length <= MATERIAL_OUTLINE_LIMITS.maxModelChunks);
+	const payloadLines = payload.chunks.flatMap((chunk) => chunk.lines);
+	const sentLines = new Set(payloadLines.map((line) => line.line));
+	const sentTexts = payloadLines.map((line) => line.text);
+	assert.ok(sentTexts.join("").length <= MATERIAL_OUTLINE_LIMITS.maxModelTotalChars);
+	for (const line of payloadLines) {
+		assert.ok(book.lines[line.line - 1]!.includes(line.text), "发送摘录必须来自真实原文行");
+	}
+	for (let chapter = 1; chapter <= 100; chapter++) {
+		assert.ok(sentLines.has(book.chapterHeadingLines[chapter]!), `缺少第${chapter}章标题覆盖`);
+	}
+	for (const chapter of [1, 50, 100]) {
+		assert.ok(sentTexts.some((text) => text.includes(`第${chapter}章正文要点${chapter}`)), `缺少第${chapter}章正文摘录`);
+	}
+	assert.equal(sentTexts.some((text) => text.includes("........")), false, "目录页条目不应占用外发预算");
+	const goalLine = payloadLines.filter((line) => line.line === book.chapterBodyLines[87]).map((line) => line.text).join("");
+	assert.ok(goalLine.includes(book.goalPhrase), "目标相关行应被保留");
+	assert.equal(result.topics.find((topic) => topic.title === "第1章 章节主题1")?.page, 3);
+	assert.equal(result.topics.find((topic) => topic.title === "目标章节")?.page, 89);
 });
 
 test("路由模型模式使用已配置 strong，经离线 transport 返回校验后的预览", async () => {
