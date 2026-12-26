@@ -15,11 +15,25 @@ export interface MaterialSection {
 	page?: number;
 }
 
+export type MaterialKind =
+	| "pdf"
+	| "markdown"
+	| "text"
+	| "srt"
+	| "vtt"
+	| "html"
+	| "docx"
+	| "pptx"
+	| "image"
+	| "video";
+
 export interface MaterialItem {
 	id: string;
 	title: string;
 	sections: MaterialSection[];
 	size: number;
+	/** 服务端返回的资料类型；旧接口响应未携带时由标题后缀推断。 */
+	kind?: MaterialKind;
 }
 
 export interface MaterialListResponse {
@@ -94,7 +108,13 @@ export interface MaterialLocationParams {
 	q?: string;
 }
 
-/** 支持上传的 8 类学习资料扩展名（与后端解析器保持一致）。 */
+/** 本机 Tesseract OCR 支持的板书图片格式。 */
+export const IMAGE_MATERIAL_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"] as const;
+
+/** 本机 FFmpeg 字幕提取 / whisper.cpp 转写支持的视频格式。 */
+export const VIDEO_MATERIAL_EXTENSIONS = [".mp4", ".mov", ".webm", ".mkv"] as const;
+
+/** 支持上传的学习资料扩展名（与后端解析器保持一致）。 */
 export const SUPPORTED_MATERIAL_EXTENSIONS = [
 	".pdf",
 	".txt",
@@ -106,11 +126,67 @@ export const SUPPORTED_MATERIAL_EXTENSIONS = [
 	".pptx",
 	".srt",
 	".vtt",
+	...IMAGE_MATERIAL_EXTENSIONS,
+	...VIDEO_MATERIAL_EXTENSIONS,
 ] as const;
 
-export const SUPPORTED_MATERIAL_LABELS = ["PDF", "TXT", "Markdown", "HTML", "DOCX", "PPTX", "SRT", "VTT"] as const;
+export const SUPPORTED_MATERIAL_LABELS = [
+	"PDF",
+	"TXT",
+	"Markdown",
+	"HTML",
+	"DOCX",
+	"PPTX",
+	"SRT",
+	"VTT",
+	"PNG/JPG/JPEG/WEBP",
+	"MP4/MOV/WebM/MKV",
+] as const;
 
 export const MATERIAL_ACCEPT_ATTR = SUPPORTED_MATERIAL_EXTENSIONS.join(",");
+
+/** 手机拍板书入口只收本机 OCR 支持的图片，并交由系统后置相机采集。 */
+export const MATERIAL_CAPTURE_ACCEPT_ATTR = [
+	...IMAGE_MATERIAL_EXTENSIONS,
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+].join(",");
+
+export const MATERIAL_KIND_LABELS: Record<MaterialKind | "unknown", string> = {
+	pdf: "PDF",
+	markdown: "Markdown",
+	text: "文本",
+	srt: "字幕",
+	vtt: "字幕",
+	html: "网页",
+	docx: "Word",
+	pptx: "PPT",
+	image: "图片",
+	video: "视频",
+	unknown: "资料",
+};
+
+const MATERIAL_KIND_BY_EXTENSION: Record<string, MaterialKind> = {
+	".pdf": "pdf",
+	".txt": "text",
+	".md": "markdown",
+	".markdown": "markdown",
+	".html": "html",
+	".htm": "html",
+	".docx": "docx",
+	".pptx": "pptx",
+	".srt": "srt",
+	".vtt": "vtt",
+	".png": "image",
+	".jpg": "image",
+	".jpeg": "image",
+	".webp": "image",
+	".mp4": "video",
+	".mov": "video",
+	".webm": "video",
+	".mkv": "video",
+};
 
 /** 长文单屏默认渲染行数；超过阈值自动进入分窗渲染，避免万行文本卡死页面。 */
 export const DEFAULT_WINDOW_LINES = 200;
@@ -121,9 +197,36 @@ export const MAX_PROMPT_QUOTE_CHARS = 1800;
 
 const PAGE_MARKER_RE = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i;
 
-export function isSupportedMaterialFile(fileName: string): boolean {
+export function isMaterialKind(value: unknown): value is MaterialKind {
+	return typeof value === "string" && Object.values(MATERIAL_KIND_BY_EXTENSION).includes(value as MaterialKind);
+}
+
+export function detectMaterialKind(fileName: string): MaterialKind | null {
 	const lower = fileName.trim().toLowerCase();
-	return SUPPORTED_MATERIAL_EXTENSIONS.some((ext) => lower.endsWith(ext));
+	for (const [ext, kind] of Object.entries(MATERIAL_KIND_BY_EXTENSION)) {
+		if (lower.endsWith(ext)) return kind;
+	}
+	return null;
+}
+
+export function isSupportedMaterialFile(fileName: string): boolean {
+	return detectMaterialKind(fileName) !== null;
+}
+
+/** 补齐服务端旧响应缺失的 kind：优先保留显式类型，其次按上传文件名或标题后缀推断。 */
+export function withMaterialKind(material: MaterialItem, kindHint?: MaterialKind | null): MaterialItem {
+	if (isMaterialKind(material.kind)) return material;
+	const inferred = isMaterialKind(kindHint) ? kindHint : detectMaterialKind(material.title);
+	return inferred ? { ...material, kind: inferred } : material;
+}
+
+export function withMaterialKindHint(material: MaterialItem, nameHint?: string): MaterialItem {
+	return withMaterialKind(material, nameHint ? detectMaterialKind(nameHint) : null);
+}
+
+export function resolveMaterialKind(item: Pick<MaterialItem, "title" | "kind">): MaterialKind | "unknown" {
+	if (isMaterialKind(item.kind)) return item.kind;
+	return detectMaterialKind(item.title) ?? "unknown";
 }
 
 export function formatMaterialSize(bytes: number): string {

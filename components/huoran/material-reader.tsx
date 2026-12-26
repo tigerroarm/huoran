@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+	AlertTriangleIcon,
 	BookOpenIcon,
 	CheckIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	ClipboardCheckIcon,
 	DownloadIcon,
-	FileTextIcon,
 	GraduationCapIcon,
 	Link2Icon,
 	ListTreeIcon,
@@ -22,6 +22,7 @@ import {
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { MaterialKindIcon } from "./material-kind-icon";
 import {
 	buildMaterialUrl,
 	buildOriginalDownloadUrl,
@@ -31,11 +32,15 @@ import {
 	findPageForLine,
 	findSectionForLine,
 	formatMaterialSize,
+	MATERIAL_KIND_LABELS,
 	parseMaterialDocument,
+	resolveMaterialKind,
 	type MaterialItem,
 	type MaterialSection,
 	type MaterialTextSelection,
 } from "./material-types";
+
+const REVIEW_NOTICE_LINE_RE = /^>?\s*待核对[：:]\s*(.*)$/;
 
 /**
  * 资料原文阅读与定位区：
@@ -78,6 +83,17 @@ export function MaterialReader({
 		() => parseMaterialDocument(text, material.sections),
 		[text, material.sections],
 	);
+	const materialKind = resolveMaterialKind(material);
+	// 本机 OCR / whisper.cpp 提取的正文以“> 待核对：”开头，单独标出提醒核对。
+	const reviewNotice = useMemo(() => {
+		for (const line of parsed.lines) {
+			const trimmed = line.trim();
+			if (!trimmed) continue;
+			const match = REVIEW_NOTICE_LINE_RE.exec(trimmed);
+			return match ? { detail: (match[1] ?? "").trim() } : null;
+		}
+		return null;
+	}, [parsed.lines]);
 
 	// 窗口锚点独立受控，既响应外部 /materials?id=&line= 定位，也支持翻屏浏览长文。
 	const [windowAnchor, setWindowAnchor] = useState<number>(highlightedLine ?? 1);
@@ -252,7 +268,9 @@ export function MaterialReader({
 				<div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
 					<div className="min-w-0 space-y-1.5">
 						<div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-							<FileTextIcon className="size-3.5 shrink-0" />
+							<MaterialKindIcon material={material} className="size-3.5" />
+							<span>{MATERIAL_KIND_LABELS[materialKind]}</span>
+							<span aria-hidden="true">·</span>
 							<span className="lh-tabular font-mono">{formatMaterialSize(material.size)}</span>
 							{material.sections.length > 0 && (
 								<>
@@ -271,6 +289,15 @@ export function MaterialReader({
 									<span aria-hidden="true">·</span>
 									<span className="lh-tabular font-mono">{parsed.pages.length} 页</span>
 								</>
+							)}
+							{reviewNotice && (
+								<span
+									data-testid="material-review-badge"
+									className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-stuck-bg)] px-1.5 py-0.5 font-medium text-[var(--semantic-stuck)]"
+								>
+									<AlertTriangleIcon className="size-3.5" />
+									待核对
+								</span>
 							)}
 						</div>
 						<h2
@@ -567,7 +594,13 @@ export function MaterialReader({
 					<div data-testid="material-reader-loading" className="space-y-3 p-6">
 						<div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
 							<Loader2Icon className="size-4 animate-spin" />
-							<span>正在读取…</span>
+							<span>
+								{materialKind === "image"
+									? "正在识别图片文字…"
+									: materialKind === "video"
+										? "正在提取视频文字…"
+										: "正在读取…"}
+							</span>
 						</div>
 						<div className="h-4 w-3/4 rounded bg-[var(--bg-elevated)]" />
 						<div className="h-4 w-full rounded bg-[var(--bg-elevated)]" />
@@ -641,6 +674,40 @@ export function MaterialReader({
 											<span className="h-px flex-1 bg-[var(--border-hairline)]" />
 											<span className="lh-tabular shrink-0 font-mono">第 {pageBreak} 页</span>
 											<span className="h-px flex-1 bg-[var(--border-hairline)]" />
+										</div>
+									);
+								}
+								const review = REVIEW_NOTICE_LINE_RE.exec(content.trim());
+								if (review) {
+									return (
+										<div
+											key={lineNo}
+											data-line={lineNo}
+											data-testid="material-review-notice"
+											data-highlighted={isHighlighted ? "true" : undefined}
+											className={cn(
+												"flex items-start gap-2 rounded-md px-1 py-1.5 sm:gap-3 sm:px-2",
+												isHighlighted && "bg-[var(--bg-hover)]",
+											)}
+										>
+											<button
+												type="button"
+												aria-label={`定位到第 ${lineNo} 行`}
+												onClick={() => onJumpToLine(lineNo, findPageForLine(parsed.pages, lineNo))}
+												className="lh-tabular mt-1 min-h-11 w-8 shrink-0 cursor-pointer select-none text-right font-mono text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] sm:min-h-0 sm:w-12"
+											>
+												{lineNo}
+											</button>
+											<div
+												role="note"
+												className="flex min-w-0 flex-1 items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--semantic-stuck-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--semantic-stuck)]"
+											>
+												<AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
+												<p className="min-w-0 flex-1 break-words">
+													<span className="font-medium">待核对：</span>
+													{(review[1] ?? "").trim()}
+												</p>
+											</div>
 										</div>
 									);
 								}

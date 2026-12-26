@@ -13,6 +13,7 @@ import {
 import {
 	AlertCircleIcon,
 	BookOpenIcon,
+	CameraIcon,
 	FolderOpenIcon,
 	Loader2Icon,
 	MessageSquareTextIcon,
@@ -28,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { KbSearchResult } from "@/src/core";
 import { MaterialCourseDialog } from "./material-course-dialog";
+import { MaterialKindIcon } from "./material-kind-icon";
 import { MaterialReader } from "./material-reader";
 import {
 	buildMaterialChatPrompt,
@@ -38,12 +40,18 @@ import {
 	findSectionForLine,
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
+	isMaterialKind,
 	isSupportedMaterialFile,
 	MATERIAL_ACCEPT_ATTR,
+	MATERIAL_CAPTURE_ACCEPT_ATTR,
+	MATERIAL_KIND_LABELS,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	resolveMaterialKind,
 	resolveMaterialSearchLocation,
 	SUPPORTED_MATERIAL_LABELS,
+	withMaterialKind,
+	withMaterialKindHint,
 	type KnowledgeSearchResponse,
 	type MaterialDetailResponse,
 	type MaterialItem,
@@ -108,6 +116,7 @@ export function MaterialWorkspace({
 	const modelSetup = useModelSetup(initialConfigured);
 	const starterRef = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const cameraInputRef = useRef<HTMLInputElement>(null);
 	const detailReqRef = useRef(0);
 	const listReqRef = useRef(0);
 	const searchReqRef = useRef(0);
@@ -246,6 +255,9 @@ export function MaterialWorkspace({
 			},
 		) => {
 			const reqId = ++detailReqRef.current;
+			// 旧接口不回传 kind 时，保留上传时由文件名推断的类型，避免正文加载后图标丢失。
+			const kindHint = materialsRef.current.find((item) => item.id === id)?.kind
+				?? (activeMaterialRef.current?.id === id ? activeMaterialRef.current.kind : undefined);
 			pendingDetailIdRef.current = id;
 			setDetailLoading(true);
 			setDetailError(null);
@@ -270,7 +282,7 @@ export function MaterialWorkspace({
 					if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 					return;
 				}
-				const saved = data.material;
+				const saved = withMaterialKind(data.material, kindHint);
 				const text = typeof data.text === "string" ? data.text : "";
 				let resolvedLine = nextLine;
 				let resolvedPage = nextPage;
@@ -339,7 +351,12 @@ export function MaterialWorkspace({
 					return;
 				}
 				const active = activeMaterialRef.current;
-				const serverList = data.materials;
+				const knownKinds = new Map(
+					materialsRef.current
+						.filter((item) => isMaterialKind(item.kind))
+						.map((item) => [item.id, item.kind] as const),
+				);
+				const serverList = data.materials.map((item) => withMaterialKind(item, knownKinds.get(item.id)));
 				const mergedList = active && !serverList.some((item) => item.id === active.id)
 					? [active, ...serverList]
 					: serverList;
@@ -510,10 +527,11 @@ export function MaterialWorkspace({
 				});
 				const data = (await response.json().catch(() => ({}))) as Partial<MaterialUploadResponse> & { error?: string };
 				if (!response.ok || !data.material) {
-					failures.push(`${file.name}（${data.error ?? "上传失败"}）`);
+					const reason = data.error?.trim() || (response.status === 413 ? "文件过大，最大 25 MiB。" : "上传失败");
+					failures.push(`${file.name}（${reason}）`);
 					continue;
 				}
-				const uploaded = data.material;
+				const uploaded = withMaterialKindHint(data.material, file.name);
 				successCount += 1;
 				lastUploaded = { material: uploaded, text: typeof data.text === "string" ? data.text : undefined };
 				setMaterials((prev) => [uploaded, ...prev.filter((item) => item.id !== uploaded.id)]);
@@ -561,8 +579,10 @@ export function MaterialWorkspace({
 	};
 
 	const onFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-		const files = event.target.files ? Array.from(event.target.files) : [];
-		event.target.value = "";
+		const target = event.currentTarget;
+		const files = target.files ? Array.from(target.files) : [];
+		// 选完立即清空 input 值，保证同名文件可以再次选择并触发 change。
+		target.value = "";
 		if (files.length > 0) void handleUploadFiles(files);
 	};
 
@@ -766,6 +786,19 @@ export function MaterialWorkspace({
 				multiple
 				accept={MATERIAL_ACCEPT_ATTR}
 				data-testid="material-file-input"
+				tabIndex={-1}
+				aria-hidden="true"
+				onChange={onFileInputChange}
+				className="sr-only"
+			/>
+			<input
+				ref={cameraInputRef}
+				type="file"
+				accept={MATERIAL_CAPTURE_ACCEPT_ATTR}
+				capture="environment"
+				data-testid="material-capture-input"
+				tabIndex={-1}
+				aria-hidden="true"
 				onChange={onFileInputChange}
 				className="sr-only"
 			/>
@@ -776,6 +809,7 @@ export function MaterialWorkspace({
 				<aside className="min-w-0 space-y-4">
 					<div
 						data-testid="material-dropzone"
+						aria-busy={uploading || undefined}
 						onDragOver={(event) => {
 							event.preventDefault();
 							setDragOver(true);
@@ -795,15 +829,27 @@ export function MaterialWorkspace({
 							</div>
 							<div className="min-w-0 flex-1">
 								<p className="text-sm font-medium text-[var(--text-primary)]">
-									{uploading ? "正在导入…" : "添加资料"}
+									{uploading ? "提取中…" : "添加资料"}
 								</p>
 								<p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-									支持 PDF、Word、Markdown、网页与字幕
+									支持 PDF、Office、字幕、照片与视频
 								</p>
 							</div>
 						</div>
 
-						<div className="mt-3">
+						<div className="mt-3 grid gap-2 sm:block">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="material-capture-btn"
+								disabled={uploading}
+								onClick={() => cameraInputRef.current?.click()}
+								className="min-h-11 w-full sm:hidden"
+							>
+								<CameraIcon className="size-4" />
+								拍板书
+							</Button>
 							<Button
 								type="button"
 								variant="outline"
@@ -813,10 +859,16 @@ export function MaterialWorkspace({
 								onClick={() => fileInputRef.current?.click()}
 								className="min-h-11 w-full sm:min-h-8"
 							>
-								<UploadIcon className="size-4" />
-								{uploading ? "导入中…" : "选择文件"}
+								{uploading ? <Loader2Icon className="size-4 animate-spin" /> : <UploadIcon className="size-4" />}
+								{uploading ? "提取中…" : "选择文件"}
 							</Button>
 						</div>
+
+						{uploading && (
+							<span role="status" data-testid="material-extracting-status" className="sr-only">
+								正在提取资料文字，请稍候。
+							</span>
+						)}
 
 						{uploadNotice && (
 							<p
@@ -831,9 +883,10 @@ export function MaterialWorkspace({
 							<p
 								role="alert"
 								data-testid="material-upload-error"
-								className="mt-2.5 break-words text-xs text-[var(--semantic-stuck)]"
+								className="mt-2.5 flex items-start gap-1.5 break-words text-xs text-[var(--semantic-stuck)]"
 							>
-								{uploadError}
+								<AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+								<span>{uploadError}</span>
 							</p>
 						)}
 					</div>
@@ -949,10 +1002,14 @@ export function MaterialWorkspace({
 														<span className="line-clamp-2 w-full break-words text-sm font-medium text-[var(--text-primary)]">
 															{item.title}
 														</span>
-														<span className="lh-tabular flex items-center gap-2 font-mono text-xs text-[var(--text-muted)]">
-															<span>{formatMaterialSize(item.size)}</span>
+														<span className="lh-tabular flex items-center gap-2 text-xs text-[var(--text-muted)]">
+															<MaterialKindIcon material={item} className="size-3.5" />
+															<span>{MATERIAL_KIND_LABELS[resolveMaterialKind(item)]}</span>
+															<span aria-hidden="true">·</span>
+															<span className="font-mono">{formatMaterialSize(item.size)}</span>
 															<span>·</span>
-															<span>{item.sections.length} 节</span>
+															<span className="font-mono">{item.sections.length}</span>
+															<span>节</span>
 														</span>
 													</button>
 												</li>

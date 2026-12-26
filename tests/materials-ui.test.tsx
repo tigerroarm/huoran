@@ -79,13 +79,17 @@ const {
 	computeLineWindow,
 	describeKnowledgeSearchHit,
 	deriveInitialCourseTopics,
+	detectMaterialKind,
 	formatMaterialSearchAnchor,
 	formatMaterialSize,
 	isSupportedMaterialFile,
 	MAX_PROMPT_QUOTE_CHARS,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	resolveMaterialKind,
 	resolveMaterialSearchLocation,
+	withMaterialKind,
+	withMaterialKindHint,
 } = await import("../components/huoran/material-types.ts");
 const { MaterialWorkspace } = await import("../components/huoran/material-workspace.tsx");
 const { default: MaterialsPage } = await import("../app/materials/page.tsx");
@@ -208,6 +212,14 @@ async function submitFormOf(el: HTMLElement) {
 	});
 }
 
+async function selectInputFiles(input: HTMLInputElement, files: File[], wait = 20) {
+	Object.defineProperty(input, "files", { configurable: true, value: files });
+	await act(async () => {
+		input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+		await new Promise((resolve) => setTimeout(resolve, wait));
+	});
+}
+
 function makeDefaultFetch(overrides?: {
 	materials?: MaterialItem[];
 	texts?: Record<string, string>;
@@ -260,15 +272,26 @@ function makeDefaultFetch(overrides?: {
 }
 
 describe("material-types 纯逻辑契约", () => {
-	it("精确校验 8 类支持格式并拒绝未支持扩展名（含反例）", () => {
+	it("精确校验支持格式（含图片/视频）并拒绝未支持扩展名（含反例）", () => {
 		for (const okName of [
 			"a.pdf", "b.txt", "c.md", "d.markdown", "e.html", "f.htm", "g.docx", "h.pptx", "i.srt", "j.vtt", "UPPER.PDF",
+			"photo.png", "scan.JPG", "board.jpeg", "page.webp", "lecture.mp4", "clip.MOV", "lesson.webm", "screen.mkv",
 		]) {
 			assert.equal(isSupportedMaterialFile(okName), true, okName);
 		}
-		for (const badName of ["malware.exe", "archive.zip", "photo.png", "sheet.xlsx", "noext", ""]) {
+		for (const badName of ["malware.exe", "archive.zip", "anim.gif", "sheet.xlsx", "noext", ""]) {
 			assert.equal(isSupportedMaterialFile(badName), false, badName);
 		}
+		assert.equal(detectMaterialKind("板书.PNG"), "image");
+		assert.equal(detectMaterialKind("lecture.mov"), "video");
+		assert.equal(detectMaterialKind("notes.md"), "markdown");
+		assert.equal(detectMaterialKind("anim.gif"), null);
+		assert.equal(resolveMaterialKind({ title: "板书", kind: "image" }), "image");
+		// 兼容旧资料：服务端未携带 kind 时仍按标题后缀推断，无法推断时回退未知类型。
+		assert.equal(resolveMaterialKind({ title: "旧资料.pdf" }), "pdf");
+		assert.equal(resolveMaterialKind({ title: "无后缀旧资料" }), "unknown");
+		assert.equal(withMaterialKindHint({ id: "m1", title: "板书", size: 1, sections: [] }, "板书.webp").kind, "image");
+		assert.equal(withMaterialKind({ id: "m2", title: "旧视频", size: 1, sections: [] }, "video").kind, "video");
 	});
 
 	it("长文分窗计算确保万行文档仅渲染有界窗口且必定包含定位行", () => {
@@ -498,6 +521,232 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		assert.match(document.querySelector('[data-testid="material-upload-notice"]')!.textContent!, /lecture\.srt/);
 		assert.match(document.querySelector('[data-testid="material-upload-error"]')!.textContent!, /文档已损坏/);
 		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "lecture.srt");
+	});
+
+	it("上传入口支持图片/视频扩展名，移动端提供独立 capture=environment 拍板书入口并保留文件选择", async () => {
+		globalThis.fetch = makeDefaultFetch({ materials: [] });
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+
+		const fileInput = document.querySelector<HTMLInputElement>('[data-testid="material-file-input"]')!;
+		const accept = fileInput.getAttribute("accept") ?? "";
+		for (const ext of [".pdf", ".docx", ".pptx", ".srt", ".vtt", ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm", ".mkv"]) {
+			assert.ok(accept.includes(ext), `accept 应包含 ${ext}`);
+		}
+		assert.equal(fileInput.multiple, true);
+		assert.equal(fileInput.tabIndex, -1, "隐藏文件输入不得成为额外交互焦点");
+
+		// 独立拍板书入口：只用后置相机、只收本机 OCR 支持的图片，且单张拍摄。
+		const captureInput = document.querySelector<HTMLInputElement>('[data-testid="material-capture-input"]')!;
+		assert.ok(captureInput, "应提供独立拍板书 input");
+		assert.equal(captureInput.getAttribute("capture"), "environment");
+		const captureAccept = captureInput.getAttribute("accept") ?? "";
+		for (const ext of [".png", ".jpg", ".jpeg", ".webp"]) {
+			assert.ok(captureAccept.includes(ext), `拍板书 accept 应包含 ${ext}`);
+		}
+		assert.ok(!captureAccept.includes(".mp4"), "拍板书入口不得混入视频");
+		assert.equal(captureInput.hasAttribute("multiple"), false);
+
+		const captureBtn = document.querySelector<HTMLButtonElement>('[data-testid="material-capture-btn"]')!;
+		assert.ok(captureBtn, "手机端应显示独立拍板书按钮");
+		assert.match(captureBtn.textContent ?? "", /拍板书/);
+		assert.ok(captureBtn.querySelector("svg"), "拍板书按钮应带图标");
+		assert.equal(captureBtn.type, "button");
+		assert.match(captureBtn.className, /min-h-11/, "移动端拍板书按钮需满足 44px 触控热区");
+		let captureClicked = 0;
+		captureInput.click = () => {
+			captureClicked += 1;
+		};
+		await act(async () => {
+			captureBtn.click();
+		});
+		assert.equal(captureClicked, 1);
+
+		// 普通选择入口保持可用（含相册图片与文档）。
+		const uploadBtn = document.querySelector<HTMLButtonElement>('[data-testid="material-upload-btn"]')!;
+		assert.match(uploadBtn.textContent ?? "", /选择文件/);
+		assert.match(uploadBtn.className, /min-h-11/);
+		let fileClicked = 0;
+		fileInput.click = () => {
+			fileClicked += 1;
+		};
+		await act(async () => {
+			uploadBtn.click();
+		});
+		assert.equal(fileClicked, 1);
+	});
+
+	it("图片上传显示提取中、缺少工具错误直达用户、可再次选择同名文件，OCR 结果标注待核对且不调用模型", async () => {
+		const postNames: string[] = [];
+		const modelCalls: string[] = [];
+		let resolveFirst!: (response: Response) => void;
+		let postCount = 0;
+		const boardMaterial: MaterialItem = {
+			id: "mat_board",
+			title: "板书",
+			size: 512,
+			sections: [{ title: "极限", line: 3 }],
+		};
+		globalThis.fetch = makeDefaultFetch({
+			materials: [],
+			onRequest: async (url, init) => {
+				if (url === "/api/huoran/materials" && init?.method === "POST") {
+					const form = init.body as FormData;
+					const file = form.get("file") as File | null;
+					assert.ok(file);
+					postNames.push(file.name);
+					postCount += 1;
+					if (postCount === 1) {
+						return new Promise<Response>((resolve) => {
+							resolveFirst = resolve;
+						});
+					}
+					return Response.json({ material: boardMaterial });
+				}
+				if (url.startsWith("/api/huoran/materials?id=mat_board")) {
+					return Response.json({
+						material: boardMaterial,
+						text: "> 待核对：以下内容由本机 Tesseract OCR 自动识别，可能存在错字、缺字或公式误读。\n\n# 极限\n导数表示瞬时变化率。",
+					});
+				}
+				if (url.startsWith("/api/huoran/materials/outline") || url === "/api/chats") {
+					modelCalls.push(url);
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const input = document.querySelector<HTMLInputElement>('[data-testid="material-file-input"]')!;
+		const boardFile = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "board.png", { type: "image/png" });
+
+		// 第一次选择：慢提取期间显示“提取中”，输入值立即清空。
+		await selectInputFiles(input, [boardFile()], 10);
+		assert.equal(input.value, "", "每次选择后必须重置 input 值");
+		const dropzone = document.querySelector<HTMLElement>('[data-testid="material-dropzone"]')!;
+		assert.match(dropzone.textContent ?? "", /提取中/);
+		assert.equal(dropzone.getAttribute("aria-busy"), "true");
+		assert.ok(document.querySelector('[data-testid="material-extracting-status"]'));
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-upload-btn"]')!.disabled, true);
+
+		// 缺少本机工具：服务端错误原文直接展示（role=alert），不混成通用失败。
+		await act(async () => {
+			resolveFirst(Response.json({
+				error: "本机未找到可执行的 Tesseract OCR。请安装 Tesseract 并提供 chi_sim/eng 语言包，或设置 LH_TESSERACT_CMD。",
+			}, { status: 400 }));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		const uploadError = document.querySelector('[data-testid="material-upload-error"]')!;
+		assert.equal(uploadError.getAttribute("role"), "alert");
+		assert.match(uploadError.textContent ?? "", /未找到可执行的 Tesseract OCR/);
+		assert.match(uploadError.textContent ?? "", /LH_TESSERACT_CMD/);
+		assert.equal(dropzone.getAttribute("aria-busy"), null);
+		assert.equal(document.querySelector('[data-testid="material-extracting-status"]'), null);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="material-upload-btn"]')!.disabled, false);
+
+		// 再次选择同名文件仍能触发上传并成功导入。
+		await selectInputFiles(input, [boardFile()], 25);
+		assert.deepEqual(postNames, ["board.png", "board.png"]);
+		assert.equal(input.value, "");
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "板书");
+
+		// OCR 正文首行标为“待核对”，阅读区与列表展示图片类型，正文仍可读。
+		assert.match(document.querySelector('[data-testid="material-review-badge"]')!.textContent ?? "", /待核对/);
+		assert.match(document.querySelector('[data-testid="material-review-notice"]')!.textContent ?? "", /待核对/);
+		assert.match(document.querySelector('[data-testid="material-review-notice"]')!.textContent ?? "", /Tesseract OCR/);
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent ?? "", /导数表示瞬时变化率/);
+		assert.ok(document.querySelector('[data-testid="material-item-mat_board"] [data-material-kind="image"]'));
+		assert.ok(document.querySelector('[data-testid="material-reader"] [data-material-kind="image"]'));
+		assert.deepEqual(modelCalls, [], "上传和阅读不得私自调用模型或聊天接口");
+	});
+
+	it("拖放接受图片与视频，旧资料缺少 kind 时兼容推断，视频字幕提取不误标待核对", async () => {
+		const dropped: string[] = [];
+		const videoMaterial: MaterialItem = {
+			id: "mat_video",
+			title: "课堂录像",
+			size: 2048,
+			sections: [{ title: "函数极限", line: 2 }],
+			kind: "video",
+		};
+		const legacyMaterial: MaterialItem = {
+			id: "mat_legacy",
+			title: "旧版讲义.pdf",
+			size: 1024,
+			sections: [{ title: "绪论", line: 1 }],
+		};
+		globalThis.fetch = makeDefaultFetch({
+			materials: [videoMaterial, legacyMaterial],
+			texts: {
+				mat_video: "[00:00:01,000 --> 00:00:03,000]\n老师讲解极限\n\n[00:00:04,000 --> 00:00:06,000]\n导数",
+				mat_legacy: "# 绪论\n旧资料内容",
+			},
+			onRequest: async (url, init) => {
+				if (url === "/api/huoran/materials" && init?.method === "POST") {
+					const form = init.body as FormData;
+					const file = form.get("file") as File | null;
+					assert.ok(file);
+					dropped.push(file.name);
+					const id = `mat_drop_${dropped.length}`;
+					return Response.json({
+						material: { id, title: file.name.replace(/\.\w+$/, ""), size: 1024, sections: [] },
+						text: `已提取 ${file.name}`,
+					});
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "课堂录像");
+		assert.ok(document.querySelector('[data-testid="material-reader"] [data-material-kind="video"]'));
+		assert.equal(document.querySelector('[data-testid="material-review-badge"]'), null, "视频内嵌字幕提取不标待核对");
+		// 旧资料无 kind：按标题后缀兼容推断为 PDF，不报错。
+		assert.ok(document.querySelector('[data-testid="material-item-mat_legacy"] [data-material-kind="pdf"]'));
+
+		const dropzone = document.querySelector<HTMLElement>('[data-testid="material-dropzone"]')!;
+		await act(async () => {
+			dropzone.dispatchEvent(Object.assign(new dom.window.Event("drop", { bubbles: true, cancelable: true }), {
+				dataTransfer: {
+					files: [
+						new File(["webp"], "板书.webp", { type: "image/webp" }),
+						new File(["mov"], "讲解.mov", { type: "video/quicktime" }),
+						new File(["gif"], "动图.gif", { type: "image/gif" }),
+					],
+				},
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 35));
+		});
+		assert.deepEqual(dropped, ["板书.webp", "讲解.mov"]);
+		const errorText = document.querySelector('[data-testid="material-upload-error"]')!.textContent ?? "";
+		assert.match(errorText, /动图\.gif/);
+		assert.match(errorText, /格式不支持/);
+
+		// 全部为不支持格式时给出当前支持的格式范围（含图片与视频）。
+		await act(async () => {
+			dropzone.dispatchEvent(Object.assign(new dom.window.Event("drop", { bubbles: true, cancelable: true }), {
+				dataTransfer: { files: [new File(["gif"], "动图.gif", { type: "image/gif" })] },
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		const rejectedText = document.querySelector('[data-testid="material-upload-error"]')!.textContent ?? "";
+		assert.match(rejectedText, /暂不支持 动图\.gif/);
+		assert.match(rejectedText, /PNG\/JPG\/JPEG\/WEBP/);
+		assert.match(rejectedText, /MP4\/MOV\/WebM\/MKV/);
 	});
 
 	it("删除资料必须经过二次确认：取消不发 DELETE，确认后发送 DELETE ?id= 并更新状态", async () => {
