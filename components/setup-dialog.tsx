@@ -36,12 +36,12 @@
  * CMU title, z-50.
  */
 
-import { useEffect, useRef, useState } from "react";
-import { ChevronRightIcon, ChevronDownIcon, SearchIcon, XIcon } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { BookOpenIcon, ChevronDownIcon, ChevronRightIcon, ImageIcon, LaptopIcon, SearchIcon, XIcon } from "lucide-react";
 import { ProviderIcon } from "@/components/settings/provider-icon";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
-import type React from "react";
 import {
 	type ModelCatalogEntry,
 	type ModelSlotName,
@@ -52,7 +52,6 @@ import {
 	providerDocsUrl,
 	providerQuickLabel,
 	providerQuickPicks,
-	recommendedSetupModels,
 } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
@@ -60,22 +59,23 @@ import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { useModelCatalog } from "@/components/model-catalog";
 import { savedSlotsConfigured } from "@/components/setup-cta";
+import { buildSavedModelsPayload, resolveSetupRecommendation } from "@/components/setup-helpers";
+import { LocalModelsPanel } from "@/components/setup-local-models";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from "@/components/settings/keys-section";
 import { ProviderMenuList, providerMenuResults } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess } from "@/components/settings/subscription-connections";
-import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
+import { populateLevel } from "@/components/thinking-default";
 import { ThinkingMenuList } from "@/components/settings/model-menu";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
-/** The pickers' slot identity — same roster language as the Agent
- *  section's slot rows. */
-const SLOT_META: Record<ModelSlotName, { label: string; roster: string }> = {
-	strong: { label: "主力模型", roster: "探查、讲解" },
-	cheap: { label: "轻量模型", roster: "调研、示例制作、信息提取、审核" },
-	vision: { label: "视觉模型", roster: "视觉创作、阅读 PDF" },
+/** 槽位说明：主力模型即可完成提问、讲解、刷题；轻量自动回退主力；视觉槽按需启用。 */
+const SLOT_META: Record<ModelSlotName, { label: string; roster: string; required: boolean }> = {
+	strong: { label: "主力模型", roster: "探查、讲解、刷题（必需）", required: true },
+	cheap: { label: "轻量模型", roster: "调研、示例制作、信息提取、审核（未选时自动复用主力模型）", required: false },
+	vision: { label: "视觉模型", roster: "看图、视觉创作、阅读 PDF（可选，发送图片时再启用）", required: false },
 };
 const SLOT_ORDER: readonly ModelSlotName[] = ["strong", "cheap", "vision"];
 
@@ -91,6 +91,32 @@ const THINKING_LABEL_ZH: Record<string, string> = {
 
 function thinkingLabel(level: string): string {
 	return THINKING_LABEL_ZH[level] ?? level;
+}
+
+const DEMO_HREF = "/demo";
+
+/** 向导内「免费示范课」入口链接：
+ *  浏览器与 SSR 均使用标准 Next.js Link（prefetch=false 避免未点击时预取）；
+ *  仅在无全局 self 的 linkedom 测试环境中回退为语义等价的锚点，避免 Next 16 useIntersection 的 self 引用异常。 */
+function SetupDemoLink({
+	testId,
+	onClick,
+	className,
+	children,
+}: {
+	testId: string;
+	onClick?: () => void;
+	className: string;
+	children: React.ReactNode;
+}) {
+	if (typeof window !== "undefined" && typeof self === "undefined") {
+		return React.createElement("a", { href: DEMO_HREF, "data-testid": testId, onClick, className }, children);
+	}
+	return (
+		<Link href={DEMO_HREF} prefetch={false} data-testid={testId} onClick={onClick} className={className}>
+			{children}
+		</Link>
+	);
 }
 
 /** The GET /api/models response fields the flow consumes. */
@@ -166,6 +192,12 @@ export function SetupKeysBody({
 	isCustom,
 	onCustomSaved,
 	onBack,
+	localModelsOpen,
+	onOpenLocalModels,
+	onLocalModelConnected,
+	onFallbackCustom,
+	onClose,
+	onReturnToPickers,
 }: {
 	/** The full provider roster (GET /api/keys providers) — undefined
 	 *  while it loads; the picker renders an honest empty state then. */
@@ -189,6 +221,13 @@ export function SetupKeysBody({
 	isCustom?: boolean;
 	onCustomSaved?: () => void;
 	onBack?: () => void;
+	/** 「本机模型」手动检测子视图，仅在用户主动点击入口后打开，绝不自动探测。 */
+	localModelsOpen?: boolean;
+	onOpenLocalModels?: () => void;
+	onLocalModelConnected?: (modelId: string) => void;
+	onFallbackCustom?: () => void;
+	onClose?: () => void;
+	onReturnToPickers?: () => void;
 }) {
 	const roster = providerMenuResults("", [CUSTOM_PROVIDER_INFO, ...(providers ?? []).filter((p) => p.id !== CUSTOM_PROVIDER.id)]);
 	const quickPicks = providerQuickPicks(roster, 8);
@@ -196,15 +235,20 @@ export function SetupKeysBody({
 		? provider.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerDisplayLabel(provider)
 		: "";
 	const docsUrl = provider ? providerDocsUrl(provider.id) : undefined;
+	const showGrid = !provider && !localModelsOpen;
 	return (
 		<div className="flex flex-col gap-5 px-7 py-6" data-testid="setup-stage-keys">
 			<div>
 				<p className="mb-1 font-ui text-xs font-medium tracking-wide text-muted-foreground">第一步 · 连接服务</p>
-				<h3 className="font-ui text-xl font-semibold text-foreground">{provider ? `连接 ${providerLabel}` : "选择你的模型服务"}</h3>
+				<h3 className="font-ui text-xl font-semibold text-foreground">
+					{localModelsOpen ? "连接本机模型" : provider ? `连接 ${providerLabel}` : "选择你的模型服务"}
+				</h3>
 				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-					{provider
-						? "保存后会自动选好常用模型；联网搜索已内置，之后可以随时调整。"
-						: "只填一个模型服务的密钥即可。保存后会自动配好模型；联网搜索已内置，无需额外配置。"}
+					{localModelsOpen
+						? "手动检测本机运行的模型服务并选中模型；文字模型即可完成提问、讲解和刷题。"
+						: provider
+							? "保存后会自动选好常用模型；纯文字服务也可立即开始提问、讲解和刷题，联网搜索已内置。"
+							: "只填一个模型服务的密钥即可，纯文字服务也能完成提问、讲解和刷题；联网搜索已内置，无需额外配置。"}
 				</p>
 			</div>
 			<ol aria-label="三步开始使用" className="grid grid-cols-3 gap-3 border-y border-border py-3 text-xs text-muted-foreground">
@@ -221,7 +265,7 @@ export function SetupKeysBody({
 					<span>回首页写下不会的问题</span>
 				</li>
 			</ol>
-			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+			{showGrid && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 				{quickPicks.map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
 					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40">
 					<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
@@ -230,14 +274,14 @@ export function SetupKeysBody({
 				</button>)}
 			</div>}
 			<div className="flex flex-col gap-3">
-				{!provider && <div ref={menuAnchor} className="relative">
+				{showGrid && <div ref={menuAnchor} className="relative">
 					<button
 						type="button"
 						aria-label="选择服务商"
 						data-testid="setup-key-provider"
 						aria-expanded={menuOpen}
 						onClick={onToggleMenu}
-						className="flex min-h-10 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
+						className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40 sm:min-h-10"
 					>
 						<SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
 						<span className="min-w-0 flex-1 truncate text-left">查看全部服务商</span>
@@ -256,7 +300,44 @@ export function SetupKeysBody({
 						</MenuShell>
 					)}
 				</div>}
-				{provider && (isCustom ? <div className="rounded-xl border border-border bg-background p-4"><CustomEndpointSetup onSaved={onCustomSaved ?? onSave} onCancel={onBack} /></div> : (
+				{showGrid && (
+					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="setup-secondary-entries">
+						<button
+							type="button"
+							data-testid="setup-local-models-entry"
+							onClick={() => onOpenLocalModels?.()}
+							className="flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
+						>
+							<LaptopIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+							<span className="min-w-0 flex-1 truncate">本机模型</span>
+							<span className="shrink-0 text-xs text-muted-foreground">手动检测</span>
+						</button>
+						<SetupDemoLink
+							testId="setup-demo-link"
+							onClick={onClose}
+							className="flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
+						>
+							<BookOpenIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+							<span className="min-w-0 flex-1 truncate">免费示范课</span>
+							<span className="shrink-0 text-xs text-muted-foreground">无需密钥</span>
+						</SetupDemoLink>
+					</div>
+				)}
+				{showGrid && onReturnToPickers && (
+					<div className="flex justify-end">
+						<Button type="button" variant="ghost" data-testid="setup-back-to-pickers" onClick={onReturnToPickers} className="min-h-11 sm:min-h-9">
+							返回模型确认
+						</Button>
+					</div>
+				)}
+				{localModelsOpen && (
+					<LocalModelsPanel
+						onConnected={(modelId) => onLocalModelConnected?.(modelId)}
+						onBack={() => onBack?.()}
+						onFallbackCustom={() => onFallbackCustom?.()}
+					/>
+				)}
+				{!localModelsOpen && provider && (isCustom ? <div className="rounded-xl border border-border bg-background p-4"><CustomEndpointSetup onSaved={onCustomSaved ?? onSave} onCancel={onBack} /></div> : (
 					<form className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4" onSubmit={(e) => { e.preventDefault(); if (value.trim() && !saving) onSave(); }}>
 						<div className="flex items-center justify-between gap-3">
 							<label htmlFor="setup-api-key" className="font-ui text-sm font-medium text-foreground">API 密钥</label>
@@ -288,8 +369,8 @@ export function SetupKeysBody({
 							/>
 							<p className="text-xs leading-relaxed text-muted-foreground">密钥只保存在这台设备上，不会以明文显示。</p>
 						<div className="flex items-center justify-between gap-3 pt-2">
-							<Button type="button" variant="ghost" onClick={onBack} disabled={saving}>返回选择</Button>
-							<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save">
+							<Button type="button" variant="ghost" onClick={onBack} disabled={saving} className="min-h-11 sm:min-h-9">返回选择</Button>
+							<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save" className="min-h-11 sm:min-h-9">
 								{saving ? "保存中…" : "保存并自动配置"}<span aria-hidden>→</span>
 							</Button>
 						</div>
@@ -321,6 +402,8 @@ interface SetupDialogProps {
 	onClose: () => void;
 	/** Saving never sends the caller's draft. */
 	onDone: (models: ModelsSettings) => void;
+	/** 仅当由图片/看图场景唤起时传入 "vision"，在向导内高亮提示启用视觉模型。 */
+	reason?: "vision";
 }
 
 export function SetupDialog(props: SetupDialogProps) {
@@ -329,7 +412,7 @@ export function SetupDialog(props: SetupDialogProps) {
 	return props.open ? <OpenSetupDialog {...props} /> : null;
 }
 
-function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
+function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	const controller = useInteractionLayers();
 	const { catalog, failed, refresh } = useModelCatalog();
 	const catalogFailure = failed
@@ -339,6 +422,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			: undefined;
 	const providerStageSeen = useRef(false);
 	const connectionCloseRequested = useRef(false);
+	const connectAnotherTriggered = useRef(false);
 	const [picked, setPicked] = useState(() => prefillFromSlots(catalog?.models ?? [], catalog?.slots));
 	const [levels, setLevels] = useState(() => prefillLevels(catalog));
 	const editedSlots = useRef(new Set<ModelSlotName>());
@@ -347,8 +431,10 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	const [openMenu, setOpenMenu] = useState<{ slot: ModelSlotName; kind: "model" | "thinking" } | null>(null);
 	const [autoConfiguring, setAutoConfiguring] = useState(false);
 	const [connectAnother, setConnectAnother] = useState(false);
+	const [localModelsOpen, setLocalModelsOpen] = useState(false);
 	const freshConnection = useRef(false);
 	const preferredProvider = useRef<string | undefined>(undefined);
+	const preferredModelId = useRef<string | undefined>(undefined);
 	const autoSaveAttempted = useRef(false);
 	const autoConfigAbort = useRef<AbortController | null>(null);
 	const onDoneRef = useRef(onDone);
@@ -390,7 +476,12 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		if (!catalog) return;
 		const pre = prefillFromSlots(catalog.models, catalog.slots);
 		const preLevels = prefillLevels(catalog);
-		const recommended = recommendedSetupModels(catalog.models, catalog.slots, preferredProvider.current);
+		const recommended = resolveSetupRecommendation(
+			catalog.models,
+			catalog.slots,
+			preferredProvider.current,
+			preferredModelId.current,
+		);
 		setPicked((prev) => {
 			const next = { ...prev };
 			for (const slot of SLOT_ORDER) if (!editedSlots.current.has(slot)) {
@@ -411,7 +502,12 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 
 	const derivedStage = setupStage(catalog?.providers ?? null);
 	const stage = connectAnother ? "keys" : derivedStage;
-	const closeAfterConnection = stage === "pickers" && providerStageSeen.current && savedSlotsConfigured(catalog?.slots);
+	// 仅在无未保存手动编辑、非从“连接其他服务”切换、且已满足最低配置（strong.model）时，重连密钥后自动关闭恢复。
+	const closeAfterConnection = stage === "pickers"
+		&& providerStageSeen.current
+		&& !connectAnotherTriggered.current
+		&& editedSlots.current.size === 0
+		&& savedSlotsConfigured(catalog?.slots);
 	useEffect(() => () => { autoConfigAbort.current?.abort(); }, []);
 	useEffect(() => {
 		if (derivedStage === "keys") providerStageSeen.current = true;
@@ -424,21 +520,27 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	useEffect(() => {
 		if (!freshConnection.current || autoSaveAttempted.current) return;
 		if (stage !== "pickers" || !catalog || catalog.models.length === 0) return;
-		const models = recommendedSetupModels(catalog.models, catalog.slots, preferredProvider.current);
-		if (!models?.strong || !models.cheap || !models.vision) return;
+		const models = resolveSetupRecommendation(
+			catalog.models,
+			catalog.slots,
+			preferredProvider.current,
+			preferredModelId.current,
+		);
+		// 只需主力模型即可自动保存完成配置；纯文字服务绝不卡在视觉槽，也不分配虚假视觉。
+		if (!models?.strong?.model) return;
 		autoSaveAttempted.current = true;
 		setAutoConfiguring(true);
 		setError(null);
-		const controller = new AbortController();
-		autoConfigAbort.current = controller;
+		const abort = new AbortController();
+		autoConfigAbort.current = abort;
 		void (async () => {
 			const res = await fetch("/api/settings/models", {
 				method: "PUT",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(models),
-				signal: controller.signal,
+				signal: abort.signal,
 			}).catch(() => null);
-			if (controller.signal.aborted) return;
+			if (abort.signal.aborted) return;
 			if (!res || !res.ok) {
 				setAutoConfiguring(false);
 				setError(res ? `自动配置失败：${(await res.json().catch(() => ({}))).error ?? res.status}` : "自动配置失败，请检查网络连接后重试。");
@@ -476,8 +578,36 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	// closing an already-configured setup. No saved model/thinking writes.
 	if (closeAfterConnection) return null;
 
-	const allPicked = SLOT_ORDER.every((s) => picked[s]);
-	const missingSlots = SLOT_ORDER.filter((slot) => !picked[slot]);
+	// 只需主力模型（strong）即可保存并开始学习；轻量与视觉槽按需可选。
+	const canSave = Boolean(picked.strong);
+	const autoConfigPending = autoConfiguring || (
+		freshConnection.current
+		&& !autoSaveAttempted.current
+		&& stage === "pickers"
+		&& Boolean(catalog?.models.length && resolveSetupRecommendation(
+			catalog.models,
+			catalog.slots,
+			preferredProvider.current,
+			preferredModelId.current,
+		)?.strong?.model)
+	);
+	const pickerGuidance = !picked.strong
+		? "请选择主力模型，选好后即可开始提问、讲解和刷题。视觉模型可按需启用。"
+		: picked.vision
+			? "已按当前服务自动选好模型，可直接开始学习，也可以在这里随时更换。"
+			: "已选好主力模型，现在即可提问、讲解和刷题。视觉模型为可选项，需要看图或读 PDF 时再启用。";
+
+	function finishProviderConnection(providerId: string, modelId?: string) {
+		const hadSavedSlot = MODEL_SLOTS.some((slot) => Boolean(catalog?.slots?.[slot]?.model));
+		freshConnection.current = !hadSavedSlot;
+		preferredProvider.current = providerId;
+		preferredModelId.current = modelId;
+		setConnectAnother(false);
+		setLocalModelsOpen(false);
+		setKeyProvider(null);
+		setKeyValue("");
+		notifySettingsSaved("keys");
+	}
 
 	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
 	 *  CLEAN the local key field. The fresh catalog decides whether to
@@ -489,39 +619,24 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		setKeySaving(true);
 		setKeyError(null);
 		const res = await fetch(`/api/keys/${encodeURIComponent(keyProvider.envVar)}`, {
-						method: "PUT",
-						headers: { "content-type": "application/json" },
-						body: JSON.stringify({ value: keyValue }),
-					}).catch(() => null);
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ value: keyValue }),
+		}).catch(() => null);
 		setKeySaving(false);
 		if (!res || !res.ok) {
 			const body = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
 			setKeyError(res ? (body?.error ?? `保存失败（${res.status}）`) : "保存失败，请检查网络连接后重试。");
 			return;
 		}
-		const hadSavedSlot = MODEL_SLOTS.some((slot) => Boolean(catalog?.slots?.[slot]?.model));
-		freshConnection.current = !hadSavedSlot;
-		preferredProvider.current = keyProvider.id;
-		setConnectAnother(false);
-		setKeyProvider(null);
-		setKeyValue("");
-		notifySettingsSaved("keys");
+		finishProviderConnection(keyProvider.id);
 	}
 
 	async function save() {
-		if (!allPicked || saving) return;
+		const models = buildSavedModelsPayload(picked, levels, catalog?.slots);
+		if (!models || saving) return;
 		setSaving(true);
 		setError(null);
-		const models: ModelsSettings = {};
-		for (const slot of SLOT_ORDER) {
-			const level = levels[slot];
-			models[slot] = {
-				// Advanced controls stay out of setup; never erase their saved choice.
-				...(catalog?.slots[slot]?.cacheRetention !== undefined ? { cacheRetention: catalog.slots[slot]!.cacheRetention } : {}),
-				model: { provider: picked[slot]!.provider, id: picked[slot]!.id },
-				...(level ? { thinkingLevel: level } : {}),
-			};
-		}
 		const res = await fetch("/api/settings/models", {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
@@ -546,19 +661,28 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		menuOpen={keyMenuOpen}
 		menuAnchor={keyTriggerRef}
 		isCustom={keyProvider?.id === CUSTOM_PROVIDER.id}
-		onCustomSaved={() => {
-			const hadSavedSlot = MODEL_SLOTS.some((slot) => Boolean(catalog?.slots?.[slot]?.model));
-			freshConnection.current = !hadSavedSlot;
-			preferredProvider.current = CUSTOM_PROVIDER.id;
-			setConnectAnother(false);
+		localModelsOpen={localModelsOpen}
+		onOpenLocalModels={() => {
+			setKeyMenuOpen(false);
 			setKeyProvider(null);
 			setKeyValue("");
-			notifySettingsSaved("keys");
+			setKeyError(null);
+			setLocalModelsOpen(true);
 		}}
-		onBack={() => { setKeyProvider(null); setKeyValue(""); setKeyError(null); }}
+		onLocalModelConnected={(modelId) => finishProviderConnection(CUSTOM_PROVIDER.id, modelId)}
+		onFallbackCustom={() => {
+			setLocalModelsOpen(false);
+			setKeyProvider(CUSTOM_PROVIDER_INFO);
+			setKeyValue("");
+			setKeyError(null);
+		}}
+		onCustomSaved={() => finishProviderConnection(CUSTOM_PROVIDER.id)}
+		onBack={() => { setLocalModelsOpen(false); setKeyProvider(null); setKeyValue(""); setKeyError(null); }}
+		onClose={onClose}
+		onReturnToPickers={connectAnother && derivedStage === "pickers" ? () => { setConnectAnother(false); setLocalModelsOpen(false); setKeyProvider(null); setKeyError(null); } : undefined}
 		onToggleMenu={() => setKeyMenuOpen((v) => !v)}
 		onCloseMenu={() => setKeyMenuOpen(false)}
-		onPick={(p) => { setKeyProvider(p); setKeyValue(""); setKeyMenuOpen(false); setKeyError(null); }}
+		onPick={(p) => { setLocalModelsOpen(false); setKeyProvider(p); setKeyValue(""); setKeyMenuOpen(false); setKeyError(null); }}
 		onValue={setKeyValue}
 		onSave={() => void saveKey()}
 	/>;
@@ -577,7 +701,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						aria-label="关闭设置"
 						data-testid="setup-close"
 						onClick={onClose}
-							className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							className="ml-auto flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:size-9"
 					>
 							<XIcon className="size-4" aria-hidden="true" />
 					</button>
@@ -593,17 +717,25 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">正在加载模型…</p>
 				) : stage === "keys" ? (
 					<div className="min-h-0 overflow-y-auto">{keysBody}</div>
-				) : autoConfiguring ? (
+				) : autoConfigPending ? (
 					<p data-testid="setup-auto-config" role="status" className="px-7 py-8 text-sm text-muted-foreground">
 						正在自动配置模型并保存…
 					</p>
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-7 py-6" data-testid="setup-stage-pickers">
 						<p className="text-sm leading-relaxed text-muted-foreground">
-							{missingSlots.length === 0
-								? "已按当前服务自动选好模型。可以直接开始学习，也可以在这里更换。"
-								: `已选好可用模型，还差${missingSlots.map((slot) => SLOT_META[slot].label).join("、")}。请选择模型，或连接提供该能力的服务。`}
+							{pickerGuidance}
 						</p>
+						{reason === "vision" && !picked.vision && (
+							<div
+								role="status"
+								data-testid="setup-vision-prompt"
+								className="flex items-start gap-2.5 rounded-lg border border-border bg-background px-3.5 py-2.5 text-xs leading-relaxed text-foreground"
+							>
+								<ImageIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+								<span>发送图片题或阅读 PDF 需要视觉模型。请在下方「视觉模型」中选择支持图片的模型，或点击「连接其他服务」补充支持视觉的服务。</span>
+							</div>
+						)}
 						{SLOT_ORDER.map((slot) => {
 							const entry = picked[slot];
 							const level = levels[slot];
@@ -616,17 +748,52 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 								: available;
 							return (
 								<div key={slot} data-testid={`setup-slot-${slot}`} className="flex flex-col gap-2 rounded-xl border border-border bg-background p-4">
-									<span className="flex items-center gap-1.5">
-										<span className="font-ui text-sm text-foreground">{SLOT_META[slot].label}</span>
-										{!catalog?.slots?.[slot]?.model && !picked[slot] && (
-											<span
-												data-testid={`setup-needed-${slot}`}
-												className="rounded-sm border border-border px-1 py-0.5 text-[10px] font-normal tracking-wide text-muted-foreground"
+									<div className="flex items-center justify-between gap-2">
+										<span className="flex items-center gap-1.5">
+											<span className="font-ui text-sm text-foreground">{SLOT_META[slot].label}</span>
+											{!entry && (
+												SLOT_META[slot].required ? (
+													<span
+														data-testid={`setup-needed-${slot}`}
+														className="rounded-sm border border-border px-1.5 py-0.5 text-xs font-normal tracking-wide text-muted-foreground"
+													>
+														待选
+													</span>
+												) : (
+													<span
+														data-testid={`setup-optional-${slot}`}
+														className="rounded-sm border border-border px-1.5 py-0.5 text-xs font-normal tracking-wide text-muted-foreground"
+													>
+														可选
+													</span>
+												)
+											)}
+										</span>
+										{slot === "vision" && entry && (
+											<button
+												type="button"
+												data-testid="setup-clear-vision"
+												aria-label="清除视觉模型"
+												onClick={() => {
+													editedSlots.current.add("vision");
+													setPicked((prev) => {
+														const next = { ...prev };
+														delete next.vision;
+														return next;
+													});
+													setLevels((prev) => {
+														const next = { ...prev };
+														delete next.vision;
+														return next;
+													});
+													if (openMenu?.slot === "vision") setOpenMenu(null);
+												}}
+												className="rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 											>
-												待选
-											</span>
+												清除
+											</button>
 										)}
-									</span>
+									</div>
 									<span className="text-xs text-muted-foreground/70">{SLOT_META[slot].roster}</span>
 									{slot !== "strong" && <><ChatGPTBackgroundAccess provider={entry?.provider} /><NativeSubscriptionBackgroundAccess provider={entry?.provider} /></>}
 									<div className="flex items-center gap-2">
@@ -638,7 +805,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												data-testid={`setup-trigger-${slot}`}
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "model"}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
-												className="flex h-10 min-w-40 w-full items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+												className="flex h-11 min-w-40 w-full items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-10"
 											>
 												<span className="min-w-0 flex-1 truncate text-left">{entry ? metadata?.name ?? prettyModel(entry.id) : "选择模型…"}</span>
 												<span aria-hidden className="text-muted-foreground">
@@ -671,12 +838,10 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 														vision={slot === "vision"}
 														onPick={(m) => {
 															editedSlots.current.add(slot);
-															const canSee = m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id;
+															// 仅当目录明确声明支持图片输入时才自动联动填充视觉槽，不为纯文字模型伪造视觉。
+															const canSee = m.input.includes("image");
 															setPicked((prev) => {
 																const next = { ...prev, [slot]: m };
-																// First setup: one usable model is enough to start.
-																// Empty cheap/vision slots follow the strong pick
-																// until the student changes them.
 																if (slot === "strong") {
 																	if (!prev.cheap) next.cheap = m;
 																	if (!prev.vision && canSee) next.vision = m;
@@ -697,7 +862,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 															});
 															setOpenMenu(null);
 														}}
-														footer={slotCatalog && slotCatalog.length === 0 && slot === "vision" ? "暂无支持图片输入的模型。请先添加提供视觉模型的服务商密钥。" : undefined}
+														footer={slotCatalog && slotCatalog.length === 0 && slot === "vision" ? "暂无支持图片输入的模型。视觉槽为可选项，仅在看图或读 PDF 时需要。" : undefined}
 													/>
 												</MenuShell>
 											)}
@@ -712,7 +877,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												aria-expanded={openMenu?.slot === slot && openMenu.kind === "thinking"}
 												disabled={!entry}
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "thinking" ? null : { slot, kind: "thinking" })}
-												className="flex h-10 w-24 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+												className="flex h-11 w-24 shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-10"
 											>
 												<span className="min-w-0 flex-1 truncate text-left">
 													{entry ? (level ? thinkingLabel(level) : "…") : "—"}
@@ -746,28 +911,41 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 								</div>
 							);
 						})}
-						<div className="flex items-center justify-end gap-3">
-							<Button
-								type="button"
-								variant="ghost"
-								data-testid="setup-connect-another"
-								onClick={() => {
-									setError(null);
-									setConnectAnother(true);
-								}}
+						<div className="flex flex-wrap items-center justify-between gap-3">
+							<SetupDemoLink
+								testId="setup-pickers-demo-link"
+								onClick={onClose}
+								className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9"
 							>
-								连接其他服务
-							</Button>
-							<Button
-								type="button"
-								data-testid="setup-save"
-								disabled={!allPicked || saving}
-								onClick={() => void save()}
-							>
-								{saving ? "保存中…" : "保存并开始学习"}
-							</Button>
-							{error && <p className="text-xs text-error">{error}</p>}
+								<BookOpenIcon aria-hidden="true" className="size-3.5 shrink-0" />
+								<span>免费示范课</span>
+							</SetupDemoLink>
+							<div className="flex items-center gap-3">
+								<Button
+									type="button"
+									variant="ghost"
+									data-testid="setup-connect-another"
+									onClick={() => {
+										setError(null);
+										connectAnotherTriggered.current = true;
+										setConnectAnother(true);
+									}}
+									className="min-h-11 sm:min-h-9"
+								>
+									连接其他服务
+								</Button>
+								<Button
+									type="button"
+									data-testid="setup-save"
+									disabled={!canSave || saving}
+									onClick={() => void save()}
+									className="min-h-11 sm:min-h-9"
+								>
+									{saving ? "保存中…" : "保存并开始学习"}
+								</Button>
+							</div>
 						</div>
+						{error && <p role="alert" data-testid="setup-save-error" className="text-right text-xs text-error">{error}</p>}
 					</div>
 				)}
 		</HostDialog>;

@@ -104,6 +104,11 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		assert.doesNotMatch(html, /First, add|keys unlock|—/);
 		assert.ok(html.includes('data-testid="setup-key-provider"'));
 		assert.ok(html.includes("查看全部服务商"));
+		assert.ok(html.includes('data-testid="setup-local-models-entry"'));
+		assert.ok(html.includes("本机模型"));
+		assert.ok(html.includes('data-testid="setup-demo-link"'));
+		assert.ok(html.includes('href="/demo"'));
+		assert.ok(html.includes("免费示范课"));
 		assert.ok(!html.includes('data-testid="setup-key-input"'), "no paste field before a provider is picked");
 	});
 

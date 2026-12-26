@@ -47,19 +47,20 @@ let host: HTMLDivElement | null = null;
 let closed = 0;
 let completed = 0;
 
-async function mount({ keyed = false, catalogFails = false } = {}) {
+async function mount({ keyed = false, catalogFails = false, emptyModels = false } = {}) {
 	closed = 0;
 	completed = 0;
 	globalThis.fetch = async (input, init) => {
 		assert.equal(init?.method ?? "GET", "GET", "interaction tests must not write data");
 		const path = new URL(String(input), "http://localhost").pathname;
+		assert.notEqual(path, "/api/huoran/local-models", "向导打开或交互时绝不得自动探测本机模型");
 		if (path === "/api/keys") return Response.json({ providers: [provider, deepseek], keys: [] });
 		if (path === "/api/custom-provider") return Response.json({ baseUrl: "", authMode: "keyless", keySource: "none", keyPresent: false, models: [], overrides: {}, manualModels: [] }, { headers: { etag: '"fixture"' } });
 		assert.equal(path, "/api/models");
 		if (catalogFails) throw new Error("fixture catalog failure");
 		return Response.json({
 			providers: [{ ...provider, keyPresent: keyed }],
-			models: keyed ? [model] : [],
+			models: keyed && !emptyModels ? [model] : [],
 			slots: { strong: null, cheap: null, vision: null },
 		});
 	};
@@ -130,6 +131,8 @@ describe("setup polish interactions", () => {
 		assert.equal(element('[data-testid="setup-key-save"]').hasAttribute("disabled"), true);
 		await click(element('[data-testid="setup-stage-keys"] button[type="button"]'));
 		assert.ok(element('[data-testid="setup-provider-custom"]'));
+		assert.ok(element('[data-testid="setup-local-models-entry"]'));
+		assert.equal(element('[data-testid="setup-demo-link"]').getAttribute("href"), "/demo");
 		assert.equal(closed, 0);
 	});
 	it("provider dropdown closes on a click elsewhere inside the dialog without closing setup", async () => {
@@ -184,13 +187,16 @@ describe("setup polish interactions", () => {
 		assert.ok(document.querySelector('[data-testid="setup-dialog"]'));
 	});
 
-	it("model and thinking dropdowns keep outside-click dismissal and model guidance uses two sentences", async () => {
+	it("model and thinking dropdowns keep outside-click dismissal, allow saving text-only without vision, and block when strong is missing", async () => {
+		// 纯文字模型选好主力槽后即可保存，视觉槽保持可选且不伪造视觉；反例：主力槽缺失时保存按钮仍禁用。
 		await mount({ keyed: true });
 		assert.equal(
 			element('[data-testid="setup-stage-pickers"] > p').textContent,
-			"已选好可用模型，还差视觉模型。请选择模型，或连接提供该能力的服务。",
+			"已选好主力模型，现在即可提问、讲解和刷题。视觉模型为可选项，需要看图或读 PDF 时再启用。",
 		);
-		assert.equal(element('[data-testid="setup-save"]').hasAttribute("disabled"), true);
+		assert.equal(element('[data-testid="setup-save"]').hasAttribute("disabled"), false);
+		assert.ok(element('[data-testid="setup-optional-vision"]'));
+		assert.equal(element('[data-testid="setup-pickers-demo-link"]').getAttribute("href"), "/demo");
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
@@ -203,6 +209,15 @@ describe("setup polish interactions", () => {
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-thinking-menu-strong"]'), null);
 		assert.equal(closed, 0);
+
+		// 反例：无任何可用模型导致主力槽为空时，保存按钮必须禁用并标出主力模型待选。
+		await act(async () => { root?.unmount(); });
+		root = null;
+		host?.remove();
+		host = null;
+		await mount({ keyed: true, emptyModels: true });
+		assert.equal(element('[data-testid="setup-save"]').hasAttribute("disabled"), true);
+		assert.ok(element('[data-testid="setup-needed-strong"]'));
 	});
 
 	it("a missing model slot can connect another service without discarding the picker draft", async () => {

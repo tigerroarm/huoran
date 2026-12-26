@@ -133,6 +133,7 @@ async function mount(fixture: Fixture) {
 	const writes: ModelsSettings[] = [];
 	const writeSignals: AbortSignal[] = [];
 	let completed = 0;
+	let closed = 0;
 	requestLog = [];
 	globalThis.fetch = async (input, init) => {
 		const url = new URL(String(input), "http://localhost");
@@ -166,7 +167,7 @@ async function mount(fixture: Fixture) {
 	await act(async () => {
 		root!.render(
 			<InteractionLayersProvider>
-				<SetupDialog open onClose={() => {}} onDone={() => { completed++; }} />
+				<SetupDialog open onClose={() => { closed++; }} onDone={() => { completed++; }} />
 			</InteractionLayersProvider>,
 		);
 	});
@@ -175,6 +176,7 @@ async function mount(fixture: Fixture) {
 		writes,
 		writeSignals,
 		completed: () => completed,
+		closed: () => closed,
 	};
 }
 
@@ -219,7 +221,31 @@ describe("first-run automatic model configuration", () => {
 		);
 	});
 
-	it("does not auto-write or overwrite an existing partial configuration", async () => {
+	it("does not auto-write or overwrite an existing partial configuration without strong", async () => {
+		// 反例约束：仅有非主力槽（如 cheap）已保存、主力槽缺失时属于未完成配置，不得自动覆写且须保留已有选择与思考强度。
+		const savedCheap = {
+			model: { provider: "opencode-go", id: "deepseek-v4.1-flash" },
+			thinkingLevel: "high" as const,
+		};
+		const fixture = await mount({
+			initial: catalog([], [
+				{ ...goProvider, keyPresent: false },
+				{ ...deepseekProvider, keyPresent: false },
+			], { strong: null, cheap: savedCheap, vision: null }),
+			connected: catalog([goFlash, deepseekText], [
+				{ ...deepseekProvider, keyPresent: true },
+			], { strong: null, cheap: savedCheap, vision: null }),
+		});
+		await connect("setup-provider-deepseek");
+		await waitFor(() => Boolean(document.querySelector('[data-testid="setup-stage-pickers"]')));
+		assert.equal(fixture.writes.length, 0);
+		assert.equal(fixture.completed(), 0);
+		assert.equal(element("setup-trigger-cheap").textContent, "deepseek-v4.1-flash▾");
+		assert.equal(element("setup-thinking-cheap").textContent?.trim(), "高▾");
+	});
+
+	it("closes recovery without overwriting when strong is already saved (cheap/vision optional)", async () => {
+		// 新规则：仅保存 strong.model 即视为已配置，重连密钥后直接关闭恢复，绝不覆写既有配置。
 		const savedStrong = {
 			model: { provider: "opencode-go", id: "deepseek-v4.1-flash" },
 			thinkingLevel: "high" as const,
@@ -234,25 +260,47 @@ describe("first-run automatic model configuration", () => {
 			], { strong: savedStrong, cheap: null, vision: null }),
 		});
 		await connect("setup-provider-deepseek");
-		await waitFor(() => Boolean(document.querySelector('[data-testid="setup-stage-pickers"]')));
+		await waitFor(() => fixture.closed() === 1);
 		assert.equal(fixture.writes.length, 0);
 		assert.equal(fixture.completed(), 0);
-		assert.equal(element("setup-trigger-strong").textContent, "deepseek-v4.1-flash▾");
-		assert.equal(element("setup-thinking-strong").textContent?.trim(), "高▾");
 	});
 
-	it("names a missing vision slot and lets the user connect another service", async () => {
+	it("auto-configures a text-only service successfully without assigning a fake vision slot", async () => {
+		// 纯文字服务（仅 input: ["text"]）必须直接自动配置成功，且提交体绝不包含虚假 vision 槽位。
 		const fixture = await mount({
 			initial: catalog([], [{ ...deepseekProvider, keyPresent: false }]),
 			connected: catalog([deepseekText], [{ ...deepseekProvider, keyPresent: true }]),
 		});
 		await connect("setup-provider-deepseek");
-		await waitFor(() => Boolean(document.querySelector('[data-testid="setup-stage-pickers"]')));
-		assert.match(element("setup-stage-pickers").textContent ?? "", /还差视觉模型/);
-		assert.equal(element("setup-save").hasAttribute("disabled"), true);
-		assert.equal(fixture.writes.length, 0);
+		await waitFor(() => fixture.writes.length === 1 && fixture.completed() === 1);
+		assert.deepEqual(fixture.writes[0]?.strong?.model, { provider: "deepseek", id: "deepseek-v4.1-flash" });
+		assert.deepEqual(fixture.writes[0]?.cheap?.model, { provider: "deepseek", id: "deepseek-v4.1-flash" });
+		assert.equal(fixture.writes[0]?.vision, undefined);
+		assert.equal(Object.hasOwn(fixture.writes[0]!, "vision"), false);
+	});
+
+	it("falls back to manual picker on text-only auto-save failure, allows retry without vision or connecting another service", async () => {
+		// 纯文字自动保存失败后可回退手动选择并重试成功（仍无 vision），也可随时切去连接其他服务；反例：缺少主力模型时禁止保存。
+		const fixture = await mount({
+			initial: catalog([], [{ ...deepseekProvider, keyPresent: false }]),
+			connected: catalog([deepseekText], [{ ...deepseekProvider, keyPresent: true }]),
+			writeResponse: (count) => count === 1
+				? Promise.resolve(Response.json({ error: "text write failed" }, { status: 500 }))
+				: Promise.resolve(Response.json({ ok: true })),
+		});
+		await connect("setup-provider-deepseek");
+		await waitFor(() => fixture.writes.length === 1 && Boolean(document.querySelector('[data-testid="setup-stage-pickers"]')));
+		assert.match(element("setup-save-error").textContent ?? "", /自动配置失败：text write failed/);
+		assert.equal(element("setup-save").hasAttribute("disabled"), false);
+		assert.ok(element("setup-optional-vision"));
 		await click(element("setup-connect-another"));
 		assert.ok(element("setup-stage-keys"));
+		await click(element("setup-back-to-pickers"));
+		assert.ok(element("setup-stage-pickers"));
+		await click(element("setup-save"));
+		await waitFor(() => fixture.writes.length === 2 && fixture.completed() === 1);
+		assert.equal(fixture.writes[1]?.vision, undefined);
+		assert.equal(Object.hasOwn(fixture.writes[1]!, "vision"), false);
 	});
 
 	it("falls back to the manual picker after an automatic save failure", async () => {
