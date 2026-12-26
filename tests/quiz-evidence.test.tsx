@@ -16,6 +16,7 @@ import {
 	buildQuizEvidencePayload,
 	classifyAttemptFeedback,
 	extractChatIdFromPathname,
+	isGradedAttempt,
 	resolveOfflineOptionIndex,
 	resolveRealChatId,
 	submitQuizEvidence,
@@ -255,6 +256,13 @@ describe("quiz-evidence pure helpers", () => {
 
 		const serverSolution = classifyAttemptFeedback(makeAttempt({ correct: true, assistance: "solution" }));
 		assert.equal(serverSolution.countsAsIndependent, false);
+
+		const repeatCorrect = classifyAttemptFeedback(makeAttempt({ correct: true, assistance: "repeat" }));
+		assert.equal(repeatCorrect.countsAsIndependent, false);
+		assert.match(repeatCorrect.badge, /重做/);
+		assert.match(repeatCorrect.summary, /重做/);
+		assert.doesNotMatch(`${repeatCorrect.badge}${repeatCorrect.summary}`, /查看.*解法|使用.*提示/);
+		assert.equal(isGradedAttempt(makeAttempt({ assistance: "repeat" })), true);
 
 		const wrong = classifyAttemptFeedback(makeAttempt({ correct: false, choice: 0, answer: 1 }));
 		assert.equal(wrong.countsAsIndependent, false);

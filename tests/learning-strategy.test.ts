@@ -87,6 +87,16 @@ describe("assessLearning", () => {
 		assert.equal(guided.independentCorrect, 0);
 		assert.equal(guided.attempts, 2);
 		assert.match(guided.reason, /提示|答案/);
+
+		// 24 小时内重做答对不计独立，但状态说明应写重做而不是提示/答案。
+		const repeated = assessLearning(topic, [
+			makeAttempt({ at: 1, assistance: "repeat" }),
+			makeAttempt({ at: 2, assistance: "repeat" }),
+		]);
+		assert.equal(repeated.stage, "guided");
+		assert.equal(repeated.independentCorrect, 0);
+		assert.match(repeated.reason, /重做/);
+		assert.doesNotMatch(repeated.reason, /提示|答案|解法/);
 	});
 
 	it("requires different questions for transfer, not repeated answers to one question", () => {

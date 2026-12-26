@@ -2,6 +2,15 @@ import type { LearningCommand, LearningResult, LearningSnapshot } from "@/src/co
 
 export const LEARNING_API_PATH = "/api/huoran/learning";
 
+/** 模拟考试命令契约（与后端扩展的 LearningCommand 结构一致）。 */
+export type ExamLearningCommand =
+	| { action: "exam-start"; courseId: string }
+	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
+	| { action: "exam-submit"; examId: string }
+	| { action: "exam-get"; examId: string };
+
+export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
+
 export class LearningApiError extends Error {
 	readonly status: number;
 
@@ -78,7 +87,7 @@ export async function fetchLearningSnapshot({
  * 约束：前端绝不提前拦截无密钥状态，确保已有题目零密钥即可作答；若需要调用模型生成新题而未配密钥，由服务端返回具体错误。
  */
 export async function sendLearningCommand(
-	command: LearningCommand,
+	command: ReviewLearningCommand,
 	fetchImpl: typeof fetch = fetch,
 ): Promise<LearningResult> {
 	const response = await fetchImpl(LEARNING_API_PATH, {
@@ -91,4 +100,35 @@ export async function sendLearningCommand(
 		throw new LearningApiError(message, response.status);
 	}
 	return (await response.json()) as LearningResult;
+}
+
+/**
+ * 模拟考试动作：逐题保存、交卷与读取进度都走同一 POST 契约，不提前创建判题记录。
+ */
+export async function startLearningExam(
+	courseId: string,
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult> {
+	return sendLearningCommand({ action: "exam-start", courseId }, fetchImpl);
+}
+
+export async function saveLearningExamAnswer(
+	input: { examId: string; questionId: string; choice: number; reasoning?: string },
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult> {
+	return sendLearningCommand({ action: "exam-save", ...input }, fetchImpl);
+}
+
+export async function submitLearningExam(
+	examId: string,
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult> {
+	return sendLearningCommand({ action: "exam-submit", examId }, fetchImpl);
+}
+
+export async function fetchLearningExam(
+	examId: string,
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult> {
+	return sendLearningCommand({ action: "exam-get", examId }, fetchImpl);
 }

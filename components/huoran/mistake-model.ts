@@ -76,7 +76,7 @@ export function countRepeatedErrorReason(
  * 从现有 history 推导三态：
  * - resolvedAt 才算已解决；
  * - 最近一次答错之后出现 assistance=none 的答对记录才算独立订正，进入“已订正·待复习”；
- * - 提示、看答案（hint/solution）或只有答错都仍属“待订正”。
+ * - 提示、看答案、24 小时内重做（hint/solution/repeat）或只有答错都仍属“待订正”。
  */
 export function deriveMistakeStatus(mistake: LearningMistake): MistakeStatus {
 	if (typeof mistake.resolvedAt === "number") return "resolved";

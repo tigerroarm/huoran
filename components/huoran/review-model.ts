@@ -2,6 +2,7 @@ import {
 	LEARNING_STAGE_LABEL,
 	type GradedAttempt,
 	type LearningCourse,
+	type LearningExam,
 	type LearningSnapshot,
 	type LearningTopic,
 	type PracticeQuestion,
@@ -55,7 +56,14 @@ export const ASSISTANCE_LABEL: Record<GradedAttempt["assistance"], string> = {
 	none: "独立完成",
 	hint: "使用过提示",
 	solution: "查看过解法",
+	repeat: "24 小时内重做",
 };
+
+/** 模拟考试始终绑定一门具体课程；课程列表变化时回退到首门课，避免跨课混题。 */
+export function resolveExamCourseId(snapshot: LearningSnapshot, courseId: string): string | undefined {
+	if (courseId && snapshot.courses.some((course) => course.id === courseId)) return courseId;
+	return snapshot.courses[0]?.id;
+}
 
 export const QUESTION_SOURCE_LABEL: Record<PracticeQuestion["source"], string> = {
 	course: "课程题库",
@@ -292,6 +300,37 @@ export function buildReviewQueue(
 				question,
 			});
 		});
+}
+
+/**
+ * 按服务器 exam.questionIds 过滤快照并保持服务器给定顺序。
+ * 缺失题目的编号直接跳过，绝不用其它题目补位或伪造答案；交卷报告也只认服务端 attempts。
+ */
+export function buildExamQueue(
+	snapshot: LearningSnapshot,
+	questionIds: readonly string[],
+): ReviewQueueItem[] {
+	const topicMap = indexById(snapshot.topics);
+	const courseMap = indexById(snapshot.courses);
+	const questionMap = indexById(snapshot.questions);
+	const items: ReviewQueueItem[] = [];
+	questionIds.forEach((questionId, index) => {
+		const question = questionMap.get(questionId);
+		if (!question) return;
+		const topic = topicMap.get(question.topicId);
+		const course = topic ? courseMap.get(topic.courseId) : undefined;
+		items.push(
+			makeQueueItem(`exam:${question.id}`, topic, course, {
+				topicId: question.topicId,
+				fallbackTitle: `第 ${index + 1} 题`,
+				kind: "exam",
+				reason: `本课模拟测试 · 第 ${index + 1} 题`,
+				minutes: 2,
+				question,
+			}),
+		);
+	});
+	return items;
 }
 
 /** 将本轮答错的记录整理为新的错题复做队列。 */

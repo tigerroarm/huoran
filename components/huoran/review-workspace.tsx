@@ -9,7 +9,6 @@ import {
 	ClockIcon,
 	FileCheck2Icon,
 	Loader2Icon,
-	LockIcon,
 	RefreshCwIcon,
 	RotateCcwIcon,
 	SparklesIcon,
@@ -25,19 +24,19 @@ import {
 	sendLearningCommand,
 } from "./review-api";
 import {
-	ASSISTANCE_LABEL,
 	DURATION_PRESETS,
 	TASK_KIND_LABEL,
 	buildRedoQueue,
 	buildReviewQueue,
-	formatOptionLetter,
 	isTrulyEmptySnapshot,
+	resolveExamCourseId,
 	summarizeCompletedRecords,
 	type CompletedRecord,
 	type ReviewMode,
 	type ReviewQuery,
 	type ReviewQueueItem,
 } from "./review-model";
+import { ReviewExam } from "./review-exam";
 import { ReviewPracticeCard } from "./review-practice-card";
 
 export interface ReviewWorkspaceProps {
@@ -51,7 +50,6 @@ interface ReviewRound {
 	id: number;
 	queue: ReviewQueueItem[];
 	isRedo: boolean;
-	examCourseId?: string;
 }
 
 interface ReviewQueueContext {
@@ -61,22 +59,16 @@ interface ReviewQueueContext {
 	questionId?: string;
 }
 
-/** 模拟考试始终绑定一门具体课程；课程列表变化时回退到首门课，避免跨课混题。 */
-function resolveExamCourseId(snapshot: LearningSnapshot | null, courseId: string): string | undefined {
-	if (!snapshot) return courseId || undefined;
-	if (courseId && snapshot.courses.some((course) => course.id === courseId)) return courseId;
-	return snapshot.courses[0]?.id;
-}
-
+/** 常规复习队列；模拟考试队列独立按服务端试卷的 questionIds 构建。 */
 function buildQueueForContext(snapshot: LearningSnapshot, context: ReviewQueueContext) {
-	const examCourseId = context.mode === "exam" ? resolveExamCourseId(snapshot, context.courseId) : undefined;
-	const queue = buildReviewQueue(snapshot, {
-		mode: context.mode,
-		courseId: context.mode === "exam" ? examCourseId : context.courseId || undefined,
-		topicId: context.mode === "exam" ? undefined : context.topicId,
-		questionId: context.mode === "exam" ? undefined : context.questionId,
-	});
-	return { queue, examCourseId };
+	return {
+		queue: buildReviewQueue(snapshot, {
+			mode: "review",
+			courseId: context.courseId || undefined,
+			topicId: context.topicId,
+			questionId: context.questionId,
+		}),
+	};
 }
 
 /**
@@ -110,10 +102,9 @@ export function ReviewWorkspace({
 
 	const [activeIndex, setActiveIndex] = useState<number>(0);
 
-	// 按 item.key 记录本轮或本场考试已提交的结果（锁定不再修改）
+	// 按 item.key 记录本轮复习已提交的结果（锁定不再修改）
 	const [recordsByKey, setRecordsByKey] = useState<Record<string, CompletedRecord>>({});
 	const [roundFinished, setRoundFinished] = useState<boolean>(false);
-	const [examSubmitted, setExamSubmitted] = useState<boolean>(false);
 
 	const [generating, setGenerating] = useState<boolean>(false);
 	const [generateError, setGenerateError] = useState<string | null>(null);
@@ -131,7 +122,7 @@ export function ReviewWorkspace({
 
 	// 当前轮队列一旦建立就冻结；后台快照只更新统计或供显式下一轮使用。
 	const [round, setRound] = useState<ReviewRound | null>(() => {
-		if (!initialSnapshot) return null;
+		if (!initialSnapshot || initialMode === "exam") return null;
 		const built = buildQueueForContext(initialSnapshot, {
 			mode: initialMode,
 			courseId: initialCourseId,
@@ -142,7 +133,6 @@ export function ReviewWorkspace({
 			id: 0,
 			queue: built.queue,
 			isRedo: false,
-			examCourseId: built.examCourseId,
 		};
 		roundRef.current = value;
 		return value;
@@ -157,7 +147,6 @@ export function ReviewWorkspace({
 		setRecordsByKey({});
 		setActiveIndex(0);
 		setRoundFinished(false);
-		setExamSubmitted(false);
 		setGenerateError(null);
 		return value;
 	};
@@ -220,30 +209,17 @@ export function ReviewWorkspace({
 				{ showLoading: true },
 			);
 			if (result.status !== "ok") return;
+			if (initialMode === "exam") return;
 			const built = buildQueueForContext(result.data, {
 				mode: initialMode,
 				courseId: initialCourseId,
 				topicId: initialTopicId,
 				questionId: initialQuestionId,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		})();
 		// 仅在首次挂载时按初始参数拉取，后续切换时间/课程由事件处理器显式触发，避免双请求
 	}, []);
-
-	// 冻结轮优先展示自己的课程范围，避免后台快照切换课程或清空列表时影响当前考试。
-	const effectiveExamCourseId =
-		mode === "exam" ? (round?.examCourseId ?? resolveExamCourseId(snapshot, courseId)) : undefined;
-
-	const activeExamCourse = useMemo(() => {
-		if (!effectiveExamCourseId || !snapshot) return undefined;
-		return snapshot.courses.find((course) => course.id === effectiveExamCourseId);
-	}, [effectiveExamCourseId, snapshot]);
-
-	const activeExamCourseTitle =
-		activeExamCourse?.title
-		?? round?.queue.find((item) => item.courseTitle)?.courseTitle
-		?? "当前课程";
 
 	const queue = round?.queue ?? [];
 	const isRedo = round?.isRedo ?? false;
@@ -261,16 +237,6 @@ export function ReviewWorkspace({
 
 	const summary = useMemo(() => summarizeCompletedRecords(completedRecords), [completedRecords]);
 
-	const examUnansweredCount =
-		mode === "exam" ? queue.filter((item) => !recordsByKey[item.key]).length : 0;
-	// 交卷即揭晓解析且不可再答：还有漏题时只引导去补答，全部答完才出现交卷动作。
-	const examContinueLabel =
-		mode !== "exam"
-			? undefined
-			: examUnansweredCount > 0
-				? "继续下一道未答题"
-				: "交卷并查看解析";
-
 	const handleReload = async () => {
 		cancelPendingGenerate();
 		const version = ++contextVersionRef.current;
@@ -279,13 +245,14 @@ export function ReviewWorkspace({
 			{ showLoading: true },
 		);
 		if (result.status !== "ok" || version !== contextVersionRef.current) return;
+		if (mode === "exam") return;
 		const built = buildQueueForContext(result.data, {
 			mode,
 			courseId,
 			topicId: focusedTopicId,
 			questionId: focusedQuestionId,
 		});
-		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		applyRound({ queue: built.queue, isRedo: false });
 	};
 
 	const handleSelectMinutes = async (nextMinutes: number) => {
@@ -293,8 +260,7 @@ export function ReviewWorkspace({
 		cancelPendingGenerate();
 		const version = ++contextVersionRef.current;
 		setMinutes(nextMinutes);
-		const refreshCourseId =
-			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const refreshCourseId = courseId || undefined;
 		const current = snapshotRef.current;
 		if (current) {
 			const built = buildQueueForContext(current, {
@@ -303,7 +269,7 @@ export function ReviewWorkspace({
 				topicId: focusedTopicId,
 				questionId: focusedQuestionId,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		}
 		const result = await fetchAndApplySnapshot(
 			{ minutes: nextMinutes, courseId: refreshCourseId },
@@ -316,7 +282,7 @@ export function ReviewWorkspace({
 			topicId: focusedTopicId,
 			questionId: focusedQuestionId,
 		});
-		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		applyRound({ queue: built.queue, isRedo: false });
 	};
 
 	const handleSelectCourse = async (nextCourseId: string) => {
@@ -333,7 +299,7 @@ export function ReviewWorkspace({
 				topicId: undefined,
 				questionId: undefined,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		}
 		const result = await fetchAndApplySnapshot(
 			{ minutes, courseId: nextCourseId || undefined },
@@ -346,33 +312,33 @@ export function ReviewWorkspace({
 			topicId: undefined,
 			questionId: undefined,
 		});
-		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		applyRound({ queue: built.queue, isRedo: false });
 	};
 
 	const handleSwitchMode = (nextMode: ReviewMode) => {
 		if (nextMode === mode) return;
 		cancelPendingGenerate();
 		contextVersionRef.current += 1;
-		const current = snapshotRef.current;
-		let nextCourseId = courseId;
-		if (nextMode === "exam") {
-			const targetCourseId = resolveExamCourseId(current, courseId);
-			if (targetCourseId && targetCourseId !== courseId) {
-				nextCourseId = targetCourseId;
-				setCourseId(targetCourseId);
-			}
-		}
 		setMode(nextMode);
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
+		if (nextMode === "exam") {
+			const currentSnapshot = snapshotRef.current;
+			if (currentSnapshot) {
+				const targetCourseId = resolveExamCourseId(currentSnapshot, courseId);
+				if (targetCourseId) setCourseId(targetCourseId);
+			}
+			return;
+		}
+		const current = snapshotRef.current;
 		if (current) {
 			const built = buildQueueForContext(current, {
-				mode: nextMode,
-				courseId: nextCourseId,
+				mode: "review",
+				courseId,
 				topicId: undefined,
 				questionId: undefined,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		}
 	};
 
@@ -412,23 +378,6 @@ export function ReviewWorkspace({
 
 	const handleContinue = () => {
 		touchedRef.current = true;
-		if (mode === "exam") {
-			// 先去还没作答的题（先往后找，再回头找），避免前面有漏答时在最后一题被静默交卷。
-			const firstUnanswered = (from: number, to: number) =>
-				queue.findIndex((item, idx) => idx >= from && idx < to && !recordsByKey[item.key]);
-			const nextUnansweredIndex = [
-				firstUnanswered(safeIndex + 1, queue.length),
-				firstUnanswered(0, safeIndex),
-			].find((idx) => idx >= 0);
-			if (nextUnansweredIndex !== undefined) {
-				setActiveIndex(nextUnansweredIndex);
-				return;
-			}
-			// 全部作答完毕 -> 直接交卷，不再穿过已锁定的题；交卷后揭晓整场成绩与逐题解析。
-			setExamSubmitted(true);
-			return;
-		}
-
 		if (safeIndex < queue.length - 1) {
 			setActiveIndex(safeIndex + 1);
 		} else {
@@ -447,8 +396,7 @@ export function ReviewWorkspace({
 		setGenerateError(null);
 		const token = ++generationSeqRef.current;
 		const version = contextVersionRef.current;
-		const refreshCourseId =
-			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const refreshCourseId = courseId || undefined;
 		try {
 			const result = await sendLearningCommand(
 				{
@@ -483,7 +431,7 @@ export function ReviewWorkspace({
 				topicId: undefined,
 				questionId: result.questionId,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		} catch (error) {
 			if (token !== generationSeqRef.current) return;
 			setGenerateError(error instanceof Error ? error.message : "生成练习题失败，请稍后重试。");
@@ -498,8 +446,7 @@ export function ReviewWorkspace({
 	const handleRefreshPlan = async () => {
 		cancelPendingGenerate();
 		const version = ++contextVersionRef.current;
-		const refreshCourseId =
-			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const refreshCourseId = courseId || undefined;
 		const current = snapshotRef.current;
 		if (current) {
 			const built = buildQueueForContext(current, {
@@ -508,7 +455,7 @@ export function ReviewWorkspace({
 				topicId: focusedTopicId,
 				questionId: focusedQuestionId,
 			});
-			applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+			applyRound({ queue: built.queue, isRedo: false });
 		}
 		const result = await fetchAndApplySnapshot(
 			{ minutes, courseId: refreshCourseId },
@@ -521,19 +468,23 @@ export function ReviewWorkspace({
 			topicId: focusedTopicId,
 			questionId: focusedQuestionId,
 		});
-		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		applyRound({ queue: built.queue, isRedo: false });
 	};
 
-	const handleStartRedoWrong = () => {
+	const startRedoFromRecords = (records: readonly CompletedRecord[]) => {
 		const latestSnapshot = snapshotRef.current;
 		if (!latestSnapshot) return;
-		const nextRedo = buildRedoQueue(completedRecords, latestSnapshot);
+		const nextRedo = buildRedoQueue(records, latestSnapshot);
 		if (nextRedo.length === 0) return;
 		cancelPendingGenerate();
 		contextVersionRef.current += 1;
 		setMode("review");
-		applyRound({ queue: nextRedo, isRedo: true, examCourseId: undefined });
+		setFocusedTopicId(undefined);
+		setFocusedQuestionId(undefined);
+		applyRound({ queue: nextRedo, isRedo: true });
 	};
+
+	const handleStartRedoWrong = () => startRedoFromRecords(completedRecords);
 
 	const handleClearFocus = () => {
 		cancelPendingGenerate();
@@ -542,27 +493,29 @@ export function ReviewWorkspace({
 		setFocusedQuestionId(undefined);
 		const current = snapshotRef.current;
 		if (!current) return;
-		const refreshCourseId =
-			mode === "exam" ? (roundRef.current?.examCourseId ?? (courseId || undefined)) : (courseId || undefined);
+		const refreshCourseId = courseId || undefined;
 		const built = buildQueueForContext(current, {
 			mode,
 			courseId: refreshCourseId ?? "",
 			topicId: undefined,
 			questionId: undefined,
 		});
-		applyRound({ queue: built.queue, isRedo: false, examCourseId: built.examCourseId });
+		applyRound({ queue: built.queue, isRedo: false });
 	};
 
-	const handleRetakeExam = () => {
-		const activeRound = roundRef.current;
-		if (!activeRound) return;
-		cancelPendingGenerate();
-		contextVersionRef.current += 1;
-		applyRound({
-			queue: activeRound.queue,
-			isRedo: false,
-			examCourseId: activeRound.examCourseId,
-		});
+	const handleExamSelectCourse = (nextCourseId: string) => {
+		setCourseId(nextCourseId);
+		setFocusedTopicId(undefined);
+		setFocusedQuestionId(undefined);
+		void fetchAndApplySnapshot(
+			{ minutes, courseId: nextCourseId || undefined },
+			{ silentError: true },
+		);
+	};
+
+	const handleEnsureSnapshot = async (): Promise<LearningSnapshot | null> => {
+		const result = await fetchAndApplySnapshot({ minutes, courseId: undefined }, { silentError: true });
+		return result.status === "ok" ? result.data : null;
 	};
 
 	// 首屏加载占位，保留页面框架不抖动
@@ -626,12 +579,26 @@ export function ReviewWorkspace({
 
 	if (!snapshot) return null;
 
-	const currentCourseTopics = snapshot.topics.filter((topic) => {
-		if (mode === "exam") {
-			return !effectiveExamCourseId || topic.courseId === effectiveExamCourseId;
-		}
-		return !courseId || topic.courseId === courseId;
-	});
+	if (mode === "exam") {
+		return (
+			<ReviewExam
+				snapshot={snapshot}
+				initialCourseId={resolveExamCourseId(snapshot, courseId)}
+				fetchImpl={fetchImpl}
+				onExitToReview={() => handleSwitchMode("review")}
+				onSelectCourse={handleExamSelectCourse}
+				onEnsureSnapshot={handleEnsureSnapshot}
+				onRedoWrong={startRedoFromRecords}
+				onGenerateQuestion={(topicId) => void handleGenerateQuestion(topicId)}
+				generatingQuestion={generating}
+				generateError={generateError}
+			/>
+		);
+	}
+
+	const currentCourseTopics = snapshot.topics.filter(
+		(topic) => !courseId || topic.courseId === courseId,
+	);
 
 	return (
 		<div className="mt-6 space-y-4">
@@ -646,7 +613,7 @@ export function ReviewWorkspace({
 						<Button
 							type="button"
 							size="sm"
-							variant={mode === "review" ? "default" : "outline"}
+							variant="default"
 							data-testid="mode-review-btn"
 							className="min-h-11 sm:min-h-9"
 							onClick={() => handleSwitchMode("review")}
@@ -656,7 +623,7 @@ export function ReviewWorkspace({
 						<Button
 							type="button"
 							size="sm"
-							variant={mode === "exam" ? "default" : "outline"}
+							variant="outline"
 							data-testid="mode-exam-btn"
 							className="min-h-11 sm:min-h-9"
 							disabled={snapshot.courses.length === 0}
@@ -678,65 +645,52 @@ export function ReviewWorkspace({
 						)}
 					</div>
 
-					{/* 考试期间不显示：后台刷新的“未解决错题/今日订正”会随作答变化，等于提前泄露对错。 */}
-					{mode === "review" && <ReviewStatsStrip stats={snapshot.stats} />}
+					<ReviewStatsStrip stats={snapshot.stats} />
 				</div>
 
 				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
 					{/* 时间预算：允许随时缩短今日安排 */}
-					{mode === "review" ? (
-						<div className="flex flex-wrap items-center gap-2" role="group" aria-label="今日可用时长">
-							<span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-								<ClockIcon className="size-3.5" /> 今日时长
-							</span>
-							{DURATION_PRESETS.map((preset) => {
-								const active = minutes === preset;
-								return (
-									<Button
-										key={preset}
-										type="button"
-										size="sm"
-										variant={active ? "secondary" : "ghost"}
-										aria-pressed={active}
-										data-testid={`minutes-${preset}`}
-										className={cn(
-											"min-h-11 lh-tabular sm:min-h-8",
-											active
-												? "border-[var(--border-strong)] bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]"
-												: "text-[var(--text-secondary)]",
-										)}
-										onClick={() => void handleSelectMinutes(preset)}
-									>
-										{preset} 分钟
-									</Button>
-								);
-							})}
-						</div>
-					) : (
-						<p className="lh-tabular text-xs text-[var(--text-secondary)]" data-testid="exam-scope-banner">
-							<strong className="font-semibold text-[var(--text-primary)]">
-								{activeExamCourseTitle}
-							</strong>{" "}
-							· 模拟考试 {queue.length} 道题 · 已答 {completedRecords.length}/{queue.length}
-						</p>
-					)}
+					<div className="flex flex-wrap items-center gap-2" role="group" aria-label="今日可用时长">
+						<span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+							<ClockIcon className="size-3.5" /> 今日时长
+						</span>
+						{DURATION_PRESETS.map((preset) => {
+							const active = minutes === preset;
+							return (
+								<Button
+									key={preset}
+									type="button"
+									size="sm"
+									variant={active ? "secondary" : "ghost"}
+									aria-pressed={active}
+									data-testid={`minutes-${preset}`}
+									className={cn(
+										"min-h-11 lh-tabular sm:min-h-8",
+										active
+											? "border-[var(--border-strong)] bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]"
+											: "text-[var(--text-secondary)]",
+									)}
+									onClick={() => void handleSelectMinutes(preset)}
+								>
+									{preset} 分钟
+								</Button>
+							);
+						})}
+					</div>
 
 					{/* 课程筛选 */}
 					<div className="flex items-center gap-2">
 						<label htmlFor="review-course-filter" className="text-xs font-medium text-[var(--text-secondary)]">
-							{mode === "exam" ? "考试课程" : "按课程筛选"}
+							按课程筛选
 						</label>
 						<select
 							id="review-course-filter"
 							data-testid="review-course-select"
-							value={mode === "exam" ? effectiveExamCourseId ?? "" : courseId}
+							value={courseId}
 							onChange={(event) => void handleSelectCourse(event.target.value)}
 							className="min-h-11 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
 						>
-							{mode === "review" && <option value="">全部课程</option>}
-							{mode === "exam" && effectiveExamCourseId && !snapshot.courses.some((course) => course.id === effectiveExamCourseId) && (
-								<option value={effectiveExamCourseId}>{activeExamCourseTitle}</option>
-							)}
+							<option value="">全部课程</option>
 							{snapshot.courses.map((course) => (
 								<option key={course.id} value={course.id}>
 									{course.title}
@@ -773,18 +727,8 @@ export function ReviewWorkspace({
 			<div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
 				{/* 主区：专注作答或结果小结 */}
 				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
-					{/* 场景 A：模拟考试已交卷 -> 统一公布成绩与逐题解析 */}
-					{mode === "exam" && examSubmitted ? (
-						<ExamReportPanel
-							courseTitle={activeExamCourseTitle}
-							queue={queue}
-							recordsByKey={recordsByKey}
-							summary={summary}
-							onRedoWrong={handleStartRedoWrong}
-							onRetake={handleRetakeExam}
-						/>
-					) : roundFinished ? (
-						/* 场景 B：本轮常规复习完成小结 */
+					{roundFinished ? (
+						/* 本轮常规复习完成小结 */
 						<RoundSummaryPanel
 							summary={summary}
 							isRedo={isRedo}
@@ -802,17 +746,12 @@ export function ReviewWorkspace({
 								stageLabel={currentItem.stageLabel}
 								taskLabel={TASK_KIND_LABEL[currentItem.kind]}
 								reason={currentItem.reason}
-								examMode={mode === "exam"}
 								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
 								hasNext={safeIndex < queue.length - 1}
-								continueLabel={examContinueLabel}
 								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
 								onContinue={handleContinue}
-								onGenerateVariant={
-									mode === "exam"
-										? undefined
-										: (question: PracticeQuestion) =>
-												handleGenerateQuestion(question.topicId, question.id)
+								onGenerateVariant={(question: PracticeQuestion) =>
+									handleGenerateQuestion(question.topicId, question.id)
 								}
 								generatingVariant={generating}
 								fetchImpl={fetchImpl}
@@ -865,12 +804,10 @@ export function ReviewWorkspace({
 							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
 						>
 							<h2 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
-								{mode === "exam" ? "当前课程没有可考题目" : "今天没有待复习任务"}
+								今天没有待复习任务
 							</h2>
 							<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-								{mode === "exam"
-									? "先为知识点生成题目，或换一门有题库的课程。"
-									: "可以挑一个知识点练习，或去错题本重做错题。"}
+								可以挑一个知识点练习，或去错题本重做错题。
 							</p>
 							{currentCourseTopics.length > 0 && (
 								<div className="mt-5 space-y-2 border-t border-[var(--border-hairline)] pt-4">
@@ -909,11 +846,7 @@ export function ReviewWorkspace({
 					<section>
 						<div className="flex items-center justify-between gap-2">
 							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
-								{isRedo
-									? "错题复做"
-									: mode === "exam"
-										? "考试题目"
-										: `今日安排 · 约 ${snapshot.minutes} 分钟`}
+								{isRedo ? "错题复做" : `今日安排 · 约 ${snapshot.minutes} 分钟`}
 							</h2>
 							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
 								{completedRecords.length}/{queue.length}
@@ -922,15 +855,13 @@ export function ReviewWorkspace({
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-								{mode === "exam"
-									? "当前课程题库暂无可考题目。"
-									: "当前筛选条件下今日没有待执行任务。"}
+								当前筛选条件下今日没有待执行任务。
 							</p>
 						) : (
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">
 								{queue.map((item, idx) => {
 									const record = recordsByKey[item.key];
-									const isCurrent = !roundFinished && !examSubmitted && idx === safeIndex;
+									const isCurrent = !roundFinished && idx === safeIndex;
 									return (
 										<li key={item.key}>
 											<button
@@ -957,9 +888,7 @@ export function ReviewWorkspace({
 															{item.topicTitle}
 														</span>
 														{record ? (
-															mode === "exam" && !examSubmitted ? (
-																<LockIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-label="已锁定" />
-															) : record.attempt.correct ? (
+															record.attempt.correct ? (
 																<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)]" aria-label="已答对" />
 															) : (
 																<XCircleIcon className="size-3.5 shrink-0 text-[var(--semantic-stuck)]" aria-label="需复做" />
@@ -976,22 +905,6 @@ export function ReviewWorkspace({
 									);
 								})}
 							</ol>
-						)}
-
-						{/* 模拟考试随时交卷按钮 */}
-						{mode === "exam" && queue.length > 0 && !examSubmitted && (
-							<div className="mt-4">
-								<Button
-									type="button"
-									variant="outline"
-									data-testid="exam-finish-btn"
-									className="min-h-11 w-full sm:min-h-9"
-									disabled={completedRecords.length === 0}
-									onClick={() => setExamSubmitted(true)}
-								>
-									交卷（已答 {completedRecords.length}/{queue.length}）
-								</Button>
-							</div>
 						)}
 					</section>
 				</aside>
@@ -1048,146 +961,6 @@ function RoundSummaryPanel({
 					<Link href="/mistakes">前往错题本</Link>
 				</Button>
 			</div>
-		</section>
-	);
-}
-
-function ExamReportPanel({
-	courseTitle,
-	queue,
-	recordsByKey,
-	summary,
-	onRedoWrong,
-	onRetake,
-}: {
-	courseTitle: string;
-	queue: readonly ReviewQueueItem[];
-	recordsByKey: Record<string, CompletedRecord>;
-	summary: ReturnType<typeof summarizeCompletedRecords>;
-	onRedoWrong: () => void;
-	onRetake: () => void;
-}) {
-	const unansweredCount = queue.length - summary.total;
-	return (
-		<section
-			data-testid="exam-report-panel"
-			className="space-y-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
-		>
-			<div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
-				<div>
-					<StatusBadge text="模拟考试" color="var(--accent-primary)" />
-					<h2 className="font-ui mt-2.5 text-xl font-semibold text-[var(--text-primary)]">
-						{courseTitle}
-					</h2>
-					<p className="lh-tabular mt-1.5 text-sm text-[var(--text-secondary)]">
-						共 {queue.length} 题 · 已答 {summary.total} 题 · 答对{" "}
-						<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
-							{summary.correctCount}
-						</span>{" "}
-						题 · 正确率{" "}
-						<span className="font-mono font-semibold text-[var(--text-primary)]">
-							{summary.accuracy}%
-						</span>
-						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
-					</p>
-				</div>
-				<div className="flex flex-wrap items-center gap-2">
-					{summary.wrongCount > 0 && (
-						<Button
-							type="button"
-							data-testid="exam-redo-wrong-btn"
-							className="min-h-11 sm:min-h-9"
-							onClick={onRedoWrong}
-						>
-							<RotateCcwIcon className="size-4" /> 错题复做（{summary.wrongCount}）
-						</Button>
-					)}
-					<Button
-						type="button"
-						variant="outline"
-						data-testid="exam-retake-btn"
-						className="min-h-11 sm:min-h-9"
-						onClick={onRetake}
-					>
-						重新开考
-					</Button>
-				</div>
-			</div>
-
-			<ol className="divide-y divide-[var(--border-hairline)]">
-				{queue.map((item, idx) => {
-					const record = recordsByKey[item.key];
-					if (!item.question) return null;
-					const attempt = record?.attempt;
-					return (
-						<li
-							key={item.key}
-							data-testid={`exam-report-item-${idx}`}
-							className="py-4 first:pt-0 last:pb-0"
-						>
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<span className="text-xs font-medium text-[var(--text-secondary)]">
-									第 {idx + 1} 题 · {item.topicTitle}
-								</span>
-								{attempt ? (
-									attempt.correct ? (
-										<span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--semantic-mastered)]">
-											<CheckCircle2Icon className="size-3.5" /> 回答正确
-										</span>
-									) : (
-										<span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--semantic-stuck)]">
-											<XCircleIcon className="size-3.5" /> 回答错误
-										</span>
-									)
-								) : (
-									<span className="text-xs text-[var(--text-muted)]">未作答</span>
-								)}
-							</div>
-
-							<p className="mt-2 text-sm font-medium leading-relaxed text-[var(--text-primary)]">
-								{item.question.prompt}
-							</p>
-
-							{attempt ? (
-								<div className="mt-3 space-y-1.5 text-sm text-[var(--text-secondary)]">
-									<p>
-										我的答案：
-										<span className="font-mono font-semibold text-[var(--text-primary)]">
-											{formatOptionLetter(attempt.choice)}
-										</span>
-										{item.question.options[attempt.choice] ? ` · ${item.question.options[attempt.choice]}` : ""}
-										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
-									</p>
-									<p>
-										正确答案：
-										<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
-											{formatOptionLetter(attempt.answer)}
-										</span>
-										{item.question.options[attempt.answer] ? ` · ${item.question.options[attempt.answer]}` : ""}
-									</p>
-									{attempt.reasoning && (
-										<p>我的思路：{attempt.reasoning}</p>
-									)}
-									{attempt.error && (
-										<p className="text-base leading-relaxed text-[var(--semantic-stuck)]">
-											<span className="font-semibold">错误原因：</span>
-											{attempt.error}
-										</p>
-									)}
-									<p className="text-base leading-relaxed text-[var(--text-primary)]">
-										<span className="font-semibold">正确解法：</span>
-										{attempt.explanation}
-									</p>
-								</div>
-							) : (
-								<p className="mt-2 text-xs text-[var(--text-muted)]">
-									本题交卷前未作答，未生成标准答案记录。
-								</p>
-							)}
-						</li>
-					);
-				})}
-			</ol>
 		</section>
 	);
 }

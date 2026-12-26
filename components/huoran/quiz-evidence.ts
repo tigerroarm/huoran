@@ -183,7 +183,7 @@ export function isGradedAttempt(value: unknown): value is GradedAttempt {
 		&& Number.isInteger(item.answer)
 		&& item.answer >= 0
 		&& typeof item.correct === "boolean"
-		&& (item.assistance === "none" || item.assistance === "hint" || item.assistance === "solution")
+		&& (item.assistance === "none" || item.assistance === "hint" || item.assistance === "solution" || item.assistance === "repeat")
 		&& (item.kind === "practice" || item.kind === "variant" || item.kind === "review")
 		&& typeof item.explanation === "string"
 	);
@@ -274,6 +274,14 @@ export function classifyAttemptFeedback(
 			tone: "guided",
 			badge: "提示下答对",
 			summary: "已记录本次作答；因使用过提示，不计为独立答对。",
+			countsAsIndependent: false,
+		};
+	}
+	if (attempt.assistance === "repeat") {
+		return {
+			tone: "guided",
+			badge: "重做后答对",
+			summary: "已记录本次作答；因属于 24 小时内重做，不计为独立答对。",
 			countsAsIndependent: false,
 		};
 	}

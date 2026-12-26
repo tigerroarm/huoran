@@ -4,9 +4,17 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import type { GradedAttempt, LearningCommand, LearningSnapshot, PracticeQuestion } from "../src/core/index.ts";
-import { buildReviewQueue, parseReviewQuery } from "../components/huoran/review-model.ts";
+import type { GradedAttempt, LearningCommand, LearningExam, LearningSnapshot, PracticeQuestion } from "../src/core/index.ts";
+import { ASSISTANCE_LABEL, buildExamQueue, buildReviewQueue, parseReviewQuery } from "../components/huoran/review-model.ts";
+import { buildExamRecords } from "../components/huoran/review-exam-model.ts";
 import { ReviewWorkspace } from "../components/huoran/review-workspace.tsx";
+
+type TestLearningCommand =
+	| LearningCommand
+	| { action: "exam-start"; courseId: string }
+	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
+	| { action: "exam-submit"; examId: string }
+	| { action: "exam-get"; examId: string };
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
 // linkedom 默认不在 document 上声明 oninput；在首次加载 react-dom/client 前补齐，使受控 textarea/input 走标准 input 事件。
@@ -223,6 +231,17 @@ function makeRichSnapshot(extraQuestions: PracticeQuestion[] = []): LearningSnap
 	};
 }
 
+function makeExam(overrides: Partial<LearningExam> = {}): LearningExam {
+	return {
+		id: "exam-1",
+		courseId: "c1",
+		startedAt: 1700000900000,
+		questionIds: ["q1", "q2"],
+		answers: [],
+		...overrides,
+	};
+}
+
 describe("review-model 纯逻辑契约", () => {
 	it("parseReviewQuery 正确解析 topic / question / mode=exam / course / minutes", () => {
 		const parsed = parseReviewQuery({
@@ -257,6 +276,41 @@ describe("review-model 纯逻辑契约", () => {
 		assert.equal(queue.length, 1);
 		assert.equal(queue[0]?.topicId, "t4");
 		assert.equal(queue[0]?.question, undefined);
+	});
+
+	it("模拟考试队列严格按服务器 exam.questionIds 过滤并保序，缺失题不补位", () => {
+		const snapshot = makeRichSnapshot();
+		const queue = buildExamQueue(snapshot, ["q3", "q-missing", "q1"]);
+		assert.deepEqual(queue.map((item) => item.question?.id), ["q3", "q1"]);
+		assert.ok(!queue.some((item) => item.question?.id === "q2"), "快照里的其它题不得混入试卷");
+		assert.equal(queue[0]?.courseTitle, "线性代数");
+		assert.equal(queue[1]?.courseTitle, "微积分基础");
+	});
+
+	it("交卷报告只使用服务端真实 attempts，未作答不生成占位记录", () => {
+		const snapshot = makeRichSnapshot();
+		const queue = buildExamQueue(snapshot, ["q1", "q2"]);
+		const attempt: GradedAttempt = {
+			id: "att-real",
+			at: 1700000950000,
+			questionId: "q1",
+			topicId: "t1",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			assistance: "none",
+			kind: "review",
+			explanation: "真实解析",
+		};
+		const records = buildExamRecords(queue, [attempt]);
+		assert.deepEqual(records.map((record) => record.question.id), ["q1"]);
+		assert.equal(records[0]?.attempt.id, "att-real");
+	});
+
+	it("辅助标记 repeat 明确区分 24 小时内重做与查看解法、使用提示", () => {
+		assert.equal(ASSISTANCE_LABEL.repeat, "24 小时内重做");
+		assert.notEqual(ASSISTANCE_LABEL.repeat, ASSISTANCE_LABEL.solution);
+		assert.notEqual(ASSISTANCE_LABEL.repeat, ASSISTANCE_LABEL.hint);
 	});
 });
 
@@ -468,91 +522,185 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际序列: ${trace.join(" -> ")}`);
 	});
 
-	it("模拟考试限本课题库，答题期间绝不泄题或显示提示/解法，交卷后才公布解析与错题复做", async () => {
+	it("模拟考试按服务端试卷逐题保存并锁定，全程不泄露答案，交卷后才公布真实解析与错题复做", async () => {
 		const snapshot = makeRichSnapshot();
-		const secretExplanation = "绝密考试解析_提交单题时严禁泄露";
+		const commands: TestLearningCommand[] = [];
+		const secretExplanation = "绝密考试解析_交卷后才可见";
+		let exam: LearningExam = makeExam();
+		let submitAttempts: GradedAttempt[] = [];
+
 		const fetchMock: typeof fetch = async (_input, init) => {
-			if (!init?.method || init.method === "GET") {
-				return Response.json(snapshot);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") {
+				assert.equal(cmd.courseId, "c1");
+				return Response.json({ exam });
 			}
-			const cmd = JSON.parse(String(init.body)) as LearningCommand;
-			if (cmd.action === "start") return Response.json({ sessionId: `exam-${cmd.questionId}` });
-			if (cmd.action === "answer") {
-				const qId = cmd.sessionId.replace("exam-", "");
-				const attempt: GradedAttempt = {
-					id: `exam-att-${qId}`,
-					at: 1700000900000,
-					questionId: qId,
-					topicId: qId === "q1" ? "t1" : "t2",
+			if (cmd.action === "exam-save") {
+				assert.equal(cmd.examId, exam.id);
+				const saved = {
+					questionId: cmd.questionId,
 					choice: cmd.choice,
-					answer: 0,
-					correct: cmd.choice === 0,
-					assistance: "none",
-					kind: "review",
-					explanation: secretExplanation,
-					error: cmd.choice === 0 ? undefined : "概念条件理解偏差",
+					...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}),
 				};
-				return Response.json({ attempt });
+				exam = {
+					...exam,
+					answers: [...exam.answers.filter((answer) => answer.questionId !== cmd.questionId), saved],
+				};
+				return Response.json({ exam });
 			}
-			return Response.json({});
+			if (cmd.action === "exam-submit") {
+				assert.deepEqual(Object.keys(cmd).sort(), ["action", "examId"]);
+				submitAttempts = exam.answers.map((answer) => {
+					const correct = answer.choice === 0;
+					return {
+						id: `att-${answer.questionId}`,
+						at: 1700000910000,
+						questionId: answer.questionId,
+						topicId: answer.questionId === "q1" ? "t1" : "t2",
+						choice: answer.choice,
+						answer: 0,
+						correct,
+						assistance: answer.questionId === "q2" ? ("repeat" as const) : ("none" as const),
+						kind: "review" as const,
+						...(answer.reasoning ? { reasoning: answer.reasoning } : {}),
+						explanation: secretExplanation,
+						...(correct ? {} : { error: "概念条件理解偏差" }),
+					} satisfies GradedAttempt;
+				});
+				exam = { ...exam, submittedAt: 1700000910000, attempts: submitAttempts };
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-get") return Response.json({ exam });
+			throw new Error(`考试不应调用普通接口：${cmd.action}`);
 		};
 
 		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
-		// 考试队列只包含 c1 的 2 道题，不含 c2 的 q3
-		const queueItems = document.querySelectorAll('[data-testid^="queue-item-"]');
-		assert.equal(queueItems.length, 2);
-		// 考试中不渲染提示和直接看解法按钮
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 2);
 		assert.equal(document.querySelector('[data-testid="practice-hint-btn"]'), null);
 		assert.equal(document.querySelector('[data-testid="practice-solution-btn"]'), null);
+		assert.ok(
+			document.querySelector<HTMLButtonElement>('[data-testid="exam-finish-btn"]')?.disabled,
+			"至少答一题才可交卷",
+		);
+		assert.ok(!document.body.textContent!.includes(secretExplanation), "交卷前不得泄露解析");
 
-		// 第 1 题选错提交：只显示锁定，绝不泄露解析或正误
+		// 第 1 题选错并保存：只锁定本人选择与思路，不返回正误、解析或 GradedAttempt。
 		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "我以为可导就意味着导函数连续");
 		await click('[data-testid="practice-submit-btn"]');
+		const save1 = commands.find((cmd) => cmd.action === "exam-save");
+		assert.ok(save1 && save1.action === "exam-save");
+		assert.deepEqual(Object.keys(save1).sort(), ["action", "choice", "examId", "questionId", "reasoning"]);
+		assert.equal(save1.questionId, "q1");
+		assert.equal(save1.choice, 1);
+		assert.equal(save1.reasoning, "我以为可导就意味着导函数连续");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+			"保存后应看到自己的选择",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]')?.getAttribute("aria-checked"),
+			"false",
+		);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.disabled, true);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"我以为可导就意味着导函数连续",
+		);
+		assert.ok(document.querySelector('[data-testid="practice-locked-badge"]'));
 		assert.ok(document.querySelector('[data-testid="exam-locked-notice"]'));
 		assert.equal(document.querySelector('[data-testid="practice-feedback"]'), null);
-		assert.ok(!document.body.textContent!.includes(secretExplanation), "交卷前不得泄露出考试解析");
+		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null);
+		assert.ok(!document.body.textContent!.includes(secretExplanation), "未交卷前不得泄露解析");
 		assert.ok(!document.body.textContent!.includes("这题答错了"), "交卷前不得显示对错");
 
-		// 进入第 2 题并提交，然后点击“交卷并查看解析”
 		await click('[data-testid="exam-next-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
 		await click('[data-testid="practice-option-0"]');
 		await click('[data-testid="practice-submit-btn"]');
-		assert.ok(!document.body.textContent!.includes(secretExplanation), "未点击交卷前仍不得泄露解析");
+		const saves = commands.filter((cmd) => cmd.action === "exam-save");
+		assert.equal(saves.length, 2);
+		assert.deepEqual(Object.keys(saves[1]!).sort(), ["action", "choice", "examId", "questionId"]);
+		assert.ok(!document.body.textContent!.includes(secretExplanation), "未提交前仍不得泄露解析");
 
-		await click('[data-testid="exam-next-btn"]');
+		// 已答全时点击交卷直接提交，不再二次确认。
+		assert.equal(document.querySelector('[data-testid="exam-confirm-panel"]'), null);
+		await click('[data-testid="exam-finish-btn"]');
+		assert.equal(document.querySelector('[data-testid="exam-confirm-panel"]'), null);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-submit").length, 1);
 		const report = document.querySelector('[data-testid="exam-report-panel"]');
-		assert.ok(report, "交卷后应展示模拟考试成绩单与解析");
-		assert.ok(report.textContent!.includes(secretExplanation), "交卷后应公布完整解析");
-		assert.ok(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), "有错题时应提供错题复做入口");
+		assert.ok(report, "交卷后应展示成绩单与解析");
+		assert.match(report.textContent ?? "", /共 2 题 · 已答 2 题 · 答对 1 题 · 正确率 50%/);
+		assert.ok(report.textContent!.includes(secretExplanation), "交卷后才公布真实解析");
+		assert.match(report.textContent ?? "", /24 小时内重做/);
+		assert.doesNotMatch(report.textContent ?? "", /查看过解法|使用过提示/);
+		assert.ok(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), "真实错题应可复做");
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-start").length, 1);
+		assert.equal(
+			commands.some((cmd) =>
+				cmd.action === "start" || cmd.action === "answer" || cmd.action === "hint" || cmd.action === "solution",
+			),
+			false,
+			"考试中不得调用普通 start/answer/hint/solution 接口",
+		);
 	});
 
-	it("模拟考试跳答时先回到未答题，全部答完直接交卷且已交卷不可重答", async () => {
+	it("模拟考试跳答先回未答题，全部答完可经继续按钮直接交卷，交卷后不可重答并可重新开考", async () => {
 		const snapshot = makeRichSnapshot();
-		const secretExplanation = "绝密考试解析_跳答场景不得提前泄露";
+		const commands: TestLearningCommand[] = [];
+		const secretExplanation = "绝密考试解析_跳答场景";
+		let exam: LearningExam = makeExam();
+		let startCount = 0;
+
 		const fetchMock: typeof fetch = async (_input, init) => {
-			if (!init?.method || init.method === "GET") {
-				return Response.json(snapshot);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") {
+				startCount += 1;
+				assert.equal(cmd.courseId, "c1");
+				if (exam.submittedAt !== undefined) {
+					exam = makeExam({ id: `exam-${startCount}`, startedAt: 1700000920000 });
+				}
+				return Response.json({ exam });
 			}
-			const cmd = JSON.parse(String(init.body)) as LearningCommand;
-			if (cmd.action === "start") return Response.json({ sessionId: `exam-${cmd.questionId}` });
-			if (cmd.action === "answer") {
-				const qId = cmd.sessionId.replace("exam-", "");
-				const attempt: GradedAttempt = {
-					id: `exam-att-${qId}`,
-					at: 1700000900000,
-					questionId: qId,
-					topicId: qId === "q1" ? "t1" : "t2",
+			if (cmd.action === "exam-save") {
+				const saved = {
+					questionId: cmd.questionId,
 					choice: cmd.choice,
+					...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}),
+				};
+				exam = {
+					...exam,
+					answers: [...exam.answers.filter((answer) => answer.questionId !== cmd.questionId), saved],
+				};
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-submit") {
+				const attempts: GradedAttempt[] = exam.answers.map((answer) => ({
+					id: `att-${exam.id}-${answer.questionId}`,
+					at: 1700000930000,
+					questionId: answer.questionId,
+					topicId: answer.questionId === "q1" ? "t1" : "t2",
+					choice: answer.choice,
 					answer: 0,
-					correct: cmd.choice === 0,
+					correct: answer.choice === 0,
 					assistance: "none",
 					kind: "review",
 					explanation: secretExplanation,
-					error: cmd.choice === 0 ? undefined : "概念条件理解偏差",
-				};
-				return Response.json({ attempt });
+					...(answer.choice === 0 ? {} : { error: "概念条件理解偏差" }),
+				}));
+				exam = { ...exam, submittedAt: 1700000930000, attempts };
+				return Response.json({ exam });
 			}
-			return Response.json({});
+			throw new Error(`考试不应调用普通接口：${cmd.action}`);
 		};
 
 		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
@@ -586,19 +734,288 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(report, "全部作答后进入成绩单");
 		assert.match(report.textContent ?? "", /共 2 题 · 已答 2 题 · 答对 1 题 · 正确率 50%/);
 		assert.ok(report.textContent!.includes(secretExplanation));
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-submit").length, 1);
 
 		// 已交卷后点击队列或再次操作都不能重答或重复交卷。
 		await click('[data-testid="queue-item-1"]');
 		assert.ok(document.querySelector('[data-testid="exam-report-panel"]'));
 		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-locked-notice"]'), null);
 
-		// 重新开考才清空锁定，恢复为未作答卡片。
+		// 重新开考向服务端申请新试卷并清空上一场报告。
 		await click('[data-testid="exam-retake-btn"]');
+		assert.equal(startCount, 2);
 		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
 		assert.equal(
 			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
 			"false",
 		);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-submit").length, 1);
+	});
+
+	it("提前交卷需确认未作答数量且不记错；交卷失败保留已答并可重试", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		let exam: LearningExam = makeExam();
+		let submitCalls = 0;
+		let failSubmitOnce = true;
+
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam });
+			if (cmd.action === "exam-save") {
+				const saved = {
+					questionId: cmd.questionId,
+					choice: cmd.choice,
+					...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}),
+				};
+				exam = { ...exam, answers: [...exam.answers.filter((a) => a.questionId !== cmd.questionId), saved] };
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-submit") {
+				submitCalls += 1;
+				assert.equal(cmd.examId, exam.id);
+				if (failSubmitOnce) {
+					failSubmitOnce = false;
+					return Response.json({ error: "交卷暂时失败，请重试" }, { status: 503 });
+				}
+				const attempts: GradedAttempt[] = exam.answers.map((answer) => ({
+					id: `att-early-${answer.questionId}`,
+					at: 1700000940000,
+					questionId: answer.questionId,
+					topicId: "t1",
+					choice: answer.choice,
+					answer: 0,
+					correct: answer.choice === 0,
+					assistance: "none",
+					kind: "review",
+					explanation: "只对已作答题目的真实解析",
+				}));
+				exam = { ...exam, submittedAt: 1700000940000, attempts };
+				return Response.json({ exam });
+			}
+			throw new Error(`考试不应调用普通接口：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+
+		// 只答 1/2 时点击交卷先出现明确确认，不直接提交。
+		await click('[data-testid="exam-finish-btn"]');
+		assert.equal(submitCalls, 0, "未答全时必须先确认，不能直接交卷");
+		let panel = document.querySelector<HTMLElement>('[data-testid="exam-confirm-panel"]');
+		assert.ok(panel, "应展示提前交卷确认");
+		assert.match(panel.textContent ?? "", /还有\s*1\s*题未作答/);
+		assert.match(panel.textContent ?? "", /不会记为错题/);
+
+		await click('[data-testid="exam-finish-cancel-btn"]');
+		assert.equal(document.querySelector('[data-testid="exam-confirm-panel"]'), null);
+		assert.equal(submitCalls, 0);
+		assert.ok(document.querySelector('[data-testid="exam-locked-notice"]'), "取消后保留已答锁定");
+
+		await click('[data-testid="exam-finish-btn"]');
+		await click('[data-testid="exam-finish-confirm-btn"]');
+		assert.equal(submitCalls, 1);
+		assert.match(
+			document.querySelector('[data-testid="exam-submit-error"]')?.textContent ?? "",
+			/交卷暂时失败/,
+		);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.ok(document.querySelector('[data-testid="exam-locked-notice"]'), "交卷失败不得丢失已答");
+		panel = document.querySelector<HTMLElement>('[data-testid="exam-confirm-panel"]');
+		assert.ok(panel, "交卷失败后保留确认以便原地重试");
+
+		await click('[data-testid="exam-finish-confirm-btn"]');
+		assert.equal(submitCalls, 2);
+		const report = document.querySelector('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		assert.match(report.textContent ?? "", /共 2 题 · 已答 1 题 · 答对 1 题 · 正确率 100% · 未作答 1 题/);
+		const unansweredItem = document.querySelector('[data-testid="exam-report-item-1"]');
+		assert.match(unansweredItem?.textContent ?? "", /未作答/);
+		assert.match(unansweredItem?.textContent ?? "", /未计为错题/);
+		assert.ok(!unansweredItem?.textContent?.includes("回答错误"), "未作答不记错");
+		assert.equal(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), null);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-submit").length, 2);
+	});
+
+	it("保存失败保留草稿可原地重试，刷新与切换模式后恢复服务端进度并显示自己的选择", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		let exam: LearningExam = makeExam({
+			answers: [{ questionId: "q1", choice: 1, reasoning: "既有思路" }],
+		});
+		let failSaveOnce = true;
+
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") {
+				assert.equal(cmd.courseId, "c1");
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-save") {
+				if (failSaveOnce) {
+					failSaveOnce = false;
+					return Response.json({ error: "保存失败，请重试" }, { status: 503 });
+				}
+				const saved = {
+					questionId: cmd.questionId,
+					choice: cmd.choice,
+					...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}),
+				};
+				exam = { ...exam, answers: [...exam.answers.filter((a) => a.questionId !== cmd.questionId), saved] };
+				return Response.json({ exam });
+			}
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 1\/2/);
+		// 恢复进度优先落在未答的第 2 题。
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+
+		// 回到已保存的第 1 题：显示服务端保存的选择与思路，已锁定。
+		await click('[data-testid="queue-item-0"]');
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"既有思路",
+		);
+		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null);
+
+		// 第 2 题保存失败：保留选择与思路草稿且不锁定；再次提交原地重试成功。
+		await click('[data-testid="queue-item-1"]');
+		await click('[data-testid="practice-option-0"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "我的推导草稿");
+		await click('[data-testid="practice-submit-btn"]');
+		assert.match(
+			document.querySelector('[data-testid="practice-action-error"]')?.textContent ?? "",
+			/保存失败/,
+		);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"false",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]')?.getAttribute("aria-checked"),
+			"true",
+			"保存失败后保留已选选项",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"我的推导草稿",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.disabled,
+			false,
+		);
+
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-save").length, 2);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]')?.disabled, true);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.disabled,
+			true,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-action-error"]'), null);
+		assert.ok(!document.body.textContent!.includes("回答正确"), "按题保存后不显示正误");
+
+		// 切换到今日复习再回到模拟考试：服务端进度恢复，仍看到自己的选择。
+		await click('[data-testid="mode-review-btn"]');
+		assert.ok(document.querySelector('[data-testid="review-practice-card"]'));
+		assert.equal(document.querySelector('[data-testid="exam-scope-banner"]'), null);
+		await click('[data-testid="mode-exam-btn"]');
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 2\/2/);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(document.querySelector('[data-testid="practice-submit-btn"]'), null);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-start").length, 2);
+		assert.ok(
+			!commands.some((cmd) => cmd.action === "hint" || cmd.action === "solution" || cmd.action === "answer"),
+		);
+	});
+
+	it("交卷后错题复做进入真实复习练习，且重新开考使用新试卷编号", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		let exam: LearningExam = makeExam({ questionIds: ["q1"] });
+
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam });
+			if (cmd.action === "exam-save") {
+				exam = {
+					...exam,
+					answers: [{ questionId: cmd.questionId, choice: cmd.choice, ...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}) }],
+				};
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-submit") {
+				exam = {
+					...exam,
+					submittedAt: 1700000950000,
+					attempts: [
+						{
+							id: "att-wrong-q1",
+							at: 1700000950000,
+							questionId: "q1",
+							topicId: "t1",
+							choice: 1,
+							answer: 0,
+							correct: false,
+							assistance: "none",
+							kind: "review",
+							explanation: "可导必连续。",
+							error: "混淆概念",
+						},
+					],
+				};
+				return Response.json({ exam });
+			}
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-1"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="exam-finish-btn"]');
+		assert.ok(document.querySelector('[data-testid="exam-report-panel"]'));
+		assert.ok(document.querySelector('[data-testid="exam-redo-wrong-btn"]'));
+
+		// 错题复做离开考试模式，走常规真实 start/answer 练习。
+		await click('[data-testid="exam-redo-wrong-btn"]');
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-scope-banner"]'), null);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		const lastStart = commands.filter((cmd) => cmd.action === "start").at(-1);
+		assert.ok(lastStart && lastStart.action === "start");
+		assert.equal(lastStart.questionId, "q1");
 	});
 
 	it("提交失败时保留选项与思路草稿不锁定；答题后点击生成变式先 generate 再 start", async () => {
@@ -676,6 +1093,56 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		const genIdx = trace.lastIndexOf("generate");
 		const startIdx = trace.lastIndexOf("start");
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际: ${trace.join(" -> ")}`);
+	});
+
+	it("交卷响应未带 attempts 时通过 exam-get 读取已交报告，不伪造判题记录", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		let exam: LearningExam = makeExam({ questionIds: ["q1"] });
+		const attempt: GradedAttempt = {
+			id: "att-from-exam-get",
+			at: 1700000970000,
+			questionId: "q1",
+			topicId: "t1",
+			choice: 0,
+			answer: 0,
+			correct: true,
+			assistance: "none",
+			kind: "review",
+			explanation: "服务端 exam-get 返回的真实解析",
+		};
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam });
+			if (cmd.action === "exam-save") {
+				exam = { ...exam, answers: [{ questionId: cmd.questionId, choice: cmd.choice }] };
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-submit") {
+				exam = { ...exam, submittedAt: 1700000970000 };
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-get") {
+				assert.equal(cmd.examId, exam.id);
+				return Response.json({ exam: { ...exam, attempts: [attempt] } });
+			}
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="exam-finish-btn"]');
+		assert.deepEqual(
+			commands.map((cmd) => cmd.action),
+			["exam-start", "exam-save", "exam-submit", "exam-get"],
+		);
+		const report = document.querySelector('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		assert.match(report.textContent ?? "", /服务端 exam-get 返回的真实解析/);
+		assert.match(report.textContent ?? "", /共 1 题 · 已答 1 题 · 答对 1 题 · 正确率 100%/);
 	});
 });
 
@@ -840,6 +1307,7 @@ describe("ReviewWorkspace 冻结本轮与迟到请求", () => {
 		let getCount = 0;
 		let releaseAnswerRefresh: ((response: Response) => void) | undefined;
 		let releaseGenerate: ((response: Response) => void) | undefined;
+		let examStartCount = 0;
 		const fetchMock: typeof fetch = async (_input, init) => {
 			if (!init?.method || init.method === "GET") {
 				getCount += 1;
@@ -850,7 +1318,13 @@ describe("ReviewWorkspace 冻结本轮与迟到请求", () => {
 				}
 				return Response.json(base);
 			}
-			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") {
+				examStartCount += 1;
+				return Response.json({
+					exam: makeExam({ id: `exam-late-${examStartCount}`, questionIds: ["q1", "q2"] }),
+				});
+			}
 			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
 			if (cmd.action === "generate") {
 				return await new Promise<Response>((resolve) => {
@@ -1018,6 +1492,210 @@ describe("ReviewWorkspace 冻结本轮与迟到请求", () => {
 		assert.match(feedback.textContent ?? "", /看过解法后答对/);
 		assert.match(feedback.textContent ?? "", /查看过解法（不计为独立通过）/);
 		assert.ok(!feedback.textContent!.includes("独立完成"), "看过答案不得显示独立完成");
+	});
+
+	it("24 小时内重做答对只标为重做且不计独立，不写成查看解法或使用提示", async () => {
+		const base = makeRichSnapshot();
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(base);
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				const attempt: GradedAttempt = {
+					id: "att-repeat",
+					at: 1700000850000,
+					questionId: cmd.sessionId.replace("sess-", ""),
+					topicId: "t1",
+					choice: cmd.choice,
+					answer: 0,
+					correct: true,
+					assistance: "repeat",
+					kind: "practice",
+					explanation: "重做后答对。",
+				};
+				return Response.json({ attempt });
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		const feedback = document.querySelector('[data-testid="practice-feedback"]');
+		assert.ok(feedback);
+		assert.match(feedback.textContent ?? "", /重做后答对/);
+		assert.match(feedback.textContent ?? "", /24 小时内重做/);
+		assert.match(feedback.textContent ?? "", /不计为独立通过/);
+		assert.doesNotMatch(feedback.textContent ?? "", /查看过解法|看过解法|使用提示|使用过提示|独立完成/);
+	});
+});
+
+describe("模拟考试迟到响应不串卷", () => {
+	it("切换考试课程时迟到的 exam-start 不覆盖最新试卷", async () => {
+		const base = makeRichSnapshot();
+		let releaseC1: ((response: Response) => void) | undefined;
+		const starts: string[] = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(base);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") {
+				starts.push(cmd.courseId);
+				if (cmd.courseId === "c1") {
+					return await new Promise<Response>((resolve) => {
+						releaseC1 = resolve;
+					});
+				}
+				return Response.json({
+					exam: makeExam({ id: "exam-c2", courseId: "c2", questionIds: ["q3"] }),
+				});
+			}
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.ok(releaseC1, "应已发起 c1 exam-start");
+		assert.ok(document.querySelector('[data-testid="exam-start-loading"]'));
+
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.deepEqual(starts, ["c1", "c2"]);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 1);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /线性代数/);
+
+		await act(async () => {
+			releaseC1?.(Response.json({
+				exam: makeExam({ id: "exam-c1", courseId: "c1", questionIds: ["q1", "q2"] }),
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 1);
+		assert.ok(!document.body.textContent!.includes("函数 f(x)"), "旧课程试卷不得迟到覆盖当前试卷");
+	});
+
+	it("迟到的 exam-save 不锁定新试卷或覆盖新课程进度", async () => {
+		const base = makeRichSnapshot();
+		let releaseSave: ((response: Response) => void) | undefined;
+		const exam1 = makeExam({ id: "exam-save-1", courseId: "c1", questionIds: ["q1", "q2"] });
+		const exam2 = makeExam({ id: "exam-save-2", courseId: "c2", questionIds: ["q3"] });
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(base);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") {
+				return Response.json({ exam: cmd.courseId === "c1" ? exam1 : exam2 });
+			}
+			if (cmd.action === "exam-save") {
+				assert.equal(cmd.examId, "exam-save-1");
+				return await new Promise<Response>((resolve) => {
+					releaseSave = resolve;
+				});
+			}
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.ok(releaseSave, "保存请求应在途");
+
+		// 保存未返回时切换到另一门课程，拿到新试卷。
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 0\/1/);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"false",
+		);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="exam-finish-btn"]')?.disabled, true);
+
+		await act(async () => {
+			releaseSave?.(Response.json({
+				exam: { ...exam1, answers: [{ questionId: "q1", choice: 0 }] },
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 0\/1/);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"false",
+			"旧试卷保存响应不得锁定新试卷",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]')?.getAttribute("aria-checked"),
+			"false",
+		);
+	});
+
+	it("迟到的 exam-submit 响应不覆盖新试卷或切回成绩单", async () => {
+		const base = makeRichSnapshot();
+		let releaseSubmit: ((response: Response) => void) | undefined;
+		let startCount = 0;
+		const exam1 = makeExam({ id: "exam-submit-1", courseId: "c1", questionIds: ["q1"] });
+		const exam2 = makeExam({ id: "exam-submit-2", courseId: "c1", questionIds: ["q2"] });
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(base);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") {
+				startCount += 1;
+				return Response.json({ exam: startCount === 1 ? exam1 : exam2 });
+			}
+			if (cmd.action === "exam-save") {
+				return Response.json({
+					exam: { ...exam1, answers: [{ questionId: cmd.questionId, choice: cmd.choice }] },
+				});
+			}
+			if (cmd.action === "exam-submit") {
+				return await new Promise<Response>((resolve) => {
+					releaseSubmit = resolve;
+				});
+			}
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="exam-finish-btn"]');
+		assert.ok(releaseSubmit, "已答全应直接发起交卷");
+
+		await click('[data-testid="mode-review-btn"]');
+		assert.ok(document.querySelector('[data-testid="practice-prompt"]'));
+		assert.equal(document.querySelector('[data-testid="exam-scope-banner"]'), null);
+		await click('[data-testid="mode-exam-btn"]');
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+
+		await act(async () => {
+			releaseSubmit?.(Response.json({
+				exam: {
+					...exam1,
+					submittedAt: 1700000960000,
+					attempts: [
+						{
+							id: "att-late-submit",
+							at: 1700000960000,
+							questionId: "q1",
+							topicId: "t1",
+							choice: 0,
+							answer: 0,
+							correct: true,
+							assistance: "none",
+							kind: "review",
+							explanation: "迟到交卷的保密解析",
+						},
+					],
+				},
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(
+			document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "",
+			/链式法则/,
+			"迟到交卷不得覆盖新试卷",
+		);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.ok(!document.body.textContent!.includes("迟到交卷的保密解析"));
 	});
 });
 

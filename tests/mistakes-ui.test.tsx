@@ -649,7 +649,49 @@ describe("错题三态与重复错因契约", () => {
 			}),
 			"pending",
 		);
+		assert.equal(
+			deriveMistakeStatus({
+				...mistake,
+				history: [wrong, { ...solutionCorrect, id: "att-repeat", assistance: "repeat" }],
+			}),
+			"pending",
+			"24 小时内重做即使答对也不算独立订正",
+		);
 		assert.equal(countRepeatedErrorReason(mistake.history, wrong.error), 1);
+	});
+
+	it("24 小时内重做在错题本中标为重做，不冒充查看解法或使用提示", async () => {
+		const base = makeMistakeSnapshot();
+		const wrong = base.mistakes[0]!.attempt;
+		const repeatCorrect: GradedAttempt = {
+			...wrong,
+			id: "att-repeat-correct",
+			at: wrong.at + 2000,
+			choice: 0,
+			answer: 0,
+			correct: true,
+			assistance: "repeat",
+			reasoning: "重做时独立推导",
+			explanation: "重做后答对。",
+		};
+		const snapshot: LearningSnapshot = {
+			...base,
+			mistakes: [
+				{
+					question: base.mistakes[0]!.question,
+					attempt: wrong,
+					history: [wrong, repeatCorrect],
+				},
+			],
+		};
+		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待订正/);
+		await click('[data-testid="mistake-toggle-history-mq1"]');
+		const historyPanel = document.querySelector<HTMLElement>('[data-testid="mistake-history-panel-mq1"]');
+		assert.ok(historyPanel);
+		assert.match(historyPanel.textContent ?? "", /24 小时内重做/);
+		assert.doesNotMatch(historyPanel.textContent ?? "", /查看过解法|使用过提示/);
 	});
 
 	it("错题卡片展示三态、重复错因次数与一键变式入口，并可按待复习筛选", async () => {

@@ -225,7 +225,9 @@ export function ReviewPracticeCard({
 			? "solution"
 			: attempt?.assistance === "hint" || usedHintRef.current
 				? "hint"
-				: "none";
+				: attempt?.assistance === "repeat"
+					? "repeat"
+					: "none";
 	const nextButtonText = continueLabel ?? (hasNext ? "继续下一题" : "查看本轮小结");
 
 	return (
@@ -509,7 +511,9 @@ export function ReviewPracticeCard({
 										? "看过解法后答对"
 										: effectiveAssistance === "hint"
 											? "使用提示后答对"
-											: "回答正确"}
+											: effectiveAssistance === "repeat"
+												? "重做后答对"
+												: "回答正确"}
 								</span>
 							</>
 						) : (
