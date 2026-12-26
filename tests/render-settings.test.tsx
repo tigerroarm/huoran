@@ -64,7 +64,12 @@ describe("SettingsDialog (the designed surface, SSR)", () => {
 			["core-plugins", "内置插件", "plug"],
 			["plugins", "社区插件", "puzzle"],
 		];
-		assert.ok(document.querySelector('[data-testid="settings-nav"]')!.classList.contains("w-48"), "approved 192px sidebar leaves room for the icon and 社区插件 label");
+		const nav = document.querySelector('[data-testid="settings-nav"]')!;
+		// 移动端/窄平板(<md)设置分区改为顶部全宽横向滚动，避免固定 192px 左侧栏挤压 320/390px 正文；
+		// 桌面(>=md)保持 192px(md:w-48) 左侧分栏，禁止退回无条件 w-48（反例约束）。
+		assert.equal(nav.classList.contains("w-48"), false, "navigation must not pin 192px width on mobile viewports");
+		assert.ok(nav.classList.contains("w-full") && nav.classList.contains("overflow-x-auto"), "mobile navigation spans full width with horizontal scrolling");
+		assert.ok(nav.classList.contains("md:w-48") && nav.classList.contains("md:overflow-y-auto"), "desktop keeps the approved 192px vertical sidebar");
 		assert.ok(document.querySelector('[data-testid="settings-dialog"]')!.classList.contains("w-[920px]"), "overall dialog width is unchanged");
 		const buttons = [...document.querySelectorAll('[data-testid="settings-nav"] button')];
 		assert.deepEqual(buttons.map(button => button.textContent), expected.map(([, label]) => label));

@@ -30,7 +30,7 @@ import {
 	type ReactElement,
 	type ReactNode,
 } from "react";
-import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, XIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import type { CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -144,6 +144,7 @@ export function SettingsDialogBody({
 	const [fileAccessError, setFileAccessError] = useState<string | null>(null);
 	// MenuShell open-count — drives the content column's scroll lock.
 	const [openMenus, setOpenMenus] = useState(0);
+	const navRef = useRef<HTMLElement | null>(null);
 	const contentRef = useRef<HTMLDivElement | null>(null);
 	// Scroll-lock (fix wave, owner ruling: the scrollbar MAY stay,
 	// scrolling must NOT happen, nothing may move): the content column
@@ -201,6 +202,37 @@ export function SettingsDialogBody({
 		{ id: "plugins", label: "社区插件", icon: PuzzleIcon },
 		...enabledPlugins.map(plugin => ({ id: `plugin:${plugin.info.id}` as const, label: plugin.info.manifest?.name ?? plugin.info.id })),
 	];
+
+	// 移动端与窄平板下设置分区改为顶部横向滚动：仅当导航栏存在横向溢出时，
+	// 将当前激活分区项自动居中滚入可视区域，避免深链打开或切换后激活项落在屏幕外；
+	// 桌面端左侧栏不产生横向滚动，不会触发多余滚动。
+	// 若同一次渲染刚收到新的 navigationRequest 且 active 尚未同步到 initialSection，
+	// 跳过本次过渡帧，等下一次渲染切到目标分区后再居中，避免先滚向旧分区的抖动。
+	const lastNavRequestRef = useRef(navigationRequest);
+	useEffect(() => {
+		const navRequestChanged = lastNavRequestRef.current !== navigationRequest;
+		lastNavRequestRef.current = navigationRequest;
+		if (navRequestChanged && active !== initialSection) return;
+		const nav = navRef.current;
+		if (!nav || nav.scrollWidth <= nav.clientWidth) return;
+		const activeItem = nav.querySelector<HTMLElement>('[aria-current="true"]');
+		if (activeItem && typeof activeItem.scrollIntoView === "function") {
+			activeItem.scrollIntoView({ block: "nearest", inline: "center", behavior: "auto" });
+		}
+	}, [active, initialSection, selected, navigationRequest, navSections.length]);
+
+	// 移动端软键盘弹出时，表单控件聚焦后尽量滚入设置正文可视区域；
+	// 必须确认目标真实位于 settings-content DOM 内，避免 React 合成事件从 portaled MenuShell 冒泡误触发。
+	const handleContentFocus = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
+		const target = event.target;
+		const content = contentRef.current;
+		if (!content || !(target instanceof HTMLElement) || !content.contains(target)) return;
+		const tag = target.tagName;
+		if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return;
+		if (typeof target.scrollIntoView === "function") {
+			target.scrollIntoView({ block: "nearest", inline: "nearest" });
+		}
+	}, []);
 
 	// A save may finish after its original dialog closes. Publish its
 	// acknowledged snapshot to whichever Settings instance is mounted now.
@@ -340,12 +372,13 @@ export function SettingsDialogBody({
 			aria-modal="true"
 			aria-label="设置"
 			data-testid="settings-dialog"
-			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			// 移动端用 90dvh 与 8px 外边距避免软键盘遮挡和 320px 下过窄；md 起恢复既有 920×620 桌面分栏尺寸。
+			className="settings-dialog-pop flex h-[90dvh] max-h-[90dvh] w-[920px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl md:h-[620px] md:max-h-[85vh] md:max-w-[90vw]"
 			onClick={(e) => e.stopPropagation()}
 		>
 			{/* Header — the app's quiet CMU title language. */}
-			<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
-				<h2 className="font-title text-2xl tracking-tight">设置</h2>
+			<header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 md:h-15 md:px-5">
+				<h2 className="min-w-0 truncate font-title text-xl tracking-tight md:text-2xl">设置</h2>
 				<Hint
 						// Esc closes through the shared interaction owner.
 						label="关闭"
@@ -356,48 +389,45 @@ export function SettingsDialogBody({
 					type="button"
 					aria-label="关闭设置"
 					data-testid="settings-close"
-					className="ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="ml-auto flex size-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:size-7"
 					onClick={onClose}
 				>
-					<svg
-						viewBox="0 0 16 16"
-						className="mx-auto size-3.5"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="1.5"
-					>
-						<path d="M4 4l8 8M12 4l-8 8" />
-					</svg>
+					<XIcon aria-hidden="true" focusable="false" className="size-4 md:size-3.5" />
 				</button>
 					</Hint>
 			</header>
 
-			<div className="flex min-h-0 flex-1">
-				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. */}
+			<div className="flex min-h-0 flex-1 flex-col md:flex-row">
+				{/* 手机与窄平板(<md)将同一组分区导航紧凑置顶横向滚动，桌面(>=md)保持 192px 左侧纵向分栏；
+				    保持单一 <nav>、8 个内置图标和 2 条分隔线以兼容既有测试与键盘/语义契约。 */}
 				<nav
+					ref={navRef}
 					aria-label="设置分区"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
+					className="flex w-full shrink-0 flex-row items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border px-2 py-1.5 md:min-h-0 md:w-48 md:flex-col md:items-stretch md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0 md:p-2"
 				>
 					{navSections.map((s, index) => (
-						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 border-border" />}
+						<div key={s.id} className="flex shrink-0 items-center md:block">
+							{index === SECTIONS.length && (
+								<hr className="mx-1 h-5 w-px shrink-0 border-0 bg-border md:mx-0 md:my-2 md:h-auto md:w-auto md:border-t md:bg-transparent" />
+							)}
 							<button
 								type="button"
 								data-testid={`settings-nav-${s.id}`}
 								aria-current={selected === s.id}
-								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
+								className={`flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-sm px-3 py-2 text-left font-ui text-sm transition-colors md:min-h-0 md:w-full md:whitespace-normal md:break-words md:py-1.5 ${
 									selected === s.id
-										? "bg-accent text-foreground"
+										? "bg-accent font-medium text-foreground ring-1 ring-inset ring-border md:font-normal md:ring-0"
 										: "text-muted-foreground hover:bg-accent hover:text-foreground"
 								}`}
 								onClick={() => setActive(s.id)}
 							>
 								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
-								<span className="min-w-0">{s.label}</span>
+								<span className="min-w-0 max-w-44 truncate md:max-w-none md:whitespace-normal">{s.label}</span>
 							</button>
-							{s.id === "plugins" && <hr className="my-2 border-border" />}
+							{s.id === "plugins" && (
+								<hr className="mx-1 h-5 w-px shrink-0 border-0 bg-border md:mx-0 md:my-2 md:h-auto md:w-auto md:border-t md:bg-transparent" />
+							)}
 						</div>
 					))}
 				</nav>
@@ -410,7 +440,8 @@ export function SettingsDialogBody({
 				    nothing may shift when the lock engages. */}
 				<div
 					ref={contentRef}
-					className="min-w-0 flex-1 overflow-y-auto"
+					onFocus={handleContentFocus}
+					className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain scroll-pb-16"
 					data-testid="settings-content"
 				>
 					{error && !activePluginId && selected !== "plugins" && selected !== "core-plugins" && (
