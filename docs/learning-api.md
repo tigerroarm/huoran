@@ -1,0 +1,56 @@
+# 学习 API
+
+接口服务于单个学习空间。浏览器里的应用走同源请求，本机脚本也可连接回环地址。公开示范站拒绝个人接口。请在可信环境运行客户端，把访问控制放在部署入口。桌面版的内置服务还需要桌面端授权，不能拿普通请求直接访问。
+
+## 读今天的计划
+
+在仓库根目录启动个人网页版，再运行下面的只读示例。把端口改为本机服务实际使用的端口。
+
+```bash
+node --import tsx --input-type=module -e '
+import { createLearningClient } from "./src/sdk/learning.ts";
+const app = createLearningClient({ baseUrl: "http://127.0.0.1:3000" });
+const today = await app.getHomeSnapshot({ minutes: 10, timeZone: "Asia/Shanghai" });
+console.table(today.plan.map(({ title, kind, minutes }) => ({ title, kind, minutes })));
+console.log(today.stats);
+'
+```
+
+`GET /api/huoran/learning?view=home` 返回课程、知识点、计划和统计，不含完整题面或学生原始作答。不传 `view` 返回题目和错题历史。`minutes` 取 1 到 480，`timeZone` 使用 IANA 时区，`courseId` 限定课程。`scope` 默认只看在学课程，`archived` 只读归档，`all` 全部读取。归档课程不进日计划。
+
+## 排课策略
+
+`GET /api/huoran/learning/policy` 读取当前设置。`POST` 到同一地址会替换整份设置，传 `{}` 恢复默认。下面的调用会写入当前学习空间，使用前可先用 `getPolicy()` 保留原设置。
+
+```ts
+await app.setPolicy({
+  maxTasks: 3,
+  examSprintDays: 10,
+  taskMinutes: { repair: 3, review: 4, learn: 12 },
+  prerequisiteStages: ["independent", "transfer", "mastered"],
+});
+```
+
+最多安排 1 到 100 项任务，考前冲刺窗口为 0 到 180 天。每种任务可设为 1 到 120 分钟，可选类型有 `review`、`repair`、`variant`、`learn`、`check`。前置阶段是允许进入新课的阶段清单。时长还会受今日总预算和课程预算限制。策略不能调整答题得分和延迟复习的七天门槛。
+
+## 课程与题目
+
+`POST /api/huoran/learning` 接收带 `action` 的 JSON。字段与返回类型见[学习契约](../src/core/learning.ts)，[本地客户端](../src/sdk/learning.ts)提供相同的操作。时间戳由服务端记录，选项下标从 0 开始。
+
+| 操作 | 请求要点 |
+| --- | --- |
+| 创建、更新和归档 | `create` 提交课程与知识点。`update` 提交目标、考试日期和分钟数。`archive` 提交课程 ID 和 `archived` 布尔值 |
+| 导入课程包 | `import` 的 `pack` 可以是 `"calculus"` 或[版本 1 课程包对象](../src/core/course-pack.ts)。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
+| 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
+| 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
+| 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷 |
+
+同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
+
+## 分享和备份
+
+`GET /api/huoran/learning/pack?courseId=…` 导出课程内容，包括题目、答案和解析，不含作答历史。分享前请核对课程目标和来源引用。课程包是数据文件，不会执行脚本。
+
+`GET /api/huoran/learning/coaching?courseId=…` 返回课程报告与本地教师建议。交换时仅发送单独的 `report` 文件。教师反馈由学生预览后用 `POST` 提交 `action`（`save` 或 `remove`）、`courseId` 和 `feedback`。报告和建议的结构见[交换契约](../src/core/course-coaching.ts)。文件不验证作者身份，分享前请确认收件人。
+
+完整迁移请用[备份工具](huoran-backup.md)。学习库保留 SQLite 事务记录，旧数据库首次打开时自动升级。

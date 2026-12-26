@@ -2,7 +2,9 @@
 
 ## User guides
 
-- [上手](getting-started.md) — 连接模型、开始学习、记忆、讲义和导入资料。
+- [上手](getting-started.md)介绍如何体验示范课、按资料学习、重做错题和交换反馈。
+- [个人部署](deploy.md)、[学习组隔离部署](classroom.md)和[备份与迁移](huoran-backup.md)说明数据放在哪里，怎样换机和恢复。
+- [学习 API](learning-api.md)介绍课程包、证据和个性化排课。
 - [Keyboard shortcuts](keyboard.md) — defaults, rebinding, and navigation.
 - [Claude Code](claude-code.md) — use an installed CLI and troubleshoot its connection.
 - [Custom and local models](custom-providers.md) — configure an OpenAI-compatible endpoint.
