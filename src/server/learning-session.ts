@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import scheduler from "../../plugins/flashcards/src/scheduler.cjs";
-import type { GradedAttempt, LearningCommand, LearningResult, LearningTopic } from "../core/learning.ts";
+import type { GradedAttempt, LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
 import { LearningAccumulator, LEARNING_DELAYED_REVIEW_DAYS } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
@@ -71,6 +71,14 @@ export function getHelp(store: LearningLedger, session: StoredSession, question:
 	const assistance = action === "solution" || session.assistance === "solution" ? "solution" : "hint";
 	store.saveSession({ ...session, started: now, assistance });
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
+}
+
+/** 查看已核对的原文定位等同于获得提示；保留更强的看解答记录，并沿用 24h 辅助窗口。 */
+export function recordReference(store: LearningLedger, session: StoredSession,
+	materialRef: MaterialReference, now: number): LearningResult {
+	const assistance = strongestAssistance(session.assistance, "hint");
+	store.saveSession({ ...session, started: now, assistance });
+	return { materialRef: { ...materialRef } };
 }
 
 /** 生成一条判题记录；类别由调用方按服务端时序判定，或先写入占位类别等待统一重放。 */
@@ -192,7 +200,8 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 	return attempt;
 }
 
-export function actOnSession(store: LearningLedger, input: Extract<LearningCommand, {sessionId:string}>, now: number): LearningResult {
+export function actOnSession(store: LearningLedger,
+	input: Extract<LearningCommand, { action: "answer" | "hint" | "solution"; sessionId: string }>, now: number): LearningResult {
 	const existing = store.attempt(input.sessionId);
 	if (existing) {
 		if (input.action === "answer" && existing.choice === input.choice) return { attempt: existing };

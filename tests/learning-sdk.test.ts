@@ -237,6 +237,21 @@ describe("LearningClient 交互、考试与导出", () => {
 		}
 	});
 
+	it("reference 只提交会话 ID 并返回服务端核对后的 materialRef", async () => {
+		const materialRef = { id: "mat_ref", line: 6, page: 2, revision: "rev_1" };
+		const { calls, fetchImpl } = makeJsonFetch({ materialRef });
+		const client = createLearningClient({ fetch: fetchImpl });
+		const controller = new AbortController();
+		const result = await client.reference("s1", { signal: controller.signal });
+
+		assert.deepEqual(result, { materialRef });
+		assert.equal(calls[0]?.url, "/api/huoran/learning");
+		assert.equal(calls[0]?.init?.method, "POST");
+		assert.deepEqual(calls[0]?.init?.headers, { "content-type": "application/json" });
+		assert.equal(calls[0]?.init?.signal, controller.signal);
+		assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { action: "reference", sessionId: "s1" });
+	});
+
 	it("导出课程包使用正确编码的 query 并校验为合法 CoursePack", async () => {
 		const { calls, fetchImpl } = makeJsonFetch(coursePack);
 		const client = new LearningClient({ fetch: fetchImpl });

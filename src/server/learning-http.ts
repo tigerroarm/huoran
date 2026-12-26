@@ -27,6 +27,7 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("start"), questionId: id }),
 	z.strictObject({ action: z.literal("hint"), sessionId: id }),
 	z.strictObject({ action: z.literal("solution"), sessionId: id }),
+	z.strictObject({ action: z.literal("reference"), sessionId: id }),
 	z.strictObject({ action: z.literal("answer"), sessionId: id, choice, reasoning }),
 	z.strictObject({ action: z.literal("understood"), topicId: id }),
 	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional() }),

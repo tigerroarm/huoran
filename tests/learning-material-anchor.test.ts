@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import type { LearningCourse, LearningTopic, MaterialReference } from "../src/core/index.ts";
 
 // 在加载服务端模块前隔离数据目录、模型凭据与配置；全过程离线。
@@ -504,4 +505,173 @@ test("异步生成期间材料被改写或删除时拒绝入库，完整课包�
 	);
 	assert.equal(storedCourse(deletionCourse.body.courseId!).questions.length, 0);
 	assert.equal(networkCalls, 0);
+});
+
+const postLearning = (body: unknown) => learningPost(new Request("http://localhost/api/huoran/learning", {
+	method: "POST",
+	headers: { "content-type": "application/json" },
+	body: JSON.stringify(body),
+}));
+
+async function postLearningJson(body: unknown) {
+	const response = await postLearning(body);
+	return { status: response.status, body: await response.json() as { error?: string } & Record<string, unknown> };
+}
+
+function sessionEvidence(sessionId: string) {
+	const ledger = new LearningLedger(learningFile());
+	try {
+		const session = ledger.session(sessionId);
+		return { assistance: session?.assistance, started: session?.started };
+	} finally { ledger.close(); }
+}
+
+function attemptsForQuestion(questionId: string) {
+	const ledger = new LearningLedger(learningFile());
+	try {
+		const topicId = ledger.question(questionId)?.topicId;
+		return topicId ? ledger.attempts(topicId).filter(attempt => attempt.questionId === questionId).length : 0;
+	} finally { ledger.close(); }
+}
+
+test("查看原文只记提示并保持重复、跨页、模拟考与更强辅助语义，且不泄露答案", async () => {
+	const material = await addMaterial("原文提示.md", "# 原文提示\n\n## 导数\n导数描述瞬时变化率。\n");
+	const created = await postCourse({ title: "原文提示课程", topics: ["导数"], sourceId: material.id,
+		topicAnchors: [{ title: "导数", line: 3 }] });
+	assert.equal(created.status, 200, created.body.error);
+	const courseId = created.body.courseId!;
+	const topic = storedCourse(courseId).topics[0]!;
+	generateSettings();
+	stubModel(modelJson("导数描述什么？"));
+	const run = (command: Parameters<typeof runLearningCommand>[0]) =>
+		runLearningCommand(command, new AbortController().signal);
+	const generated = await run({ action: "generate", topicId: topic.id });
+	const question = storedCourse(courseId).questions.find(item => item.id === generated.questionId)!;
+	const ref = question.materialRef!;
+	assert.ok(ref);
+
+	const sessionId = (await run({ action: "start", questionId: question.id })).sessionId!;
+	const first = await run({ action: "reference", sessionId });
+	assert.deepEqual(first, { materialRef: ref });
+	assert.deepEqual(Object.keys(first), ["materialRef"]);
+	assert.equal(sessionEvidence(sessionId).assistance, "hint");
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	// 重复查看幂等，刷新/跨页复用未交卷会话且不创建作答。
+	assert.deepEqual(await run({ action: "reference", sessionId }), { materialRef: ref });
+	assert.equal((await run({ action: "start", questionId: question.id })).sessionId, sessionId);
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	const http = await postLearningJson({ action: "reference", sessionId });
+	assert.equal(http.status, 200);
+	assert.deepEqual(http.body, { materialRef: ref });
+	for (const invalid of [
+		{ action: "reference" },
+		{ action: "reference", sessionId, materialRef: ref },
+		{ action: "reference", sessionId, materialId: material.id },
+	]) {
+		const rejected = await postLearningJson(invalid);
+		assert.equal(rejected.status, 400);
+		assert.equal(typeof rejected.body.error, "string");
+	}
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	// 模拟考锁定/交卷继承同一开放会话的提示证据。
+	const exam = (await run({ action: "exam-start", courseId })).exam!;
+	await run({ action: "exam-save", examId: exam.id, questionId: question.id, choice: question.answer });
+	const submitted = (await run({ action: "exam-submit", examId: exam.id })).exam!;
+	assert.equal(submitted.attempts?.find(item => item.questionId === question.id)?.assistance, "hint");
+
+	const answered = await run({ action: "answer", sessionId, choice: question.answer });
+	assert.equal(answered.attempt?.assistance, "hint");
+	const attemptsAfterAnswer = attemptsForQuestion(question.id);
+	const duplicate = await postLearningJson({ action: "reference", sessionId });
+	assert.equal(duplicate.status, 409);
+	assert.match(duplicate.body.error ?? "", /已提交/);
+	assert.equal(attemptsForQuestion(question.id), attemptsAfterAnswer);
+
+	// 已经看了解答的会话再点原文不能降级为轻提示。
+	const solutionSession = (await run({ action: "start", questionId: question.id })).sessionId!;
+	assert.notEqual(solutionSession, sessionId);
+	await run({ action: "solution", sessionId: solutionSession });
+	const afterSolution = await run({ action: "reference", sessionId: solutionSession });
+	assert.deepEqual(afterSolution, { materialRef: ref });
+	assert.equal(sessionEvidence(solutionSession).assistance, "solution");
+});
+
+test("查看原文拒绝无定位、材料缺失、未核对与版本或行失效，且失败不写提示", async () => {
+	const run = (command: Parameters<typeof runLearningCommand>[0]) =>
+		runLearningCommand(command, new AbortController().signal);
+	const noSource = await run({ action: "import", pack: "calculus" });
+	const noRefQuestion = storedCourse(noSource.courseId!).questions[0]!;
+	const noRefSession = (await run({ action: "start", questionId: noRefQuestion.id })).sessionId!;
+	const beforeNoRef = sessionEvidence(noRefSession);
+	const noRef = await postLearningJson({ action: "reference", sessionId: noRefSession });
+	assert.equal(noRef.status, 409);
+	assert.match(noRef.body.error ?? "", /没有可查看/);
+	assert.deepEqual(sessionEvidence(noRefSession), beforeNoRef);
+	assert.equal(attemptsForQuestion(noRefQuestion.id), 0);
+
+	const originalText = "# 失效原文\n\n## 定理\n原正文。\n";
+	const material = await addMaterial("失效原文.md", originalText);
+	const created = await postCourse({ title: "失效原文课程", topics: ["定理"], sourceId: material.id,
+		topicAnchors: [{ title: "定理", line: 3 }] });
+	assert.equal(created.status, 200, created.body.error);
+	const courseId = created.body.courseId!;
+	const topic = storedCourse(courseId).topics[0]!;
+	generateSettings();
+	stubModel(modelJson("定理说明什么？"));
+	const generated = await run({ action: "generate", topicId: topic.id });
+	const question = storedCourse(courseId).questions.find(item => item.id === generated.questionId)!;
+	const ref = question.materialRef!;
+	const sessionId = (await run({ action: "start", questionId: question.id })).sessionId!;
+	const before = sessionEvidence(sessionId);
+
+	fs.writeFileSync(path.join(materialsDir, material.id, "text.md"), "# 失效原文\n\n## 定理\n更新后的正文。\n");
+	const stale = await postLearningJson({ action: "reference", sessionId });
+	assert.equal(stale.status, 409);
+	assert.match(stale.body.error ?? "", /过期/);
+	assert.deepEqual(sessionEvidence(sessionId), before);
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	fs.writeFileSync(path.join(materialsDir, material.id, "text.md"), originalText);
+	const db = new DatabaseSync(learningFile());
+	try {
+		const row = db.prepare("SELECT body FROM questions WHERE id=?").get(question.id) as { body: string };
+		const body = JSON.parse(row.body) as { materialRef: typeof ref };
+		body.materialRef = { ...ref, line: 2 };
+		db.prepare("UPDATE questions SET body=? WHERE id=?").run(JSON.stringify(body), question.id);
+	} finally { db.close(); }
+	const invalidLine = await postLearningJson({ action: "reference", sessionId });
+	assert.equal(invalidLine.status, 409);
+	assert.match(invalidLine.body.error ?? "", /过期/);
+	assert.deepEqual(sessionEvidence(sessionId), before);
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	assert.equal(deleteLearningMaterial(material.id), true);
+	const missing = await postLearningJson({ action: "reference", sessionId });
+	assert.equal(missing.status, 409);
+	assert.match(missing.body.error ?? "", /移除/);
+	assert.deepEqual(sessionEvidence(sessionId), before);
+	assert.equal(attemptsForQuestion(question.id), 0);
+
+	const image = seedImage(`${OCR_REVIEW_NOTICE}\n\n旧板书术语甲`);
+	const reviewed = proofreadLearningMaterial({ id: image.id, revision: image.revision,
+		text: "# 新板书\n\n新板书术语乙：核对后的正文。\n" });
+	const reviewCourse = await postCourse({ title: "待核对原文课程", topics: ["新板书术语乙"], sourceId: image.id,
+		topicAnchors: [{ title: "新板书术语乙", line: 3 }] });
+	assert.equal(reviewCourse.status, 200, reviewCourse.body.error);
+	const reviewTopic = storedCourse(reviewCourse.body.courseId!).topics[0]!;
+	assert.equal(reviewTopic.materialRef?.revision, reviewed.material.revision);
+	stubModel(modelJson("新板书术语乙对应哪项？"));
+	const reviewGenerated = await run({ action: "generate", topicId: reviewTopic.id });
+	const reviewQuestion = storedCourse(reviewCourse.body.courseId!).questions.find(item => item.id === reviewGenerated.questionId)!;
+	const reviewSession = (await run({ action: "start", questionId: reviewQuestion.id })).sessionId!;
+	const beforeReview = sessionEvidence(reviewSession);
+	fs.unlinkSync(path.join(image.directory, "proofreading.json"));
+	const unverified = await postLearningJson({ action: "reference", sessionId: reviewSession });
+	assert.equal(unverified.status, 409);
+	assert.match(unverified.body.error ?? "", /核对/);
+	assert.deepEqual(sessionEvidence(reviewSession), beforeReview);
+	assert.equal(attemptsForQuestion(reviewQuestion.id), 0);
 });

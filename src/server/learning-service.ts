@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { LearningCommand, LearningResult, LearningTopic } from "../core/learning.ts";
+import type { LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
 import { learningGuidance } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
-import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse } from "./learning-courses.ts";
+import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse,
+	isMaterialAnchorLine, materialLinePages, splitMaterialLines } from "./learning-courses.ts";
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion } from "./learning-generation.ts";
 import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
-import { actOnSession, getHelp, LearningError, required, startPractice, submitPractice } from "./learning-session.ts";
+import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
+import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice } from "./learning-session.ts";
+import type { StoredQuestion } from "../store/learning.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
 
 export function withLedger<T>(work: (store: LearningLedger) => T, write = false): T {
@@ -28,6 +31,27 @@ export function learningOverview() {
 
 export function evidencePrompt(query: string, topics: LearningTopic[]) {
 	return topics.length ? learningGuidance(topics, query) : "";
+}
+
+/** 查看原文只允许当前题已有的服务端定位；材料缺失、待核对或版本/行失效都拒绝记提示。 */
+function resolveQuestionReference(question: StoredQuestion): MaterialReference {
+	const ref = question.materialRef;
+	if (!ref) throw new LearningError("这道题没有可查看的教材原文。", 409);
+	const record = readLearningMaterial(ref.id);
+	if (!record) throw new LearningError("这道题引用的资料已移除，无法查看原文。", 409);
+	if (record.material.needsReview) throw new LearningError("这份资料尚未核对识别文字，暂时无法查看原文。", 409);
+	const revision = materialRevision(record.material, record.text);
+	const lines = splitMaterialLines(record.text);
+	const pages = materialLinePages(lines);
+	const page = ref.line >= 1 && ref.line <= lines.length ? pages[ref.line - 1] : undefined;
+	const raw = ref.line >= 1 && ref.line <= lines.length ? lines[ref.line - 1] : undefined;
+	if (ref.id !== record.material.id || ref.revision !== revision
+		|| !Number.isSafeInteger(ref.line) || ref.line < 1 || ref.line > lines.length
+		|| raw === undefined || !isMaterialAnchorLine(raw)
+		|| (ref.page !== undefined && ref.page !== page)) {
+		throw new LearningError("资料已更新，这道题的原文定位已过期，请重新开始练习。", 409);
+	}
+	return { id: ref.id, line: ref.line, ...(ref.page !== undefined ? { page: ref.page } : {}), revision: ref.revision };
 }
 
 export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCommand, {action:"generate"}>, now: number): LearningResult {
@@ -63,6 +87,13 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		case "exam-save": return saveExamAnswer(store, input, now);
 		case "exam-submit": return submitExam(store, input.examId, now);
 		case "exam-get": return getExam(store, input.examId);
+		case "reference": {
+			const existing = store.attempt(input.sessionId);
+			if (existing) throw new LearningError("这次作答已提交，请重新开始练习。", 409);
+			const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
+			const question = required(store.question(session.questionId), "练习题不存在。");
+			return recordReference(store, session, resolveQuestionReference(question), now);
+		}
 		default: return actOnSession(store, input, now);
 	}
 }

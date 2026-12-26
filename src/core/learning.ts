@@ -144,6 +144,7 @@ export type LearningCommand =
 	| { action: "archive"; courseId: string; archived: boolean }
 	| { action: "start"; questionId: string }
 	| { action: "hint" | "solution"; sessionId: string }
+	| { action: "reference"; sessionId: string }
 	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }
 	| { action: "understood"; topicId: string }
 	| { action: "generate"; topicId: string; variantOf?: string }
@@ -159,6 +160,8 @@ export interface LearningResult {
 	sessionId?: string;
 	hint?: string;
 	solution?: { answer: number; explanation: string };
+	/** 查看原文只返回服务端核对过的定位，不含答案、解析或提示。 */
+	materialRef?: MaterialReference;
 	attempt?: GradedAttempt;
 	exam?: LearningExam;
 }

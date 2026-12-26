@@ -288,6 +288,11 @@ export class LearningClient {
 		return this.send({ action: "start", questionId }, options);
 	}
 
+	/** 查看当前题关联的教材原文；仅传学习会话 ID，由服务端核对并记录提示。 */
+	reference(sessionId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "reference", sessionId }, options);
+	}
+
 	hint(sessionId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
 		return this.send({ action: "hint", sessionId }, options);
 	}
