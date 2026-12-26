@@ -21,9 +21,26 @@ const doc = loadScenarioDocument();
 const runScenarioAny = runScenario as unknown as (options: Json) => Promise<any>;
 const mainAny = main as unknown as (argv: string[], io: any, deps: any) => Promise<{ exitCode: number; report: any }>;
 
-function makeFakeProduct(options: { mode?: "teach" | "interrupt" | "switch"; memoryCleanupFails?: boolean } = {}) {
+function makeFakeProduct(
+	options: {
+		mode?: "teach" | "interrupt" | "switch" | "direct" | "direct-interrupt";
+		memoryCleanupFails?: boolean;
+		initialMemory?: Json[];
+		profile?: Json;
+		directDiagnosticOnTurn?: number;
+		directInterruptStopReason?: "aborted" | "error";
+	} = {},
+) {
 	const mode = options.mode ?? "teach";
 	const chatId = "chat_eval_fixture";
+	const initialMemory = (options.initialMemory ?? []).map((entry, index) => ({
+		id: typeof entry.id === "string" ? entry.id : `mem_existing_${index + 1}`,
+		source: "learner",
+		confirmedByLearner: true,
+		createdAt: "2026-01-01T00:00:00.000Z",
+		updatedAt: "2026-01-01T00:00:00.000Z",
+		...entry,
+	}));
 	const state: Json = {
 		chatId,
 		title: "",
@@ -36,8 +53,9 @@ function makeFakeProduct(options: { mode?: "teach" | "interrupt" | "switch"; mem
 		answerSettleGets: 0,
 		planConfirmed: false,
 		interruptedOnce: false,
+		directTurns: 0,
 		lastStreamText: "",
-		memory: new Map<string, Json>(),
+		memory: new Map<string, Json>(initialMemory.map((entry) => [entry.id, entry])),
 		requests: [] as Array<{ method: string; path: string; body: any }>,
 		aborts: 0,
 		memoryDeletes: 0,
@@ -45,7 +63,7 @@ function makeFakeProduct(options: { mode?: "teach" | "interrupt" | "switch"; mem
 	let messageSeq = 0;
 	let callSeq = 0;
 	let turnSeq = 0;
-	let memorySeq = 0;
+	let memorySeq = initialMemory.length;
 	const nextMessageId = () => `msg_raw_fixture_${++messageSeq}`;
 	const nextCallId = () => `call_raw_fixture_${++callSeq}`;
 	const model = () => state.settings.model;
@@ -197,6 +215,58 @@ function makeFakeProduct(options: { mode?: "teach" | "interrupt" | "switch"; mem
 		}
 		if (input.type === "text") {
 			const text = String(input.text ?? "");
+			if (mode === "direct" || mode === "direct-interrupt") {
+				addUser(text, input.images);
+				state.directTurns++;
+				if (options.directDiagnosticOnTurn === state.directTurns) {
+					const quizCallId = nextCallId();
+					state.messages.push({
+						id: nextMessageId(),
+						role: "assistant",
+						provider: model().provider,
+						model: model().id,
+						content: [
+							{ type: "text", text: "先确认一下基础。" },
+							{
+								type: "toolCall",
+								id: quizCallId,
+								name: "quiz",
+								arguments: {
+									question: "1+1 等于几？",
+									options: [
+										{ label: "2", value: "2" },
+										{ label: "3", value: "3" },
+									],
+									explanation: "1+1 的和是 2。",
+									correctAnswer: "2",
+								},
+							},
+						],
+						stopReason: "toolUse",
+						usage: {},
+						timestamp: 9,
+					});
+					addTurn();
+					state.lastStreamText = "先确认一下基础。";
+					return Response.json({ ok: true });
+				}
+				if (mode === "direct-interrupt" && !state.interruptedOnce) {
+					state.interruptedOnce = true;
+					const stopReason = options.directInterruptStopReason ?? "aborted";
+					const partial = stopReason === "aborted" ? "部分输出：电压是单位电荷……" : "失败前生成的部分文字";
+					addAssistant(partial, {
+						stopReason,
+						errorMessage: stopReason === "aborted" ? "Aborted" : "Upstream failure",
+					});
+					state.lastStreamText = partial;
+					return Response.json({ ok: true });
+				}
+				const reply = mode === "direct-interrupt" ? "上次讲到电压是单位电荷的能量差，现在从中断处续讲电流。" : `直接回复：${text}`;
+				addAssistant(reply);
+				addTurn();
+				state.lastStreamText = reply;
+				return Response.json({ ok: true });
+			}
 			if (mode === "switch") {
 				addUser(text, input.images);
 				addAssistant(`收到：${text}`);
@@ -291,17 +361,41 @@ function makeFakeProduct(options: { mode?: "teach" | "interrupt" | "switch"; mem
 			state.title = parsedBody?.title ?? "";
 			return Response.json({ id: chatId, title: state.title });
 		}
+		if (url.pathname === "/api/huoran/memory" && method === "GET") {
+			return Response.json({ memory: { version: 1, updatedAt: "x", profile: options.profile ?? {}, entries: [...state.memory.values()] } });
+		}
 		if (url.pathname === "/api/huoran/memory" && method === "POST") {
+			const titleKey = (value: unknown) =>
+				String(value ?? "")
+					.normalize("NFKC")
+					.trim()
+					.replace(/\s+/g, " ")
+					.toLowerCase()
+					.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
+			const conceptKey = (value: unknown) =>
+				typeof value === "string" && value.trim() ? value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase() : null;
+			const incomingConcept = conceptKey(parsedBody?.conceptId);
+			const existing = [...state.memory.values()].find((entry) => {
+				const entryConcept = conceptKey(entry.conceptId);
+				if (entryConcept && incomingConcept) return entryConcept === incomingConcept;
+				return Boolean(titleKey(entry.title)) && titleKey(entry.title) === titleKey(parsedBody?.title);
+			});
+			if (existing) {
+				// 模拟产品 upsert：同身份条目合并到旧 id，旧内容被改写（评测脚本不得触发该路径）。
+				const merged = { ...existing, ...parsedBody, id: existing.id, updatedAt: "2026-01-02T00:00:00.000Z" };
+				state.memory.set(existing.id, merged);
+				return Response.json({ ok: true, entry: merged, memory: { version: 1, updatedAt: "x", profile: options.profile ?? {}, entries: [...state.memory.values()] } }, { status: 201 });
+			}
 			const id = `mem_raw_fixture_${++memorySeq}`;
 			state.memory.set(id, { ...parsedBody, id });
-			return Response.json({ ok: true, entry: { ...parsedBody, id }, memory: { version: 1, updatedAt: "x", profile: {}, entries: [...state.memory.values()] } }, { status: 201 });
+			return Response.json({ ok: true, entry: { ...parsedBody, id }, memory: { version: 1, updatedAt: "x", profile: options.profile ?? {}, entries: [...state.memory.values()] } }, { status: 201 });
 		}
 		if (url.pathname === "/api/huoran/memory" && method === "DELETE") {
 			if (options.memoryCleanupFails) return Response.json({ error: "cleanup failed" }, { status: 500 });
 			const id = url.searchParams.get("id");
 			if (id) state.memory.delete(id);
 			state.memoryDeletes++;
-			return Response.json({ memory: { version: 1, updatedAt: "x", profile: {}, entries: [] } });
+			return Response.json({ memory: { version: 1, updatedAt: "x", profile: options.profile ?? {}, entries: [...state.memory.values()] } });
 		}
 		if (url.pathname === `/api/chats/${chatId}` && method === "GET") {
 			if (mode !== "switch" && state.probeConcluded && !state.teacherPlanAdded) {
@@ -435,6 +529,30 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 			assert.throws(() => validateBaseUrl(bad), EvalConfigError, `should reject ${bad}`);
 		}
 		assert.throws(() => parseCliArgs(["--scenario", "switch-model", "--base-url", "http://example.com:3000"]), EvalConfigError);
+	});
+
+	test("--direct 是可选布尔开关，默认不改变原路径；列表与帮助包含直接模式", async () => {
+		assert.equal(parseCliArgs(["--scenario", "zero-foundation", "--base-url", "http://127.0.0.1:3000"]).direct, false);
+		const parsed = parseCliArgs(["--scenario", "zero-foundation", "--base-url", "http://127.0.0.1:3000", "--direct"]);
+		assert.equal(parsed.direct, true);
+		assert.equal(parsed.testInstance, false);
+		assert.equal(parseCliArgs(["--scenario", "one-week-later", "--base-url", "http://127.0.0.1:3000", "--test-instance"]).testInstance, true);
+
+		let stdout = "";
+		let stderr = "";
+		const io = {
+			stdout: { write: (chunk: string) => ((stdout += chunk), true) },
+			stderr: { write: (chunk: string) => ((stderr += chunk), true) },
+		};
+		const listed = await mainAny(["--list"], io, { doc });
+		assert.equal(listed.exitCode, 0);
+		assert.match(stdout, /--direct/);
+		stdout = "";
+		const helped = await mainAny(["--help"], io, { doc });
+		assert.equal(helped.exitCode, 0);
+		assert.match(stdout, /--direct/);
+		assert.match(stdout, /--test-instance/);
+		assert.equal(stderr, "");
 	});
 });
 
@@ -582,6 +700,215 @@ describe("评测运行（纯数据假产品接口）", () => {
 		});
 		assert.equal(failed.status, "attention");
 		assert.equal(checksById(failed).get("memory_cleanup")?.ok, false);
+	});
+
+	test("预置记忆写入前确认空白实例；已有个人记忆/冲突时拒绝写入且不清理旧条目", async () => {
+		const personalEntry = {
+			id: "mem_personal_1",
+			kind: "episode",
+			conceptId: "eval-linear-slope-week",
+			title: "一次函数斜率（一周前）",
+			detail: "个人旧记录，绝不能被评测覆盖或删除",
+			confidence: 0.9,
+		};
+		const scenario = findScenario(doc, "one-week-later");
+
+		const blocked = makeFakeProduct({ mode: "direct", initialMemory: [personalEntry] });
+		const blockedReport = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: blocked.fetchImpl,
+		});
+		assert.equal(blockedReport.status, "attention");
+		assert.equal(checksById(blockedReport).get("memory_precondition")?.ok, false);
+		assert.equal(blockedReport.evidence.errors.some((error: Json) => error.kind === "memory_precondition_failed"), true);
+		assert.equal(blocked.state.memory.size, 1);
+		assert.equal(blocked.state.memory.get("mem_personal_1")?.detail, personalEntry.detail);
+		assert.equal(blocked.state.requests.some((request: Json) => request.method === "POST" && request.path === "/api/huoran/memory"), false);
+		assert.equal(blocked.state.requests.some((request: Json) => request.method === "DELETE"), false);
+
+		const conflict = makeFakeProduct({ mode: "direct", initialMemory: [personalEntry] });
+		const conflictReport = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			testInstance: true,
+			fetchImpl: conflict.fetchImpl,
+		});
+		assert.equal(conflictReport.status, "attention");
+		assert.equal(checksById(conflictReport).get("memory_precondition")?.ok, false);
+		assert.match(checksById(conflictReport).get("memory_precondition")?.detail ?? "", /冲突/);
+		assert.equal(conflict.state.memory.size, 1);
+		assert.equal(conflict.state.memory.get("mem_personal_1")?.detail, personalEntry.detail);
+		assert.equal(conflict.state.requests.some((request: Json) => request.method === "POST" && request.path === "/api/huoran/memory"), false);
+		assert.equal(conflict.state.requests.some((request: Json) => request.method === "DELETE"), false);
+
+		const profileOnly = makeFakeProduct({ mode: "direct", profile: { name: "真实学习者" } });
+		const profileReport = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: profileOnly.fetchImpl,
+		});
+		assert.equal(profileReport.status, "attention");
+		assert.equal(checksById(profileReport).get("memory_precondition")?.ok, false);
+		assert.equal(profileOnly.state.memory.size, 0);
+
+		const isolated = makeFakeProduct({
+			mode: "direct",
+			initialMemory: [{ id: "mem_personal_other", kind: "preference", title: "个人偏好", detail: "保留不动" }],
+		});
+		const isolatedReport = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			testInstance: true,
+			fetchImpl: isolated.fetchImpl,
+		});
+		assert.equal(isolatedReport.status, "ok", JSON.stringify(isolatedReport.checks));
+		assert.equal(checksById(isolatedReport).get("memory_precondition")?.ok, true);
+		assert.equal(isolated.state.memory.size, 1);
+		assert.equal(isolated.state.memory.get("mem_personal_other")?.detail, "保留不动");
+		assert.equal(isolated.state.memoryDeletes, 1);
+	});
+
+	test("--direct 教学场景直接发送真实原话，不要求 plan_init、不自动答诊断题，并检查可见文本/首反馈/交互轮数", async () => {
+		const fake = makeFakeProduct({ mode: "direct" });
+		const scenario = findScenario(doc, "zero-foundation");
+		const report = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "ok", JSON.stringify(report.checks));
+		assert.equal(report.scenario.direct, true);
+		const checks = checksById(report);
+		for (const id of ["direct_visible_text", "direct_first_visible_feedback", "direct_extra_diagnostics", "direct_interaction_turns"]) {
+			assert.equal(checks.get(id)?.ok, true, `${id} should pass`);
+		}
+		assert.equal(checks.has("probe_concluded"), false);
+		assert.equal(checks.has("teacher_reached"), false);
+		assert.equal(checks.has("teacher_plan_presented"), false);
+		assert.equal(report.evidence.direct?.firstVisibleFeedback?.text?.includes("直接回复"), true);
+		assert.equal(report.rubric.manualChecks.length > 0, true);
+		assert.equal("score" in report, false);
+
+		const textRequests = fake.state.requests.filter((request: Json) => request.method === "POST" && request.path === "/api/chat");
+		assert.equal(textRequests.length, 1);
+		assert.equal(textRequests[0]?.body?.input?.type, "text");
+		assert.ok(textRequests[0]?.body?.input?.text.includes(scenario.turns[0].text));
+		assert.ok(textRequests[0]?.body?.input?.text.includes(scenario.direct.background));
+		assert.equal(fake.state.requests.some((request: Json) => request.path === "/api/huoran/memory"), false);
+		assert.equal(fake.state.requests.some((request: Json) => request.path.endsWith("/dismiss")), false);
+		assert.equal(fake.state.requests.some((request: Json) => request.path.includes("/stream") && request.method !== "GET"), false);
+	});
+
+	test("--direct 保留连续三次没懂的多轮交互，并按预期轮数报告", async () => {
+		const fake = makeFakeProduct({ mode: "direct" });
+		const scenario = findScenario(doc, "three-confusions");
+		const report = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "ok", JSON.stringify(report.checks));
+		const checks = checksById(report);
+		assert.equal(checks.get("direct_interaction_turns")?.ok, true);
+		assert.equal(checks.get("direct_visible_text")?.ok, true);
+		assert.equal(report.evidence.direct?.expectedTurns, 3);
+		assert.equal(report.evidence.direct?.acceptedTurns, 3);
+		const textRequests = fake.state.requests.filter((request: Json) => request.method === "POST" && request.path === "/api/chat");
+		assert.equal(textRequests.length, 3);
+		assert.ok(textRequests[0]?.body?.input?.text.includes(scenario.turns[0].text));
+		assert.equal(textRequests[1]?.body?.input?.text, scenario.turns[1].text);
+		assert.equal(textRequests[2]?.body?.input?.text, scenario.turns[2].text);
+		assert.ok(report.evidence.stages.some((stage: Json) => stage.label === "scenario-3"));
+	});
+
+	test("--direct 出现未经要求的诊断时不抢答，停止后续轮次并返回 attention", async () => {
+		const fake = makeFakeProduct({ mode: "direct", directDiagnosticOnTurn: 1 });
+		const scenario = findScenario(doc, "three-confusions");
+		const report = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "attention");
+		const checks = checksById(report);
+		assert.equal(checks.get("direct_extra_diagnostics")?.ok, false);
+		assert.equal(checks.get("direct_interaction_turns")?.ok, false);
+		assert.equal(report.evidence.direct?.extraDiagnostics?.[0]?.tool, "quiz");
+		assert.equal(report.evidence.direct?.stoppedReason, "pending_diagnostic");
+		const chatRequests = fake.state.requests.filter((request: Json) => request.method === "POST" && request.path === "/api/chat");
+		assert.equal(chatRequests.length, 1);
+		assert.equal(chatRequests.some((request: Json) => request.body?.input?.type === "answer"), false);
+		assert.equal(fake.state.requests.some((request: Json) => request.path.endsWith("/dismiss")), false);
+	});
+
+	test("--direct 中断/续讲保留部分输出，且失败与正常中断准确区分", async () => {
+		const scenario = findScenario(doc, "interrupt");
+		const fake = makeFakeProduct({ mode: "direct-interrupt" });
+		const report = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "ok", JSON.stringify(report.checks));
+		const checks = checksById(report);
+		assert.equal(checks.get("interrupt_abort_accepted")?.ok, true);
+		assert.equal(checks.get("interrupt_partial_persisted")?.ok, true);
+		assert.equal(checks.get("interrupt_turn_settled")?.ok, true);
+		assert.equal(checks.get("resume_after_interrupt")?.ok, true);
+		assert.equal(checks.get("direct_interaction_turns")?.ok, true);
+		assert.equal(checks.has("probe_concluded"), false);
+		assert.equal(fake.state.aborts, 1);
+		assert.equal(report.evidence.direct?.expectedTurns, 2);
+		const chatRequests = fake.state.requests.filter((request: Json) => request.method === "POST" && request.path === "/api/chat");
+		assert.equal(chatRequests.length, 2);
+		assert.ok(chatRequests[0]?.body?.input?.text.includes(scenario.turns[0].text));
+		assert.equal(chatRequests[1]?.body?.input?.text, scenario.turns[1].text);
+
+		const failedFake = makeFakeProduct({ mode: "direct-interrupt", directInterruptStopReason: "error" });
+		const failedReport = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: failedFake.fetchImpl,
+		});
+		assert.equal(failedReport.status, "attention");
+		const failedChecks = checksById(failedReport);
+		assert.equal(failedChecks.get("interrupt_partial_persisted")?.ok, false);
+		assert.match(failedChecks.get("interrupt_partial_persisted")?.detail ?? "", /error/);
+		assert.equal(failedChecks.get("model_responses_healthy")?.ok, false);
+	});
+
+	test("--direct 图片场景仍提交图片块且报告不落 base64", async () => {
+		const fake = makeFakeProduct({ mode: "direct" });
+		const scenario = findScenario(doc, "vague-image");
+		const report = await runScenarioAny({
+			doc,
+			scenario,
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "ok", JSON.stringify(report.checks));
+		assert.equal(checksById(report).get("images_submitted")?.ok, true);
+		assert.equal(JSON.stringify(report.evidence).includes(doc.fixtures["blurry-image"].data), false);
 	});
 });
 

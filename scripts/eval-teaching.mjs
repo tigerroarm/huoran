@@ -7,6 +7,10 @@
  * - 不读取环境变量、密钥文件或凭据；所有出站请求只发往显式 baseUrl 的同一 origin。
  * - 只做协议/持久化/用量/工具状态等客观检查；教学质量交给报告里的 rubric 人工评分，
  *   绝不用硬编码正则给教学质量打分。
+ * - 默认走完整课程路径；--direct 仅对 teach/interrupt 新建会话后直接发送学生原话，
+ *   不自动答诊断题、不要求 plan_init，检查可见文本/首反馈/额外诊断/交互轮数。
+ * - 预置记忆写入前必须先确认实例空白，或显式 --test-instance 且与已有条目无身份冲突；
+ *   清理只删除本次新建条目，绝不改动已有个人数据。
  * - 证据保留匿名化后的真实文字与结构化工具参数/结果；消息和工具调用 id 换成序号别名，
  *   图片数据不落盘为 base64。
  */
@@ -44,6 +48,17 @@ export function validateScenarioDocument(doc) {
 		}
 		for (const dimension of scenario.rubric.dimensions) {
 			if (!doc.rubric?.dimensions?.[dimension]) throw new EvalConfigError(`scenario ${scenario.id} references unknown rubric dimension: ${dimension}`);
+		}
+		if (scenario.direct !== undefined) {
+			if (!scenario.direct || typeof scenario.direct !== "object" || Array.isArray(scenario.direct)) {
+				throw new EvalConfigError(`scenario ${scenario.id} direct config must be an object`);
+			}
+			if (scenario.direct.background !== undefined && typeof scenario.direct.background !== "string") {
+				throw new EvalConfigError(`scenario ${scenario.id} direct.background must be a string`);
+			}
+			if (scenario.direct.allowDiagnostics !== undefined && typeof scenario.direct.allowDiagnostics !== "boolean") {
+				throw new EvalConfigError(`scenario ${scenario.id} direct.allowDiagnostics must be a boolean`);
+			}
 		}
 		if (scenario.execution === "offline") {
 			if (!Array.isArray(scenario.acceptance) || scenario.acceptance.length === 0) throw new EvalConfigError(`offline scenario ${scenario.id} requires acceptance steps`);
@@ -1031,12 +1046,14 @@ function createRunState() {
 		seededMemoryIds: [],
 		seededMemoryEntries: 0,
 		memoryCleanup: null,
+		memoryPrecondition: null,
 		teacherReached: false,
 		teacherPlanPresented: false,
 		probeConcluded: false,
 		altModelUpdate: null,
 		currentRecord: null,
 		imageTurnLabels: [],
+		direct: null,
 		fatalError: null,
 	};
 }
@@ -1297,13 +1314,259 @@ async function clearPendingBeforeTurn(ctx, client, chatId, label, pendingMode, o
 	}
 }
 
-async function seedMemory(ctx, client, scenario, options) {
+// ─── 直接模式（teach / interrupt） ──────────────────────────────────────────
+
+function learnerVisibleText(message) {
+	if (!message || typeof message !== "object") return "";
+	const content = message.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	let text = "";
+	const append = (part) => {
+		if (!part) return;
+		text = text ? `${text}\n${part}` : part;
+	};
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		if (block.type === "text" && typeof block.text === "string") append(block.text);
+		else if (block.type === "toolCall" && block.name === "send_to_user") {
+			const args = parseMaybeJson(block.arguments);
+			if (args && typeof args === "object" && typeof args.message === "string") append(args.message);
+		}
+	}
+	return text;
+}
+
+async function runDirectScenario(ctx, client, chatId, scenarioDoc, scenario, options) {
+	const configuredTurns = Array.isArray(scenario.turns) ? scenario.turns : [];
+	const turns = configuredTurns.length > 0 ? configuredTurns : [{ text: scenario.bootstrap?.text ?? "" }];
+	const background = typeof scenario.direct?.background === "string" ? scenario.direct.background.trim() : "";
+	ctx.direct = {
+		enabled: true,
+		expectedTurns: turns.length,
+		sentTurns: 0,
+		acceptedTurns: 0,
+		labels: [],
+		backgroundUsed: Boolean(background),
+		allowDiagnostics: scenario.direct?.allowDiagnostics === true,
+		stoppedReason: null,
+	};
+	for (let index = 0; index < turns.length; index++) {
+		if (findPendingQuestion(ctx.currentRecord?.messages)) {
+			// 直接模式不替学习者答题或跳过诊断；出现未答问题时立即停住并如实报告。
+			ctx.direct.stoppedReason = "pending_diagnostic";
+			break;
+		}
+		const turn = turns[index];
+		const label = `scenario-${index + 1}`;
+		const turnText = typeof turn?.text === "string" ? turn.text : "";
+		const text = index === 0 && background ? `${background}\n\n${turnText}` : turnText;
+		const images = resolveTurnImages(scenarioDoc, turn);
+		if (images) ctx.imageTurnLabels.push(label);
+		ctx.direct.labels.push(label);
+		ctx.direct.sentTurns++;
+		const outcome = await performInput(
+			ctx,
+			client,
+			chatId,
+			label,
+			{ type: "text", text, ...(images ? { images } : {}) },
+			{ ...options, interruptAfterFirstToken: turn?.interruptAfterFirstToken === true },
+		);
+		if (outcome.post.ok) ctx.direct.acceptedTurns++;
+		else {
+			ctx.direct.stoppedReason = "input_rejected";
+			break;
+		}
+	}
+}
+
+function analyzeDirectRun(ctx) {
+	const d = ctx.direct ?? {};
+	const record = ctx.currentRecord ?? { messages: [] };
+	const allMessages = Array.isArray(record.messages) ? record.messages : [];
+	const resultIds = new Set();
+	for (const message of allMessages) {
+		if (message?.role === "toolResult" && typeof message.toolCallId === "string") resultIds.add(message.toolCallId);
+	}
+	const labels = Array.isArray(d.labels) ? d.labels : [];
+	const stageDetails = [];
+	const diagnostics = [];
+	let firstVisibleFeedback = null;
+	let persistedTurns = 0;
+	for (const label of labels) {
+		const messages = messagesInStage(record, stageRangeFor(ctx, label));
+		const hasUser = messages.some((message) => message?.role === "user");
+		if (hasUser) persistedTurns++;
+		let visibleText = "";
+		for (const message of messages) {
+			if (message?.role !== "assistant" || message.stopReason === "error") continue;
+			const text = learnerVisibleText(message).trim();
+			if (text) {
+				visibleText = visibleText ? `${visibleText}\n${text}` : text;
+				if (!firstVisibleFeedback) {
+					firstVisibleFeedback = {
+						stage: label,
+						text: redactSecrets(text),
+						stopReason: typeof message.stopReason === "string" ? message.stopReason : null,
+					};
+				}
+			}
+			if (!Array.isArray(message.content)) continue;
+			for (const block of message.content) {
+				if (block?.type !== "toolCall" || !QUESTION_TOOLS.has(block.name)) continue;
+				diagnostics.push({
+					stage: label,
+					tool: block.name,
+					status: resultIds.has(block.id) ? "answered" : "pending",
+				});
+			}
+		}
+		stageDetails.push({ stage: label, hasUser, visibleText: redactSecrets(visibleText), hasVisibleText: visibleText.length > 0 });
+	}
+	const expectedTurns = Number.isInteger(d.expectedTurns) ? d.expectedTurns : 0;
+	const sentTurns = Number.isInteger(d.sentTurns) ? d.sentTurns : 0;
+	const acceptedTurns = Number.isInteger(d.acceptedTurns) ? d.acceptedTurns : 0;
+	const visibleTextTurns = stageDetails.filter((stage) => stage.hasVisibleText).length;
+	return {
+		expectedTurns,
+		sentTurns,
+		acceptedTurns,
+		persistedTurns,
+		visibleTextTurns,
+		visibleTextOk: expectedTurns > 0 && labels.length === expectedTurns && visibleTextTurns === expectedTurns,
+		firstVisibleFeedback,
+		diagnostics,
+		diagnosticsRequested: d.allowDiagnostics === true,
+		diagnosticsOk: d.allowDiagnostics === true || diagnostics.length === 0,
+		interactionTurnsOk: expectedTurns > 0 && sentTurns === expectedTurns && acceptedTurns === expectedTurns && persistedTurns === expectedTurns,
+		stoppedReason: d.stoppedReason ?? null,
+		backgroundUsed: d.backgroundUsed === true,
+	};
+}
+
+// ─── 场景预置记忆：写入前安全确认与只清理本次新增条目 ─────────────────────────
+
+function memoryPreconditionError(reason, detail = {}) {
+	const error = new Error(reason);
+	error.code = "memory_precondition_failed";
+	error.memoryPrecondition = { ok: false, ...detail, reason };
+	return error;
+}
+
+function memoryProfileHasData(profile) {
+	if (!profile || typeof profile !== "object" || Array.isArray(profile)) return false;
+	return Object.values(profile).some((value) => (typeof value === "string" ? value.trim().length > 0 : value !== undefined && value !== null));
+}
+
+function memoryTitleKey(value) {
+	return String(value ?? "")
+		.normalize("NFKC")
+		.trim()
+		.replace(/\s+/g, " ")
+		.toLowerCase()
+		.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
+}
+
+function memoryConceptKey(value) {
+	return String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function memoryIdentityConflict(existing, incoming) {
+	const existingConcept = typeof existing?.conceptId === "string" && existing.conceptId.trim() ? memoryConceptKey(existing.conceptId) : null;
+	const incomingConcept = typeof incoming?.conceptId === "string" && incoming.conceptId.trim() ? memoryConceptKey(incoming.conceptId) : null;
+	if (existingConcept && incomingConcept) return existingConcept === incomingConcept;
+	const existingTitle = memoryTitleKey(existing?.title);
+	const incomingTitle = memoryTitleKey(incoming?.title);
+	return Boolean(existingTitle && existingTitle === incomingTitle);
+}
+
+async function prepareMemorySeed(client, scenario, { timeoutMs, testInstance = false }) {
 	const entries = Array.isArray(scenario.setup?.memory) ? scenario.setup.memory : [];
+	if (entries.length === 0) {
+		return { ok: true, mode: "none", entries, existingIds: new Set(), existingCount: 0 };
+	}
+	let result;
+	try {
+		result = await client.requestJson("/api/huoran/memory", { timeoutMs });
+	} catch (err) {
+		return {
+			ok: false,
+			mode: "unknown",
+			entries,
+			existingIds: new Set(),
+			existingCount: null,
+			reason: `无法读取现有学习记忆（${redactSecrets(err instanceof Error ? err.message : String(err))}），拒绝写入`,
+		};
+	}
+	if (!result.ok) {
+		return {
+			ok: false,
+			mode: "unknown",
+			entries,
+			existingIds: new Set(),
+			existingCount: null,
+			reason: `无法读取现有学习记忆（${httpFailureDetail(result)}），拒绝写入`,
+		};
+	}
+	const memory = result.body?.memory;
+	if (!memory || typeof memory !== "object" || !Array.isArray(memory.entries)) {
+		return {
+			ok: false,
+			mode: "unknown",
+			entries,
+			existingIds: new Set(),
+			existingCount: null,
+			reason: "现有学习记忆响应缺少 memory.entries，无法确认空白实例，拒绝写入",
+		};
+	}
+	const existingEntries = memory.entries;
+	const existingIds = new Set(existingEntries.map((entry) => entry?.id).filter((id) => typeof id === "string" && id));
+	const hasProfile = memoryProfileHasData(memory.profile);
+	const blank = existingEntries.length === 0 && !hasProfile;
+	if (blank) {
+		return { ok: true, mode: "blank", entries, existingIds, existingCount: 0 };
+	}
+	if (!testInstance) {
+		return {
+			ok: false,
+			mode: "blocked",
+			entries,
+			existingIds,
+			existingCount: existingEntries.length,
+			reason: `目标实例已有 ${existingEntries.length} 条学习记忆${hasProfile ? "或画像" : ""}，不能确认是空白/独立临时测试实例，拒绝写入场景预置记忆`,
+		};
+	}
+	for (const incoming of entries) {
+		if (existingEntries.some((existing) => memoryIdentityConflict(existing, incoming))) {
+			return {
+				ok: false,
+				mode: "conflict",
+				entries,
+				existingIds,
+				existingCount: existingEntries.length,
+				reason: `场景预置记忆与已有条目冲突（${incoming?.conceptId ?? incoming?.title ?? "未知条目"}），拒绝覆盖已有个人数据`,
+			};
+		}
+	}
+	return { ok: true, mode: "test-instance", entries, existingIds, existingCount: existingEntries.length };
+}
+
+async function seedMemory(ctx, client, scenario, options, prepared) {
+	if (!prepared?.ok) throw memoryPreconditionError(prepared?.reason ?? "未确认记忆写入安全，拒绝写入", { mode: prepared?.mode ?? "unknown" });
+	const entries = prepared.entries;
 	for (const entry of entries) {
 		const result = await client.requestJson("/api/huoran/memory", { method: "POST", body: entry, timeoutMs: options.timeoutMs });
 		if (!result.ok) throw new Error(`seeding memory failed: ${httpFailureDetail(result)}`);
 		const id = result.body?.entry?.id;
-		if (typeof id === "string" && id) ctx.seededMemoryIds.push(id);
+		if (typeof id !== "string" || !id) throw new Error("seeding memory failed: 响应缺少新条目 id");
+		if (prepared.existingIds?.has(id) || ctx.seededMemoryIds.includes(id)) {
+			throw memoryPreconditionError("写入场景预置记忆返回了已有条目 id，停止写入并避免覆盖/误删旧条目", {
+				mode: "conflict",
+				existingCount: prepared.existingCount,
+			});
+		}
+		ctx.seededMemoryIds.push(id);
 	}
 	return entries.length;
 }
@@ -1413,7 +1676,7 @@ function buildOfflineReport(doc, scenario, generatedAt) {
 	};
 }
 
-function buildChecks(ctx, scenario, reportContext) {
+function buildChecks(ctx, scenario, reportContext, extras = {}) {
 	const checks = [];
 	const record = ctx.currentRecord ?? { messages: [], turns: [], pricing: null };
 	const metrics = reportContext.metrics;
@@ -1424,6 +1687,16 @@ function buildChecks(ctx, scenario, reportContext) {
 		ok: reportContext.chatId !== null,
 		detail: reportContext.chatId === null ? "未能创建会话" : "会话已创建",
 	});
+	if (ctx.memoryPrecondition) {
+		checks.push({
+			id: "memory_precondition",
+			ok: ctx.memoryPrecondition.ok === true,
+			detail:
+				ctx.memoryPrecondition.ok === true
+					? `已确认预置记忆写入安全（${ctx.memoryPrecondition.mode}）`
+					: ctx.memoryPrecondition.reason ?? "未确认目标实例安全，拒绝写入预置记忆",
+		});
+	}
 	if (ctx.seededMemoryEntries > 0) {
 		checks.push({
 			id: "memory_seeded",
@@ -1474,7 +1747,7 @@ function buildChecks(ctx, scenario, reportContext) {
 		ok: metrics.usage.steps > 0,
 		detail: metrics.usage.steps > 0 ? `记录了 ${metrics.usage.steps} 个计费/调用步` : "未找到持久化用量记录",
 	});
-	if (scenario.execution === "online" && (scenario.mode === "teach" || scenario.mode === "interrupt")) {
+	if (scenario.execution === "online" && (scenario.mode === "teach" || scenario.mode === "interrupt") && !ctx.direct?.enabled) {
 		checks.push({
 			id: "probe_concluded",
 			ok: ctx.probeConcluded,
@@ -1492,6 +1765,36 @@ function buildChecks(ctx, scenario, reportContext) {
 				detail: ctx.teacherPlanPresented ? "probe-handoff 后出现成功的 plan_init" : "教师响应中未找到成功的 plan_init",
 			});
 		}
+	}
+	const directAnalysis = extras.directAnalysis ?? null;
+	if (directAnalysis) {
+		checks.push({
+			id: "direct_visible_text",
+			ok: directAnalysis.visibleTextOk,
+			detail: `${directAnalysis.visibleTextTurns}/${directAnalysis.expectedTurns} 轮有学生可见有效文本`,
+		});
+		checks.push({
+			id: "direct_first_visible_feedback",
+			ok: Boolean(directAnalysis.firstVisibleFeedback),
+			detail: directAnalysis.firstVisibleFeedback
+				? `首个可见反馈来自 ${directAnalysis.firstVisibleFeedback.stage}`
+				: "未观察到学生可见的首个反馈",
+		});
+		checks.push({
+			id: "direct_extra_diagnostics",
+			ok: directAnalysis.diagnosticsOk,
+			detail:
+				directAnalysis.diagnostics.length === 0
+					? "未出现额外诊断提问"
+					: directAnalysis.diagnosticsRequested
+						? `场景允许诊断，观察到 ${directAnalysis.diagnostics.length} 个诊断提问`
+						: `未经要求出现 ${directAnalysis.diagnostics.length} 个额外诊断提问：${directAnalysis.diagnostics.map((item) => item.tool).join(", ")}`,
+		});
+		checks.push({
+			id: "direct_interaction_turns",
+			ok: directAnalysis.interactionTurnsOk,
+			detail: `预期 ${directAnalysis.expectedTurns} 轮，已发送 ${directAnalysis.sentTurns} 轮，已接受 ${directAnalysis.acceptedTurns} 轮，已落盘 ${directAnalysis.persistedTurns} 轮`,
+		});
 	}
 	const imageTurns = ctx.imageTurnLabels;
 	if (imageTurns.length > 0) {
@@ -1535,8 +1838,13 @@ function buildChecks(ctx, scenario, reportContext) {
 		});
 		checks.push({
 			id: "interrupt_partial_persisted",
-			ok: Boolean(reportContext.interruptedStopReason === "aborted" || reportContext.interruptedStopReason === "error"),
-			detail: reportContext.interruptedStopReason ? `中断快照 stopReason=${reportContext.interruptedStopReason}` : "中断后记录中没有中止的助手消息",
+			ok: reportContext.interruptedStopReason === "aborted",
+			detail:
+				reportContext.interruptedStopReason === "aborted"
+					? "中断快照 stopReason=aborted"
+					: reportContext.interruptedStopReason === "error"
+						? "中断快照为模型失败 stopReason=error，不是正常中断"
+						: "中断后记录中没有中止的助手消息",
 		});
 		checks.push({
 			id: "interrupt_turn_settled",
@@ -1553,7 +1861,9 @@ function buildChecks(ctx, scenario, reportContext) {
 		checks.push({
 			id: "memory_cleanup",
 			ok: ctx.memoryCleanup?.ok === true,
-			detail: ctx.memoryCleanup?.ok ? `已删除 ${ctx.memoryCleanup.removed} 条测试记忆` : ctx.memoryCleanup?.error ?? "未完成记忆清理",
+			detail: ctx.memoryCleanup?.ok
+				? `已删除 ${ctx.memoryCleanup.removed} 条测试记忆`
+				: ctx.memoryCleanup?.error ?? (ctx.memoryPrecondition?.ok === false ? "未写入场景预置记忆，未执行清理" : "未完成记忆清理"),
 		});
 	}
 	if (ctx.fatalError) {
@@ -1573,6 +1883,8 @@ export async function runScenario({
 	scenario,
 	baseUrl = null,
 	altModel = null,
+	direct = false,
+	testInstance = false,
 	fetchImpl,
 	timeoutMs = DEFAULT_TIMEOUT_MS,
 	nowMs = () => performance.now(),
@@ -1588,6 +1900,7 @@ export async function runScenario({
 		return buildOfflineReport(scenarioDoc, selected, generatedAt);
 	}
 	const ctx = createRunState();
+	const directActive = direct === true && (selected.mode === "teach" || selected.mode === "interrupt");
 	ctx.seededMemoryEntries = Array.isArray(selected.setup?.memory) ? selected.setup.memory.length : 0;
 	let client = null;
 	let chatId = null;
@@ -1628,11 +1941,25 @@ export async function runScenario({
 		client = createProductClient({ baseUrl, fetchImpl, timeoutMs });
 		const options = { timeoutMs, nowMs, sleep, pollMs };
 		// 只在显式 loopback 客户端上读/写；不读取任何密钥或环境变量。
+		let memoryPlan = null;
+		if (ctx.seededMemoryEntries > 0) {
+			memoryPlan = await prepareMemorySeed(client, selected, { timeoutMs, testInstance: testInstance === true });
+			if (!memoryPlan.ok) {
+				ctx.memoryPrecondition = {
+					ok: false,
+					mode: memoryPlan.mode,
+					existingCount: memoryPlan.existingCount,
+					reason: memoryPlan.reason,
+				};
+				throw memoryPreconditionError(memoryPlan.reason, ctx.memoryPrecondition);
+			}
+			ctx.memoryPrecondition = { ok: true, mode: memoryPlan.mode, existingCount: memoryPlan.existingCount };
+		}
 		const created = await client.requestJson("/api/chats", { method: "POST", body: { title: `评测：${selected.title}` }, timeoutMs });
 		if (!created.ok || typeof created.body?.id !== "string") throw new Error(`创建会话失败：${httpFailureDetail(created)}`);
 		chatId = created.body.id;
 		reportContext.chatId = chatId;
-		await seedMemory(ctx, client, selected, options);
+		if (memoryPlan) await seedMemory(ctx, client, selected, options, memoryPlan);
 
 		if (selected.mode === "switch-model") {
 			const firstTurn = selected.turns[0];
@@ -1679,6 +2006,8 @@ export async function runScenario({
 			};
 			const userTexts = userMessageTexts(ctx.currentRecord?.messages);
 			reportContext.contextPreserved = userTexts.includes(firstTurn.text) && userTexts.includes(secondTurn.text);
+		} else if (directActive) {
+			await runDirectScenario(ctx, client, chatId, scenarioDoc, selected, options);
 		} else {
 			const bootstrapImages = resolveScenarioImages(scenarioDoc, selected.bootstrap);
 			await performInput(
@@ -1717,8 +2046,13 @@ export async function runScenario({
 		}
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		ctx.fatalError = redactSecrets(message);
-		ctx.errors.push({ kind: "fatal", message: ctx.fatalError });
+		if (err && typeof err === "object" && err.code === "memory_precondition_failed") {
+			if (err.memoryPrecondition) ctx.memoryPrecondition = err.memoryPrecondition;
+			ctx.errors.push({ kind: "memory_precondition_failed", message: redactSecrets(message) });
+		} else {
+			ctx.fatalError = redactSecrets(message);
+			ctx.errors.push({ kind: "fatal", message: ctx.fatalError });
+		}
 	} finally {
 		if (client && chatId) {
 			try {
@@ -1753,7 +2087,8 @@ export async function runScenario({
 	reportContext.metrics = reportMetrics;
 	ctx.interruptedStopReason = reportContext.interruptedStopReason;
 	ctx.resumed = reportContext.resumed;
-	const checks = buildChecks(ctx, selected, reportContext);
+	const directAnalysis = directActive && ctx.direct?.enabled ? analyzeDirectRun(ctx) : null;
+	const checks = buildChecks(ctx, selected, reportContext, { directAnalysis });
 	const transcript = anonymizeTranscript(finalRecord, ctx.stages, { chatId });
 	const report = {
 		schemaVersion: 1,
@@ -1766,6 +2101,7 @@ export async function runScenario({
 			mode: selected.mode,
 			description: selected.description,
 			goal: selected.goal,
+			direct: directActive,
 		},
 		target: client ? { baseUrl: client.origin } : null,
 		status: reportStatus(checks),
@@ -1784,6 +2120,28 @@ export async function runScenario({
 			})),
 			errors: ctx.errors.map((error) => sanitizeValue(error, { chatId })),
 			pendingQuestions: ctx.pendingQuestionModes.map((item) => sanitizeValue(item, { chatId })),
+			...(directAnalysis
+				? {
+						direct: sanitizeValue(
+							{
+								enabled: true,
+								expectedTurns: directAnalysis.expectedTurns,
+								sentTurns: directAnalysis.sentTurns,
+								acceptedTurns: directAnalysis.acceptedTurns,
+								persistedTurns: directAnalysis.persistedTurns,
+								visibleTextTurns: directAnalysis.visibleTextTurns,
+								diagnosticsRequested: directAnalysis.diagnosticsRequested,
+								extraDiagnostics: directAnalysis.diagnostics,
+								firstVisibleFeedback: directAnalysis.firstVisibleFeedback,
+								interactionTurnsOk: directAnalysis.interactionTurnsOk,
+								backgroundUsed: directAnalysis.backgroundUsed,
+								stoppedReason: directAnalysis.stoppedReason,
+							},
+							{ chatId },
+						),
+					}
+				: {}),
+			...(ctx.memoryPrecondition ? { memorySafety: sanitizeValue(ctx.memoryPrecondition, { chatId }) } : {}),
 			...(selected.mode === "interrupt"
 				? {
 						interruptions: ctx.interrupts.map((item) => ({
@@ -1810,6 +2168,8 @@ export function parseCliArgs(argv) {
 		scenarioId: null,
 		baseUrl: null,
 		altModel: null,
+		direct: false,
+		testInstance: false,
 		out: null,
 		json: false,
 		timeoutMs: DEFAULT_TIMEOUT_MS,
@@ -1835,6 +2195,10 @@ export function parseCliArgs(argv) {
 			opts.out = next();
 		} else if (arg === "--json") {
 			opts.json = true;
+		} else if (arg === "--direct") {
+			opts.direct = true;
+		} else if (arg === "--test-instance") {
+			opts.testInstance = true;
 		} else if (arg === "--timeout-ms") {
 			const parsed = Number(next());
 			if (!Number.isFinite(parsed) || parsed <= 0) throw new EvalConfigError("--timeout-ms must be a positive number");
@@ -1863,7 +2227,7 @@ export function formatScenarioList(doc) {
 	lines.push("");
 	lines.push("用法：");
 	lines.push("  node scripts/eval-teaching.mjs --list");
-	lines.push("  node scripts/eval-teaching.mjs --scenario <id> --base-url http://127.0.0.1:<port> [--alt-model <provider/id>] [--out report.json]");
+	lines.push("  node scripts/eval-teaching.mjs --scenario <id> --base-url http://127.0.0.1:<port> [--direct] [--alt-model <provider/id>] [--out report.json]");
 	lines.push("  node scripts/eval-teaching.mjs --scenario insufficient-balance            # 输出离线验收说明");
 	lines.push("  node scripts/eval-teaching.mjs --scenario offline                          # 输出离线验收说明");
 	return lines.join("\n");
@@ -1878,6 +2242,8 @@ function helpText() {
 		"  --scenario <id>                运行指定场景；offline 场景打印验收说明",
 		"  --base-url <origin>            隔离实例地址，必须为 http(s) loopback origin + 端口",
 		"  --alt-model <provider/id>      换模型场景的目标模型（也接受 provider:id）",
+		"  --direct                       teach/interrupt 新建会话后直接发送真实学生原话，不自动答诊断题或要求 plan_init",
+		"  --test-instance                显式声明目标是独立临时测试实例，允许在已有非冲突记忆时写入并只清理本次新增条目",
 		"  --out <file>                   把完整 JSON 报告写入文件（stdout 打印摘要）",
 		"  --json                         把完整报告以 JSON 输出到 stdout",
 		"  --timeout-ms <ms>              单次请求/流等待上限（默认 180000）",
@@ -1955,6 +2321,8 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
 		scenario,
 		baseUrl: opts.baseUrl,
 		altModel: opts.altModel,
+		direct: opts.direct,
+		testInstance: opts.testInstance,
 		fetchImpl: deps.fetchImpl,
 		timeoutMs: opts.timeoutMs,
 		nowMs: deps.nowMs,
