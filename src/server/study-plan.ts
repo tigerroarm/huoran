@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { LEARNING_STAGE_LABEL, type LearningCourse } from "../core/learning.ts";
-import { planLearning } from "../core/learning-strategy.ts";
-import { createDayKeyer } from "../core/study-stats.ts";
+import { createDayKeyer, validStudyDate } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import type {
 	StudyPlanChoice,
@@ -32,21 +31,10 @@ const MASTERY_NOTE =
 const GOAL_NOTE =
 	"请用简短 Markdown 列出课程目标摘要和每项任务的标题、原因、分钟、阶段，并原样使用返回的 link 作为可点击链接；有题任务是 /review?question=...，无题任务是 /courses?id=...，禁止编造或改写路径。";
 
-function validLocalDate(value: string): boolean {
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-	if (!match) return false;
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	if (year < 1000 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-	const date = new Date(Date.UTC(year, month - 1, day));
-	return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-}
-
 function normalizeDate(value: string | undefined): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const trimmed = value.trim();
-	return trimmed && validLocalDate(trimmed) ? trimmed : undefined;
+	return trimmed && validStudyDate(trimmed) ? trimmed : undefined;
 }
 
 function cleanText(value: unknown, maxLength: number): string {
@@ -89,7 +77,7 @@ function courseChoices(courses: readonly LearningCourse[]): StudyPlanChoice[] {
 }
 
 function courseSummary(course: LearningCourse): StudyPlanCourse {
-	const examDate = typeof course.examDate === "string" && validLocalDate(course.examDate) ? course.examDate : null;
+	const examDate = normalizeDate(course.examDate) ?? null;
 	return {
 		title: cleanText(course.title, MAX_COURSE_TEXT),
 		goal: cleanText(course.goal, MAX_GOAL_TEXT),
@@ -144,7 +132,7 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 
 	let store: LearningLedger | undefined;
 	try {
-		store = new LearningLedger(file);
+		store = new LearningLedger(file, { readOnly: true });
 		return store.transaction(() => {
 			const activeCourses = store!.courses().filter((course) => course.archivedAt === undefined);
 			const defaultMinutes = input.minutes !== undefined ? requestedMinutes : (activeCourses[0]?.minutes ?? 25);
@@ -182,30 +170,13 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 			const matched = resolution.kind === "matched" ? resolution.course : undefined;
 			const snapshot = homeLearningSnapshot(store!, {
 				now,
+				planningDate: studentDate,
 				...(timeZone ? { timeZone } : {}),
 				...(input.minutes !== undefined ? { minutes: requestedMinutes } : {}),
 				...(matched ? { courseId: matched.id } : {}),
 			});
 			const effectiveDate = studentDate ?? snapshot.date;
-			let plan = snapshot.plan;
-			if (studentDate) {
-				// 只有学生明确给出当地日期时才按该日期重算考试冲刺排序；到期仍按服务端当前时刻。
-				const visibleTopicIds = new Set(snapshot.topics.map((topic) => topic.id));
-				const questions = store!.questionIndex(matched?.id).filter((question) => visibleTopicIds.has(question.topicId));
-				const attempts = store!.attemptIndex(matched?.id).filter((attempt) => visibleTopicIds.has(attempt.topicId));
-				plan = planLearning(
-					{
-						courses: snapshot.courses,
-						topics: snapshot.topics,
-						questions,
-						attempts,
-						minutes: snapshot.minutes,
-						now,
-						date: effectiveDate,
-					},
-					store!.policy(),
-				);
-			}
+			const plan = snapshot.plan;
 
 			const topicById = new Map(snapshot.topics.map((topic) => [topic.id, topic]));
 			const courseById = new Map(snapshot.courses.map((course) => [course.id, course]));
@@ -223,7 +194,7 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 					minutes: task.minutes,
 					stage: LEARNING_STAGE_LABEL[topic.stage] ?? "尚未学习",
 					link: task.questionId
-						? `/review?question=${encodeURIComponent(task.questionId)}`
+						? `/review?question=${encodeURIComponent(task.questionId)}&minutes=${snapshot.minutes}`
 						: `/courses?id=${encodeURIComponent(course.id)}`,
 				});
 			}

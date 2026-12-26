@@ -12,6 +12,8 @@ export function studentQuestion(q: StoredQuestion): PracticeQuestion {
 export interface SnapshotOptions {
 	now: number;
 	timeZone?: string;
+	/** 学生明确告知的当地日期只用于排课，作答到期时间与统计仍取系统时钟。 */
+	planningDate?: string;
 	minutes?: number;
 	courseId?: string;
 	scope?: "active" | "archived" | "all";
@@ -92,7 +94,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		topics: activeTopics,
 		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
 		attempts: attempts.filter(attempt => activeTopicIds.has(attempt.topicId)),
-		minutes, now, date,
+		minutes, now, date: options.planningDate ?? date,
 	}, store.policy());
 	return {
 		courses, topics, errors, openErrorsByCourse, plan, minutes, date,

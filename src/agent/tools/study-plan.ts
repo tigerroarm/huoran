@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { validStudyDate } from "../../core/study-stats.ts";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, toToolResult } from "../tool-execute.ts";
 
@@ -78,17 +79,6 @@ const schema = Type.Object({
 	})),
 });
 
-function validLocalDate(value: string): boolean {
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-	if (!match) return false;
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	if (year < 1000 || month < 1 || month > 12 || day < 1 || day > 31) return false;
-	const date = new Date(Date.UTC(year, month - 1, day));
-	return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-}
-
 function inputProblems(input: unknown): string[] {
 	if (!input || typeof input !== "object" || Array.isArray(input)) return ["参数必须是对象。"];
 	const raw = input as { minutes?: unknown; course?: unknown; date?: unknown };
@@ -109,7 +99,7 @@ function inputProblems(input: unknown): string[] {
 	if (raw.date !== undefined) {
 		if (typeof raw.date !== "string") {
 			problems.push("date 必须是学生明确提供的本地日期 YYYY-MM-DD。");
-		} else if (raw.date.trim() && !validLocalDate(raw.date.trim())) {
+		} else if (raw.date.trim() && !validStudyDate(raw.date.trim())) {
 			problems.push("date 必须是有效的本地日期 YYYY-MM-DD，且只用于学生明确说出的日期。");
 		}
 	}

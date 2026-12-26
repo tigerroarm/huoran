@@ -5,6 +5,13 @@
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** 区分学生当地自然日和时间戳，并拒绝会被 Date 自动进位的无效日期。 */
+export function validStudyDate(value: string): boolean {
+	if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
+	const date = new Date(value + "T00:00:00Z");
+	return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

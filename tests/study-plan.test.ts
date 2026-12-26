@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { createFauxCore } from "@earendil-works/pi-ai";
@@ -265,6 +266,7 @@ test("10 分钟真实计划、可执行链接、未设考试日提示、信息�
 	const withQuestion = result.tasks.find((task) => task.link.startsWith("/review?question="));
 	assert.ok(withQuestion, "有题任务必须返回 /review?question=...");
 	assert.equal(new URL(withQuestion.link, "http://localhost").searchParams.get("question"), questionId);
+	assert.equal(new URL(withQuestion.link, "http://localhost").searchParams.get("minutes"), "10");
 	const withoutQuestion = result.tasks.find((task) => !task.link.startsWith("/review?question="));
 	assert.ok(withoutQuestion, "无题任务必须返回 /courses?id=...");
 	assert.equal(withoutQuestion.link, `/courses?id=${courseId}`);
@@ -334,6 +336,21 @@ test("考试冲刺：显式学生本地日期参与真实排序，服务端估�
 	assert.match(explicit.tasks[0]?.reason ?? "", /考试冲刺/);
 	assert.ok(explicit.tasks.some((task) => task.course === "英语"));
 	assert.match(explicit.note, /按学生明确提供的本地日期 2026-12-28 计算/);
+});
+
+test("模型查询不会迁移旧库，用户打开课程后仍可升级", async () => {
+	seed((_store, run) => run({ action: "import", pack: "calculus" }));
+	const file = learningFile();
+	const db = new DatabaseSync(file);
+	try { db.exec("DROP TABLE planning_policy; PRAGMA user_version=3;"); }
+	finally { db.close(); }
+	const old = readFileSync(file);
+	assert.equal((await executeJson({})).status, "unavailable");
+	assert.deepEqual(readFileSync(file), old);
+	const store = new LearningLedger(file);
+	try { assert.deepEqual(store.policy(), {}); }
+	finally { store.close(); }
+	assert.equal((await executeJson({})).status, "ok");
 });
 
 test("study_plan 参数校验：minutes 1..480 整数、date 有效本地日期、course 为字符串", async () => {

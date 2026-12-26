@@ -68,12 +68,14 @@ export function learningFile() {
 /** 索引列用于限定读取范围和保证唯一性，详情直接序列化经过校验的领域对象。 */
 export class LearningLedger {
 	readonly #db: DatabaseSync;
-	constructor(file = learningFile()) {
-		if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-		this.#db = new DatabaseSync(file);
+	constructor(file = learningFile(), { readOnly = false }: { readOnly?: boolean } = {}) {
+		if (!readOnly && file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+		this.#db = new DatabaseSync(file, { readOnly });
 		try {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
+			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
+			if (readOnly && version !== 4) throw new Error("请先在课程页打开并升级学习档案。");
 			// v1 到 v4 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
 			if (version === 0 || version === 1 || version === 2 || version === 3) this.#db.exec(SCHEMA);
 			else if (version !== 4) throw new Error("学习档案来自较新的版本，请先升级豁然。");
