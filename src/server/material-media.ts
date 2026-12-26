@@ -17,6 +17,15 @@ import { spawn, type ChildProcess, type StdioOptions } from "node:child_process"
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { resizeImage } from "../agent/image-processing/resize.ts";
+import {
+	parseOcrLayoutOutput,
+	hasLowConfidenceLargeLine,
+	mergeEnhancedOcrText,
+	ocrEnhancementGeometry,
+	type OcrEnhancementGeometry,
+	type ParsedOcrLayout,
+} from "./material-ocr-enhancement.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
 /** OCR 结果必须醒目标为待核对，避免自动识别文本被误当成老师原文。 */
@@ -36,6 +45,8 @@ export const DEFAULT_FFMPEG_AUDIO_TIMEOUT_MS = 60_000;
 export const DEFAULT_WHISPER_TIMEOUT_MS = 180_000;
 
 const MAX_STDERR_BYTES = 64 * 1024;
+const OCR_RESIZE_SCALE = 0.75;
+const OCR_RESIZE_MAX_BASE64_BYTES = 4.5 * 1024 * 1024;
 const MAX_FFMPEG_ALLOC_BYTES = 512 * 1024 * 1024;
 const FFMPEG_PROBESIZE = 10 * 1024 * 1024;
 const FFMPEG_ANALYZEDURATION_US = 5_000_000;
@@ -426,6 +437,49 @@ function mapOcrFailure(error: unknown, lang: string): MaterialMediaError {
 	);
 }
 
+function buildOcrArgs(config: TesseractConfig, layout: boolean): string[] {
+	const args = ["stdin", "stdout", "-l", config.lang];
+	if (config.tessdataDir) args.push("--tessdata-dir", config.tessdataDir);
+	// 默认按一块板书排版，避免自动分栏把相邻中文行拆开、误判语种。
+	args.push("--psm", "6");
+	if (layout) args.push("-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=1");
+	return args;
+}
+
+interface ResizedOcrImage {
+	bytes: Buffer;
+	scaleX: number;
+	scaleY: number;
+}
+
+/** 用既有 worker 缩放能力把原图副本缩至 75%，不改原图字节，并限制编码预算。 */
+async function resizeOcrImage(bytes: Uint8Array, geometry: OcrEnhancementGeometry): Promise<ResizedOcrImage | null> {
+	const targetWidth = Math.max(1, Math.round(geometry.width * OCR_RESIZE_SCALE));
+	const targetHeight = Math.max(1, Math.round(geometry.height * OCR_RESIZE_SCALE));
+	let resized: Awaited<ReturnType<typeof resizeImage>>;
+	try {
+		resized = await resizeImage(bytes, geometry.mimeType, {
+			maxWidth: targetWidth,
+			maxHeight: targetHeight,
+			maxBytes: OCR_RESIZE_MAX_BASE64_BYTES,
+		});
+	} catch {
+		return null;
+	}
+	if (!resized || !resized.wasResized) return null;
+	if (resized.originalWidth !== geometry.width || resized.originalHeight !== geometry.height) return null;
+	// 预算不足时 resizeImage 会继续缩小；不是 75% 目标框就放弃本次增强。
+	if (Math.abs(resized.width - targetWidth) > 2 || Math.abs(resized.height - targetHeight) > 2) return null;
+	if (resized.data.length > OCR_RESIZE_MAX_BASE64_BYTES) return null;
+	const resizedBytes = Buffer.from(resized.data, "base64");
+	if (resizedBytes.length === 0) return null;
+	return {
+		bytes: resizedBytes,
+		scaleX: resized.width / geometry.width,
+		scaleY: resized.height / geometry.height,
+	};
+}
+
 /** 调用本机 Tesseract 识别板书照片；返回原始 OCR 文本（待核对标记由资料解析层添加）。 */
 export async function recognizeMaterialImage(
 	bytes: Uint8Array,
@@ -441,47 +495,95 @@ export async function recognizeMaterialImage(
 	return withMediaSlot(async () => {
 		const scratch = createScratchDir();
 		try {
-			const args = ["stdin", "stdout", "-l", config.lang];
-			if (config.tessdataDir) args.push("--tessdata-dir", config.tessdataDir);
-			// 默认按一块板书排版，避免自动分栏把相邻中文行拆开、误判语种。
-			args.push("--psm", "6");
-			let result: { stdout: Buffer; stderr: string };
+			const timeoutMs = clampLimit(options.timeoutMs, DEFAULT_OCR_TIMEOUT_MS);
+			const maxStdoutBytes = clampLimit(options.maxOutputBytes, MAX_OCR_OUTPUT_BYTES);
+			// 最多两次独立 OCR（布局原图 + 一次回退或缩放重试），总等待有硬上限。
+			const deadline = Date.now() + timeoutMs * 2;
+			const env = toolEnvironment(scratch);
+			const run = (args: string[], stdin: Uint8Array) => runProcess({
+				command: config.command,
+				args,
+				cwd: scratch,
+				env,
+				timeoutMs: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
+				maxStdoutBytes,
+				stdin,
+			});
+			const decodeOutput = (stdout: Buffer): string => {
+				try {
+					return new TextDecoder("utf-8", { fatal: true }).decode(stdout);
+				} catch {
+					throw new MaterialMediaError(
+						"OCR 识别结果不是有效的 UTF-8 文本。请把文字整理为 TXT/Markdown 后导入。",
+						400,
+						"tool-failed",
+					);
+				}
+			};
+			const finishText = (raw: string): { text: string } => {
+				const text = normalizeOcrText(raw);
+				if (!text) {
+					throw new MaterialMediaError(
+						"没有从图片中识别出可用文字。请确保照片清晰、光线充足且方向正确；也可以把板书文字整理为 TXT/Markdown 后导入。",
+						400,
+						"no-text",
+					);
+				}
+				return { text };
+			};
+			const runPlain = async (): Promise<{ text: string }> => {
+				let result: { stdout: Buffer; stderr: string };
+				try {
+					result = await run(buildOcrArgs(config, false), bytes);
+				} catch (error) {
+					throw mapOcrFailure(error, config.lang);
+				}
+				// Tesseract 在缺少某个语言包时可能仍以退出码 0 用剩余语言继续输出，
+				// 不能把这种静默降级当成功；中文缺失时直接给出可操作提示。
+				const languageError = missingLanguageError(config.lang, result.stderr);
+				if (languageError) throw languageError;
+				return finishText(decodeOutput(result.stdout));
+			};
+
+			const geometry = ocrEnhancementGeometry(bytes, format);
+			if (!geometry) return await runPlain();
+
+			let layoutResult: { stdout: Buffer; stderr: string };
 			try {
-				result = await runProcess({
-					command: config.command,
-					args,
-					cwd: scratch,
-					env: toolEnvironment(scratch),
-					timeoutMs: clampLimit(options.timeoutMs, DEFAULT_OCR_TIMEOUT_MS),
-					maxStdoutBytes: clampLimit(options.maxOutputBytes, MAX_OCR_OUTPUT_BYTES),
-					stdin: bytes,
-				});
-			} catch (error) {
-				throw mapOcrFailure(error, config.lang);
-			}
-			// Tesseract 在缺少某个语言包时可能仍以退出码 0 用剩余语言继续输出，
-			// 不能把这种静默降级当成功；中文缺失时直接给出可操作提示。
-			const languageError = missingLanguageError(config.lang, result.stderr);
-			if (languageError) throw languageError;
-			let raw: string;
-			try {
-				raw = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+				layoutResult = await run(buildOcrArgs(config, true), bytes);
 			} catch {
-				throw new MaterialMediaError(
-					"OCR 识别结果不是有效的 UTF-8 文本。请把文字整理为 TXT/Markdown 后导入。",
-					400,
-					"tool-failed",
-				);
+				// 布局模式不可用、超时或输出过大时回到原图普通 OCR。
+				return await runPlain();
 			}
-			const text = normalizeOcrText(raw);
-			if (!text) {
-				throw new MaterialMediaError(
-					"没有从图片中识别出可用文字。请确保照片清晰、光线充足且方向正确；也可以把板书文字整理为 TXT/Markdown 后导入。",
-					400,
-					"no-text",
-				);
+			const languageError = missingLanguageError(config.lang, layoutResult.stderr);
+			if (languageError) throw languageError;
+			let layout: ParsedOcrLayout | null = null;
+			try {
+				layout = parseOcrLayoutOutput(decodeOutput(layoutResult.stdout));
+			} catch {
+				layout = null;
 			}
-			return { text };
+			if (!layout) return await runPlain();
+
+			let raw = layout.rawText;
+			if (hasLowConfidenceLargeLine(layout)) {
+				try {
+					const resized = await resizeOcrImage(bytes, geometry);
+					if (resized) {
+						const retry = await run(buildOcrArgs(config, true), resized.bytes);
+						const retryLayout = missingLanguageError(config.lang, retry.stderr)
+							? null
+							: parseOcrLayoutOutput(decodeOutput(retry.stdout));
+						if (retryLayout) {
+							const merged = mergeEnhancedOcrText(layout, retryLayout, resized.scaleX, resized.scaleY);
+							if (merged !== null) raw = merged;
+						}
+					}
+				} catch {
+					// 缩放/二次识别失败（含格式不明、超时、输出超限）时保留原图 OCR。
+				}
+			}
+			return finishText(raw);
 		} finally {
 			removeScratchDir(scratch);
 		}
