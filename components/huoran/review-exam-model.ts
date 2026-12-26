@@ -1,7 +1,26 @@
 import type { GradedAttempt, LearningExam } from "@/src/core";
-import type { CompletedRecord, ReviewQueueItem } from "./review-model";
+import {
+	getCourseQuestions,
+	type CompletedRecord,
+	type ReviewQueueItem,
+	type ReviewSnapshot,
+} from "./review-model";
 
 export type LearningExamAnswer = LearningExam["answers"][number];
+
+/** 单题未提交草稿：按 questionId 保留已选选项与解题思路，绝不随刷新清空。 */
+export interface ExamDraft {
+	choice: number | null;
+	reasoning: string;
+}
+
+/** 跨窗口 409 同步后，若某题已在别处锁定或交卷，则保留本窗口未提交原草稿供学生主动核对。 */
+export interface ExamDraftConflict {
+	questionId: string;
+	draft: ExamDraft;
+}
+
+export const EMPTY_EXAM_DRAFT: ExamDraft = { choice: null, reasoning: "" };
 
 export interface LearningExamHistoryItem {
 	id: string;
@@ -243,4 +262,106 @@ export function hasMissingExamQuestions(
 	exam: Pick<LearningExam, "questionIds">,
 ): boolean {
 	return exam.questionIds.some((questionId) => !snapshotQuestionIds.has(questionId));
+}
+
+/** 判断某题是否存在学生已输入但尚未提交的选择或思路。 */
+export function hasExamDraftContent(draft: ExamDraft | undefined): boolean {
+	if (!draft) return false;
+	return draft.choice !== null || draft.reasoning.trim().length > 0;
+}
+
+/**
+ * 计算当前已加载题库中尚未纳入冻结空白卷的本课新题数量。
+ * 约束：仅当试卷未交卷且零锁定答案时返回可更新新题数；存在锁定答案或已交卷一律返回 0。
+ */
+export function countPendingExamQuestions(
+	snapshot: ReviewSnapshot,
+	exam: Pick<LearningExam, "courseId" | "questionIds" | "answers" | "submittedAt"> | null | undefined,
+): number {
+	if (!exam || exam.submittedAt !== undefined || exam.answers.length > 0) return 0;
+	const frozenIds = new Set(exam.questionIds);
+	let pending = 0;
+	for (const question of getCourseQuestions(snapshot, exam.courseId)) {
+		if (!frozenIds.has(question.id)) pending += 1;
+	}
+	return pending;
+}
+
+function isDraftConflictingWithRecorded(
+	draft: ExamDraft,
+	recorded: { choice: number; reasoning?: string },
+): boolean {
+	const localReasoning = draft.reasoning.trim();
+	const serverReasoning = (recorded.reasoning ?? "").trim();
+	const choiceDiffers = draft.choice !== null && draft.choice !== recorded.choice;
+	const reasoningDiffers = localReasoning.length > 0 && localReasoning !== serverReasoning;
+	return choiceDiffers || reasoningDiffers;
+}
+
+/**
+ * 409 重取最新试卷后整理本地未提交草稿：
+ * 1. 未交卷且该题仍未锁定 -> 保留为可编辑草稿，绝不清空或代替提交；
+ * 2. 该题已在别处锁定且选择或思路不同 -> 转存到 conflicts 供学生对照原思路；
+ * 3. 试卷已在别处交卷 -> 未作答题或与正式作答不一致的本地草稿均转存到 conflicts 供核对；
+ * 4. 与服务端已落库答案完全一致 -> 无需重复冲突提示，直接清理草稿。
+ */
+export function reconcileExamDrafts(
+	drafts: Record<string, ExamDraft>,
+	latestExam: Pick<LearningExam, "answers" | "submittedAt" | "attempts">,
+): {
+	editableDrafts: Record<string, ExamDraft>;
+	conflicts: Record<string, ExamDraftConflict>;
+} {
+	const editableDrafts: Record<string, ExamDraft> = {};
+	const conflicts: Record<string, ExamDraftConflict> = {};
+	const answersByQuestionId = new Map(
+		latestExam.answers.map((answer) => [answer.questionId, answer]),
+	);
+	const attemptsByQuestionId = new Map<string, GradedAttempt>();
+	for (const attempt of latestExam.attempts ?? []) {
+		const previous = attemptsByQuestionId.get(attempt.questionId);
+		if (!previous || attempt.at >= previous.at) {
+			attemptsByQuestionId.set(attempt.questionId, attempt);
+		}
+	}
+	const submitted = latestExam.submittedAt !== undefined;
+
+	for (const [questionId, draft] of Object.entries(drafts)) {
+		if (!hasExamDraftContent(draft)) continue;
+		const normalizedDraft: ExamDraft = {
+			choice: draft.choice,
+			reasoning: draft.reasoning,
+		};
+		const recorded = attemptsByQuestionId.get(questionId) ?? answersByQuestionId.get(questionId);
+		if (submitted) {
+			if (!recorded || isDraftConflictingWithRecorded(normalizedDraft, recorded)) {
+				conflicts[questionId] = { questionId, draft: normalizedDraft };
+			}
+			continue;
+		}
+		if (!recorded) {
+			editableDrafts[questionId] = normalizedDraft;
+			continue;
+		}
+		if (isDraftConflictingWithRecorded(normalizedDraft, recorded)) {
+			conflicts[questionId] = { questionId, draft: normalizedDraft };
+		}
+	}
+
+	return { editableDrafts, conflicts };
+}
+
+/**
+ * 刷新或重载试卷后定位当前题：优先停留在学生原本正在看的题目，
+ * 若无法定位再退回第一道未答题，避免更新空白卷或同步冲突后把用户拉离当前草稿。
+ */
+export function resolveExamActiveIndex(
+	exam: Pick<LearningExam, "questionIds" | "answers">,
+	preferredQuestionId: string | undefined,
+): number {
+	if (preferredQuestionId) {
+		const index = exam.questionIds.indexOf(preferredQuestionId);
+		if (index >= 0) return index;
+	}
+	return firstUnansweredExamIndex(exam);
 }

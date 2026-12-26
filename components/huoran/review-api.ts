@@ -5,14 +5,25 @@ export const LEARNING_API_PATH = "/api/huoran/learning";
 /** 模拟考试命令契约（与后端扩展的 LearningCommand 结构一致）。 */
 export type ExamLearningCommand =
 	| { action: "exam-start"; courseId: string }
-	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
-	| { action: "exam-submit"; examId: string }
+	| { action: "exam-refresh"; examId: string }
+	| {
+		action: "exam-save";
+		examId: string;
+		questionId: string;
+		choice: number;
+		reasoning?: string;
+		expectedQuestionCount?: number;
+	}
+	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
 	| { action: "exam-get"; examId: string };
 
 export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
 
 /** 服务端结构化冲突码：当前题的共享未提交会话已在其他窗口结束或提交。 */
 export const SESSION_CLOSED_CONFLICT_CODE = "session_closed";
+
+/** 服务端结构化冲突码：模拟试卷题数、锁定状态或交卷状态已在其他窗口变化。 */
+export const EXAM_CHANGED_CONFLICT_CODE = "exam_changed";
 
 export class LearningApiError extends Error {
 	readonly status: number;
@@ -31,6 +42,13 @@ export function isSessionClosedConflict(error: unknown): error is LearningApiErr
 	return error instanceof LearningApiError
 		&& error.status === 409
 		&& error.code === SESSION_CLOSED_CONFLICT_CODE;
+}
+
+/** 仅依据 HTTP 409 与结构化 code 识别模拟试卷已变化冲突，绝不依赖猜测后端中文文案。 */
+export function isExamChangedConflict(error: unknown): error is LearningApiError {
+	return error instanceof LearningApiError
+		&& error.status === 409
+		&& error.code === EXAM_CHANGED_CONFLICT_CODE;
 }
 
 export interface FetchSnapshotOptions {
@@ -140,7 +158,8 @@ export async function sendLearningCommand(
 }
 
 /**
- * 模拟考试动作：逐题保存、交卷与读取进度都走同一 POST 契约，不提前创建判题记录。
+ * 模拟考试动作：空白卷更新、逐题保存、交卷与读取进度都走同一 POST 契约，不提前创建判题记录。
+ * 兼容旧命令调用：未传 expectedQuestionCount 时保持原有请求体字段不变。
  */
 export async function startLearningExam(
 	courseId: string,
@@ -149,18 +168,50 @@ export async function startLearningExam(
 	return sendLearningCommand({ action: "exam-start", courseId }, fetchImpl);
 }
 
-export async function saveLearningExamAnswer(
-	input: { examId: string; questionId: string; choice: number; reasoning?: string },
+/** 仅在当前空白卷零锁定答案时由学生主动触发，同 examId 只追加新题、不变时幂等。 */
+export async function refreshLearningExam(
+	examId: string,
 	fetchImpl: typeof fetch = fetch,
 ): Promise<LearningResult> {
-	return sendLearningCommand({ action: "exam-save", ...input }, fetchImpl);
+	return sendLearningCommand({ action: "exam-refresh", examId }, fetchImpl);
+}
+
+export async function saveLearningExamAnswer(
+	input: {
+		examId: string;
+		questionId: string;
+		choice: number;
+		reasoning?: string;
+		expectedQuestionCount?: number;
+	},
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult> {
+	const command: Extract<ExamLearningCommand, { action: "exam-save" }> = {
+		action: "exam-save",
+		examId: input.examId,
+		questionId: input.questionId,
+		choice: input.choice,
+		...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
+		...(input.expectedQuestionCount !== undefined
+			? { expectedQuestionCount: input.expectedQuestionCount }
+			: {}),
+	};
+	return sendLearningCommand(command, fetchImpl);
 }
 
 export async function submitLearningExam(
 	examId: string,
 	fetchImpl: typeof fetch = fetch,
+	options?: { expectedQuestionCount?: number },
 ): Promise<LearningResult> {
-	return sendLearningCommand({ action: "exam-submit", examId }, fetchImpl);
+	const command: Extract<ExamLearningCommand, { action: "exam-submit" }> = {
+		action: "exam-submit",
+		examId,
+		...(options?.expectedQuestionCount !== undefined
+			? { expectedQuestionCount: options.expectedQuestionCount }
+			: {}),
+	};
+	return sendLearningCommand(command, fetchImpl);
 }
 
 export async function fetchLearningExam(

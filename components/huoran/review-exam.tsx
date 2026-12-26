@@ -25,6 +25,8 @@ import type { LearningExam, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import {
 	fetchLearningExam,
+	isExamChangedConflict,
+	refreshLearningExam,
 	saveLearningExamAnswer,
 	startLearningExam,
 	submitLearningExam,
@@ -44,14 +46,20 @@ import {
 	type ReviewSnapshot,
 } from "./review-model";
 import {
+	EMPTY_EXAM_DRAFT,
 	buildExamRecords,
 	buildExamReviewUrl,
+	countPendingExamQuestions,
 	fetchLearningExamHistory,
 	firstUnansweredExamIndex,
 	hasMissingExamQuestions,
 	mergeSavedExamAnswer,
 	nextUnansweredExamIndex,
+	reconcileExamDrafts,
 	replaceReviewUrl,
+	resolveExamActiveIndex,
+	type ExamDraft,
+	type ExamDraftConflict,
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
@@ -78,18 +86,21 @@ export interface ReviewExamProps {
 	generateError?: string | null;
 }
 
-interface ExamDraft {
-	choice: number | null;
-	reasoning: string;
-}
-
 type ExamPhase = "loading" | "ready" | "error";
+
+interface ExamChangedConflict {
+	source: "refresh" | "save" | "submit";
+	message: string;
+	reloading: boolean;
+	reloadError: string | null;
+}
 
 type ExamLoadRequest =
 	| { kind: "start"; courseId: string; nonce: number }
 	| { kind: "restore"; courseId: string; examId: string; nonce: number };
 
-const EMPTY_DRAFT: ExamDraft = { choice: null, reasoning: "" };
+const EXAM_CHANGED_FEEDBACK =
+	"本场试卷已在其他窗口更新。已保留你当前未提交的选择与思路，请先重新读取最新试卷并核对。";
 
 /**
  * 模拟考试独立旅程：试卷与进度完全来自服务端 exam-start / exam-save / exam-submit。
@@ -131,6 +142,14 @@ export function ReviewExam({
 	const [exam, setExamState] = useState<LearningExam | null>(null);
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [drafts, setDrafts] = useState<Record<string, ExamDraft>>({});
+	const [preservedDrafts, setPreservedDrafts] = useState<Record<string, ExamDraftConflict>>({});
+	const [refreshing, setRefreshing] = useState(false);
+	const [refreshError, setRefreshError] = useState<string | null>(null);
+	const [examConflict, setExamConflict] = useState<ExamChangedConflict | null>(null);
+	const [syncedSnapshot, setSyncedSnapshot] = useState<{
+		base: ReviewSnapshot;
+		data: ReviewSnapshot;
+	} | null>(null);
 	const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
 	const [saveError, setSaveError] = useState<{ questionId: string; message: string } | null>(null);
 	const [submitting, setSubmitting] = useState(false);
@@ -151,11 +170,20 @@ export function ReviewExam({
 	const epochRef = useRef(0);
 	const saveSeqRef = useRef(0);
 	const submitSeqRef = useRef(0);
+	const refreshSeqRef = useRef(0);
+	const conflictReloadSeqRef = useRef(0);
 	const savingRef = useRef(false);
 	const submittingRef = useRef(false);
+	const refreshingRef = useRef(false);
+	const conflictReloadingRef = useRef(false);
 	const retakingRef = useRef(false);
+	const draftsRef = useRef<Record<string, ExamDraft>>(drafts);
+	draftsRef.current = drafts;
+	const currentQuestionIdRef = useRef<string | undefined>(undefined);
 	const selectedCourseIdRef = useRef(selectedCourseId);
 	selectedCourseIdRef.current = selectedCourseId;
+	const snapshotPropRef = useRef(snapshot);
+	snapshotPropRef.current = snapshot;
 	const historySeqRef = useRef(0);
 	const historyLoadingRef = useRef(false);
 	const historyLastRequestRef = useRef<{ offset: number; replace: boolean } | null>(null);
@@ -163,7 +191,48 @@ export function ReviewExam({
 	onExamLocationChangeRef.current = onExamLocationChange;
 	const onEnsureSnapshotRef = useRef(onEnsureSnapshot);
 	onEnsureSnapshotRef.current = onEnsureSnapshot;
-	const ensuredSnapshotExamRef = useRef<string | null>(null);
+	const ensuringSnapshotPromiseRef = useRef<Promise<ReviewSnapshot | null> | null>(null);
+	const ensuredSnapshotKeyRef = useRef<string | null>(null);
+	const conflictReloadButtonRef = useRef<HTMLButtonElement>(null);
+	const pendingConflictFocusRef = useRef(false);
+
+	const ensureLatestSnapshot = useCallback((): Promise<ReviewSnapshot | null> => {
+		const callback = onEnsureSnapshotRef.current;
+		if (!callback) return Promise.resolve(null);
+		if (ensuringSnapshotPromiseRef.current) return ensuringSnapshotPromiseRef.current;
+		const base = snapshotPropRef.current;
+		const request = Promise.resolve()
+			.then(() => Promise.resolve(callback()))
+			.then((fresh): ReviewSnapshot | null => {
+				if (fresh && typeof fresh === "object" && Array.isArray(fresh.questions)) {
+					setSyncedSnapshot({ base, data: fresh });
+					return fresh;
+				}
+				return null;
+			})
+			.catch(() => null)
+			.finally(() => {
+				if (ensuringSnapshotPromiseRef.current === request) {
+					ensuringSnapshotPromiseRef.current = null;
+				}
+			});
+		ensuringSnapshotPromiseRef.current = request;
+		return request;
+	}, []);
+
+	const enterExamChangedConflict = useCallback((source: ExamChangedConflict["source"]) => {
+		setConfirmOpen(false);
+		setSaveError(null);
+		setSubmitError(null);
+		setRefreshError(null);
+		pendingConflictFocusRef.current = true;
+		setExamConflict({
+			source,
+			message: EXAM_CHANGED_FEEDBACK,
+			reloading: false,
+			reloadError: null,
+		});
+	}, []);
 
 	const syncExamLocation = useCallback((courseId: string, examId: string | null) => {
 		const location = { courseId, examId };
@@ -235,14 +304,22 @@ export function ReviewExam({
 			epochRef.current += 1;
 			saveSeqRef.current += 1;
 			submitSeqRef.current += 1;
+			refreshSeqRef.current += 1;
+			conflictReloadSeqRef.current += 1;
 			savingRef.current = false;
 			submittingRef.current = false;
+			refreshingRef.current = false;
+			conflictReloadingRef.current = false;
 			retakingRef.current = mode === "retake";
 			setSavingQuestionId(null);
 			setSaveError(null);
 			setSubmitError(null);
+			setRefreshing(false);
+			setRefreshError(null);
+			setExamConflict(null);
 			setConfirmOpen(false);
 			setDrafts({});
+			setPreservedDrafts({});
 			if (mode === "load") {
 				setPhase("loading");
 				setLoadError(null);
@@ -327,14 +404,22 @@ export function ReviewExam({
 			epochRef.current += 1;
 			saveSeqRef.current += 1;
 			submitSeqRef.current += 1;
+			refreshSeqRef.current += 1;
+			conflictReloadSeqRef.current += 1;
 			savingRef.current = false;
 			submittingRef.current = false;
+			refreshingRef.current = false;
+			conflictReloadingRef.current = false;
 			retakingRef.current = false;
 			setSavingQuestionId(null);
 			setSaveError(null);
 			setSubmitError(null);
+			setRefreshing(false);
+			setRefreshError(null);
+			setExamConflict(null);
 			setConfirmOpen(false);
 			setDrafts({});
+			setPreservedDrafts({});
 			setPhase("loading");
 			setLoadError(null);
 			setLoadErrorKind(null);
@@ -409,27 +494,32 @@ export function ReviewExam({
 			epochRef.current += 1;
 			saveSeqRef.current += 1;
 			submitSeqRef.current += 1;
+			refreshSeqRef.current += 1;
+			conflictReloadSeqRef.current += 1;
 			historySeqRef.current += 1;
 			historyLoadingRef.current = false;
 		},
 		[],
 	);
 
+	// 优先消费同一 snapshot prop 期间经 onEnsureSnapshot 取回的最新快照，父级传新 prop 时自动切换。
+	const effectiveSnapshot = syncedSnapshot?.base === snapshot ? syncedSnapshot.data : snapshot;
+
 	// 后台快照刷新（如旧复习轮的迟到响应）可能暂时变空；考试已见过的题目缓存保留，仍严格按 exam.questionIds 过滤。
 	const knownQuestionsRef = useRef(new Map<string, ReviewSnapshot["questions"][number]>());
 	const knownTopicsRef = useRef(new Map<string, ReviewSnapshot["topics"][number]>());
 	const knownCoursesRef = useRef(new Map<string, ReviewSnapshot["courses"][number]>());
-	for (const question of snapshot.questions) knownQuestionsRef.current.set(question.id, question);
-	for (const topic of snapshot.topics) knownTopicsRef.current.set(topic.id, topic);
-	for (const course of snapshot.courses) knownCoursesRef.current.set(course.id, course);
+	for (const question of effectiveSnapshot.questions) knownQuestionsRef.current.set(question.id, question);
+	for (const topic of effectiveSnapshot.topics) knownTopicsRef.current.set(topic.id, topic);
+	for (const course of effectiveSnapshot.courses) knownCoursesRef.current.set(course.id, course);
 	const stableSnapshot = useMemo<ReviewSnapshot>(
 		() => ({
-			...snapshot,
+			...effectiveSnapshot,
 			courses: [...knownCoursesRef.current.values()],
 			topics: [...knownTopicsRef.current.values()],
 			questions: [...knownQuestionsRef.current.values()],
 		}),
-		[snapshot],
+		[effectiveSnapshot],
 	);
 	const courseOptions = useMemo(() => resolveReviewCourseOptions(stableSnapshot), [stableSnapshot]);
 
@@ -458,13 +548,41 @@ export function ReviewExam({
 		[exam, answersByQuestionId],
 	);
 	const unansweredCount = Math.max(0, totalQuestions - answeredCount);
+	const isBlankExam = Boolean(exam && !examSubmitted && answeredCount === 0);
+	// 仅在未交卷且零锁定时统计本课已加载题库的新题数；存在锁定答案或已交卷一律不显示更新按钮。
+	const pendingNewQuestionCount = useMemo(
+		() => countPendingExamQuestions(effectiveSnapshot, exam),
+		[effectiveSnapshot, exam],
+	);
 	const safeIndex = queue.length > 0 ? Math.min(activeIndex, queue.length - 1) : 0;
 	const currentItem = queue[safeIndex];
 	const currentQuestion = currentItem?.question;
+	currentQuestionIdRef.current = currentQuestion?.id;
 	const currentAnswer = currentQuestion ? answersByQuestionId.get(currentQuestion.id) : undefined;
 	const currentDraft = currentQuestion
-		? (drafts[currentQuestion.id] ?? EMPTY_DRAFT)
-		: EMPTY_DRAFT;
+		? (drafts[currentQuestion.id] ?? EMPTY_EXAM_DRAFT)
+		: EMPTY_EXAM_DRAFT;
+	const currentPreservedDraft = currentQuestion
+		? preservedDrafts[currentQuestion.id]
+		: undefined;
+	const otherPreservedDraftEntry = useMemo(() => {
+		if (examSubmitted) return null;
+		for (const [index, item] of queue.entries()) {
+			const questionId = item.question?.id;
+			if (!questionId || questionId === currentQuestion?.id) continue;
+			if (preservedDrafts[questionId]) return { index, questionId };
+		}
+		return null;
+	}, [examSubmitted, queue, currentQuestion?.id, preservedDrafts]);
+	const submittedPreservedDrafts = useMemo(() => {
+		if (!examSubmitted || !exam) return [];
+		const order = new Map(exam.questionIds.map((id, index) => [id, index]));
+		return Object.values(preservedDrafts).sort(
+			(left, right) => (order.get(left.questionId) ?? 0) - (order.get(right.questionId) ?? 0),
+		);
+	}, [exam, examSubmitted, preservedDrafts]);
+	const conflictReloading = Boolean(examConflict?.reloading);
+	const interactionBusy = refreshing || conflictReloading;
 	const selectedChoice = currentAnswer ? currentAnswer.choice : currentDraft.choice;
 	const reasoningValue = currentAnswer ? (currentAnswer.reasoning ?? "") : currentDraft.reasoning;
 	const saving = savingQuestionId !== null;
@@ -481,10 +599,48 @@ export function ReviewExam({
 
 	useEffect(() => {
 		if (!exam || !missingQuestions) return;
-		if (ensuredSnapshotExamRef.current === exam.id) return;
-		ensuredSnapshotExamRef.current = exam.id;
-		void onEnsureSnapshotRef.current?.();
-	}, [exam, missingQuestions]);
+		// 同卷追加新题时 questionIds 变长，按 id + 题序组合去重，确保新题面也能触发一次快照补拉。
+		const ensureKey = `${exam.id}:${exam.questionIds.join(",")}`;
+		if (ensuredSnapshotKeyRef.current === ensureKey) return;
+		ensuredSnapshotKeyRef.current = ensureKey;
+		void ensureLatestSnapshot();
+	}, [exam, missingQuestions, ensureLatestSnapshot]);
+
+	// 其它窗口新增题导致快照滞后时，仅在切回本空白卷窗口时复用既有刷新回调，不建立轮询或 SSE。
+	useEffect(() => {
+		if (!isBlankExam || examConflict) return;
+		if (typeof window === "undefined" || typeof document === "undefined") return;
+		const syncOnReturn = () => {
+			if (document.visibilityState === "hidden") return;
+			const currentExam = examRef.current;
+			if (!currentExam || currentExam.submittedAt !== undefined || currentExam.answers.length > 0) return;
+			if (
+				refreshingRef.current
+				|| savingRef.current
+				|| submittingRef.current
+				|| conflictReloadingRef.current
+			) {
+				return;
+			}
+			void ensureLatestSnapshot();
+		};
+		const onVisibilityChange = () => {
+			if (document.visibilityState === "visible") syncOnReturn();
+		};
+		window.addEventListener("focus", syncOnReturn);
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		return () => {
+			window.removeEventListener("focus", syncOnReturn);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
+	}, [isBlankExam, examConflict, ensureLatestSnapshot]);
+
+	// 409 冲突或重取失败时把键盘焦点移到「重新读取最新试卷」按钮，便于直接按回车恢复。
+	useEffect(() => {
+		if (!pendingConflictFocusRef.current || !examConflict) return;
+		pendingConflictFocusRef.current = false;
+		conflictReloadButtonRef.current?.focus();
+	}, [examConflict]);
 
 	const examCourse = exam ? stableSnapshot.courses.find((course) => course.id === exam.courseId) : undefined;
 	const selectedCourseOption = courseOptions.find((course) => course.id === selectedCourseId);
@@ -506,25 +662,170 @@ export function ReviewExam({
 	const updateDraft = (questionId: string, patch: Partial<ExamDraft>) => {
 		setDrafts((previous) => ({
 			...previous,
-			[questionId]: { ...(previous[questionId] ?? EMPTY_DRAFT), ...patch },
+			[questionId]: { ...(previous[questionId] ?? EMPTY_EXAM_DRAFT), ...patch },
 		}));
 	};
 
+	const dismissPreservedDraft = (questionId: string) => {
+		setPreservedDrafts((previous) => {
+			if (!(questionId in previous)) return previous;
+			const next = { ...previous };
+			delete next[questionId];
+			return next;
+		});
+	};
+
 	const handleSelectOption = (index: number) => {
-		if (!currentQuestion || currentAnswer || saving || submitting) return;
+		if (!currentQuestion || currentAnswer || saving || submitting || refreshing || examConflict?.reloading) return;
 		updateDraft(currentQuestion.id, { choice: index });
 	};
 
 	const handleChangeReasoning = (value: string) => {
-		if (!currentQuestion || currentAnswer || saving || submitting) return;
+		if (!currentQuestion || currentAnswer || saving || submitting || refreshing || examConflict?.reloading) return;
 		updateDraft(currentQuestion.id, { reasoning: value });
+	};
+
+	const handleRefreshExam = async () => {
+		const activeExam = examRef.current;
+		if (!activeExam || activeExam.submittedAt !== undefined || activeExam.answers.length > 0) return;
+		if (examConflict || refreshingRef.current || savingRef.current || submittingRef.current || conflictReloadingRef.current) return;
+		const epoch = epochRef.current;
+		const seq = ++refreshSeqRef.current;
+		refreshingRef.current = true;
+		setRefreshing(true);
+		setRefreshError(null);
+		try {
+			const result = await refreshLearningExam(activeExam.id, fetchImpl);
+			if (epoch !== epochRef.current || seq !== refreshSeqRef.current) return;
+			const latestExam = examRef.current;
+			if (!latestExam || latestExam.id !== activeExam.id) return;
+			const updated = result.exam;
+			if (!updated || updated.id !== activeExam.id || !Array.isArray(updated.questionIds)) {
+				throw new Error("未能获取更新后的模拟试卷，请稍后重试。");
+			}
+			const refreshedExam: LearningExam = {
+				...latestExam,
+				...updated,
+				id: latestExam.id,
+				courseId: updated.courseId || latestExam.courseId,
+				questionIds: [...updated.questionIds],
+				answers: Array.isArray(updated.answers) ? updated.answers : latestExam.answers,
+			};
+			// 更新空白卷只追加新题，绝不清空本地已输入的草稿，也绝不代替学生提交。
+			examRef.current = refreshedExam;
+			setExamState(refreshedExam);
+			setRefreshError(null);
+			setActiveIndex(resolveExamActiveIndex(refreshedExam, currentQuestionIdRef.current));
+			if (hasMissingExamQuestions(new Set(knownQuestionsRef.current.keys()), refreshedExam)) {
+				void ensureLatestSnapshot();
+			}
+		} catch (error) {
+			if (epoch !== epochRef.current || seq !== refreshSeqRef.current) return;
+			if (examRef.current?.id !== activeExam.id) return;
+			if (isExamChangedConflict(error)) {
+				enterExamChangedConflict("refresh");
+				return;
+			}
+			const message = error instanceof Error && error.message.trim().length > 0
+				? error.message
+				: "更新空白卷失败，已保留当前输入，请重试。";
+			setRefreshError(message);
+		} finally {
+			if (epoch === epochRef.current && seq === refreshSeqRef.current) {
+				refreshingRef.current = false;
+				setRefreshing(false);
+			}
+		}
+	};
+
+	const handleReloadChangedExam = async () => {
+		const activeExam = examRef.current;
+		if (!activeExam || conflictReloadingRef.current) return;
+		const epoch = epochRef.current;
+		const seq = ++conflictReloadSeqRef.current;
+		conflictReloadingRef.current = true;
+		setExamConflict((previous) =>
+			previous ? { ...previous, reloading: true, reloadError: null } : previous,
+		);
+		try {
+			const [result] = await Promise.all([
+				fetchLearningExam(activeExam.id, fetchImpl),
+				ensureLatestSnapshot(),
+			]);
+			if (epoch !== epochRef.current || seq !== conflictReloadSeqRef.current) return;
+			if (examRef.current?.id !== activeExam.id) return;
+			const fetched = result.exam;
+			if (!fetched || fetched.id !== activeExam.id || !Array.isArray(fetched.questionIds)) {
+				throw new Error("未能读取最新试卷，请稍后重试。");
+			}
+			if (fetched.submittedAt !== undefined && !Array.isArray(fetched.attempts)) {
+				throw new Error("未能读取本场最新成绩单，请稍后重试。");
+			}
+			const latestExam: LearningExam = {
+				id: fetched.id,
+				courseId: fetched.courseId || activeExam.courseId,
+				startedAt: fetched.startedAt ?? activeExam.startedAt,
+				questionIds: [...fetched.questionIds],
+				answers: Array.isArray(fetched.answers) ? fetched.answers : [],
+				...(fetched.submittedAt !== undefined
+					? { submittedAt: fetched.submittedAt, attempts: fetched.attempts ?? [] }
+					: {}),
+			};
+			// 重取最新试卷后分类保留草稿：仍可编辑的题原样保留，已在别处锁定/交卷且有差异的题保留原思路供核对。
+			const { editableDrafts, conflicts } = reconcileExamDrafts(draftsRef.current, latestExam);
+			examRef.current = latestExam;
+			setExamState(latestExam);
+			setDrafts(editableDrafts);
+			setPreservedDrafts((previous) => ({ ...previous, ...conflicts }));
+			setExamConflict(null);
+			setSaveError(null);
+			setSubmitError(null);
+			setRefreshError(null);
+			setConfirmOpen(false);
+			if (latestExam.submittedAt !== undefined) {
+				resetHistory();
+				syncExamLocation(latestExam.courseId, latestExam.id);
+			} else {
+				setActiveIndex(resolveExamActiveIndex(latestExam, currentQuestionIdRef.current));
+			}
+		} catch (error) {
+			if (epoch !== epochRef.current || seq !== conflictReloadSeqRef.current) return;
+			if (examRef.current?.id !== activeExam.id) return;
+			const message = error instanceof Error && error.message.trim().length > 0
+				? error.message
+				: "暂时无法读取最新试卷，请稍后重试。";
+			pendingConflictFocusRef.current = true;
+			setExamConflict((previous) =>
+				previous
+					? { ...previous, reloading: false, reloadError: `重新读取失败：${message}` }
+					: {
+						source: "save",
+						message: EXAM_CHANGED_FEEDBACK,
+						reloading: false,
+						reloadError: `重新读取失败：${message}`,
+					},
+			);
+		} finally {
+			if (epoch === epochRef.current && seq === conflictReloadSeqRef.current) {
+				conflictReloadingRef.current = false;
+			}
+		}
 	};
 
 	const handleSave = async () => {
 		const activeExam = examRef.current;
 		const question = currentQuestion;
 		if (!activeExam || activeExam.submittedAt !== undefined || !question) return;
-		if (savingRef.current || submittingRef.current || selectedChoice === null) return;
+		if (
+			savingRef.current
+			|| submittingRef.current
+			|| refreshingRef.current
+			|| conflictReloadingRef.current
+			|| examConflict
+			|| selectedChoice === null
+		) {
+			return;
+		}
 		const savedChoice = selectedChoice;
 		const trimmedReasoning = reasoningValue.trim();
 		const epoch = epochRef.current;
@@ -539,6 +840,7 @@ export function ReviewExam({
 					questionId: question.id,
 					choice: savedChoice,
 					...(trimmedReasoning ? { reasoning: trimmedReasoning } : {}),
+					expectedQuestionCount: activeExam.questionIds.length,
 				},
 				fetchImpl,
 			);
@@ -559,10 +861,16 @@ export function ReviewExam({
 				delete next[question.id];
 				return next;
 			});
+			dismissPreservedDraft(question.id);
+			setRefreshError(null);
 			setSaveError((previous) => (previous?.questionId === question.id ? null : previous));
 		} catch (error) {
 			if (epoch !== epochRef.current || seq !== saveSeqRef.current) return;
 			if (examRef.current?.id !== activeExam.id) return;
+			if (isExamChangedConflict(error)) {
+				enterExamChangedConflict("save");
+				return;
+			}
 			setSaveError({
 				questionId: question.id,
 				message: error instanceof Error ? error.message : "保存本题失败，已保留你的选择，请重试。",
@@ -578,7 +886,15 @@ export function ReviewExam({
 	const submitExam = async () => {
 		const activeExam = examRef.current;
 		if (!activeExam || activeExam.submittedAt !== undefined) return;
-		if (submittingRef.current || savingRef.current) return;
+		if (
+			submittingRef.current
+			|| savingRef.current
+			|| refreshingRef.current
+			|| conflictReloadingRef.current
+			|| examConflict
+		) {
+			return;
+		}
 		const answeredNow = activeExam.questionIds.filter((id) =>
 			activeExam.answers.some((answer) => answer.questionId === id),
 		).length;
@@ -589,7 +905,9 @@ export function ReviewExam({
 		setSubmitting(true);
 		setSubmitError(null);
 		try {
-			const result = await submitLearningExam(activeExam.id, fetchImpl);
+			const result = await submitLearningExam(activeExam.id, fetchImpl, {
+				expectedQuestionCount: activeExam.questionIds.length,
+			});
 			if (epoch !== epochRef.current || seq !== submitSeqRef.current) return;
 			if (examRef.current?.id !== activeExam.id) return;
 			let submittedExam = result.exam && result.exam.id === activeExam.id ? result.exam : undefined;
@@ -628,12 +946,18 @@ export function ReviewExam({
 			setExamState(reportExam);
 			setConfirmOpen(false);
 			setSaveError(null);
+			setRefreshError(null);
 			setDrafts({});
+			setPreservedDrafts({});
 			resetHistory();
 			syncExamLocation(reportExam.courseId, reportExam.id);
 		} catch (error) {
 			if (epoch !== epochRef.current || seq !== submitSeqRef.current) return;
 			if (examRef.current?.id !== activeExam.id) return;
+			if (isExamChangedConflict(error)) {
+				enterExamChangedConflict("submit");
+				return;
+			}
 			setSubmitError(error instanceof Error ? error.message : "交卷失败，已保留你的答案，请重试。");
 		} finally {
 			if (epoch === epochRef.current && seq === submitSeqRef.current) {
@@ -766,7 +1090,7 @@ export function ReviewExam({
 	};
 
 	const ensureSnapshot = () => {
-		void onEnsureSnapshotRef.current?.();
+		void ensureLatestSnapshot();
 	};
 
 	return (
@@ -983,7 +1307,153 @@ export function ReviewExam({
 
 			{/* 主体双栏：专注作答/成绩单 + 考试题目队列 */}
 			<div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
-				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
+				<section className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-1">
+					{examConflict && (
+						<div
+							role="alert"
+							data-testid="exam-conflict-notice"
+							className="flex flex-col gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] p-4 text-sm text-[var(--semantic-stuck)] sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="flex min-w-0 items-start gap-2">
+								<AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+								<div className="min-w-0 space-y-1">
+									<p className="text-sm font-medium text-[var(--text-primary)]">试卷已在其他窗口更新</p>
+									<p className="text-xs leading-relaxed text-[var(--text-secondary)]">{examConflict.message}</p>
+									{examConflict.reloadError && (
+										<p
+											role="alert"
+											data-testid="exam-conflict-error"
+											className="text-xs leading-relaxed text-[var(--semantic-stuck)]"
+										>
+											{examConflict.reloadError}
+										</p>
+									)}
+								</div>
+							</div>
+							<Button
+								ref={conflictReloadButtonRef}
+								type="button"
+								data-testid="exam-conflict-reload-btn"
+								className="min-h-11 shrink-0 sm:min-h-9"
+								disabled={conflictReloading}
+								onClick={() => void handleReloadChangedExam()}
+							>
+								{conflictReloading ? (
+									<Loader2Icon className="size-4 animate-spin" />
+								) : (
+									<RefreshCwIcon className="size-4" />
+								)}
+								{conflictReloading ? "正在读取…" : "重新读取最新试卷"}
+							</Button>
+						</div>
+					)}
+
+					{exam && !examSubmitted && isBlankExam && pendingNewQuestionCount > 0 && !examConflict && (
+						<div
+							role="status"
+							data-testid="exam-refresh-notice"
+							className="flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 sm:flex-row sm:items-center sm:justify-between"
+						>
+							<div className="min-w-0 space-y-1">
+								<p className="lh-tabular text-sm font-medium text-[var(--text-primary)]">
+									题库新增 {pendingNewQuestionCount} 道题，当前空白卷尚未包含
+								</p>
+								<p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+									更新只追加新题，已填写的选择与思路都会保留，也不会自动交卷。
+								</p>
+							</div>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="exam-refresh-btn"
+								className="min-h-11 shrink-0 sm:min-h-9"
+								disabled={interactionBusy || saving || submitting}
+								onClick={() => void handleRefreshExam()}
+							>
+								{refreshing ? (
+									<Loader2Icon className="size-3.5 animate-spin" />
+								) : (
+									<RefreshCwIcon className="size-3.5" />
+								)}
+								{refreshing ? "正在更新…" : "更新空白卷"}
+							</Button>
+						</div>
+					)}
+
+					{refreshError && !examConflict && (
+						<p
+							role="alert"
+							data-testid="exam-refresh-error"
+							className="rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--semantic-stuck)]"
+						>
+							{refreshError}
+						</p>
+					)}
+
+					{!examSubmitted && otherPreservedDraftEntry && !examConflict && (
+						<div
+							role="status"
+							data-testid="exam-preserved-draft-hint"
+							className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 py-3 text-xs text-[var(--text-secondary)]"
+						>
+							<span>还有已锁定的题目保留了你在本窗口未提交的原作答，可逐题查看核对。</span>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="exam-preserved-draft-jump-btn"
+								className="min-h-11 shrink-0 sm:min-h-9"
+								onClick={() => setActiveIndex(otherPreservedDraftEntry.index)}
+							>
+								查看第 {otherPreservedDraftEntry.index + 1} 题
+							</Button>
+						</div>
+					)}
+
+					{examSubmitted && exam && submittedPreservedDrafts.length > 0 && (
+						<section
+							data-testid="exam-preserved-drafts"
+							className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4"
+						>
+							<p className="text-sm font-medium text-[var(--text-primary)]">你在本窗口未提交的原作答</p>
+							<p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+								本场考试已在其他窗口交卷；以下内容保留供你对照成绩单核对，不会改写服务端成绩。
+							</p>
+							<ul className="mt-3 space-y-3">
+								{submittedPreservedDrafts.map((entry) => {
+									const question = knownQuestionsRef.current.get(entry.questionId);
+									const questionIndex = exam.questionIds.indexOf(entry.questionId);
+									return (
+										<li
+											key={entry.questionId}
+											data-testid={`exam-preserved-draft-${entry.questionId}`}
+											className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
+										>
+											<div className="flex flex-wrap items-start justify-between gap-2">
+												<p className="min-w-0 break-words text-xs font-medium text-[var(--text-secondary)]">
+													第 {questionIndex >= 0 ? questionIndex + 1 : "?"} 题
+													{question?.prompt ? ` · ${question.prompt}` : ""}
+												</p>
+												<Button
+													type="button"
+													variant="ghost"
+													size="sm"
+													data-testid={`exam-preserved-draft-dismiss-${entry.questionId}`}
+													className="min-h-11 shrink-0 text-[var(--text-secondary)] sm:min-h-9"
+													onClick={() => dismissPreservedDraft(entry.questionId)}
+												>
+													已核对，关闭
+												</Button>
+											</div>
+											<ExamPreservedDraftContent draft={entry.draft} question={question} />
+										</li>
+									);
+								})}
+							</ul>
+						</section>
+					)}
+
 					{phase === "loading" && !exam ? (
 						<div
 							className="flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]"
@@ -1049,6 +1519,10 @@ export function ReviewExam({
 							lockedAnswer={currentAnswer}
 							continueLabel={continueLabel}
 							submitting={submitting}
+							interactionBusy={interactionBusy}
+							saveBlocked={Boolean(examConflict)}
+							preservedDraft={currentPreservedDraft}
+							onDismissPreservedDraft={() => dismissPreservedDraft(currentQuestion.id)}
 							onSelectOption={handleSelectOption}
 							onChangeReasoning={handleChangeReasoning}
 							onSave={() => void handleSave()}
@@ -1193,7 +1667,7 @@ export function ReviewExam({
 									variant="outline"
 									data-testid="exam-finish-btn"
 									className="min-h-11 w-full sm:min-h-9"
-									disabled={answeredCount === 0 || submitting || saving}
+									disabled={answeredCount === 0 || submitting || saving || interactionBusy || Boolean(examConflict)}
 									onClick={handleFinishClick}
 								>
 									{submitting ? "交卷中…" : `交卷（已答 ${answeredCount}/${totalQuestions}）`}
@@ -1218,7 +1692,7 @@ export function ReviewExam({
 												size="sm"
 												data-testid="exam-finish-confirm-btn"
 												className="min-h-11 sm:min-h-9"
-												disabled={submitting || saving}
+												disabled={submitting || saving || interactionBusy || Boolean(examConflict)}
 												onClick={() => void submitExam()}
 											>
 												{submitting ? "交卷中…" : "确认交卷"}
@@ -1269,6 +1743,10 @@ function ExamQuestionCard({
 	lockedAnswer,
 	continueLabel,
 	submitting,
+	interactionBusy,
+	saveBlocked,
+	preservedDraft,
+	onDismissPreservedDraft,
 	onSelectOption,
 	onChangeReasoning,
 	onSave,
@@ -1287,6 +1765,10 @@ function ExamQuestionCard({
 	lockedAnswer?: LearningExamAnswer;
 	continueLabel: string;
 	submitting: boolean;
+	interactionBusy: boolean;
+	saveBlocked: boolean;
+	preservedDraft?: ExamDraftConflict;
+	onDismissPreservedDraft?: () => void;
 	onSelectOption: (index: number) => void;
 	onChangeReasoning: (value: string) => void;
 	onSave: () => void;
@@ -1354,7 +1836,7 @@ function ExamQuestionCard({
 							role="radio"
 							aria-checked={isSelected}
 							data-testid={`practice-option-${index}`}
-							disabled={locked || saving || submitting}
+							disabled={locked || saving || submitting || interactionBusy}
 							onClick={() => onSelectOption(index)}
 							className={cn(
 								"flex min-h-11 w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors",
@@ -1393,13 +1875,42 @@ function ExamQuestionCard({
 						id={`reasoning-${question.id}`}
 						data-testid="practice-reasoning"
 						value={locked ? lockedReasoning : reasoning}
-						disabled={locked || saving || submitting}
+						disabled={locked || saving || submitting || interactionBusy}
 						onChange={(event) => onChangeReasoning(event.target.value)}
 						placeholder="比如：我先排除了 A，因为题干条件限制了取值范围…"
 						rows={2}
 						className="min-h-16 text-sm"
 					/>
 				</div>
+			)}
+
+			{preservedDraft && (
+				<section
+					data-testid="exam-preserved-draft"
+					className="mt-4 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4"
+				>
+					<div className="flex flex-wrap items-start justify-between gap-2">
+						<div className="min-w-0 space-y-1">
+							<p className="text-xs font-medium text-[var(--text-secondary)]">你在本窗口未提交的原作答</p>
+							<p className="text-xs leading-relaxed text-[var(--text-muted)]">
+								本题已在其他窗口锁定或交卷，请对照当前显示的作答主动核对。
+							</p>
+						</div>
+						{onDismissPreservedDraft && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								data-testid="exam-preserved-draft-dismiss-btn"
+								className="min-h-11 shrink-0 text-[var(--text-secondary)] sm:min-h-9"
+								onClick={onDismissPreservedDraft}
+							>
+								已核对，关闭
+							</Button>
+						)}
+					</div>
+					<ExamPreservedDraftContent draft={preservedDraft.draft} question={question} />
+				</section>
 			)}
 
 			{errorMessage && (
@@ -1418,7 +1929,7 @@ function ExamQuestionCard({
 						type="button"
 						data-testid="practice-submit-btn"
 						className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-						disabled={selectedChoice === null || saving || submitting}
+						disabled={selectedChoice === null || saving || submitting || interactionBusy || saveBlocked}
 						onClick={onSave}
 					>
 						{saving && <Loader2Icon className="size-4 animate-spin" />}
@@ -1447,7 +1958,7 @@ function ExamQuestionCard({
 						type="button"
 						data-testid="exam-next-btn"
 						className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-						disabled={submitting}
+						disabled={submitting || interactionBusy || saveBlocked}
 						onClick={onContinue}
 					>
 						{submitting ? "正在交卷…" : continueLabel} <ArrowRightIcon className="size-4" />
@@ -1455,6 +1966,36 @@ function ExamQuestionCard({
 				</section>
 			)}
 		</article>
+	);
+}
+
+function ExamPreservedDraftContent({
+	draft,
+	question,
+}: {
+	draft: ExamDraft;
+	question?: PracticeQuestion;
+}) {
+	const choiceLabel = draft.choice !== null
+		? `${formatOptionLetter(draft.choice)}${question?.options[draft.choice] ? ` · ${question.options[draft.choice]}` : ""}`
+		: null;
+	return (
+		<dl className="mt-3 space-y-2 text-sm text-[var(--text-secondary)]">
+			{choiceLabel && (
+				<div className="flex flex-wrap gap-x-2 gap-y-0.5">
+					<dt className="shrink-0 text-xs font-medium text-[var(--text-muted)]">原选择</dt>
+					<dd className="min-w-0 break-words text-[var(--text-primary)]">{choiceLabel}</dd>
+				</div>
+			)}
+			{draft.reasoning.trim().length > 0 && (
+				<div>
+					<dt className="text-xs font-medium text-[var(--text-muted)]">原思路</dt>
+					<dd className="mt-0.5 whitespace-pre-wrap break-words text-[var(--text-primary)]">
+						{draft.reasoning}
+					</dd>
+				</div>
+			)}
+		</dl>
 	);
 }
 
