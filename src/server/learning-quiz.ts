@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import type { PackQuestion } from "../core/course-pack.ts";
+import { resolveQuizAnswerIndex } from "../core/quiz-answer.ts";
 import { STUDY_UI_TOOL, normalizeStudyUi } from "../core/study-ui.ts";
 import { projectView } from "../core/view.ts";
 import { readHandbook } from "./huoran-handbooks.ts";
@@ -68,31 +69,6 @@ function normalizeOptions(raw: unknown): QuizOption[] | null {
 	return options;
 }
 
-/**
- * 答案必须唯一落到一个选项上。沿用图文讲解渲染器的约定：
- * 支持选项文本、选项标签（A/B 或自定义 label）以及从 1 开始的序号；
- * 任一表示指向不同选项时视为有歧义，直接拒绝，不做数字猜测。
- */
-function resolveAnswerIndex(options: readonly QuizOption[], rawAnswer: unknown): number | null {
-	if (typeof rawAnswer !== "string") return null;
-	const answer = rawAnswer.trim().toLowerCase();
-	if (!answer) return null;
-	const matches = new Set<number>();
-	if (/^[1-9]\d*$/.test(answer)) {
-		const position = Number(answer);
-		if (Number.isSafeInteger(position) && position >= 1 && position <= options.length) {
-			matches.add(position - 1);
-		}
-	}
-	for (let index = 0; index < options.length; index += 1) {
-		const option = options[index];
-		if (!option) continue;
-		if (answer === option.label.trim().toLowerCase()) matches.add(index);
-		if (answer === option.text.trim().toLowerCase()) matches.add(index);
-	}
-	return matches.size === 1 ? [...matches][0]! : null;
-}
-
 function buildQuestion(
 	rawPrompt: unknown,
 	rawOptions: unknown,
@@ -103,7 +79,7 @@ function buildQuestion(
 	if (!prompt) return null;
 	const options = normalizeOptions(rawOptions);
 	if (!options) return null;
-	const answer = resolveAnswerIndex(options, rawAnswer);
+	const answer = resolveQuizAnswerIndex(rawAnswer, options);
 	if (answer === null) return null;
 	const explanation = typeof rawExplanation === "string" ? rawExplanation.trim() : "";
 	return {
@@ -148,25 +124,21 @@ function resolveHandbook(input: Record<string, unknown>): ResolvedQuiz | null {
 
 	const courseTitle = titleText(handbook.title) ?? titleText(handbook.topic) ?? "智能讲义";
 	const topicTitle = titleText(chapter.title) ?? titleText(chapter.goal) ?? courseTitle;
-	const revision = [titleText(handbook.updatedAt), titleText(chapter.updatedAt)];
 	return {
 		source: "handbook",
 		sourceId: handbookId,
 		courseTitle,
 		topicTitle,
 		question,
+		// 只绑定来源定位与题目本体；标题、更新时间和解析变化不应造出重复题。
 		stableId: stableId([
 			"handbook",
 			handbookId,
 			chapterId,
 			blockId,
-			revision,
-			courseTitle,
-			topicTitle,
 			question.prompt,
 			question.options,
 			question.answer,
-			question.explanation,
 		]),
 	};
 }
@@ -204,25 +176,21 @@ function resolveChat(input: Record<string, unknown>): ResolvedQuiz | null {
 	if (!question) return null;
 
 	const topicTitle = titleText(spec.title) ?? titleText(block.title) ?? courseTitle;
-	const revision = titleText(chat.updatedAt) ?? "";
 	return {
 		source: "chat",
 		sourceId: chatId,
 		courseTitle,
 		topicTitle,
 		question,
+		// 同一工具题块追加聊天消息或改标题/时间后仍应命中原题，只有题干/选项/答案变化才换 ID。
 		stableId: stableId([
 			"chat",
 			chatId,
 			toolCallId,
 			blockIndex,
-			revision,
-			courseTitle,
-			topicTitle,
 			question.prompt,
 			question.options,
 			question.answer,
-			question.explanation,
 		]),
 	};
 }

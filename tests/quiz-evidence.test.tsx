@@ -268,16 +268,32 @@ describe("quiz-evidence pure helpers", () => {
 			{ label: "C", text: "函数极值" },
 		];
 		assert.equal(resolveOfflineOptionIndex("B", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("B.", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("B、", opts), 1);
 		assert.equal(resolveOfflineOptionIndex("答案：C", opts), 2);
+		assert.equal(resolveOfflineOptionIndex("答案：Ｂ", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("（B）", opts), 1);
 		assert.equal(resolveOfflineOptionIndex("2", opts), 1);
 		assert.equal(resolveOfflineOptionIndex("切线斜率", opts), 1);
+		assert.equal(resolveOfflineOptionIndex("B. 切线斜率", opts), 1);
 
-		// 反例：无答案、普通英文词（不能把 Apple 误判为 A）、超界序号均返回 null。
+		const custom = [
+			{ label: "甲", text: "割线长度" },
+			{ label: "乙", text: "切线斜率" },
+		];
+		assert.equal(resolveOfflineOptionIndex("乙.", custom), 1);
+		assert.equal(resolveOfflineOptionIndex("答案：乙", custom), 1);
+
+		// 反例：无答案、普通英文词（不能把 Apple 误判为 A）、超界序号、冲突与松尾均返回 null。
 		assert.equal(resolveOfflineOptionIndex(undefined, opts), null);
 		assert.equal(resolveOfflineOptionIndex("", opts), null);
 		assert.equal(resolveOfflineOptionIndex("Apple", opts), null);
 		assert.equal(resolveOfflineOptionIndex("9", opts), null);
 		assert.equal(resolveOfflineOptionIndex("见解析", opts), null);
+		assert.equal(resolveOfflineOptionIndex("B. 无关说明", opts), null);
+		assert.equal(resolveOfflineOptionIndex("1", [{ label: "A", text: "2" }, { label: "B", text: "1" }]), null);
+		assert.equal(resolveOfflineOptionIndex("B", [{ label: "A", text: "B" }, { label: "B", text: "C" }]), null);
+		assert.equal(resolveOfflineOptionIndex("甲、切线斜率", custom), null);
 	});
 
 	it("validates server responses strictly in submitQuizEvidence", async () => {

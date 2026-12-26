@@ -116,6 +116,7 @@ export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
 // 豁然：图文讲解的共享契约（纯逻辑，浏览器与服务端共用）。
 export * from "./study-ui.ts";
+export * from "./quiz-answer.ts";
 export * from "./learner-memory.ts";
 export * from "./handbook.ts";
 export * from "./home-dashboard.ts";

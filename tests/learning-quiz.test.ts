@@ -229,6 +229,44 @@ describe("resolveLearningQuiz 讲义来源", () => {
 		}), null);
 	});
 
+	it("兼容标点、词头、全角、自定义标签、完整正文与一基序号，冲突或重复拒判", () => {
+		const formatId = "hb_format001";
+		const options = [
+			{ label: "A", text: "割线长度" },
+			{ label: "B", text: "切线斜率" },
+			{ label: "C", text: "函数极值" },
+		];
+		writeHandbookFile(handbookFixture({
+			id: formatId,
+			blocks: [
+				{ id: "blk_dot", type: "quiz", question: "题1", options, answer: "B.", explanation: "" },
+				{ id: "blk_prefix", type: "quiz", question: "题2", options, answer: "答案：Ｃ", explanation: "" },
+				{ id: "blk_caesura", type: "quiz", question: "题3", options, answer: "B、", explanation: "" },
+				{ id: "blk_custom", type: "quiz", question: "题4", options: [{ label: "甲", text: "割线长度" }, { label: "乙", text: "切线斜率" }], answer: "乙.", explanation: "" },
+				{ id: "blk_text", type: "quiz", question: "题5", options, answer: "切线斜率", explanation: "" },
+				{ id: "blk_number", type: "quiz", question: "题6", options, answer: "２", explanation: "" },
+				{ id: "blk_label_text_conflict", type: "quiz", question: "题7", options: [{ label: "A", text: "B" }, { label: "B", text: "C" }], answer: "B", explanation: "" },
+				{ id: "blk_loose_tail", type: "quiz", question: "题8", options, answer: "B. 无关说明", explanation: "" },
+				{ id: "blk_duplicate_labels", type: "quiz", question: "题9", options: [{ label: "A", text: "甲" }, { label: "A", text: "乙" }], answer: "A", explanation: "" },
+			],
+		}));
+		const expected: Array<[string, number | null]> = [
+			["blk_dot", 1],
+			["blk_prefix", 2],
+			["blk_caesura", 1],
+			["blk_custom", 1],
+			["blk_text", 1],
+			["blk_number", 1],
+			["blk_label_text_conflict", null],
+			["blk_loose_tail", null],
+			["blk_duplicate_labels", null],
+		];
+		for (const [blockId, answer] of expected) {
+			const resolved = resolveLearningQuiz({ source: "handbook", handbookId: formatId, chapterId: "ch_speed_1", blockId });
+			assert.equal(resolved?.question.answer ?? null, answer, blockId);
+		}
+	});
+
 	it("非 quiz 块、未知章节或块、缺失讲义与非法输入均返回 null", () => {
 		assert.equal(resolveLearningQuiz({
 			source: "handbook", handbookId, chapterId: "ch_speed_1", blockId: "blk_intro",
@@ -247,7 +285,7 @@ describe("resolveLearningQuiz 讲义来源", () => {
 		}
 	});
 
-	it("同一来源与题面得到同一 stableId；来源更新或换一本讲义时改变", () => {
+	it("stableId 只绑定来源定位与题干/选项/答案；标题、时间、解析与其他章节变化不变", () => {
 		const query = { source: "handbook", handbookId, chapterId: "ch_speed_1", blockId: "blk_quiz" };
 		const first = resolveLearningQuiz(query);
 		const second = resolveLearningQuiz(query);
@@ -260,12 +298,60 @@ describe("resolveLearningQuiz 讲义来源", () => {
 		assert.ok(other);
 		assert.notEqual(other.stableId, first.stableId);
 
-		// 只推进来源修订时间也要区分，不能把旧版本的作答记到新来源上。
 		const original = handbookFixture({ id: handbookId });
-		writeHandbookFile({ ...original, updatedAt: "2026-12-27T10:00:00.000Z" });
-		const updated = resolveLearningQuiz(query);
-		assert.ok(updated);
-		assert.notEqual(updated.stableId, first.stableId);
+		const originalChapter = (original.chapters as Array<Record<string, unknown>>)[0]!;
+		const quizOptions = [
+			{ label: "A", text: "9 米/秒" },
+			{ label: "B", text: "18 米/秒" },
+			{ label: "C", text: "6 米/秒" },
+		];
+		const quizBlock = {
+			id: "blk_quiz",
+			type: "quiz",
+			question: QUIZ_QUESTION.prompt,
+			options: quizOptions,
+			answer: "A",
+			explanation: QUIZ_QUESTION.explanation,
+		};
+		const writeQuizBlocks = (blocks: unknown[]) => {
+			writeHandbookFile({
+				...original,
+				chapters: [{ ...originalChapter, blocks }],
+			});
+		};
+
+		// 改标题、推进时间、改其他章节（或同章其他块）都不应把同一道题变成新题。
+		writeHandbookFile({
+			...original,
+			title: "改过标题的讲义",
+			updatedAt: "2026-12-28T10:00:00.000Z",
+			chapters: [
+				{ ...originalChapter, updatedAt: "2026-12-28T10:00:00.000Z" },
+				{ id: "ch_other", index: 1, title: "其他章节", goal: "", updatedAt: "2026-12-28T10:00:00.000Z", blocks: [{ id: "blk_other", type: "section", body: "其他章节改动" }] },
+			],
+		});
+		const metaChanged = resolveLearningQuiz(query);
+		assert.ok(metaChanged);
+		assert.equal(metaChanged.stableId, first.stableId);
+
+		// 解析改动也不属于题目本体。
+		writeQuizBlocks([{ ...quizBlock, explanation: "只改了讲解，不是新题。" }]);
+		const explanationChanged = resolveLearningQuiz(query);
+		assert.ok(explanationChanged);
+		assert.equal(explanationChanged.stableId, first.stableId);
+
+		// 题干、选项或正确答案真正变化时才换 ID。
+		const contentVariants: Array<Record<string, unknown>> = [
+			{ question: "改过的题干" },
+			{ options: [{ label: "A", text: "9 米/秒" }, { label: "B", text: "20 米/秒" }, { label: "C", text: "6 米/秒" }] },
+			{ answer: "B" },
+		];
+		for (const variant of contentVariants) {
+			writeQuizBlocks([{ ...quizBlock, ...variant }]);
+			const changed = resolveLearningQuiz(query);
+			assert.ok(changed);
+			assert.notEqual(changed.stableId, first.stableId);
+		}
 		writeHandbookFile(original);
 	});
 });
@@ -353,21 +439,58 @@ describe("resolveLearningQuiz 对话 study_ui 来源", () => {
 		assert.equal(resolveLearningQuiz(null), null);
 	});
 
-	it("stableId 对相同对话来源稳定，对话来源更新后改变，且与讲义来源区分", () => {
+	it("stableId 对话题块稳定；追加消息、标题与时间变化不变，题干/选项/答案变化才变，且与讲义来源区分", () => {
 		const first = resolveLearningQuiz(chatInput);
 		const second = resolveLearningQuiz(chatInput);
 		assert.ok(first && second);
 		assert.equal(first.stableId, second.stableId);
 
+		const quizBlock = (patch: Record<string, unknown>) => ({
+			type: "quiz",
+			question: "下面哪个量对应某一时刻？",
+			options: ["平均速度", "瞬时速度", "总路程"],
+			answer: "B",
+			explanation: "瞬时速度对应一个时刻，平均速度对应一段时间。",
+			...patch,
+		});
+		const detailsWith = (patch: Record<string, unknown>) => ({
+			title: "瞬时速度辨析",
+			summary: "先把平均速度和瞬时速度分开。",
+			blocks: [quizBlock(patch)],
+		});
+
+		// 追加聊天消息并改标题/更新时间，同一工具题块仍应命中原题。
 		writeChatFile({
 			id: chatId,
-			title: "导数对话课",
-			updatedAt: "2026-12-27T10:00:00.000Z",
-			messages: chatMessages(),
+			title: "改了标题的对话",
+			updatedAt: "2026-12-28T10:00:00.000Z",
+			messages: [
+				...chatMessages(),
+				{
+					id: "msg_user_extra",
+					role: "user",
+					content: [{ type: "text", text: "再追问一句" }],
+					timestamp: 1_766_700_002_000,
+				},
+			],
 		});
-		const updated = resolveLearningQuiz(chatInput);
-		assert.ok(updated);
-		assert.notEqual(updated.stableId, first.stableId);
+		const metaChanged = resolveLearningQuiz(chatInput);
+		assert.ok(metaChanged);
+		assert.equal(metaChanged.stableId, first.stableId);
+
+		// 题干、选项或正确答案真正变化时才换 ID。
+		const contentVariants: Array<Record<string, unknown>> = [
+			{ question: "改过的题干" },
+			{ options: ["平均速度", "瞬时速度", "新增选项"] },
+			{ answer: "A" },
+		];
+		for (const patch of contentVariants) {
+			writeChatFile({ id: chatId, messages: chatMessages({ details: detailsWith(patch) }) });
+			const changed = resolveLearningQuiz(chatInput);
+			assert.ok(changed);
+			assert.notEqual(changed.stableId, first.stableId);
+		}
+		writeChatFile({ id: chatId, title: "导数对话课", messages: chatMessages() });
 
 		const handbook = resolveLearningQuiz({
 			source: "handbook",
@@ -376,6 +499,6 @@ describe("resolveLearningQuiz 对话 study_ui 来源", () => {
 			blockId: "blk_quiz",
 		});
 		assert.ok(handbook);
-		assert.notEqual(handbook.stableId, updated.stableId);
+		assert.notEqual(handbook.stableId, first.stableId);
 	});
 });

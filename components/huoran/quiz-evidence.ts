@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { GradedAttempt, HandbookChapter } from "@/src/core";
+import { resolveQuizAnswerIndex, type GradedAttempt, type HandbookChapter } from "@/src/core";
 
 /** 选择题学习证据提交接口（由服务端实现，答案始终由服务端判定，客户端不得上传标准答案）。 */
 export const QUIZ_EVIDENCE_ENDPOINT = "/api/huoran/learning/quiz";
@@ -286,54 +286,14 @@ export function classifyAttemptFeedback(
 }
 
 /**
- * 仅用于离线/ungraded 降级核对：从旧题干携带的 answer 文本中唯一匹配选项索引。
+ * 仅用于离线/ungraded 降级核对：与服务端共享同一个答案唯一匹配解析器。
  * 关键约束：无答案或无法唯一确定选项时返回 null，绝不猜答案。
  */
 export function resolveOfflineOptionIndex(
 	answer: string | undefined,
 	options: readonly OfflineOptionItem[],
 ): number | null {
-	if (!answer || options.length === 0) return null;
-	const trimmed = answer.trim();
-	if (!trimmed) return null;
-	const normalized = trimmed.toLowerCase();
-
-	// 1. 精确匹配某个选项的正文内容（要求唯一命中）。
-	const textMatches: number[] = [];
-	for (let i = 0; i < options.length; i++) {
-		if (options[i]!.text.trim().toLowerCase() === normalized) {
-			textMatches.push(i);
-		}
-	}
-	if (textMatches.length === 1) return textMatches[0]!;
-
-	// 2. 纯 1 起数字序号（兼容既有 study_ui 题库写法）。
-	if (/^\d+$/.test(trimmed)) {
-		const oneBased = Number(trimmed);
-		if (Number.isInteger(oneBased) && oneBased >= 1 && oneBased <= options.length) {
-			return oneBased - 1;
-		}
-		return null;
-	}
-
-	// 3. 明确选项字母（如 "A"、"B."、"C、说明"、"答案：D"），避免把普通英文单词误判为选项字母。
-	const stripped = trimmed.replace(/^(?:参考答案|标准答案|正确答案|答案|选|选项)\s*[:：]?\s*/i, "");
-	const letterMatch = stripped.match(/^([A-Za-z])(?:$|[.、:：）)\s])/);
-	if (!letterMatch?.[1]) return null;
-	const key = letterMatch[1].toUpperCase();
-
-	const labelMatches: number[] = [];
-	for (let i = 0; i < options.length; i++) {
-		const label = (options[i]!.label ?? String.fromCharCode(65 + i)).trim().toUpperCase();
-		if (label === key) labelMatches.push(i);
-	}
-	if (labelMatches.length === 1) return labelMatches[0]!;
-
-	const alphaIndex = key.charCodeAt(0) - 65;
-	if (alphaIndex >= 0 && alphaIndex < options.length) {
-		return alphaIndex;
-	}
-	return null;
+	return resolveQuizAnswerIndex(answer, options);
 }
 
 export function formatOptionLabel(index: number, customLabel?: string): string {
