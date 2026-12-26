@@ -120,4 +120,3 @@ export interface LearningResult {
 	solution?: { answer: number; explanation: string };
 	attempt?: GradedAttempt;
 }
-

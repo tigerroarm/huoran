@@ -2,6 +2,8 @@
  * must not prevent access to existing learning data or teaching/practice. */
 export async function register() {
 	if (process.env.NEXT_RUNTIME === "nodejs") {
+		const { isPublicDemo } = await import("./src/server/public-demo.ts");
+		if (isPublicDemo()) return;
 		const { seedDemoData } = await import("./src/server/demo-seed.ts");
 		try { seedDemoData(); }
 		catch (error) { console.error("[demo] Seed failed:", error); }
