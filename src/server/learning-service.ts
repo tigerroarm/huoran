@@ -23,10 +23,14 @@ export function withLedger<T>(work: (store: LearningLedger) => T, write = false)
 export function learningOverview() {
 	if (existsSync(learningFile())) {
 		try {
-			return withLedger(store => ({ topics: store.topics(), times: store.activitySince(Date.now() - 8 * DAY_MS) }));
+			return withLedger(store => ({
+				topics: store.topics(),
+				archivedCourses: new Set(store.courses().filter(course => course.archivedAt !== undefined).map(course => course.id)),
+				times: store.activitySince(Date.now() - 8 * DAY_MS),
+			}));
 		} catch { console.warn("[learning] 暂时无法读取答题记录。"); }
 	}
-	return { topics: [] as LearningTopic[], times: [] as number[] };
+	return { topics: [] as LearningTopic[], archivedCourses: new Set<string>(), times: [] as number[] };
 }
 
 export function evidencePrompt(query: string, topics: LearningTopic[]) {

@@ -3,8 +3,7 @@ import path from "node:path";
 import { PATHS } from "../../config.ts";
 import { buildHomeDashboard, type DashboardChatInput, type DashboardHandbookInput, type HomeDashboardData } from "../core/home-dashboard.ts";
 import { HANDBOOK_VERSION } from "../core/handbook.ts";
-import { readLearnerMemory, reconcileLearningEvidence } from "./huoran-memory.ts";
-import { learningOverview } from "./learning-service.ts";
+import { activeLearningContext } from "./huoran-memory.ts";
 import { stores } from "./stores.ts";
 
 export interface LoadHomeDashboardOptions {
@@ -98,8 +97,7 @@ export function loadHomeDashboard(options: LoadHomeDashboardOptions = {}): { das
 		messageTimestamps: entry.messageTimestamps,
 	}));
 
-	const { topics, times } = learningOverview();
-	const memory = reconcileLearningEvidence(readLearnerMemory(), topics);
+	const { memory, times } = activeLearningContext();
 	const handbooks = listHandbookStudyIndex();
 
 	let graphNodeCount = 0;

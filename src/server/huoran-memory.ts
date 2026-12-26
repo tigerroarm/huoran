@@ -152,10 +152,20 @@ export function latestLearnerQuestion(messages: readonly unknown[]): string {
 	return "";
 }
 
+/** 先对全部历史证据消解矛盾和同名歧义，再从主动教学中隐藏归档课程的提醒。 */
+export function activeLearningContext() {
+	const { topics, archivedCourses, times } = learningOverview();
+	const memory = reconcileLearningEvidence(readStoredLearnerMemory(), topics);
+	if (!archivedCourses.size) return { memory, topics, times };
+	const archivedTopics = new Set(topics.filter(topic => archivedCourses.has(topic.courseId))
+		.map(topic => topic.id.normalize("NFKC").toLowerCase()));
+	const entries = memory.entries.filter(entry => !entry.conceptId || !archivedTopics.has(entry.conceptId.toLowerCase()));
+	return { memory: { ...memory, entries }, topics: topics.filter(topic => !archivedCourses.has(topic.courseId)), times };
+}
+
 /** 对话系统提示里的记忆片段；带当前问题时按相关度筛选，没有内容时返回空串。 */
 export function learningMemoryPrompt(query = ""): string {
-	const { topics } = learningOverview();
-	const memory = reconcileLearningEvidence(readLearnerMemory({ topics }), topics);
+	const { topics, memory } = activeLearningContext();
 	return [learnerMemoryContext(memory, query), evidencePrompt(query, topics)].filter(Boolean).join("\n\n");
 }
 

@@ -17,6 +17,7 @@ const {
 } = await import("../src/core/learner-memory.ts");
 const { LearningLedger } = await import("../src/store/learning.ts");
 const {
+	activeLearningContext,
 	clearLearnerMemory,
 	learningMemoryPrompt,
 	readLearnerMemory,
@@ -118,6 +119,31 @@ after(() => {
 });
 
 describe("学习记忆视图：结构化练习证据标记", () => {
+	it("归档隐藏课程的主动提醒，保留历史、其他课程和同名歧义，恢复后接续原卡点", () => {
+		rememberLearnerFact({ kind: "weakness", conceptId: CHAIN_TOPIC, title: "链式法则",
+			detail: "对复合函数求导时容易漏乘内层导数", source: "learner" });
+		const before = fs.readFileSync(MEMORY_FILE, "utf8");
+		assert.match(learningMemoryPrompt("链式法则"), /漏乘内层导数/);
+		const store = new LearningLedger(path.join(DATA_DIR, "huoran", "learning.sqlite"));
+		const course = store.course("course_calc")!;
+		try {
+			store.saveCourse({ ...course, archivedAt: BASE + 5000 });
+			const context = activeLearningContext();
+			assert.deepEqual(context.topics.map(item => item.id), [DUP_B]);
+			assert.deepEqual(context.memory.entries.map(item => item.id), ["mem_ambiguous"]);
+			assert.equal(context.memory.entries[0]?.conceptId, undefined);
+			assert.deepEqual(loadHomeDashboard().dashboard.stuckPoints.map(item => item.id), ["mem_ambiguous"]);
+			assert.doesNotMatch(learningMemoryPrompt("链式法则"), /漏乘内层导数|待订正错题|换元总忘换限/);
+			assert.ok(readLearnerMemory().entries.some(item => item.conceptId === CHAIN_TOPIC));
+			assert.equal(fs.readFileSync(MEMORY_FILE, "utf8"), before);
+		} finally {
+			store.saveCourse(course);
+			store.close();
+		}
+		assert.match(learningMemoryPrompt("链式法则"), /漏乘内层导数/);
+		assert.equal(loadHomeDashboard().dashboard.counts.stuckCount, 2);
+	});
+
 	it("只读视图保留旧记录并派生标记与唯一精确标题对应的 conceptId，模型上下文不消费过期结论", () => {
 		const view = readLearnerMemory();
 		const chain = view.entries.find((entry) => entry.id === "mem_chain_old")!;
