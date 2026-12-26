@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import type { ArtifactPartProps } from "@/src/core";
+import { rememberLearnerOutcome } from "./tool-call-card";
 
 /**
  * The LIVE tool-input card (owner, streaming round 2026-10-01): what a
@@ -47,6 +48,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	problem: "正在出练习题…",
 	conclude: "正在揭晓这道题…",
 	remember_learner: "正在记下学习记忆…",
+	study_plan: "正在查看学习计划…",
+	calculate: "正在计算验算…",
 	search_knowledge: "正在查你的资料…",
 	list_sessions: "正在查看学习记录…",
 	list_propositions: "正在查看知识地图…",
@@ -69,11 +72,13 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 
 	const hasInput = p.input != null && Object.keys(inp).length > 0;
 	const activity = activityLabel(tool);
+	const memoryStatus = tool === "remember_learner" ? rememberLearnerOutcome(p) : null;
 
 	return (
 		<details
 			data-testid="live-tool-card"
 			data-tool={tool}
+			data-status={memoryStatus?.status}
 			className="group mx-auto my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
@@ -81,6 +86,11 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 				<Shimmer duration={1} className="text-xs">
 					{activity}
 				</Shimmer>
+				{memoryStatus && (
+					<span data-testid="remember-learner-status" className={`shrink-0 ${memoryStatus.className}`}>
+						{memoryStatus.label}
+					</span>
+				)}
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
