@@ -54,7 +54,7 @@ const blockSchema = Type.Object({
 	answer: Type.Optional(Type.String()),
 	explanation: Type.Optional(Type.String()),
 	preset: Type.Optional(Type.String({
-		description: "explorer 交互图解预设：secant-tangent（割线逼近切线/导数瞬时速度）、flux-induction（磁通量与感应电动势/楞次定律）、attention-weights（Transformer 缩放点积注意力 softmax 随 d_k 变化）、quadratic-parabola（二次函数顶点与根）。",
+		description: "explorer 交互图解预设：secant-tangent（割线逼近切线/导数瞬时速度）、flux-induction（磁通量与感应电动势/楞次定律）、attention-weights（Transformer 缩放点积注意力 softmax 随 d_k 变化）、quadratic-parabola（二次函数顶点与根）、binary-search（二分查找/有序数组中查目标数：真实二分步骤、上下界与中点、伪代码高亮、左/右预测与未找到边界）。",
 	})),
 	caption: Type.Optional(Type.String()),
 	paramLabel: Type.Optional(Type.String()),
@@ -102,6 +102,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"  • 讲法拉第电磁感应/磁通量/楞次定律 → 用 `explorer`（preset: \"flux-induction\"）\n" +
 		"  • 讲 Transformer Attention/为何除以 √d_k → 用 `explorer`（preset: \"attention-weights\"）\n" +
 		"  • 讲二次函数图像/顶点/判别式 → 用 `explorer`（preset: \"quadratic-parabola\"）\n" +
+		"  • 讲二分查找 / 有序数组查找 / 每次排除一半 → 用 `explorer`（preset: \"binary-search\"）\n" +
 		"  • 其他流程、因果链、结构关系、概念地图 → 用 `diagram`（Mermaid graph LR / graph TD / sequenceDiagram）\n" +
 		"  • 数值大小、权重占比、前后对比 → 用 `bars`（横向比例条）\n" +
 		"- 至少写 2 个 blocks，最多 8 个；每个 block 都要有干货内容。\n" +

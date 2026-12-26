@@ -12,14 +12,17 @@ export async function GET(request: Request) {
 	const limit = Number.isFinite(limitParam) ? Math.max(1, Math.min(Math.floor(limitParam), 20)) : 12;
 	const kindParam = params.get("kind");
 	const kinds = kindParam && ALLOWED_KINDS.has(kindParam as KbDocKind) ? [kindParam as KbDocKind] : undefined;
+	const sourceId = params.get("sourceId")?.trim() || undefined;
+	const options = kinds || sourceId ? { ...(kinds ? { kinds } : {}), ...(sourceId ? { sourceId } : {}) } : undefined;
 
-	const results = query.trim() ? searchKnowledge(query, limit, kinds ? { kinds } : undefined) : [];
+	const results = query.trim() ? searchKnowledge(query, limit, options) : [];
 	const stats = knowledgeStats();
 	const wikiMatches = results.filter((hit) => hit.kind === "维基");
 	const manifest = query.trim() ? null : getWikiManifest();
 
 	return Response.json({
 		query,
+		...(sourceId ? { sourceId } : {}),
 		results,
 		stats,
 		...(wikiMatches.length > 0 ? { wikiMatches } : {}),

@@ -38,6 +38,7 @@ import {
 import { mdComponents } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
+import { rehypeMarkStudyLinks, StudyMarkdownLink, type StudyPlanLinkContext } from "@/components/ai-elements/study-link";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: LhViewMessage["role"];
@@ -334,6 +335,9 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
    * like $[n,\infty)$ as an unfinished link and appends
    * "](streamdown:incomplete-link)". */
   streaming?: boolean;
+  /** 同一条 assistant 消息内已完成 tool-study_plan 确认的站内入口；仅用于
+   * 默认聊天 Markdown 管线，不传给宿主显式覆盖的渲染配置。 */
+  studyLinkContext?: StudyPlanLinkContext;
 };
 
 // Type-only version skew: @streamdown/code bundles shiki@3 types while
@@ -382,24 +386,45 @@ export const streamdownRemend = { htmlTags: false };
 // after sanitize/harden (its class survives) and before rehype-katex, which
 // Streamdown appends after the list.
 const [hardenPlugin, hardenOptions] = defaultRehypePlugins.harden as [unknown, Record<string, unknown>];
+const rehypeEntries = Object.values({
+  ...defaultRehypePlugins,
+  harden: [hardenPlugin, {
+    ...hardenOptions,
+    allowedImagePrefixes: [],
+    // Streamdown 2.8 allows arbitrary custom protocols by default. Huoran
+    // renders untrusted model text, so only the browser's ordinary web and
+    // link protocols may survive. Remend's synthetic incomplete-link
+    // protocol is therefore blocked and rendered as plain text.
+    allowedProtocols: [],
+  }],
+});
 export const streamdownRehypePlugins = [
-  ...Object.values({
-    ...defaultRehypePlugins,
-    harden: [hardenPlugin, {
-      ...hardenOptions,
-      allowedImagePrefixes: [],
-      // Streamdown 2.8 allows arbitrary custom protocols by default. Huoran
-      // renders untrusted model text, so only the browser's ordinary web and
-      // link protocols may survive. Remend's synthetic incomplete-link
-      // protocol is therefore blocked and rendered as plain text.
-      allowedProtocols: [],
-    }],
-  }),
+  ...rehypeEntries,
   rehypeGluePunctuation,
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;
 
+// 普通聊天的默认渲染配置：先于 harden 标记合法的原始站内学习路径，避免点路径
+// 被 harden 规范化后误放行；显式传入 components/rehypePlugins 的宿主（如
+// HostMarkdown、PassiveMarkdown）继续使用原有组件与安全管线。
+const chatMarkdownComponents = { ...mdComponents, a: StudyMarkdownLink };
+const hardenIndex = rehypeEntries.findIndex(
+  (entry) => Array.isArray(entry) && entry[0] === hardenPlugin
+);
+function chatRehypePluginsFor(studyLinkContext?: StudyPlanLinkContext) {
+  const markerPlugin = studyLinkContext
+    ? [rehypeMarkStudyLinks, studyLinkContext]
+    : rehypeMarkStudyLinks;
+  return [
+    ...rehypeEntries.slice(0, hardenIndex),
+    markerPlugin,
+    ...rehypeEntries.slice(hardenIndex),
+    rehypeGluePunctuation,
+  ] as NonNullable<StreamdownProps["rehypePlugins"]>;
+}
+const chatRehypePlugins = chatRehypePluginsFor();
+
 export const MessageResponse = memo(
-  ({ className, children, streaming = false, mode, parseIncompleteMarkdown, ...props }: MessageResponseProps) => {
+  ({ className, children, streaming = false, mode, parseIncompleteMarkdown, components, rehypePlugins, studyLinkContext, ...props }: MessageResponseProps) => {
     const renderMode = mode ?? (streaming || props.isAnimating ? "streaming" : "static");
     const repair = parseIncompleteMarkdown ?? (renderMode === "streaming");
     // Streamdown's memo compares mode, but not parseIncompleteMarkdown.
@@ -412,6 +437,13 @@ export const MessageResponse = memo(
       typeof children === "string"
         ? transformMathDelimiters(children)
         : children;
+    const defaultChatProfile = components === undefined && rehypePlugins === undefined;
+    const defaultRehypePluginsForContext = useMemo(
+      () => studyLinkContext && studyLinkContext.links.length > 0
+        ? chatRehypePluginsFor(studyLinkContext)
+        : chatRehypePlugins,
+      [studyLinkContext]
+    );
 
     return (
       <Streamdown
@@ -422,9 +454,9 @@ export const MessageResponse = memo(
           "lh-prose size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className
         )}
-        components={mdComponents}
+        components={components ?? (defaultChatProfile ? chatMarkdownComponents : mdComponents)}
         plugins={streamdownPlugins}
-        rehypePlugins={streamdownRehypePlugins}
+        rehypePlugins={rehypePlugins ?? (defaultChatProfile ? defaultRehypePluginsForContext : streamdownRehypePlugins)}
         remend={streamdownRemend}
         mode={renderMode}
         parseIncompleteMarkdown={repair}

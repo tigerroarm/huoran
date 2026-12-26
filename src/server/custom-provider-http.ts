@@ -8,7 +8,7 @@ import { customAuthState, customKeyAuthorized, persistCustomAuth } from "./custo
 import type { CustomAuthBinding } from "../core/custom-provider-auth.ts";
 import { desktopAPIAuthorized } from "./desktop-access.ts";
 import { subscriptionRequestOrigin } from "./web-subscription-http.ts";
-import { discoverModels, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
+import { discoverModels, isHeaderSafeApiKey, mergeManualModels, syncCustomProvider } from "./custom-provider.ts";
 import { parseCustomModelOverridesBody } from "./settings-body.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 
@@ -124,6 +124,7 @@ export async function customProviderMutation(request: Request): Promise<Response
 		}
 		const effectiveKey = authMode === "apiKey" ? (envOwned ? before.key : supplied || before.key) : undefined;
 		if (authMode === "apiKey" && !effectiveKey) return failure("API key mode requires an effective key.");
+		if (authMode === "apiKey" && !isHeaderSafeApiKey(effectiveKey!)) return failure("API key contains characters that cannot be sent in an HTTP header.");
 		const manualModels = parseModelIds(raw.manualModels);
 		if (manualModels.length > 10_000) return failure("Model list exceeds 10000 entries");
 		const found = await discoverModels(base, effectiveKey);

@@ -1,0 +1,293 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+	DownloadIcon,
+	ExternalLinkIcon,
+	InfoIcon,
+	ServerIcon,
+	ShieldCheckIcon,
+	XIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+	classifyPublicDemoNavigation,
+	PUBLIC_DEMO_DESKTOP_RELEASE_URL,
+	PUBLIC_DEMO_SELF_HOST_URL,
+} from "./public-demo-boot";
+import { PublicDemoThemeToggle } from "./public-demo-theme";
+
+interface NavigationNotice {
+	kind: "home" | "blocked-private";
+	message: string;
+}
+
+const HOME_NOTICE: NavigationNotice = {
+	kind: "home",
+	message: "已回到公开示范课顶部；个人工作台与完整功能见桌面版发布页或自托管指南。",
+};
+
+const BLOCKED_PRIVATE_NOTICE: NavigationNotice = {
+	kind: "blocked-private",
+	message: "公开示范课只开放当前体验内容，不提供个人页面与后台 API；完整功能见桌面版发布页或自托管指南。",
+};
+
+/**
+ * 公开示范课隔离外壳：
+ * - 零个人上下文依赖（不连接 SSE、不挂载 Sidebar/Plugins/Appearance/UpdateBanner）；
+ * - 清晰呈现「公开示范课」、不收密钥与个人数据、学习记录保存在本机，并提供桌面版发布页与自托管入口；
+ * - 对 children（如独立实现的 DemoLesson）中的「返回首页」及私有路径提供受控导航处理；
+ * - 兼顾桌面宽屏与 390px 手机端阅读，所有交互控件满足移动端 44px 触控目标与键盘焦点规范。
+ */
+export function PublicDemoShell({ children }: { children: ReactNode }) {
+	const mainRef = useRef<HTMLElement>(null);
+	const [notice, setNotice] = useState<NavigationNotice | null>(null);
+
+	useEffect(() => {
+		if (!notice) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setNotice(null);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [notice]);
+
+	const scrollToLessonTop = useCallback(() => {
+		if (typeof window !== "undefined") {
+			const reducedMotion =
+				typeof window.matchMedia === "function" &&
+				window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			window.scrollTo?.({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+		}
+		mainRef.current?.focus({ preventScroll: true });
+	}, []);
+
+	// 在 <main> 原生捕获阶段拦截示范课子树中的受限站内链接：
+	// 早于目标 <a> 与冒泡至根容器的 next/link React onClick 触发，
+	// 通过 preventDefault + stopPropagation 同时阻断浏览器跳转与客户端 router.push：
+	// - DemoLesson 自带的「返回首页」("/") 留在示范课并回到顶部；
+	// - 其他私有路由（/settings、/memory 等）给出清晰提示，避免触发代理层拒绝页。
+	useEffect(() => {
+		const mainEl = mainRef.current;
+		if (!mainEl) return;
+
+		const handleCaptureClick = (rawEvent: Event) => {
+			const event = rawEvent as MouseEvent;
+			if (
+				event.defaultPrevented ||
+				event.button !== 0 ||
+				event.metaKey ||
+				event.ctrlKey ||
+				event.shiftKey ||
+				event.altKey
+			) {
+				return;
+			}
+
+			const target = event.target;
+			if (!(target instanceof Element)) return;
+			const anchor = target.closest("a[href]");
+			if (!(anchor instanceof HTMLAnchorElement)) return;
+			if (anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) {
+				return;
+			}
+
+			const href = anchor.getAttribute("href");
+			if (!href) return;
+
+			const origin = typeof window !== "undefined" && window.location?.origin
+				? window.location.origin
+				: "https://huoran.vercel.app";
+			const decision = classifyPublicDemoNavigation(href, origin);
+			if (decision === "allow") return;
+
+			event.preventDefault();
+			event.stopPropagation();
+			if (decision === "home") {
+				setNotice(HOME_NOTICE);
+				scrollToLessonTop();
+				return;
+			}
+			setNotice(BLOCKED_PRIVATE_NOTICE);
+		};
+
+		mainEl.addEventListener("click", handleCaptureClick, true);
+		return () => mainEl.removeEventListener("click", handleCaptureClick, true);
+	}, [scrollToLessonTop]);
+
+	return (
+		<div
+			data-testid="public-demo-shell"
+			className="flex min-h-dvh flex-col overflow-x-clip bg-[var(--bg-shell)] text-[var(--text-primary)]"
+		>
+			<a
+				href="#public-demo-main"
+				className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:border focus:border-[var(--border-strong)] focus:bg-[var(--bg-canvas)] focus:px-4 focus:text-sm focus:font-medium focus:text-[var(--text-primary)] focus:shadow-[var(--shadow-card)]"
+			>
+				跳至公开示范课内容
+			</a>
+
+			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8">
+					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+						<Link
+							href="/demo"
+							aria-label="豁然 Huoran · 公开示范课"
+							className="group inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-[var(--text-primary)] sm:min-h-9 sm:gap-2.5"
+						>
+							<span
+								aria-hidden="true"
+								className="relative grid size-8 shrink-0 place-items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] font-title text-base font-semibold leading-none text-[var(--text-primary)] shadow-[var(--shadow-card)] transition-[border-color,color] duration-150 group-hover:border-[var(--accent-primary)] group-hover:text-[var(--accent-primary)]"
+							>
+								<span className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-[var(--accent-primary)]" />
+								<span>豁</span>
+							</span>
+							<span className="flex min-w-0 flex-col leading-none">
+								<span className="font-title text-base font-semibold text-[var(--text-primary)]">
+									豁然
+								</span>
+								<span className="mt-1 hidden font-mono text-xs font-medium text-[var(--text-muted)] sm:block">
+									Huoran
+								</span>
+							</span>
+						</Link>
+						<span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--border-hairline)] md:block" />
+						<span
+							data-testid="public-demo-badge"
+							className="hidden shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] md:inline-flex"
+						>
+							公开示范课
+						</span>
+					</div>
+
+					{/* 单一主题切换实例与下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
+					<div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+						<PublicDemoThemeToggle />
+						<nav aria-label="公开示范课操作" className="flex items-center gap-1.5 sm:gap-2">
+							<Button
+								asChild
+								variant="outline"
+								size="sm"
+								className="hidden min-h-11 sm:inline-flex sm:min-h-9"
+							>
+								<a
+									href={PUBLIC_DEMO_SELF_HOST_URL}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									<ServerIcon className="size-4 shrink-0" aria-hidden="true" />
+									<span>自托管部署</span>
+									<ExternalLinkIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+								</a>
+							</Button>
+							<Button
+								asChild
+								variant="default"
+								size="sm"
+								className="min-h-11 gap-1 px-2 text-xs sm:min-h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
+							>
+								<a
+									href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
+									target="_blank"
+									rel="noopener noreferrer"
+									data-testid="public-demo-desktop-link"
+									aria-label="桌面版发布页（GitHub，新标签打开）"
+								>
+									<DownloadIcon className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />
+									<span className="sm:hidden">桌面版</span>
+									<span className="hidden sm:inline">桌面版发布页</span>
+								</a>
+							</Button>
+						</nav>
+					</div>
+				</div>
+			</header>
+
+			<section
+				aria-label="公开示范课与数据说明"
+				data-testid="public-demo-notice-strip"
+				className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+			>
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
+					<ShieldCheckIcon className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+					<p className="min-w-0 flex-1 text-pretty">
+						公开示范课：
+						<span className="font-medium text-[var(--text-primary)]">不收集模型密钥与个人数据</span>
+						，<span className="font-medium text-[var(--text-primary)]">学习记录保存在本机</span>。
+					</p>
+				</div>
+			</section>
+
+			{notice && (
+				<div
+					role="status"
+					aria-live="polite"
+					data-testid="public-demo-nav-notice"
+					data-notice-kind={notice.kind}
+					className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+				>
+					<div className="mx-auto flex w-full max-w-6xl items-start justify-between gap-3 px-4 py-2.5 text-sm text-[var(--text-secondary)] sm:items-center sm:px-6 lg:px-8">
+						<div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+							<InfoIcon
+								className="mt-0.5 size-4 shrink-0 text-[var(--accent-primary)] sm:mt-0"
+								aria-hidden="true"
+							/>
+							<p className="min-w-0 flex-1 text-pretty text-xs sm:text-sm">
+								{notice.message}
+							</p>
+						</div>
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon-sm"
+							aria-label="关闭导航提示"
+							onClick={() => setNotice(null)}
+							className="min-h-11 min-w-11 shrink-0 sm:min-h-8 sm:min-w-8"
+						>
+							<XIcon className="size-4" aria-hidden="true" />
+						</Button>
+					</div>
+				</div>
+			)}
+
+			<main
+				id="public-demo-main"
+				ref={mainRef}
+				tabIndex={-1}
+				className="mx-auto flex w-full max-w-6xl flex-1 min-w-0 flex-col px-4 py-3 outline-none sm:px-6 sm:py-6 lg:px-8"
+			>
+				{children}
+			</main>
+
+			<footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-shell)]">
+				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
+					<p>豁然 Huoran</p>
+					<div className="flex flex-wrap items-center gap-x-4">
+						<a
+							href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+						>
+							<DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
+							<span>桌面版发布页</span>
+						</a>
+						<a
+							href={PUBLIC_DEMO_SELF_HOST_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="public-demo-self-host-link"
+							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+						>
+							<ServerIcon className="size-3.5 shrink-0" aria-hidden="true" />
+							<span>自托管指南</span>
+						</a>
+					</div>
+				</div>
+			</footer>
+		</div>
+	);
+}

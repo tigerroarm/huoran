@@ -386,7 +386,7 @@ describe("retained generations and Pi's native provider filtering", () => {
 			const messages = [newUserMessage("hello"), partial, recovered, newUserMessage("next question")];
 			const before = JSON.parse(JSON.stringify(messages));
 			const converted = toLlmMessages(asAgentMessages(messages));
-			assert.ok(converted.some((m) => m.role === "assistant" && m.stopReason === stopReason), "the app still leaves failed-generation filtering to Pi");
+			assert.ok(!converted.some((m) => m.role === "assistant" && (m.stopReason === "error" || m.stopReason === "aborted")), `${stopReason} failed generation never reaches the wire`);
 			assert.equal(converted.filter((m) => m.role === "toolResult").length, 0, "no orphan synthetic result for an unexecuted partial call");
 			const providerHistory = transformMessages(converted, faux.getModel());
 			assert.deepEqual(providerHistory.map((m) => m.role), ["user", "assistant", "user"]);

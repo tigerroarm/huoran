@@ -1,4 +1,5 @@
 import type { LearnerMemory, LearnerMemoryEntry } from "./learner-memory.ts";
+import { DAY_MS, createDayKeyer, inspectChatStudyFlags, parseTimestamp, sevenLocalDayKeys, utcDayKey } from "./study-stats.ts";
 
 export interface DashboardChatInput {
 	id: string;
@@ -12,7 +13,9 @@ export interface DashboardChatInput {
 	hasVisual?: boolean;
 	pendingQuestion?: boolean;
 	pendingProblem?: boolean;
+	/** 已校验过的真实学习者用户消息时间（毫秒）；旧字段名保留兼容。 */
 	messageTimestamps?: readonly number[];
+	/** 兼容旧调用保留；模型回合用量不是学习活动，聚合时明确忽略。 */
 	turnTimestamps?: readonly string[];
 }
 
@@ -47,7 +50,7 @@ export interface StuckPointItem {
 }
 
 export interface RhythmDayBucket {
-	/** UTC calendar date key YYYY-MM-DD */
+	/** 用户时区的自然日键 YYYY-MM-DD */
 	dateKey: string;
 	/** Short display label, e.g. "12/06" */
 	label: string;
@@ -73,43 +76,20 @@ export interface HomeDashboardData {
 	};
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function parseTimestamp(value: string | number | undefined): number | null {
-	if (typeof value === "number") {
-		return Number.isFinite(value) && value > 0 ? value : null;
-	}
-	if (typeof value === "string" && value.trim()) {
-		const ms = Date.parse(value);
-		return Number.isFinite(ms) && ms > 0 ? ms : null;
-	}
-	return null;
-}
-
-export function toUtcDayKey(ms: number): string {
-	return new Date(ms).toISOString().slice(0, 10);
-}
-
 function shortDayLabel(dateKey: string): string {
 	return `${dateKey.slice(5, 7)}/${dateKey.slice(8, 10)}`;
 }
 
-function buildWindow(endDayMs: number, dayCounts: Map<string, number>): RhythmDayBucket[] {
-	const endUtcMidnight = Date.UTC(
-		new Date(endDayMs).getUTCFullYear(),
-		new Date(endDayMs).getUTCMonth(),
-		new Date(endDayMs).getUTCDate(),
-	);
-	const buckets: RhythmDayBucket[] = [];
-	for (let offset = 6; offset >= 0; offset--) {
-		const dateKey = toUtcDayKey(endUtcMidnight - offset * DAY_MS);
-		buckets.push({
-			dateKey,
-			label: shortDayLabel(dateKey),
-			count: dayCounts.get(dateKey) ?? 0,
-		});
-	}
-	return buckets;
+export function toUtcDayKey(ms: number): string {
+	return utcDayKey(ms);
+}
+
+function buildWindow(dayKeys: readonly string[], dayCounts: Map<string, number>): RhythmDayBucket[] {
+	return dayKeys.map((dateKey) => ({
+		dateKey,
+		label: shortDayLabel(dateKey),
+		count: dayCounts.get(dateKey) ?? 0,
+	}));
 }
 
 function isStuckEntry(entry: LearnerMemoryEntry): entry is LearnerMemoryEntry & { kind: "misconception" | "weakness" } {
@@ -127,52 +107,41 @@ export interface BuildHomeDashboardInput {
 	handbooks: readonly DashboardHandbookInput[];
 	graphNodeCount?: number;
 	now?: Date;
+	/** 用户 IANA 时区；缺省取系统时区。 */
+	timeZone?: string;
+	/** 主代理接入的有证据答题等额外用户动作时间（毫秒），与用户消息统一去重。 */
+	activityTimestamps?: readonly number[];
 }
 
 /**
  * Pure, strictly honest dashboard aggregator derived exclusively from stored
  * records and timestamps. Never fabricates study hours, streaks, or mastery.
+ * 活跃天数和活动总数只统计当前近 7 个本地自然日内的真实用户动作。
  */
 export function buildHomeDashboard(input: BuildHomeDashboardInput): HomeDashboardData {
 	const nowMs = (input.now ?? new Date()).getTime();
-	const dayCounts = new Map<string, number>();
-	let latestEventMs: number | null = null;
+	const dayKeyOf = createDayKeyer(input.timeZone);
+	const todayKey = dayKeyOf(nowMs);
+	const windowKeys = sevenLocalDayKeys(todayKey);
+	const dayCounts = new Map<string, number>(windowKeys.map((key) => [key, 0]));
+	const seenEvents = new Set<number>();
 
 	const recordEvent = (raw: string | number | undefined) => {
 		const ms = parseTimestamp(raw);
 		if (ms === null || ms > nowMs + DAY_MS) return;
-		const key = toUtcDayKey(ms);
+		const key = dayKeyOf(ms);
+		if (!dayCounts.has(key)) return;
+		if (seenEvents.has(ms)) return;
+		seenEvents.add(ms);
 		dayCounts.set(key, (dayCounts.get(key) ?? 0) + 1);
-		if (latestEventMs === null || ms > latestEventMs) latestEventMs = ms;
 	};
 
 	for (const chat of input.chats) {
-		const msgTimes = chat.messageTimestamps ?? [];
-		const turnTimes = chat.turnTimestamps ?? [];
-		if (msgTimes.length > 0 || turnTimes.length > 0) {
-			for (const ts of msgTimes) recordEvent(ts);
-			for (const ts of turnTimes) recordEvent(ts);
-		} else {
-			recordEvent(chat.updatedAt);
-		}
+		// 空会话没有真实动作；有消息只认已验证的用户消息时间，turnTimestamps 是模型用量不算。
+		if (!Number.isFinite(chat.messageCount) || chat.messageCount <= 0) continue;
+		for (const ts of chat.messageTimestamps ?? []) recordEvent(ts);
 	}
-
-	for (const entry of input.memory.entries) {
-		recordEvent(entry.createdAt);
-		if (entry.updatedAt !== entry.createdAt) {
-			recordEvent(entry.updatedAt);
-		}
-	}
-
-	for (const hb of input.handbooks) {
-		recordEvent(hb.createdAt);
-		if (hb.updatedAt !== hb.createdAt) {
-			recordEvent(hb.updatedAt);
-		}
-		for (const chapterTs of hb.chapterUpdatedAts ?? []) {
-			recordEvent(chapterTs);
-		}
-	}
+	for (const ts of input.activityTimestamps ?? []) recordEvent(ts);
 
 	const sortedChats = [...input.chats].sort(
 		(a, b) => (parseTimestamp(b.updatedAt) ?? 0) - (parseTimestamp(a.updatedAt) ?? 0),
@@ -211,20 +180,8 @@ export function buildHomeDashboard(input: BuildHomeDashboardInput): HomeDashboar
 
 	const strengthCount = input.memory.entries.filter((e) => e.kind === "strength").length;
 
-	const currentBuckets = buildWindow(nowMs, dayCounts);
-	const currentTotal = currentBuckets.reduce((sum, b) => sum + b.count, 0);
-
-	let days = currentBuckets;
-	let totalEvents = currentTotal;
-	let windowLabel = "近 7 日活跃";
-	let isRecentWindow = true;
-
-	if (currentTotal === 0 && latestEventMs !== null) {
-		days = buildWindow(latestEventMs, dayCounts);
-		totalEvents = days.reduce((sum, b) => sum + b.count, 0);
-		windowLabel = "最近活跃 7 日";
-		isRecentWindow = false;
-	}
+	const days = buildWindow(windowKeys, dayCounts);
+	const totalEvents = days.reduce((sum, b) => sum + b.count, 0);
 
 	return {
 		recentCanvases,
@@ -235,13 +192,13 @@ export function buildHomeDashboard(input: BuildHomeDashboardInput): HomeDashboar
 			strengthCount,
 			handbookCount: input.handbooks.length,
 			graphNodeCount: Math.max(0, input.graphNodeCount ?? 0),
-			activeDaysCount: dayCounts.size,
+			activeDaysCount: days.filter((b) => b.count > 0).length,
 		},
 		rhythm: {
-			windowLabel,
+			windowLabel: "近 7 日活跃",
 			days,
 			totalEvents,
-			isRecentWindow,
+			isRecentWindow: true,
 		},
 	};
 }
@@ -252,30 +209,5 @@ export function inspectChatVisualFlags(messages: readonly unknown[]): {
 	hasVisual: boolean;
 	messageTimestamps: number[];
 } {
-	let hasStudyUi = false;
-	let hasVisual = false;
-	const messageTimestamps: number[] = [];
-
-	for (const raw of messages) {
-		if (!raw || typeof raw !== "object") continue;
-		const msg = raw as { role?: unknown; timestamp?: unknown; content?: unknown };
-		if (typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp) && msg.timestamp > 0) {
-			messageTimestamps.push(msg.timestamp);
-		}
-		if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-		for (const part of msg.content) {
-			if (!part || typeof part !== "object") continue;
-			const block = part as { type?: unknown; name?: unknown };
-			if (block.type === "toolCall" && typeof block.name === "string") {
-				if (block.name === "study_ui") {
-					hasStudyUi = true;
-					hasVisual = true;
-				} else if (/svg|mermaid|plot|chart|diagram|visual|graph/i.test(block.name)) {
-					hasVisual = true;
-				}
-			}
-		}
-	}
-
-	return { hasStudyUi, hasVisual, messageTimestamps };
+	return inspectChatStudyFlags(messages);
 }

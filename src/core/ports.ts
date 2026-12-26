@@ -52,15 +52,33 @@ export interface PluginTaskRecordStore {
 
 // ─── ChatStore — the session record's home (data/chats) ─────────────────────
 
+/** 首页统计用的精简会话索引：不含完整消息/用量/图片，只留展示字段与真实用户动作时间。 */
+export interface ChatStudyIndexEntry {
+	id: string;
+	title: string;
+	kind: ChatSummary["kind"];
+	createdAt: string;
+	updatedAt: string;
+	messageCount: number;
+	phase: ChatSummary["phase"];
+	pendingQuestion: boolean;
+	pendingProblem: boolean;
+	hasStudyUi: boolean;
+	hasVisual: boolean;
+	messageTimestamps: number[];
+}
+
 export interface ChatStore {
 	/** Create a session record (persisted immediately). */
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). */
-	createChat(title: string, kind?: "practice"): ChatRecord;
+	createChat(title: string, kind?: "practice", direct?: boolean): ChatRecord;
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): ChatRecord | null;
 	/** All sessions, newest activity first (the sidebar's list view). */
 	listChats(): ChatSummary[];
+	/** 首页统计索引：按文件变化缓存精简结果，避免每次加载全量解析所有会话。 */
+	listChatStudyIndex(): ChatStudyIndexEntry[];
 	/** Persist the full native message list (the record IS the agent
 	 * state — Wave B, owner-approved 2026-09-26). */
 	saveMessages(id: string, messages: LhMessage[]): void;

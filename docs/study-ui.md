@@ -57,6 +57,20 @@
 | `table` | 整理对照 | `columns`、`rows` |
 | `keypoints` | 要点 | `items` |
 | `note` | 提醒 | `body`、`note` |
+| `callout` | 类比、提醒、易错点 | `tone`、`body` |
+| `diagram` | 流程图和关系图 | `diagram` 中的 Mermaid 源码 |
+| `bars` | 数量比较 | `bars`、`unit` |
+| `explorer` | 动手实验 | `preset`、`min`、`max`、`step`、`initial` |
+
+交互组件由本机渲染。模型只提供结构化数据，换模型或重新打开历史讲解时仍可操作。
+
+| 预设 | 可以观察什么 |
+| --- | --- |
+| `secant-tangent` | 缩短时间间隔，比较割线和切线的斜率 |
+| `flux-induction` | 改变磁通量，观察感应电动势 |
+| `attention-weights` | 改变向量维度，比较归一化后的注意力权重 |
+| `quadratic-parabola` | 调整二次函数，观察顶点和根 |
+| `binary-search` | 选择目标值，逐步观察左右边界、中点和对应伪代码 |
 
 服务端会做这些修补：
 

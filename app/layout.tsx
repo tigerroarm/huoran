@@ -3,13 +3,9 @@ import { JetBrains_Mono, Noto_Sans_SC, Noto_Serif_SC, Source_Sans_3 } from "next
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
-import { AppShell, SidebarProvider } from "@/components/sidebar";
-import { ActivityProvider } from "@/components/activity-dock";
-import { ServerEventsProvider } from "@/components/server-events";
-import { AppearanceProvider } from "@/components/settings/appearance";
-import UpdateBanner from "@/components/update-banner";
-import { PluginsProvider } from "@/components/plugins";
-import { readThemeBoot } from "@/src/server";
+import { PublicDemoShell } from "@/components/huoran/public-demo-shell";
+import { publicDemoThemeBoot } from "@/components/huoran/public-demo-boot";
+import { isPublicDemo, readThemeBoot } from "@/src/server";
 import {
 	SITE_DESCRIPTION,
 	SITE_KEYWORDS,
@@ -89,12 +85,50 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// so no first frame ever shows the wrong theme. connection(): the
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
+	// 公开示范模式同样保留 connection()，避免运行期环境变量被静态预渲染固化。
 	await connection();
+	const fontClasses = `${ui.variable} ${prose.variable} ${notoSerifSC.variable} ${notoSansSC.variable}`;
+
+	// 公开示范模式严格隔离：跳过 readThemeBoot() 与一切个人上下文 Provider、
+	// 插件、侧栏、更新横幅和 SSE /api，仅复用既有主题 token 与 Noto/Geist 字体。
+	if (isPublicDemo()) {
+		const { theme, vars } = publicDemoThemeBoot("light");
+		return (
+			<html
+				lang="zh-CN"
+				className={`${theme.mode} ${fontClasses}`}
+				style={vars as React.CSSProperties}
+				suppressHydrationWarning
+			>
+				<body className="min-h-dvh antialiased">
+					<PublicDemoShell>{children}</PublicDemoShell>
+				</body>
+			</html>
+		);
+	}
+
+	// 公开模式已在上方返回；私人专属 Provider 与更新横幅仅在私人分支按需加载，
+	// 避免公开示范首屏加载或初始化个人工作区组件。
 	const { appearance, theme, vars } = readThemeBoot();
+	const [
+		{ AppShell, SidebarProvider },
+		{ ActivityProvider },
+		{ ServerEventsProvider },
+		{ AppearanceProvider },
+		{ PluginsProvider },
+		{ default: UpdateBanner },
+	] = await Promise.all([
+		import("@/components/sidebar"),
+		import("@/components/activity-dock"),
+		import("@/components/server-events"),
+		import("@/components/settings/appearance"),
+		import("@/components/plugins"),
+		import("@/components/update-banner"),
+	]);
 	return (
 		<html
 			lang="zh-CN"
-			className={`${theme.mode} ${ui.variable} ${prose.variable} ${notoSerifSC.variable} ${notoSansSC.variable}`}
+			className={`${theme.mode} ${fontClasses}`}
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>

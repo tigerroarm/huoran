@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { Chat } from "@/components/chat";
 import { slotsConfigured } from "@/src/core";
 import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
@@ -12,6 +13,8 @@ export default async function ChatPage({
 	params: Promise<{ id: string }>;
 	searchParams: Promise<{ prompt?: string }>;
 }) {
+	// 公开示范模式下先于参数、会话记录与运行态读取重定向到 /demo。
+	redirectIfPublicDemo();
 	const [{ id }, { prompt }] = await Promise.all([params, searchParams]);
 	const chat = getChat(id);
 	if (!chat) notFound();
@@ -25,6 +28,7 @@ export default async function ChatPage({
 			chatId={chat.id}
 			title={chat.title}
 			kind={chat.kind ?? "teach"}
+			direct={chat.direct === true}
 			// Wave D: the record IS native agent history — the client view is
 				// derived app-side (core/view.ts projectView; GET serves the same
 				// native messages).

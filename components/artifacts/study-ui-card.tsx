@@ -1,24 +1,44 @@
 "use client";
 
-import { useContext, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useContext, useEffect, useId, useMemo, useState } from "react";
 import {
+	AlertCircleIcon,
 	ArrowRightIcon,
 	BarChart3Icon,
 	BookOpenIcon,
+	CheckCircle2Icon,
 	CheckIcon,
 	CircleHelpIcon,
+	EyeIcon,
+	EyeOffIcon,
 	GitBranchIcon,
 	Layers3Icon,
 	LightbulbIcon,
+	Loader2Icon,
 	QuoteIcon,
+	RotateCcwIcon,
 	SlidersHorizontalIcon,
 	SparklesIcon,
+	TargetIcon,
+	XCircleIcon,
 } from "lucide-react";
 import type { ArtifactPartProps, StudyUiBlock, StudyUiSpec } from "@/src/core";
 import { normalizeStudyUi } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { ChatActionsContext } from "@/components/chat";
 import { ExplorerWidget } from "@/components/artifacts/explorer-widget";
+import {
+	MISTAKES_ENTRY_HREF,
+	PRACTICE_ENTRY_HREF,
+	buildChatQuizTarget,
+	formatOptionLabel,
+	resolveOfflineOptionIndex,
+	resolveRealChatId,
+	useQuizEvidenceController,
+} from "@/components/huoran/quiz-evidence";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const BLOCK_LABEL: Record<StudyUiBlock["type"], string> = {
@@ -69,12 +89,15 @@ const FULL_WIDTH_TYPES = new Set<StudyUiBlock["type"]>([
 	"explain",
 ]);
 
+const TITLE_CLASS = "mt-2.5 max-w-[38rem] font-title text-[22px] font-semibold leading-[1.32] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[26px]";
+
 function InlineRichText({ text, className }: { text: string; className?: string }) {
 	if (!text.includes("$")) return <span className={className}>{text}</span>;
+	// Markdown 会输出 div/p 块；这里用流式容器承接并压成行内排版，避免塞进 p、标题或按钮导致非法嵌套。
 	return (
-		<span className={cn("[&_div]:inline [&_p]:inline [&_p]:m-0", className)}>
+		<div className={cn("inline [&_div]:inline [&_p]:inline [&_p]:m-0", className)}>
 			<HostMarkdown text={text} />
-		</span>
+		</div>
 	);
 }
 
@@ -139,9 +162,9 @@ function BlockFrame({ block, children, className }: { block: StudyUiBlock; child
 				{block.title && (
 					<>
 						<span className="h-px min-w-4 flex-1 bg-[var(--border-hairline)]" />
-						<span className="max-w-[72%] truncate font-ui text-[13px] font-medium text-[var(--text-secondary)]">
+						<div className="min-w-0 max-w-[72%] truncate font-ui text-[13px] font-medium text-[var(--text-secondary)]">
 							<InlineRichText text={block.title} />
-						</span>
+						</div>
 					</>
 				)}
 			</div>
@@ -159,7 +182,7 @@ function ExplainBlock({ block }: { block: StudyUiBlock }) {
 		<BlockFrame block={block}>
 			{block.body && <MarkdownBody text={block.body} />}
 			{block.items && <KeypointGrid items={block.items} />}
-			{block.note && <p className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -184,10 +207,10 @@ function CalloutBlock({ block }: { block: StudyUiBlock }) {
 			<div className={cn("mb-2 flex items-center gap-2 text-[12.5px] font-semibold", labelTone)}>
 				<LightbulbIcon className="size-3.5" />
 				<span>{label}</span>
-				{block.title && <span className="font-medium text-[var(--text-secondary)]">· <InlineRichText text={block.title} /></span>}
+				{block.title && <div className="min-w-0 font-medium text-[var(--text-secondary)]">· <InlineRichText text={block.title} /></div>}
 			</div>
 			{block.body && <MarkdownBody text={block.body} />}
-			{block.note && <p className="mt-2 text-[13px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-2 text-[13px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</aside>
 	);
 }
@@ -199,7 +222,7 @@ function DiagramBlock({ block }: { block: StudyUiBlock }) {
 			<div data-testid="study-ui-diagram" className="overflow-x-auto rounded-[10px] bg-[var(--bg-canvas)] px-4 py-5">
 				<HostMarkdown text={`\`\`\`mermaid\n${source}\n\`\`\``} />
 			</div>
-			{block.caption && <p className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.caption} /></p>}
+			{block.caption && <div className="mt-3 text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.caption} /></div>}
 		</BlockFrame>
 	);
 }
@@ -229,7 +252,7 @@ function BarsBlock({ block }: { block: StudyUiBlock }) {
 					return (
 						<div key={`${idx}-${item.label}`} className="space-y-1.5">
 							<div className="flex items-baseline justify-between gap-3">
-								<span className="text-[14px] font-medium text-[var(--text-primary)]"><InlineRichText text={item.label} /></span>
+								<div className="min-w-0 text-[14px] font-medium text-[var(--text-primary)]"><InlineRichText text={item.label} /></div>
 								<span className="font-mono text-[13px] font-semibold text-[var(--text-primary)] lh-tabular">
 									{Number.isInteger(item.value) ? item.value : item.value.toFixed(2)}{unit}
 								</span>
@@ -240,12 +263,12 @@ function BarsBlock({ block }: { block: StudyUiBlock }) {
 									style={{ width: `${pct}%` }}
 								/>
 							</div>
-							{item.note && <p className="text-[12.5px] leading-5 text-[var(--text-secondary)]"><InlineRichText text={item.note} /></p>}
+							{item.note && <div className="text-[12.5px] leading-5 text-[var(--text-secondary)]"><InlineRichText text={item.note} /></div>}
 						</div>
 					);
 				})}
 			</div>
-			{block.note && <p className="mt-4 text-[13px] leading-6 text-[var(--text-muted)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-4 text-[13px] leading-6 text-[var(--text-muted)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -319,7 +342,7 @@ function FormulaBlock({ block }: { block: StudyUiBlock }) {
 			<div className="overflow-x-auto rounded-[10px] bg-[var(--bg-canvas)] px-5 py-6 text-center text-[17px] leading-[1.8]">
 				<HostMarkdown text={markdown} />
 			</div>
-			{block.note && <p className="mt-3 text-center text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></p>}
+			{block.note && <div className="mt-3 text-center text-[13.5px] leading-6 text-[var(--text-secondary)]"><InlineRichText text={block.note} /></div>}
 		</BlockFrame>
 	);
 }
@@ -343,6 +366,7 @@ function TimelineBlock({ block }: { block: StudyUiBlock }) {
 }
 
 function FlashcardsBlock({ block }: { block: StudyUiBlock }) {
+	const idBase = useId();
 	const [flipped, setFlipped] = useState<ReadonlySet<number>>(new Set());
 	const toggle = (index: number) => setFlipped((previous) => {
 		const next = new Set(previous);
@@ -355,16 +379,22 @@ function FlashcardsBlock({ block }: { block: StudyUiBlock }) {
 			<div className={cn("grid gap-3", cards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
 				{cards.map((card, index) => {
 					const isFlipped = flipped.has(index);
+					const contentId = `${idBase}-card-${index}`;
 					return (
-						<button type="button" key={`${index}-${card.front.slice(0, 12)}`} onClick={() => toggle(index)}
-							className="group min-h-32 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4.5 text-left transition-colors hover:border-[var(--border-strong)]">
+						<div key={`${index}-${card.front.slice(0, 12)}`}
+							className="group relative min-h-32 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4.5 text-left transition-colors hover:border-[var(--border-strong)] focus-within:border-[var(--border-strong)]">
+							{/* 卡片正文是块级 Markdown，原生按钮只做覆盖层，避免 button 内含 div/p。 */}
+							<button type="button" aria-pressed={isFlipped} aria-labelledby={contentId} onClick={() => toggle(index)}
+								className="absolute inset-0 z-10 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring">
+								<span className="sr-only" aria-hidden="true">{`${isFlipped ? "背面" : "正面"} ${String(index + 1).padStart(2, "0")} ${isFlipped ? card.back : card.front} ${isFlipped ? "点一下翻回正面" : "想好了就翻开"}`}</span>
+							</button>
 							<div className="flex items-center justify-between font-mono text-[12px] text-[var(--text-muted)] lh-tabular">
 								<span>{isFlipped ? "背面" : "正面"}</span>
 								<span>{String(index + 1).padStart(2, "0")}</span>
 							</div>
-							<div className="mt-3 text-[15.5px] font-medium leading-[1.6] text-[var(--text-primary)]"><InlineRichText text={isFlipped ? card.back : card.front} /></div>
+							<div id={contentId} className="mt-3 text-[15.5px] font-medium leading-[1.6] text-[var(--text-primary)]"><InlineRichText text={isFlipped ? card.back : card.front} /></div>
 							<div className="mt-3 text-[12px] text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]">{isFlipped ? "点一下翻回正面" : "想好了就翻开"}</div>
-						</button>
+						</div>
 					);
 				})}
 			</div>
@@ -372,41 +402,379 @@ function FlashcardsBlock({ block }: { block: StudyUiBlock }) {
 	);
 }
 
-function QuizBlock({ block }: { block: StudyUiBlock }) {
-	const [picked, setPicked] = useState<number | null>(null);
-	const [revealed, setRevealed] = useState(false);
+function QuizBlock({
+	block,
+	chatId,
+	toolCallId,
+	blockIndex,
+}: {
+	block: StudyUiBlock;
+	chatId: string | null;
+	toolCallId: string;
+	blockIndex: number;
+}) {
+	const optionIdBase = useId();
+	const rawOptions = useMemo(() => block.options ?? [], [block.options]);
+	const hasOptions = rawOptions.length > 0;
+	const offlineOptions = useMemo(
+		() => rawOptions.map((text, index) => ({ label: formatOptionLabel(index), text })),
+		[rawOptions],
+	);
+	// 仅在拥有真实 chatId 与有效 toolCallId 时向证据接口提交，绝不编造 chatId。
+	const target = useMemo(
+		() => buildChatQuizTarget(chatId, toolCallId, blockIndex),
+		[chatId, toolCallId, blockIndex],
+	);
+	const contextKey = `${chatId ?? "no-chat"}:${toolCallId}:${blockIndex}:${block.question ?? ""}:${rawOptions.length}`;
+	const quiz = useQuizEvidenceController({
+		contextKey,
+		target,
+		optionCount: rawOptions.length,
+	});
+
+	const offlineAnswerIndex = useMemo(
+		() => resolveOfflineOptionIndex(block.answer, offlineOptions),
+		[block.answer, offlineOptions],
+	);
+	const isOfflineChecked = quiz.attempt === null && (quiz.ungraded || quiz.offlineOnly) && quiz.explanationOpen;
+	const offlineSelectedCorrect =
+		isOfflineChecked && quiz.selectedIndex !== null && offlineAnswerIndex !== null
+			? quiz.selectedIndex === offlineAnswerIndex
+			: null;
+	const authoritativeAnswerIndex = quiz.attempt !== null
+		? quiz.attempt.answer
+		: isOfflineChecked
+			? offlineAnswerIndex
+			: null;
+	const resolvedAnswerText = quiz.attempt !== null
+		? formatOptionLabel(quiz.attempt.answer)
+		: block.answer;
+	const resolvedExplanation = quiz.attempt !== null
+		? (quiz.attempt.explanation || block.explanation)
+		: block.explanation;
+	const hasAnyReference = Boolean(resolvedAnswerText || resolvedExplanation);
+	const actionRetry = quiz.retryAction?.surface === "actions" ? quiz.retryAction : null;
+	const alertRetry = quiz.retryAction?.surface === "alert" ? quiz.retryAction : null;
+
 	return (
 		<BlockFrame block={block}>
-			{block.question && <div className="text-[16px] font-medium leading-[1.7] text-[var(--text-primary)]"><MarkdownBody text={block.question} className="text-[16px]" /></div>}
-			<div className="mt-4 space-y-2">
-				{(block.options ?? []).map((option, index) => {
-					const active = picked === index;
-					const answer = block.answer?.trim().toLowerCase();
-					const correct = revealed && (answer === String(index + 1) || answer === option.trim().toLowerCase() || answer === String.fromCharCode(65 + index).toLowerCase());
-					return (
-						<button type="button" key={`${index}-${option.slice(0, 12)}`} onClick={() => { setPicked(index); setRevealed(false); }}
-							className={cn(
-								"flex w-full items-start gap-3 rounded-[10px] border px-4 py-3 text-left text-[15px] leading-[1.6] transition-colors",
-								active
-									? "border-[var(--accent-primary)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
-									: "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]",
-								correct && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)]",
-							)}>
-							<span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-[var(--bg-elevated)] font-mono text-[12px] font-medium lh-tabular">{String.fromCharCode(65 + index)}</span>
-							<span className="min-w-0 flex-1"><MarkdownBody text={option} className="text-[15px] leading-[1.6]" /></span>
-							{correct && <CheckIcon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" />}
-						</button>
-					);
-				})}
+			<div data-testid="study-ui-quiz-block">
+				<div className="flex flex-wrap items-start justify-between gap-2">
+					{block.question ? (
+						<div className="min-w-0 flex-1 text-lg font-medium text-[var(--text-primary)]">
+							<MarkdownBody text={block.question} className="text-lg" />
+						</div>
+					) : (
+						<span className="sr-only">检查题</span>
+					)}
+					{quiz.attemptFeedback ? (
+						<span
+							data-testid="study-ui-quiz-feedback-badge"
+							className="inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-0.5 text-xs font-medium"
+							style={{
+								backgroundColor:
+									quiz.attemptFeedback.tone === "mastered"
+										? "var(--semantic-mastered-bg)"
+										: quiz.attemptFeedback.tone === "stuck"
+											? "var(--semantic-stuck-bg)"
+											: "var(--bg-canvas)",
+								color:
+									quiz.attemptFeedback.tone === "mastered"
+										? "var(--semantic-mastered)"
+										: quiz.attemptFeedback.tone === "stuck"
+											? "var(--semantic-stuck)"
+											: "var(--accent-primary)",
+							}}
+						>
+							{quiz.attemptFeedback.tone === "stuck" ? (
+								<XCircleIcon className="size-3.5" aria-hidden="true" />
+							) : (
+								<CheckCircle2Icon className="size-3.5" aria-hidden="true" />
+							)}
+							{quiz.attemptFeedback.badge}
+						</span>
+					) : offlineSelectedCorrect !== null ? (
+						<span
+							data-testid="study-ui-quiz-offline-badge"
+							className="inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-0.5 text-xs font-medium"
+							style={{
+								backgroundColor: offlineSelectedCorrect ? "var(--semantic-mastered-bg)" : "var(--semantic-stuck-bg)",
+								color: offlineSelectedCorrect ? "var(--semantic-mastered)" : "var(--semantic-stuck)",
+							}}
+						>
+							{offlineSelectedCorrect ? (
+								<CheckCircle2Icon className="size-3.5" aria-hidden="true" />
+							) : (
+								<XCircleIcon className="size-3.5" aria-hidden="true" />
+							)}
+							{offlineSelectedCorrect ? "本地核对：正确（未记入证据）" : "本地核对：需核对（未记入证据）"}
+						</span>
+					) : quiz.viewedRecorded ? (
+						<span
+							data-testid="study-ui-quiz-viewed-badge"
+							className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+						>
+							<EyeIcon className="size-3.5" aria-hidden="true" />
+							已先看解析（再答不计独立）
+						</span>
+					) : null}
+				</div>
+
+				{hasOptions && (
+					<div className="mt-4 space-y-2" role="group" aria-label="检查题选项">
+						{rawOptions.map((option, index) => {
+							const active = quiz.selectedIndex === index;
+							const optionIsRight = authoritativeAnswerIndex !== null && index === authoritativeAnswerIndex;
+							const optionIsWrongPicked =
+								(quiz.attempt !== null && !quiz.attempt.correct && index === quiz.attempt.choice)
+								|| (isOfflineChecked && offlineSelectedCorrect === false && active);
+							const optionContentId = `${optionIdBase}-option-${index}`;
+							return (
+								<div
+									key={`${index}-${option.slice(0, 12)}`}
+									className={cn(
+										"relative flex min-h-11 w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-base text-[var(--text-primary)] transition-colors",
+										active
+											? "border-[var(--accent-primary)] bg-[var(--bg-canvas)]"
+											: "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]",
+										optionIsRight && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)]",
+										optionIsWrongPicked && "border-[var(--semantic-stuck)] bg-[var(--semantic-stuck-bg)]",
+										quiz.busy && "opacity-60",
+									)}
+								>
+									{/* 选项正文是块级 Markdown，原生按钮只做覆盖层，避免 button 内含 div/p。 */}
+									<button
+										type="button"
+										disabled={quiz.busy}
+										aria-pressed={active}
+										aria-labelledby={optionContentId}
+										onClick={() => quiz.selectOption(index)}
+										className="absolute inset-0 z-10 cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed"
+									>
+										<span className="sr-only" aria-hidden="true">{`${formatOptionLabel(index)} ${option}`}</span>
+									</button>
+									<span
+										className={cn(
+											"mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm bg-[var(--bg-elevated)] font-mono text-xs font-medium text-[var(--text-secondary)] lh-tabular",
+											optionIsRight && "bg-[var(--semantic-mastered)] text-[var(--bg-canvas)]",
+											optionIsWrongPicked && "bg-[var(--semantic-stuck)] text-[var(--bg-canvas)]",
+										)}
+									>
+										{formatOptionLabel(index)}
+									</span>
+									<div id={optionContentId} className="min-w-0 flex-1">
+										<MarkdownBody text={option} className="text-base" />
+									</div>
+									{optionIsRight && (
+										<CheckCircle2Icon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
+									)}
+									{optionIsWrongPicked && (
+										<XCircleIcon className="mt-1 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+									)}
+								</div>
+							);
+						})}
+					</div>
+				)}
+
+				{hasOptions && (
+					<div className="mt-3">
+						<input
+							type="text"
+							value={quiz.reasoning}
+							onChange={(event) => quiz.setReasoning(event.target.value)}
+							disabled={quiz.busy}
+							aria-label="作答思路（选填）"
+							placeholder="写一句判断理由（选填），提交后便于复盘"
+							className="min-h-11 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--accent-primary)] disabled:opacity-60 sm:min-h-9"
+						/>
+					</div>
+				)}
+
+				<div className="mt-4 flex flex-wrap items-center gap-2">
+					{hasOptions && (
+						<Button
+							type="button"
+							size="sm"
+							className="min-h-11 sm:min-h-9"
+							disabled={quiz.selectedIndex === null || quiz.busy || quiz.conflictLocked}
+							onClick={() => void quiz.submitAnswer()}
+						>
+							{quiz.submitting && <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />}
+							{quiz.submitting ? "提交中…" : quiz.attempt ? "重新提交" : "提交作答"}
+						</Button>
+					)}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						className="min-h-11 sm:min-h-9"
+						disabled={quiz.busy}
+						onClick={() => void quiz.toggleExplanation()}
+					>
+						{quiz.viewingRequest ? (
+							<Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+						) : quiz.explanationOpen ? (
+							<EyeOffIcon className="size-4" aria-hidden="true" />
+						) : (
+							<EyeIcon className="size-4" aria-hidden="true" />
+						)}
+						{quiz.viewingRequest
+							? "记录中…"
+							: quiz.explanationOpen
+								? "收起解析"
+								: quiz.attempt || quiz.viewedSolution
+									? "查看解析"
+									: "先看解析"}
+					</Button>
+					{actionRetry && (
+						actionRetry.kind === "review" ? (
+							<Button
+								asChild
+								variant="ghost"
+								size="sm"
+								className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+							>
+								<Link href={actionRetry.href}>
+									<RotateCcwIcon className="size-4" aria-hidden="true" />
+									重做本题
+								</Link>
+							</Button>
+						) : (
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+								disabled={quiz.busy}
+								onClick={quiz.retry}
+							>
+								<RotateCcwIcon className="size-4" aria-hidden="true" />
+								重做本题
+							</Button>
+						)
+					)}
+				</div>
+
+				{quiz.submitError && (
+					<div
+						role="alert"
+						className="mt-3 flex items-start gap-2 rounded-md border border-[var(--lh-error)] bg-[var(--semantic-stuck-bg)] px-3 py-2.5 text-sm text-[var(--text-primary)]"
+					>
+						<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
+						<div className="min-w-0 space-y-2">
+							<p>{quiz.submitError}</p>
+							{alertRetry && (
+								<Link
+									href={alertRetry.href}
+									className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] sm:min-h-8"
+								>
+									<RotateCcwIcon className="size-3.5" aria-hidden="true" />
+									去复习页重做原题
+								</Link>
+							)}
+						</div>
+					</div>
+				)}
+
+				<div aria-live="polite" className="mt-3 space-y-3">
+					{quiz.attemptFeedback && (
+						<div
+							data-testid="study-ui-quiz-evidence-status"
+							className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-3 text-sm text-[var(--text-primary)]"
+						>
+							<p className="font-medium">{quiz.attemptFeedback.summary}</p>
+							{quiz.attempt?.error && (
+								<p className="mt-1 text-sm text-[var(--semantic-stuck)]">{quiz.attempt.error}</p>
+							)}
+							<div className="mt-2.5 flex flex-wrap items-center gap-2">
+								<Link
+									href={PRACTICE_ENTRY_HREF}
+									className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] sm:min-h-8"
+								>
+									<TargetIcon className="size-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+									去刷题巩固
+								</Link>
+								<Link
+									href={MISTAKES_ENTRY_HREF}
+									className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:min-h-8"
+								>
+									查看错题本
+									<ArrowRightIcon className="size-3.5" aria-hidden="true" />
+								</Link>
+							</div>
+						</div>
+					)}
+
+					{!quiz.attemptFeedback && quiz.viewedRecorded && (
+						<p
+							data-testid="study-ui-quiz-viewed-notice"
+							className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+						>
+							已记录查看解析；后续再次作答这道题时不会计为独立答对。
+						</p>
+					)}
+
+					{!quiz.attemptFeedback && quiz.ungraded && (
+						<div
+							data-testid="study-ui-quiz-ungraded-notice"
+							className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+						>
+							<p>此题暂不支持自动判分，未记入学习证据；以下仅展示本地参考内容。</p>
+							<div className="mt-2 flex flex-wrap items-center gap-2">
+								<Link
+									href={PRACTICE_ENTRY_HREF}
+									className="inline-flex min-h-11 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] sm:min-h-8"
+								>
+									<TargetIcon className="size-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+									去刷题巩固
+								</Link>
+								<Link
+									href={MISTAKES_ENTRY_HREF}
+									className="inline-flex min-h-11 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:min-h-8"
+								>
+									查看错题本
+								</Link>
+							</div>
+						</div>
+					)}
+
+					{!quiz.attemptFeedback && !quiz.ungraded && quiz.offlineOnly && quiz.explanationOpen && (
+						<p
+							data-testid="study-ui-quiz-offline-notice"
+							className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+						>
+							当前不在已保存会话中，仅提供本地核对与解析，未记入学习证据。
+						</p>
+					)}
+
+					{quiz.explanationOpen && (
+						<div
+							data-testid="study-ui-quiz-explanation"
+							className="rounded-lg border-l-2 border-l-[var(--semantic-mastered)] bg-[var(--bg-canvas)] p-4"
+						>
+							{hasAnyReference ? (
+								<>
+									{resolvedAnswerText && (
+										<p className="font-mono text-sm text-[var(--text-secondary)] lh-tabular">
+											参考答案：{resolvedAnswerText}
+										</p>
+									)}
+									{resolvedExplanation && (
+										<div className={cn(resolvedAnswerText && "mt-2")}>
+											<MarkdownBody text={resolvedExplanation} className="text-base" />
+										</div>
+									)}
+								</>
+							) : (
+								<p className="text-sm text-[var(--text-secondary)]">
+									此题未附参考答案或解析，仅作自检参考，未记入学习证据。
+								</p>
+							)}
+						</div>
+					)}
+				</div>
 			</div>
-			<div className="mt-4 flex flex-wrap items-center gap-3">
-				<button type="button" onClick={() => setRevealed(true)} disabled={picked === null}
-					className="rounded-full bg-[var(--accent-ink)] px-4 py-2 font-ui text-[13px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-30">
-					看答案
-				</button>
-				{revealed && <span className="font-mono text-[13px] text-[var(--text-secondary)] lh-tabular">答案：{block.answer ?? "见解析"}</span>}
-			</div>
-			{revealed && block.explanation && <div className="mt-3.5 rounded-[10px] border-l-2 border-l-[var(--semantic-mastered)] bg-[var(--bg-canvas)] p-4"><MarkdownBody text={block.explanation} className="text-[14.5px]" /></div>}
 		</BlockFrame>
 	);
 }
@@ -467,7 +835,11 @@ function KeypointsBlock({ block }: { block: StudyUiBlock }) {
 	);
 }
 
-function renderBlock(block: StudyUiBlock, index: number) {
+function renderBlock(
+	block: StudyUiBlock,
+	index: number,
+	quizContext: { chatId: string | null; toolCallId: string },
+) {
 	switch (block.type) {
 		case "explorer": return <ExplorerBlock key={index} block={block} />;
 		case "diagram": return <DiagramBlock key={index} block={block} />;
@@ -478,7 +850,16 @@ function renderBlock(block: StudyUiBlock, index: number) {
 		case "formula": return <FormulaBlock key={index} block={block} />;
 		case "timeline": return <TimelineBlock key={index} block={block} />;
 		case "flashcards": return <FlashcardsBlock key={index} block={block} />;
-		case "quiz": return <QuizBlock key={index} block={block} />;
+		case "quiz":
+			return (
+				<QuizBlock
+					key={`${quizContext.chatId ?? "offline"}:${quizContext.toolCallId}:${index}`}
+					block={block}
+					chatId={quizContext.chatId}
+					toolCallId={quizContext.toolCallId}
+					blockIndex={index}
+				/>
+			);
 		case "table": return <TableBlock key={index} block={block} />;
 		case "keypoints": return <KeypointsBlock key={index} block={block} />;
 		default: return <ExplainBlock key={index} block={block} />;
@@ -487,7 +868,16 @@ function renderBlock(block: StudyUiBlock, index: number) {
 
 export function StudyUiCard({ part }: ArtifactPartProps) {
 	const actions = useContext(ChatActionsContext);
+	const routerPathname = usePathname();
+	const [browserPathname, setBrowserPathname] = useState<string | null>(null);
+	// 在无 Next Router 的客户端测试或降级挂载环境中，于挂载后读取当前 pathname 以解析 /chat/[id]，避免 SSR 水合不一致。
+	useEffect(() => {
+		if (!routerPathname && typeof window !== "undefined") {
+			setBrowserPathname(window.location?.pathname ?? null);
+		}
+	}, [routerPathname]);
 	if (part.state !== "output-available") return null;
+	const chatId = resolveRealChatId(actions?.chatId, routerPathname ?? browserPathname);
 	const spec: StudyUiSpec = normalizeStudyUi(part.output, "图文讲解");
 	const hasSplit = spec.layout === "split";
 	return (
@@ -502,10 +892,16 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 					<span className="text-[var(--border-strong)]">·</span>
 					<span>{spec.blocks.length} 个模块</span>
 				</div>
-				<h3 className="mt-2.5 max-w-[38rem] font-title text-[22px] font-semibold leading-[1.32] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[26px]">
-					<InlineRichText text={spec.title} />
-				</h3>
-				{spec.subtitle && <p className="mt-2 max-w-2xl text-[14.5px] leading-[1.65] text-[var(--text-secondary)]"><InlineRichText text={spec.subtitle} /></p>}
+				{spec.title.includes("$") ? (
+					<div role="heading" aria-level={3} className={TITLE_CLASS}>
+						<InlineRichText text={spec.title} />
+					</div>
+				) : (
+					<h3 className={TITLE_CLASS}>
+						<InlineRichText text={spec.title} />
+					</h3>
+				)}
+				{spec.subtitle && <div className="mt-2 max-w-2xl text-[14.5px] leading-[1.65] text-[var(--text-secondary)]"><InlineRichText text={spec.subtitle} /></div>}
 				{spec.sources && spec.sources.length > 0 && (
 					<div className="mt-3.5 flex flex-wrap items-center gap-2">
 						<span className="text-[12px] text-[var(--text-muted)]">依据</span>
@@ -518,7 +914,7 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 				)}
 			</header>
 			<div className={cn("grid gap-4 p-4 sm:p-6", hasSplit && "sm:grid-cols-2")}>
-				{spec.blocks.map(renderBlock)}
+				{spec.blocks.map((block, index) => renderBlock(block, index, { chatId, toolCallId: part.toolCallId }))}
 			</div>
 			{spec.actions && spec.actions.length > 0 && (
 				<footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-4 sm:px-8">

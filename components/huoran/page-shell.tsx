@@ -3,63 +3,101 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArrowLeftIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { HuoranBrand } from "./brand";
+import { PAGE_SECTION_LABELS, type HuoranPageSection } from "./navigation";
 import { HuoranSettingsButton } from "./settings-button";
 import { HuoranThemeToggle } from "./theme-toggle";
 import { SidebarToggle, useSidebar } from "@/components/sidebar";
 
-const SECTION_LABEL: Record<"/handbooks" | "/memory", string> = {
-	"/handbooks": "智能讲义",
-	"/memory": "学习记忆",
-};
+export type { HuoranPageSection };
 
-/** 子页面共用的实底哑光外壳：侧栏展开时保持极简面包屑顶栏，折叠或窄屏时自动露出紧凑品牌与主题切换。 */
+/**
+ * 子页面共用的实底哑光外壳：
+ * - 侧栏展开时保持极简面包屑顶栏；
+ * - 折叠或窄屏（移动端）时露出紧凑品牌、主题切换与设置入口，并保证 44px 触控热区；
+ * - 支持 /courses /materials /review /mistakes /demo /classroom /handbooks /memory，
+ *   其中 /demo 明确标识为免密钥示范课。
+ */
 export function HuoranPageShell({
 	active,
 	rightSlot,
 	children,
 }: {
-	active: "/handbooks" | "/memory";
+	active: HuoranPageSection;
 	rightSlot?: ReactNode;
 	children: ReactNode;
 }) {
 	const { open, overlay } = useSidebar();
 	const showCompactChrome = !open || overlay;
+	const sectionLabel = PAGE_SECTION_LABELS[active];
 
 	return (
-		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
+		<div data-page-section={active} className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex h-13 w-full max-w-[1360px] items-center justify-between gap-3 px-5 md:px-8">
-					<div className="flex min-w-0 items-center gap-3">
+				<div
+					className={cn(
+						"mx-auto flex w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-13 md:px-8",
+						overlay ? "min-h-14 py-1.5" : "h-13",
+					)}
+				>
+					{/* 侧栏展开时 SidebarToggle 自带 -mr-3，保留 gap-3 与其抵消；窄屏收起态收紧间距并隐藏竖线，保证 320px 页名不截断为「复…」。 */}
+					<div className={cn("flex min-w-0 items-center", open ? "gap-3" : "gap-1.5 sm:gap-3")}>
 						<SidebarToggle />
 						{showCompactChrome && (
 							<>
 								<HuoranBrand compact />
-								<span aria-hidden="true" className="h-4 w-px bg-[var(--border-hairline)]" />
+								<span aria-hidden="true" className="hidden h-4 w-px bg-[var(--border-hairline)] sm:block" />
 							</>
 						)}
-						<span className="truncate text-[14.5px] font-medium text-[var(--text-primary)]">
-							{SECTION_LABEL[active]}
+						<span data-testid="page-shell-section" className="truncate text-sm font-medium text-[var(--text-primary)] sm:text-base">
+							{sectionLabel}
 						</span>
+						{active === "/demo" && (
+							<span
+								data-testid="page-shell-demo-note"
+								className="hidden shrink-0 text-xs text-[var(--text-muted)] sm:inline"
+							>
+								无需配置密钥
+							</span>
+						)}
 					</div>
-					<div className="flex shrink-0 items-center gap-2">
+					<div className="flex shrink-0 items-center gap-1 sm:gap-2">
 						{rightSlot}
 						{showCompactChrome && (
 							<>
-								<HuoranThemeToggle compact />
-								<HuoranSettingsButton />
+								<HuoranThemeToggle compact className={overlay ? "[&_button]:size-11" : undefined} />
+								<span className={overlay ? "inline-flex [&_button]:size-11" : "inline-flex"}>
+									<HuoranSettingsButton />
+								</span>
 							</>
 						)}
 					</div>
 				</div>
 			</header>
 
-			<main className="mx-auto w-full max-w-[1360px] px-5 pb-20 pt-8 md:px-8 md:pt-12">{children}</main>
+			{/* /review 采用更紧凑的主区留白，让手机开页尽快进入题干与选项，其余页面维持既有节奏。 */}
+			<main
+				className={cn(
+					"mx-auto w-full max-w-[1360px]",
+					active === "/review"
+						? "px-4 pb-16 pt-3 sm:px-5 md:px-8 md:pt-5"
+						: "px-5 pb-20 pt-8 md:px-8 md:pt-12",
+				)}
+			>
+				{children}
+			</main>
 
-			<footer className="mx-auto flex w-full max-w-[1360px] items-center justify-between border-t border-[var(--border-hairline)] px-5 py-6 text-[13px] text-[var(--text-muted)] md:px-8">
+			<footer className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-5 py-6 text-xs text-[var(--text-muted)] md:px-8">
 				<span>豁然 · 把不会的地方，讲到豁然开朗。</span>
-				<Link href="/" className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--text-primary)]">
-					<ArrowLeftIcon className="size-3.5" /> 返回工作台
+				<Link
+					href="/"
+					className={cn(
+						"inline-flex items-center gap-1.5 transition-colors hover:text-[var(--text-primary)]",
+						overlay && "min-h-11 px-2",
+					)}
+				>
+					<ArrowLeftIcon className="size-3.5" /> 返回首页
 				</Link>
 			</footer>
 		</div>

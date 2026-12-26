@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ModelCatalogEntry } from "../src/core/contracts/models.ts";
 import { recommendedSetupModels } from "../src/core/model-recommendation.ts";
+import { slotsConfigured, type UserSettings } from "../src/core/settings.ts";
+import { resolveRoleSpec } from "../src/core/settings-resolution.ts";
 
 function entry(
 	provider: string,
@@ -83,12 +85,36 @@ describe("recommendedSetupModels", () => {
 		assert.deepEqual(result?.vision?.model, { provider: "opencode-go", id: "deepseek-v4.1-flash" });
 	});
 
-	it("leaves vision unset when no connected model can read images", () => {
+	it("leaves vision unset when no connected model can read images — text-only recommendation is saveable", () => {
 		const textOnly = entry("deepseek", "deepseek-v4.1-flash", { input: ["text"] });
 		const result = recommendedSetupModels([textOnly], undefined, "deepseek");
 		assert.deepEqual(result?.strong?.model, { provider: "deepseek", id: "deepseek-v4.1-flash" });
 		assert.deepEqual(result?.cheap?.model, { provider: "deepseek", id: "deepseek-v4.1-flash" });
-		assert.equal(result?.vision, undefined);
+		assert.equal(result?.vision, undefined, "never invent vision capability for a text-only model");
+		assert.equal(slotsConfigured(result ?? undefined), true, "the recommended text-only setup is complete enough to save/start");
+		const record: UserSettings = { version: 1, models: result ?? undefined };
+		assert.deepEqual(resolveRoleSpec("extractor", record), {
+			provider: "deepseek",
+			id: "deepseek-v4.1-flash",
+			thinkingLevel: "medium",
+		});
+		assert.equal(resolveRoleSpec("visualMaker", record), undefined, "no fake vision role from a text model");
+	});
+
+	it("keeps custom models vision-compatible while still leaving text-only saved choices explicit", () => {
+		const customText = entry("custom", "local-text", { input: ["text"] });
+		const result = recommendedSetupModels([customText], undefined, "custom");
+		assert.deepEqual(result?.strong?.model, { provider: "custom", id: "local-text" });
+		assert.deepEqual(result?.vision?.model, { provider: "custom", id: "local-text" }, "custom models remain Vision-selectable by contract");
+		const savedTextOnly = {
+			strong: { model: { provider: "deepseek", id: "deepseek-v4.1-flash" }, thinkingLevel: "low" as const },
+			cheap: null,
+			vision: null,
+		};
+		const textOnly = entry("deepseek", "deepseek-v4.1-flash", { input: ["text"] });
+		const kept = recommendedSetupModels([textOnly], savedTextOnly, "deepseek");
+		assert.deepEqual(kept?.strong, savedTextOnly.strong, "explicit saved strong wins");
+		assert.equal(kept?.vision, undefined, "no image-capable model is invented for vision");
 	});
 
 	it("keeps saved slots, thinking levels, and cache retention when filling the rest", () => {

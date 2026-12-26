@@ -1,0 +1,327 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { PATHS } from "../../config.ts";
+import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
+import type { PackQuestion } from "../core/course-pack.ts";
+import { emit } from "../core/events.ts";
+import { parseLearningPolicy } from "../core/learning-policy.ts";
+import type { LearningPolicy } from "../core/learning-strategy.ts";
+
+export type StoredQuestion = PracticeQuestion & PackQuestion;
+export type StoredSession = {
+	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
+	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
+	batch?: string;
+	/** 本次未交卷会话内主动查看过提示或解答；缺省的旧会话按保守保留处理。 */
+	viewed?: boolean;
+};
+/** 锁定时的证据只在服务端保存，公开试卷不暴露辅助情况。 */
+export type StoredExam = Omit<LearningExam, "answers"> & {
+	answers: (LearningExam["answers"][number] & { lockedAt?: number; assistance?: GradedAttempt["assistance"] })[];
+};
+export type SubmittedExamSummary = {
+	id: string;
+	courseId: string;
+	startedAt: number;
+	submittedAt: number;
+	total: number;
+	answered: number;
+	correct: number;
+};
+export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
+export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number };
+
+type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
+
+/** 只读取已发生且仍在 24h 窗口内的查看证据；solution 始终强于 hint，过期后不保留。 */
+function activeQuestionView(row: QuestionViewRow | undefined, now: number, windowMs: number): QuestionViewEvidence | undefined {
+	if (!row) return undefined;
+	const since = now - windowMs;
+	const active = (at: unknown): at is number =>
+		typeof at === "number" && Number.isFinite(at) && at <= now && at > since;
+	if (active(row.solution_at)) return { assistance: "solution", at: row.solution_at };
+	if (active(row.hint_at)) return { assistance: "hint", at: row.hint_at };
+	return undefined;
+}
+
+const EXAM_SCHEMA = `
+CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), submitted_at INTEGER, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS exams_course ON exams(course_id);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_exam ON exams(course_id) WHERE submitted_at IS NULL;
+`;
+
+// SQLite 维护表达式索引，首页只读取判定依据，避免反序列化历次解析和学生长答案。
+const SUMMARY_INDEX = `
+CREATE INDEX IF NOT EXISTS summary_evidence ON attempts(topic_id, at, question_id,
+  json_extract(body,'$.correct'), json_extract(body,'$.assistance'), json_extract(body,'$.kind'));
+CREATE INDEX IF NOT EXISTS summary_questions ON questions(topic_id, id);
+`;
+
+const SCHEMA = `
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), body TEXT NOT NULL, schedule TEXT);
+CREATE INDEX IF NOT EXISTS topics_course ON topics(course_id);
+CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id), body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS questions_topic ON questions(topic_id);
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES questions(id), body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON sessions(question_id) WHERE closed=0;
+CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY REFERENCES sessions(id), topic_id TEXT NOT NULL REFERENCES topics(id), question_id TEXT NOT NULL REFERENCES questions(id), at INTEGER NOT NULL, mastered INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS topic_history ON attempts(topic_id, at);
+CREATE INDEX IF NOT EXISTS recent_activity ON attempts(at);
+CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mastered=1;
+${EXAM_SCHEMA}
+${SUMMARY_INDEX}
+CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY REFERENCES questions(id), hint_at INTEGER, solution_at INTEGER);
+CREATE INDEX IF NOT EXISTS recent_hint_views ON question_views(hint_at) WHERE hint_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS recent_solution_views ON question_views(solution_at) WHERE solution_at IS NOT NULL;
+PRAGMA user_version=5;
+COMMIT;
+`;
+
+export function learningFile() {
+	return path.join(/* turbopackIgnore: true */ PATHS.data, "huoran", "learning.sqlite");
+}
+
+/** 索引列用于限定读取范围和保证唯一性，详情直接序列化经过校验的领域对象。 */
+export class LearningLedger {
+	readonly #db: DatabaseSync;
+	/** 仅标记会改变展示数据或学习进展的真实写入；开题、草稿和帮助记录不算。 */
+	#changed = false;
+	constructor(file = learningFile(), { readOnly = false }: { readOnly?: boolean } = {}) {
+		if (!readOnly && file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+		this.#db = new DatabaseSync(file, { readOnly });
+		try {
+			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
+			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
+			if (readOnly && version !== 5) throw new Error("请先在课程页打开并升级学习档案。");
+			// v1 到 v5 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
+			if (version === 0 || version === 1 || version === 2 || version === 3 || version === 4) this.#db.exec(SCHEMA);
+			else if (version !== 5) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+		} catch (error) {
+			this.#db.close();
+			throw error;
+		}
+	}
+	close() { this.#db.close(); }
+	transaction<T>(write: () => T, readOnly = false): T {
+		this.#db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
+		let changed = false;
+		try {
+			const value = write();
+			if (value instanceof Promise) throw new TypeError("禁止在事务中等待外部任务");
+			this.#db.exec("COMMIT");
+			changed = !readOnly && this.#changed;
+			return value;
+		} catch (error) {
+			this.#db.exec("ROLLBACK");
+			throw error;
+		} finally {
+			this.#changed = false;
+			// 仅在 COMMIT 成功后通知一次；回滚、只读查询和幂等写入都不触发。
+			if (changed) emit("learning-changed", {});
+		}
+	}
+	#read<T>(sql: string, ...args: SQLInputValue[]): T[] {
+		return this.#db.prepare(sql).all(...args).map(row => JSON.parse(String(row.body)) as T);
+	}
+	#storedBody(sql: string, ...args: SQLInputValue[]): string | undefined {
+		const row = this.#db.prepare(sql).get(...args) as { body?: unknown } | undefined;
+		return typeof row?.body === "string" ? row.body : undefined;
+	}
+	policy(): LearningPolicy {
+		const [raw] = this.#read<unknown>("SELECT body FROM planning_policy WHERE id=1");
+		return raw === undefined ? {} : parseLearningPolicy(raw);
+	}
+	savePolicy(policy: LearningPolicy) {
+		const body = JSON.stringify(parseLearningPolicy(policy));
+		// 未存过策略时有效值等同 {}，保存空策略不算展示变更。
+		if ((this.#storedBody("SELECT body FROM planning_policy WHERE id=1") ?? "{}") !== body) this.#changed = true;
+		this.#db.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+			.run(body);
+	}
+	/** 独立记录错题本/考试报告的查看证据；不创建会话、作答、排期或触发学习变化通知。 */
+	recordQuestionView(questionId: string, kind: "hint" | "solution", at: number) {
+		const column = kind === "solution" ? "solution_at" : "hint_at";
+		// 同一题分别保留两种强度的最近时间；写入 hint 永不覆盖已有的 solution_at。
+		this.#db.prepare(`INSERT INTO question_views(question_id, ${column}) VALUES (?, ?)
+			ON CONFLICT(question_id) DO UPDATE SET ${column} = CASE
+				WHEN question_views.${column} IS NULL OR excluded.${column} > question_views.${column}
+				THEN excluded.${column} ELSE question_views.${column} END`)
+			.run(questionId, at);
+	}
+	/** 判题时按题目主键查询，避免批量加载整张查看表。 */
+	recentQuestionView(questionId: string, now: number, windowMs: number): QuestionViewEvidence | undefined {
+		const row = this.#db.prepare("SELECT hint_at, solution_at FROM question_views WHERE question_id=?")
+			.get(questionId) as QuestionViewRow | undefined;
+		return activeQuestionView(row, now, windowMs);
+	}
+	/** 只读排课投影：过滤未来与过期记录，每题仅返回窗口内最强的一条查看证据。 */
+	recentQuestionViews(now: number, windowMs: number): Map<string, QuestionViewEvidence> {
+		const rows = this.#db.prepare(`SELECT question_id, hint_at, solution_at FROM question_views
+			WHERE (hint_at > ? AND hint_at <= ?) OR (solution_at > ? AND solution_at <= ?)`)
+			.all(now - windowMs, now, now - windowMs, now) as Array<{ question_id: unknown } & QuestionViewRow>;
+		const views = new Map<string, QuestionViewEvidence>();
+		for (const row of rows) {
+			const view = activeQuestionView(row, now, windowMs);
+			if (view) views.set(String(row.question_id), view);
+		}
+		return views;
+	}
+	courses() { return this.#read<LearningCourse>("SELECT body FROM courses ORDER BY rowid DESC"); }
+	course(id: string) { return this.#read<LearningCourse>("SELECT body FROM courses WHERE id=?", id)[0]; }
+	saveCourse(course: LearningCourse) {
+		const body = JSON.stringify(course);
+		if (this.#storedBody("SELECT body FROM courses WHERE id=?", course.id) !== body) this.#changed = true;
+		this.#db.prepare("INSERT INTO courses(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(course.id, body);
+	}
+	exam(id: string) { return this.#read<StoredExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
+	activeExam(courseId: string) {
+		return this.#read<StoredExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
+	}
+	/**
+	 * 限定窗口内最近一次已交卷且确实作答（报告会揭示答案）的提交时间。
+	 * 直接在 SQL 内检查已存 answers，不反序列化整卷；提交晚于 now 的记录不参与过去时点判断。
+	 */
+	latestExamRevealAt(courseId: string, questionId: string, now: number, windowMs: number): number | undefined {
+		const row = this.#db.prepare(`SELECT max(e.submitted_at) AS at FROM exams e
+			WHERE e.course_id=? AND e.submitted_at IS NOT NULL AND e.submitted_at <= ? AND e.submitted_at > ?
+				AND EXISTS (SELECT 1 FROM json_each(e.body,'$.answers') a
+					WHERE json_extract(a.value,'$.questionId') = ?)`)
+			.get(courseId, now, now - windowMs, questionId) as { at?: number | null } | undefined;
+		return typeof row?.at === "number" ? row.at : undefined;
+	}
+	/** 只读已交卷摘要；在 SQL 内聚合计数，不把题干、作答、思路或尝试明细读入或返回。 */
+	submittedExamSummaries(courseId: string, offset: number, limit: number): SubmittedExamSummary[] {
+		return this.#db.prepare(`SELECT id, course_id,
+				json_extract(body,'$.startedAt') AS started_at, submitted_at,
+				COALESCE(json_array_length(body,'$.questionIds'),0) AS total,
+				COALESCE(json_array_length(body,'$.answers'),0) AS answered,
+				COALESCE((SELECT sum(json_extract(a.value,'$.correct') = 1)
+					FROM json_each(body,'$.attempts') a),0) AS correct
+			FROM exams WHERE course_id=? AND submitted_at IS NOT NULL
+			ORDER BY submitted_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+			.all(courseId, limit, offset).map(row => ({
+				id: String(row.id), courseId: String(row.course_id), startedAt: Number(row.started_at),
+				submittedAt: Number(row.submitted_at), total: Number(row.total),
+				answered: Number(row.answered), correct: Number(row.correct),
+			}));
+	}
+	saveExam(exam: StoredExam) {
+		const body = JSON.stringify(exam);
+		// 开题与保存考试草稿不通知；只有交卷写入才影响学习进展展示。
+		if (exam.submittedAt !== undefined && this.#storedBody("SELECT body FROM exams WHERE id=?", exam.id) !== body) this.#changed = true;
+		this.#db.prepare("INSERT INTO exams(id,course_id,submitted_at,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id, submitted_at=excluded.submitted_at, body=excluded.body")
+			.run(exam.id, exam.courseId, exam.submittedAt ?? null, body);
+	}
+	topics(courseId?: string) {
+		return courseId === undefined ? this.#read<LearningTopic>("SELECT body FROM topics ORDER BY rowid")
+			: this.#read<LearningTopic>("SELECT body FROM topics WHERE course_id=? ORDER BY rowid", courseId);
+	}
+	topic(id: string) { return this.#read<LearningTopic>("SELECT body FROM topics WHERE id=?", id)[0]; }
+	saveTopic(topic: LearningTopic) {
+		const body = JSON.stringify(topic);
+		if (this.#storedBody("SELECT body FROM topics WHERE id=?", topic.id) !== body) this.#changed = true;
+		this.#db.prepare("INSERT INTO topics(id,course_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+			.run(topic.id, topic.courseId, body);
+	}
+	schedule(id: string) { return this.#read<Schedule>("SELECT schedule AS body FROM topics WHERE id=? AND schedule IS NOT NULL", id)[0]; }
+	saveSchedule(id: string, schedule: Schedule) {
+		this.#db.prepare("UPDATE topics SET schedule=? WHERE id=?").run(JSON.stringify(schedule), id);
+	}
+	questions(courseId?: string) {
+		return courseId === undefined ? this.#read<StoredQuestion>("SELECT body FROM questions ORDER BY rowid")
+			: this.#read<StoredQuestion>("SELECT q.body FROM questions q JOIN topics t ON q.topic_id=t.id WHERE t.course_id=? ORDER BY q.rowid", courseId);
+	}
+	/** 只读取指定知识点的题目正文，保持全局 rowid 顺序；用于复习投影避免读取未选课程。 */
+	questionsForTopics(topicIds: readonly string[]): StoredQuestion[] {
+		if (topicIds.length === 0) return [];
+		const rows: Array<{ rowid: number; body: string }> = [];
+		for (let offset = 0; offset < topicIds.length; offset += 500) {
+			const ids = topicIds.slice(offset, offset + 500);
+			const placeholders = ids.map(() => "?").join(",");
+			rows.push(...this.#db.prepare(`SELECT rowid, body FROM questions WHERE topic_id IN (${placeholders}) ORDER BY rowid`)
+				.all(...ids) as Array<{ rowid: number; body: string }>);
+		}
+		return rows.sort((a, b) => Number(a.rowid) - Number(b.rowid))
+			.map(row => JSON.parse(String(row.body)) as StoredQuestion);
+	}
+	question(id: string) { return this.#read<StoredQuestion>("SELECT body FROM questions WHERE id=?", id)[0]; }
+	addQuestion(question: StoredQuestion) {
+		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));
+		this.#changed = true;
+	}
+	openSession(questionId: string) {
+		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];
+	}
+	session(id: string) { return this.#read<StoredSession>("SELECT body FROM sessions WHERE id=? AND closed=0", id)[0]; }
+	expire(id: string) { this.#db.prepare("DELETE FROM sessions WHERE id=? AND closed=0").run(id); }
+	saveSession(session: StoredSession) {
+		this.#db.prepare("INSERT INTO sessions(id,question_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+			.run(session.id, session.questionId, JSON.stringify(session));
+	}
+	saveClosedSession(session: StoredSession) {
+		this.#db.prepare("INSERT INTO sessions(id,question_id,body,closed) VALUES (?,?,?,1)")
+			.run(session.id, session.questionId, JSON.stringify(session));
+	}
+	attempt(id: string) { return this.#read<GradedAttempt>("SELECT body FROM attempts WHERE id=?", id)[0]; }
+	updateAttempt(attempt: GradedAttempt) {
+		this.#db.prepare("UPDATE attempts SET body=? WHERE id=?").run(JSON.stringify(attempt), attempt.id);
+		this.#changed = true;
+	}
+	attemptBatches(topicId: string) {
+		return new Map(this.#db.prepare(`SELECT a.id AS id, json_extract(s.body,'$.batch') AS batch
+			FROM attempts a JOIN sessions s ON s.id=a.id
+			WHERE a.topic_id=? AND json_extract(s.body,'$.batch') IS NOT NULL`)
+			.all(topicId).map(row => [String(row.id), String(row.batch)]));
+	}
+	attempts(topicId?: string) {
+		return topicId === undefined ? this.#read<GradedAttempt>("SELECT body FROM attempts ORDER BY at, rowid")
+			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
+	}
+	questionIndex(courseId?: string): PlanningQuestion[] {
+		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		return this.#db.prepare(`SELECT id, topic_id FROM questions INDEXED BY summary_questions ${scope} ORDER BY rowid`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({ id: String(row.id), topicId: String(row.topic_id) }));
+	}
+	attemptIndex(courseId?: string): PlanningAttempt[] {
+		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		return this.#db.prepare(`SELECT topic_id, question_id, at, json_extract(body,'$.correct') AS correct,
+			json_extract(body,'$.assistance') AS assistance, json_extract(body,'$.kind') AS kind
+			FROM attempts INDEXED BY summary_evidence ${scope} ORDER BY at, rowid`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({
+				topicId: String(row.topic_id), questionId: String(row.question_id), at: Number(row.at), correct: row.correct === 1,
+				assistance: row.assistance as PlanningAttempt["assistance"], kind: row.kind as PlanningAttempt["kind"],
+			}));
+	}
+	courseAttempts(courseId?: string) {
+		return courseId === undefined ? this.attempts() : this.#read<GradedAttempt>(
+			"SELECT body FROM attempts WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?) ORDER BY at, rowid", courseId);
+	}
+	activitySince(since: number) {
+		return this.#db.prepare("SELECT at FROM attempts WHERE at>=? ORDER BY at").all(since).map(row => Number(row.at));
+	}
+	submit(attempt: GradedAttempt, newlyMastered: boolean) {
+		this.#db.prepare("UPDATE sessions SET closed=1 WHERE id=?").run(attempt.id);
+		this.#db.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)")
+			.run(attempt.id, attempt.topicId, attempt.questionId, attempt.at, Number(newlyMastered), JSON.stringify(attempt));
+		this.#changed = true;
+	}
+	/** 只更新与最终时序结论不一致的掌握标记，避免无谓改写历史作答。 */
+	syncMastered(topicId: string, masteredIds: ReadonlySet<string>) {
+		const current = new Set(this.#db.prepare("SELECT id FROM attempts WHERE topic_id=? AND mastered=1").all(topicId)
+			.map(row => String(row.id)));
+		const update = this.#db.prepare("UPDATE attempts SET mastered=? WHERE id=?");
+		let changed = false;
+		for (const id of current) if (!masteredIds.has(id)) { update.run(0, id); changed = true; }
+		for (const id of masteredIds) if (!current.has(id)) { update.run(1, id); changed = true; }
+		if (changed) this.#changed = true;
+	}
+	firstMasteries() {
+		return this.#db.prepare("SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1 GROUP BY topic_id").all()
+			.map(row => ({ topicId: String(row.topic_id), at: Number(row.first_at) }));
+	}
+}

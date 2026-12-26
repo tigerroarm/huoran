@@ -1,34 +1,28 @@
 # 豁然 Huoran
 
-豁然是一个开源、本地优先的**学习 harness**：把 AI 知识点讲解、追问、刷题、学习记忆、资料检索和讲义放进同一套学习流程。它同时提供桌面客户端和网页版，既能当个人 AI 学习工具，也能自托管为 AI 教学项目或教学平台的基础。
+**一个越教越懂你的 AI 私人老师。** 把卡住的那一步写下来，让它换个方法讲，做一道变式题，再过几天看看自己还记不记得。换模型时，课程、学习记忆和答题记录都留在你的学习空间里。
 
-harness 是围绕模型搭好的整套学习环境。它保存资料、卡点和学习记录，让下一轮能接着上次继续讲。
+[先体验一节示范课](https://huoran.vercel.app/demo) · [上手指南](docs/getting-started.md) · [桌面版发行页](https://github.com/tigerroarm/huoran/releases) · [开发文档](docs/README.md) · [协议](LICENSE)
 
-[在线体验](https://huoran.vercel.app) · [快速开始](#快速开始) · [文档](docs/README.md) · [桌面版说明](docs/desktop-release.md) · [协议](LICENSE)
+Huoran is an open-source learning harness for AI-native education. It combines a local learning record, structured lessons, practice, assessment and spaced review with the model of your choice.
 
-![豁然 Huoran：图文讲解、练习与学习记忆](docs/images/canvas.webp)
+![豁然的图文讲解、练习与学习记忆](docs/images/canvas.webp)
 
 ## 快速开始
 
-第一次连接模型时，只填一家模型服务的 API Key。保存后，豁然会按当前服务自动配好主力、轻量、视觉三档模型，可以直接开始学习；想换模型时再进设置调整。联网搜索内置 DuckDuckGo，不需要另配 Key。
+### 先体验一节课
+
+打开[为什么导数能表示瞬时速度？](https://huoran.vercel.app/demo)，拖动滑块，再试着独立做三道题。示范课无需账号或密钥。公开站点与个人数据隔离，长期学习请使用自己的实例。
 
 ### 桌面客户端
 
-需要 Node.js 22 或更新版本：
+[查看 GitHub Releases](https://github.com/tigerroarm/huoran/releases)。正式包发布后，macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。发行页没有对应文件时，该平台的正式包尚未发布。构建演练的安装包仅供测试。
 
-```bash
-git clone https://github.com/tigerroarm/huoran.git
-cd huoran
-npm ci
-npm run plugins:setup
-npm run desktop:dev
-```
+桌面版会启动本机服务，把个人数据保存在系统的应用数据目录。开发者可按[桌面版构建和发布](docs/desktop-release.md)从源码启动。
 
-桌面版会启动本机服务并打开独立窗口，学习数据保存在系统的应用数据目录里。本地验收可以运行 `npm run desktop:pack` 生成免签名安装包；正式分发用 `npm run desktop:dist`，并完成 Apple Developer ID 签名和公证。步骤见 [桌面版构建与发布](docs/desktop-release.md)。
+### 个人网页版
 
-### 网页版
-
-最省事的方式是用 Docker：
+已安装 Docker 的电脑可以在项目目录启动个人实例。
 
 ```bash
 git clone https://github.com/tigerroarm/huoran.git
@@ -36,9 +30,9 @@ cd huoran
 docker compose up -d --build
 ```
 
-打开 <http://localhost:3000>。第一次构建要装依赖、编译 Next.js，通常需要 5–15 分钟。
+打开 <http://localhost:3000>。个人实例只有一个学习空间。请限制访问范围，多人使用请看[分班部署](docs/classroom.md)。
 
-也可以直接从源码启动：
+从源码运行推荐使用 Node.js 26，在仓库目录执行以下命令。桌面开发可将最后一行换成 `npm run desktop:dev`。
 
 ```bash
 npm ci
@@ -46,75 +40,38 @@ npm run plugins:setup
 npm run dev
 ```
 
-在线演示站只用于体验界面，实例回收后会清空数据。长期学习请使用桌面客户端、Docker 或自己的服务器。
+## 从问题到复习
 
-## 能做什么
+| 想做什么 | 入口 | 需要模型吗 |
+| --- | --- | --- |
+| 问一道题，或系统学一章 | 首页「问答」「系统课」「刷题」 | 文字模型就能开始，发图时才需要视觉能力 |
+| 制订考试目标，安排每天的时间 | 我的课程 | 手动建课、导入课程包和排课均可离线 |
+| 看课件、搜原文、按章节建课 | 我的资料 | 本地整理无需模型，按目标提取和生成新题需要模型 |
+| 重练错题、做模拟考试、查看报告 | 错题本、复习 | 现有题目可以离线作答和批改 |
+| 调整老师记住的偏好和卡点 | 学习记忆 | 查看、编辑和删除可离线操作 |
+| 阅读讲义、回到知识点 | 智能讲义、知识地图 | 阅读已有内容无需模型 |
 
-| 你想做的事 | 去哪里 |
-| --- | --- |
-| 问一个不会的知识点，先看卡点分析，再看图文讲解和检查题 | 首页「学新知识」 |
-| 做一组题，写下思路并核对结果 | 首页「刷题巩固」 |
-| 查看、修改或删除它记住的卡点和学习偏好 | 学习记忆 `/memory` |
-| 按章节写一份可导出的讲义 | 智能讲义 `/handbooks` |
-| 导入 PDF、Markdown 或笔记，再按原文检索 | 知识地图 `/atlas` |
-
-讲解会先用几道小问题判断卡在哪里，再按需要给出文字、示意图、公式、对照和检查题。学习记忆会进入后续会话，资料导入后可以检索正文。
-
-## 常见用途
-
-- **AI 学习和知识点讲解**：把一个概念拆成步骤，配图和例题，再确认是否真的理解。
-- **AI 刷题与复习**：先写思路再提交，错题和卡点留到下一轮继续练。
-- **AI 教学项目**：提示词、工具、插件 API 和本地数据结构都在仓库里，可以继续开发成自己的教学流程。
-- **教学平台自托管**：用 Docker 或 Node 运行在自己的服务器、NAS 或电脑上，学习记录留在自己的存储里。
-
-搜索或介绍它时，可以用这些词：AI 学习、AI 知识点讲解、AI 教学项目、教学平台、learning harness、AI tutor、AI study assistant、open-source learning platform。
+同一道题看过答案再做、得到提示才做对、独立答对，记录会分开保存。先独立答对并通过变式，至少七天后再通过独立复习，同时订正原来的错题，才记为稳定掌握。生成的解答可能有错，重要结论请对照教材核实。
 
 ## 数据和部署
 
-网页版默认把数据放在 `data/`，Docker 使用名为 `huoran-data` 的卷：
+个人网页版默认使用 `data/`，Docker 使用 `huoran-data` 卷。课程、答题、掌握状态、模拟试卷和排课设置保存在 `huoran/learning.sqlite`。聊天、讲义、学习记忆、原始资料、校对文字和老师反馈保留为本地文件。
 
-```text
-data/
-├── chats/                 # 学习记录
-├── graph/                 # 知识图谱
-├── huoran/
-│   ├── memory.json        # 学习记忆
-│   ├── handbooks/         # 智能讲义
-│   └── note-text/         # 导入资料的正文，供检索
-└── settings.json          # 模型与界面设置
-```
+归档课程会退出每日安排，恢复后可以接着学。个人版的示范课进度和首课用时存在当前浏览器。出题、资料大纲和讲义生成的用量存在学习空间中，可以[核对学习进度和模型费用](docs/learning-api.md)。
 
-`LH_DATA_DIR` 可以修改数据目录，`LH_AUTH_FILE` 可以修改本机模型密钥文件。仓库本地的 `auth.json` 已被 Git 忽略，不会提交。
+设置 `LH_DATA_DIR` 可以更改工作区，`LH_AUTH_FILE` 指定模型凭据文件。备份工具默认排除密钥。使用云模型时，问题和解题所需的相关资料会发送给所选服务。分享课程包前检查题目、课程目标和引用，分享报告前检查课程名和知识点。
 
-备份、升级、Nginx 反代和直接运行 Node 的步骤见 [部署](docs/deploy.md)。
+- [上手指南](docs/getting-started.md)介绍免密钥学习、模型连接、按资料出题和师生反馈。
+- [数据备份与迁移](docs/huoran-backup.md)介绍备份、完整性检查、恢复和导出。
+- [教学评测](docs/teaching-evaluation.md)展示模型面对连续没听懂、结果碰巧正确、资料缺失等情况时的表现和局限。
+- [部署指南](docs/deploy.md)介绍个人服务和公开示范课的区别。
+- [开发指南](docs/development.md)、[图文讲解](docs/study-ui.md)和[参与贡献](CONTRIBUTING.md)介绍扩展方式。
 
 ## 已知限制
 
-- 对话、讲义和资料检索需要至少一个可用的模型服务。
-- 联网搜索默认使用免费的 DuckDuckGo；遇到频率限制时可能在短时间内不可用，也可以自行接入其他搜索 API。
-- 资料检索使用词法检索。较早导入且没有正文副本的资料，只能按文件名和命题查找。
-- 模型没有写出某一章时，应用会保留离线骨架，之后可以重写并导出 Markdown。
-- Docker 里的 `localhost` 指向容器本身，本机模型服务请使用 `host.docker.internal`。
-- macOS 正式安装包需要签名和公证环境；无签名的本地测试包只适合开发验收。
-
-## 文档
-
-- [上手](docs/getting-started.md)：连接模型、开始学习、记忆、讲义和资料导入。
-- [部署](docs/deploy.md)：Docker、Node、Nginx、备份和升级。
-- [开发](docs/development.md)：本地开发、调试和检查。
-- [图文讲解](docs/study-ui.md)：讲解数据结构、降级和渲染规则。
-- [参与贡献](CONTRIBUTING.md)
-
-常用命令：
-
-```bash
-npm run dev
-npm run desktop:dev
-npm run build
-npm test
-npm run typecheck
-npm run lint
-```
+- 联网搜索有免费来源，结果随地区、网络和限流情况而变。资料检索以本地词法匹配为主，较早导入且缺少正文副本的文件需要重新导入。
+- 图片、扫描版 PDF 的文字识别和无字幕视频转写需[安装本地工具](docs/deploy.md#可选的本机媒体工具)。识别结果可能误读术语和公式，核对后才能用于按资料出题。
+- 在 Docker 中，`localhost` 指向容器本身。连接宿主机模型可用 `host.docker.internal`。
 
 ## 协议与来源
 

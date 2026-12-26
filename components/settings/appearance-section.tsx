@@ -89,7 +89,7 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 	}, []);
 	const draftRem = draft >= TRANSCRIPT_FULL_POSITION ? null : draft;
 	return (
-		<span className="flex items-center gap-2">
+		<span className="flex min-w-0 max-w-full items-center gap-2">
 			<input
 				ref={inputRef}
 				type="range"
@@ -101,9 +101,9 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 				step={TRANSCRIPT_WIDTH_STEP_REM}
 				value={draft}
 				onChange={(e) => setDraft(Number(e.target.value))}
-				className="h-1.5 w-40 accent-primary"
+				className="h-1.5 min-h-11 w-40 max-w-full min-w-0 flex-1 accent-primary md:min-h-0 md:flex-none"
 			/>
-			<span data-testid="transcript-width-value" className="w-12 text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
+			<span data-testid="transcript-width-value" className="w-12 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
 		</span>
 	);
 }
@@ -231,7 +231,7 @@ function ColorOverrideRow({
 	const empty = `留空则使用 ${themeColor}`;
 	return (
 		<SettingsRow label={label} hint={note ? `${note} · ${empty}` : empty} testid={`row-color-${colorKey}`}>
-			<span className="flex items-center gap-2">
+			<span className="flex min-w-0 max-w-full items-center gap-2">
 				<span
 					aria-hidden
 					data-testid={`swatch-${colorKey}`}
@@ -344,22 +344,29 @@ export function AppearanceSection({
 
 	return (
 		<>
-			<ThemeCards
-				themes={themes}
-				active={activeTheme}
-				appearance={appearance}
-				onSelect={(id) => onSectionChange({ ...appearance, theme: id })}
-				onImported={() => void refreshThemes()}
-				onRemoved={(removed) => {
-					void refreshThemes();
-					// The server already fell back to Default; the write keeps the
-					// dialog's record mirror and the live vars in step with it.
-					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: "default" });
-				}}
-			/>
+			{/* 窄屏(<sm)下主题卡片降为单列且标题行允许折行，sm-md(窄平板/窄桌面)采用 2 列，lg 以上恢复原 3 列；
+			    同时在移动端为导出按钮提供 44px 触控高度，不改动 theme-cards.tsx 文件职责边界。 */}
+			<div
+				data-testid="theme-cards-responsive-shell"
+				className="min-w-0 max-sm:[&_[data-testid=row-theme]>div:first-child]:flex-wrap max-sm:[&_[data-testid=row-theme]>.grid]:grid-cols-1 sm:max-lg:[&_[data-testid=row-theme]>.grid]:grid-cols-2 max-md:[&_[data-testid=theme-export]]:min-h-11"
+			>
+				<ThemeCards
+					themes={themes}
+					active={activeTheme}
+					appearance={appearance}
+					onSelect={(id) => onSectionChange({ ...appearance, theme: id })}
+					onImported={() => void refreshThemes()}
+					onRemoved={(removed) => {
+						void refreshThemes();
+						// The server already fell back to Default; the write keeps the
+						// dialog's record mirror and the live vars in step with it.
+						if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: "default" });
+					}}
+				/>
+			</div>
 			<div data-testid="group-colors" className="mt-5 flex flex-col gap-2">
-				<div className="flex items-end justify-between gap-4">
-					<p className="text-xs uppercase tracking-widest text-muted-foreground">
+				<div className="flex flex-wrap items-end justify-between gap-2 sm:flex-nowrap sm:gap-4">
+					<p className="min-w-0 text-xs uppercase tracking-widest text-muted-foreground">
 						颜色{" "}
 						<span className="normal-case tracking-normal text-muted-foreground/70">
 							· 覆盖当前主题配色，切换主题时保留
@@ -369,12 +376,12 @@ export function AppearanceSection({
 						type="button"
 						data-testid="colors-reset"
 						onClick={() => onSectionChange(clearColorOverrides(appearance))}
-						className="h-6 shrink-0 rounded-sm px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="h-6 min-h-11 shrink-0 rounded-sm px-2 font-ui text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-0"
 					>
 						全部重置
 					</button>
 				</div>
-				<div className="grid grid-cols-2 gap-x-10 gap-y-2">
+				<div className="grid grid-cols-1 gap-y-2 lg:grid-cols-2 lg:gap-x-10">
 					{THEME_COLOR_KEYS.map((key) => (
 						<ColorOverrideRow
 							key={key}
@@ -425,7 +432,7 @@ export function AppearanceSection({
 							anchorTestid="font-trigger"
 							testid="font-menu"
 							onClose={() => { setFontMenuOpen(false); return "closed"; }}
-							menuClass="flex w-[18rem] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+							menuClass="flex w-[18rem] max-w-[calc(100vw-1rem)] flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 						>
 							<FontMenuList
 								families={localFonts === undefined ? undefined : (localFonts ?? [...CURATED_FALLBACK_FONTS])}

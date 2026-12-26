@@ -1,9 +1,10 @@
 "use client";
 /**
- * The Agent section (settings-app wave): the THREE MODEL SLOTS, the tool
- * toggles + the search-engine preference, and the prompt override
- * switches — three GROUPS (owner, 2026-09-20: clear separation — Models /
- * Tools / System prompts).
+ * The Agent section (settings-app wave): the THREE MODEL SLOTS (strong is
+ * required; cheap/vision are optional), the tool toggles + the
+ * search-engine preference, and the prompt override switches — three
+ * GROUPS (owner, 2026-09-20: clear separation — Models / Tools / System
+ * prompts).
  *
  * Model slots (model-slots wave, 2026-09-20, owner ruling: SLOTS ONLY —
  * the six per-role rows disappeared; per-role overrides remain in the
@@ -150,6 +151,256 @@ function ModelCatalogRefreshRow() {
 			<RefreshCw aria-hidden="true" className={pending ? "animate-spin" : undefined} />
 		</Button>
 	</SettingsRow>;
+}
+
+/** 显式验证连接前的固定告知：只发送极短测试消息，不携带学习者内容。 */
+export const CONNECTION_VERIFY_DISCLOSURE = "会发送一条极短测试消息，可能消耗少量额度；不会发送你的问题或教材。";
+export const CONNECTION_VERIFY_TIMEOUT_MS = 20_000;
+
+export interface ConnectionVerificationSuccess {
+	ok: true;
+	provider: string;
+	model: string;
+	elapsedMs: number;
+}
+
+export interface ConnectionVerificationFailure {
+	ok: false;
+	code: string;
+	error: string;
+}
+
+export type ConnectionVerificationResult = ConnectionVerificationSuccess | ConnectionVerificationFailure;
+
+/** 解析 POST /api/huoran/connection 响应；字段不完整的 2xx 不得误报为连接成功。 */
+export function parseConnectionVerification(ok: boolean, status: number, body: unknown): ConnectionVerificationResult {
+	const record = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+	if (ok && record?.ok === true
+		&& typeof record.provider === "string" && record.provider.trim()
+		&& typeof record.model === "string" && record.model.trim()
+		&& typeof record.elapsedMs === "number" && Number.isFinite(record.elapsedMs)) {
+		return { ok: true, provider: record.provider, model: record.model, elapsedMs: record.elapsedMs };
+	}
+	if (ok && record?.ok === true) {
+		return { ok: false, code: "invalid_response", error: "验证服务返回了无法识别的结果，请重试。" };
+	}
+	const error = typeof record?.error === "string" && record.error.trim()
+		? record.error.trim()
+		: ok ? "验证失败，请重试。" : `验证失败（${status}），请重试。`;
+	const code = typeof record?.code === "string" && record.code.trim() ? record.code.trim() : "verify_failed";
+	return { ok: false, code, error };
+}
+
+type ConnectionVerificationState =
+	| { status: "idle" }
+	| { status: "verifying" }
+	| { status: "success"; result: ConnectionVerificationSuccess }
+	| { status: "error"; message: string; code?: string };
+
+/** 显式连接验证状态机：请求可取消、有超时、只接受最新请求的结果；失败保留所有本地草稿。 */
+export function useConnectionVerification({
+	onBeforeVerify,
+	onVerified,
+	targetKey,
+	timeoutMs = CONNECTION_VERIFY_TIMEOUT_MS,
+}: {
+	onBeforeVerify?: () => boolean | Promise<boolean>;
+	/** 仅在一次最新验证明确成功时触发；设置页不传，向导仅在显式“验证并开始”后用于完成连接。 */
+	onVerified?: (result: ConnectionVerificationSuccess) => void;
+	targetKey?: string;
+	timeoutMs?: number;
+} = {}) {
+	const [state, setState] = useState<ConnectionVerificationState>({ status: "idle" });
+	const requestIdRef = useRef(0);
+	const inFlightRef = useRef(false);
+	const abortRef = useRef<AbortController | null>(null);
+	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const beforeVerifyRef = useRef(onBeforeVerify);
+	beforeVerifyRef.current = onBeforeVerify;
+	const onVerifiedRef = useRef(onVerified);
+	onVerifiedRef.current = onVerified;
+
+	const clearPending = useCallback(() => {
+		if (timeoutRef.current !== null) {
+			clearTimeout(timeoutRef.current);
+			timeoutRef.current = null;
+		}
+		abortRef.current?.abort();
+		abortRef.current = null;
+	}, []);
+
+	const cancel = useCallback(() => {
+		requestIdRef.current += 1;
+		inFlightRef.current = false;
+		clearPending();
+		setState({ status: "idle" });
+	}, [clearPending]);
+
+	useEffect(() => () => {
+		requestIdRef.current += 1;
+		inFlightRef.current = false;
+		clearPending();
+	}, [clearPending]);
+
+	// 切换目标模型时终止旧验证，避免旧模型的响应落到新模型上。
+	const targetRef = useRef(targetKey);
+	useEffect(() => {
+		if (targetRef.current === targetKey) return;
+		targetRef.current = targetKey;
+		cancel();
+	}, [cancel, targetKey]);
+
+	const verify = useCallback(async () => {
+		if (inFlightRef.current) return;
+		inFlightRef.current = true;
+		const requestId = ++requestIdRef.current;
+		setState({ status: "verifying" });
+		try {
+			const proceed = await beforeVerifyRef.current?.();
+			if (requestIdRef.current !== requestId) return;
+			if (proceed === false) {
+				inFlightRef.current = false;
+				setState({ status: "idle" });
+				return;
+			}
+			const controller = new AbortController();
+			abortRef.current = controller;
+			// 超时同时推进请求序号并中止请求；即使底层忽略 abort，晚到响应也不会覆盖已恢复的错误态。
+			timeoutRef.current = setTimeout(() => {
+				if (requestIdRef.current !== requestId) return;
+				timeoutRef.current = null;
+				abortRef.current = null;
+				controller.abort();
+				requestIdRef.current += 1;
+				inFlightRef.current = false;
+				setState({ status: "error", code: "timeout", message: "验证超时，请重试。" });
+			}, timeoutMs);
+			let response: Response;
+			try {
+				response = await fetch("/api/huoran/connection", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({}),
+					signal: controller.signal,
+				});
+			} catch {
+				if (requestIdRef.current !== requestId) return;
+				clearPending();
+				inFlightRef.current = false;
+				setState({ status: "error", message: "无法完成验证，请检查网络后重试。" });
+				return;
+			}
+			const body = await response.json().catch(() => null);
+			if (requestIdRef.current !== requestId) return;
+			clearPending();
+			inFlightRef.current = false;
+			const result = parseConnectionVerification(response.ok, response.status, body);
+			if (result.ok) {
+				setState({ status: "success", result });
+				onVerifiedRef.current?.(result);
+			} else {
+				setState({ status: "error", message: result.error, code: result.code });
+			}
+		} catch {
+			if (requestIdRef.current !== requestId) return;
+			clearPending();
+			inFlightRef.current = false;
+			setState({ status: "error", message: "验证失败，请重试。" });
+		}
+	}, [clearPending, timeoutMs]);
+
+	return { state, verifying: state.status === "verifying", verify, cancel, reset: cancel };
+}
+
+/** 设置页与首次向导共用的显式连接验证控件；披露文案常驻在按钮之前。 */
+export function ConnectionVerification({
+	testIdPrefix = "connection",
+	layout = "settings",
+	onBeforeVerify,
+	onVerified,
+	onSkip,
+	targetKey,
+	disabled = false,
+	timeoutMs,
+	onBusyChange,
+	verifyRequest,
+	onVerifyRequestHandled,
+}: {
+	testIdPrefix?: string;
+	layout?: "settings" | "setup";
+	/** 向导验证未保存模型时先持久化；返回 false 表示保存失败，不应发送验证请求。 */
+	onBeforeVerify?: () => boolean | Promise<boolean>;
+	onVerified?: (result: ConnectionVerificationSuccess) => void;
+	onSkip?: () => void | Promise<void>;
+	targetKey?: string;
+	disabled?: boolean;
+	timeoutMs?: number;
+	onBusyChange?: (busy: boolean) => void;
+	/** 用户显式点击“保存并验证连接”后由向导递增，触发一次真实验证（绝不用于挂载自动调用）。 */
+	verifyRequest?: number;
+	onVerifyRequestHandled?: () => void;
+}) {
+	const { state, verifying, verify, cancel } = useConnectionVerification({ onBeforeVerify, onVerified, targetKey, timeoutMs });
+	useEffect(() => {
+		onBusyChange?.(verifying);
+	}, [onBusyChange, verifying]);
+	const handledVerifyRequest = useRef<number | undefined>(undefined);
+	useEffect(() => {
+		if (disabled || verifyRequest === undefined || verifyRequest === handledVerifyRequest.current) return;
+		handledVerifyRequest.current = verifyRequest;
+		void verify();
+		onVerifyRequestHandled?.();
+	}, [disabled, onVerifyRequestHandled, verify, verifyRequest]);
+	const skip = () => {
+		const next = onSkip;
+		cancel();
+		void next?.();
+	};
+	const buttonLabel = verifying ? "验证中…" : state.status === "error" ? "重试" : state.status === "success" ? "再次验证" : "验证连接";
+	return (
+		<div data-testid={`${testIdPrefix}-connection-verification`} className="flex flex-col gap-1.5 py-1">
+			<div className="flex items-center justify-between gap-4">
+				<span className="min-w-0">
+					<span className={layout === "setup" ? "block font-ui text-sm text-foreground" : "block font-prose text-(length:--lh-prose-size)"}>连接验证</span>
+					<span data-testid={`${testIdPrefix}-verify-disclosure`} className="block text-xs text-muted-foreground/70">{CONNECTION_VERIFY_DISCLOSURE}</span>
+				</span>
+				<span className="flex shrink-0 items-center gap-2">
+					{state.status === "error" && (
+						<Button type="button" variant="ghost" size="sm" data-testid={`${testIdPrefix}-verify-skip`}
+							onClick={skip} className="min-h-11 sm:min-h-8">
+							跳过验证
+						</Button>
+					)}
+					{verifying && (
+						<Button type="button" variant="ghost" size="sm" data-testid={`${testIdPrefix}-verify-cancel`}
+							onClick={cancel} className="min-h-11 sm:min-h-8">
+							取消
+						</Button>
+					)}
+					<Button type="button" variant="outline" size="sm" data-testid={`${testIdPrefix}-verify`}
+						disabled={disabled || verifying} aria-busy={verifying} onClick={() => void verify()}
+						className="min-h-11 sm:min-h-8">
+						{buttonLabel}
+					</Button>
+				</span>
+			</div>
+			{verifying && (
+				<p role="status" data-testid={`${testIdPrefix}-verify-pending`} className="text-xs text-muted-foreground">
+					正在验证当前主力模型…
+				</p>
+			)}
+			{state.status === "success" && (
+				<p role="status" data-testid={`${testIdPrefix}-verify-status`} className="text-xs text-[var(--semantic-mastered)]">
+					连接正常：{state.result.provider} / {state.result.model} · {Math.max(0, Math.round(state.result.elapsedMs))} ms
+				</p>
+			)}
+			{state.status === "error" && (
+				<p role="alert" data-testid={`${testIdPrefix}-verify-error`} data-code={state.code} className="text-xs text-error">
+					{state.message}
+				</p>
+			)}
+		</div>
+	);
 }
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -781,6 +1032,12 @@ export function AgentSection({
 						</SettingsRow>
 					);
 				})}
+				{models?.strong?.model && (
+					<ConnectionVerification
+						testIdPrefix="settings"
+						targetKey={`${models.strong.model.provider}:${models.strong.model.id}:${models.strong.thinkingLevel ?? ""}:${models.strong.cacheRetention ?? ""}`}
+					/>
+				)}
 				<ModelCatalogRefreshRow />
 				<SettingsRow
 					label="后台任务并发请求数"

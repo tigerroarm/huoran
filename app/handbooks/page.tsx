@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { HandbookStudio } from "@/components/huoran/handbook-studio";
 import { listHandbooks } from "@/src/server";
@@ -10,6 +11,8 @@ export const metadata = {
 };
 
 export default function HandbooksPage() {
+	// 公开示范模式下先于读取私有讲义列表重定向到 /demo。
+	redirectIfPublicDemo();
 	return (
 		<HuoranPageShell active="/handbooks">
 			<HuoranPageHeader

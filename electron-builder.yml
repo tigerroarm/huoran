@@ -170,6 +170,8 @@ nsis:
   perMachine: false
 linux:
   icon: build/icon.png
+  # Debian requires a Maintainer field. Use the repository owner's public GitHub alias.
+  maintainer: "tigerroarm <29792184+tigerroarm@users.noreply.github.com>"
   target:
     - target: AppImage
       arch:

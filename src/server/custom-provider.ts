@@ -9,6 +9,7 @@ import { createProvider, type Api, type Model, type Provider } from "@earendil-w
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { configureProviderSource, piModels } from "../agent/models.ts";
 import { readSettings } from "../store/settings.ts";
+import { isPublicDemo } from "./public-demo.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { customBindingMatches } from "../core/custom-provider-auth.ts";
@@ -34,10 +35,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * Publication captures a consistent snapshot; an already-started operation
  * cannot acquire a later endpoint's key. No file configuration source exists. */
 export function installCustomProviderSource(readAuth = customAuthState): void {
+	// 公开示范不注册会读取个人设置/凭据的模型源。
+	if (isPublicDemo()) return;
 	let fingerprint: string | undefined;
 	configureProviderSource({
 		isCustom: (id) => id === CUSTOM_PROVIDER.id,
 		sync(models) {
+			// 运行期切换到公开模式后，也不得读取个人设置或凭据。
+			if (isPublicDemo()) {
+				models.deleteProvider(CUSTOM_PROVIDER.id);
+				return;
+			}
 			const cp = readSettings()?.customProvider;
 			// Validate the durable nonce/URL/mode before resolving ANY credential.
 			// Keyless reads only the nonsecret marker, never a file/env key.
@@ -113,7 +121,20 @@ export function buildOpenAiCompatibleProvider(input: {
 /** Re-sync the provider into piModels() (idempotent): usable → rebuild;
  *  not usable → remove. Never throws. */
 export function syncCustomProvider(): void {
+	if (isPublicDemo()) return;
 	piModels();
+}
+
+/** A fetch-safe bearer value: CR/LF/NUL and other controls, DEL, and
+ *  non-Latin1 code points cannot ride an HTTP header and would otherwise turn
+ *  into a generic network failure (saving a bad key when manual ids allow a
+ *  fallback). Keys stay length-agnostic and printable-ASCII/Latin1-only. */
+export function isHeaderSafeApiKey(key: string): boolean {
+	for (const char of key) {
+		const code = char.codePointAt(0)!;
+		if (code > 0xff || (code < 0x20 && code !== 0x09) || code === 0x7f) return false;
+	}
+	return true;
 }
 
 /** Outcome of a model-discovery probe. `status` is the endpoint's HTTP status
@@ -130,6 +151,7 @@ export async function discoverModels(baseUrl: string, apiKey?: string): Promise<
 	const base = normalizeBaseUrl(baseUrl);
 	if (!base) return { ok: false, error: "Base URL must be a valid http(s) URL" };
 	const key = apiKey?.trim();
+	if (key !== undefined && !isHeaderSafeApiKey(key)) return { ok: false, error: "API key contains characters that cannot be sent in an HTTP header", fatal: true };
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 15_000);
 	try {

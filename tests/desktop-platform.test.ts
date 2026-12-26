@@ -292,6 +292,7 @@ describe("desktop packaging policy", () => {
 			{ target: "AppImage", arch: ["x64"] }, { target: "deb", arch: ["x64"] },
 		]);
 		assert.equal(config.linux.syncDesktopName, true);
+		assert.equal(config.linux.maintainer, "tigerroarm <29792184+tigerroarm@users.noreply.github.com>");
 		assert.equal(config.publish[0].releaseType, "draft");
 	});
 

@@ -103,6 +103,8 @@ export interface KbSearchOptions {
 	kinds?: readonly KbDocKind[];
 	/** 单个源文件最多返回的相邻/不同小节数，防止一篇长文档霸占全部槽位。 */
 	maxPerSource?: number;
+	/** 只在指定源（笔记或学习资料的 sourceId）的候选文档内检索再排序。 */
+	sourceId?: string;
 }
 
 export interface KbStats {
@@ -226,8 +228,13 @@ function normalizeKangxiRadicals(text: string): string {
 	return text.replace(/[\u2E80-\u2FDF]/g, (ch) => ch.normalize("NFKC"));
 }
 
+/** 去掉中文字符之间由 PDF 提取/排版产生的水平空白，保留英文词边界与换行。 */
+function compactCjkSpaces(text: string): string {
+	return text.replace(/(?<=[\u3400-\u9fff])[ \t\u00a0\u3000]+(?=[\u3400-\u9fff])/g, "");
+}
+
 function normalizeForMatch(text: string): string {
-	return text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+	return compactCjkSpaces(text.normalize("NFKC").toLowerCase()).replace(/\s+/g, " ").trim();
 }
 
 function extractMathCanonicalTerms(text: string): string[] {
@@ -317,12 +324,13 @@ function extractAsciiTokens(text: string): string[] {
 
 /** 为文档建索引时分词：保留英文/公式/中文二元组与实义单字（允许重复以计算 TF）。 */
 export function tokenizeDocument(text: string): string[] {
+	const normalized = compactCjkSpaces(text.normalize("NFKC"));
 	const tokens: string[] = [];
-	const mathTerms = extractMathCanonicalTerms(text);
+	const mathTerms = extractMathCanonicalTerms(normalized);
 	tokens.push(...mathTerms);
-	tokens.push(...extractAsciiTokens(text));
+	tokens.push(...extractAsciiTokens(normalized));
 
-	const cjkRuns = text.normalize("NFKC").match(/[\u3400-\u9fff]+/g) ?? [];
+	const cjkRuns = normalized.match(/[\u3400-\u9fff]+/g) ?? [];
 	for (const run of cjkRuns) {
 		if (run.length === 1) {
 			if (!CN_STOP_CHARS.has(run)) tokens.push(run);
@@ -342,7 +350,7 @@ export function tokenizeDocument(text: string): string[] {
 
 /** 为学生自然语言查询分词：去疑问词停用词，区分主词/兜底单字/短语/公式词。 */
 export function tokenizeQuery(query: string): TokenizedQuery {
-	const norm = query.normalize("NFKC").trim();
+	const norm = compactCjkSpaces(query.normalize("NFKC").trim());
 	const primary = new Set<string>();
 	const fallback = new Set<string>();
 	const phrases = new Set<string>();
@@ -357,9 +365,11 @@ export function tokenizeQuery(query: string): TokenizedQuery {
 
 	const lower = norm.toLowerCase();
 	const cjkRuns = lower.match(/[\u3400-\u9fff]+/g) ?? [];
+	const cleanedSegments: string[] = [];
 	for (const run of cjkRuns) {
 		const segments = stripCnStopPhrases(run);
 		for (const seg of segments) {
+			cleanedSegments.push(seg);
 			// 如果片段包含中文数学词根（如 根号），它已经映射到 mathTerms（sqrt），避免噪点。
 			if (seg.length >= 2) {
 				phrases.add(seg);
@@ -377,12 +387,13 @@ export function tokenizeQuery(query: string): TokenizedQuery {
 		}
 	}
 
-	// 若去停用词后主词为空（例如极短口语），退回原始 CJK 字符。
-	if (primary.size === 0) {
-		for (const run of cjkRuns) {
-			if (run.length <= 2) primary.add(run);
+	// 仅当仍有实义单字（如单字术语）但主词为空时，退回去停用词后的片段；
+	// 全是疑问词/停用词（fallback 也为空）时保持空查询，避免误召回。
+	if (primary.size === 0 && fallback.size > 0) {
+		for (const seg of cleanedSegments) {
+			if (seg.length <= 2) primary.add(seg);
 			else {
-				for (let i = 0; i < run.length - 1; i++) primary.add(run.slice(i, i + 2));
+				for (let i = 0; i < seg.length - 1; i++) primary.add(seg.slice(i, i + 2));
 			}
 		}
 	}
@@ -669,11 +680,11 @@ export function extractBestExcerpt(text: string, query: string, maxChars = 220):
 	if (clean.length <= maxChars) return clean.replace(/\s+/g, " ").trim();
 
 	const q = tokenizeQuery(query);
-	const flat = clean.replace(/\s+/g, " ");
+	const flat = compactCjkSpaces(clean.replace(/\s+/g, " "));
 	const flatLower = flat.toLowerCase();
 
 	// 若整段命中原始短语，直接围绕它展开。
-	const exactNeedle = query.trim().toLowerCase().slice(0, 40);
+	const exactNeedle = compactCjkSpaces(query.normalize("NFKC").trim().toLowerCase()).slice(0, 40);
 	if (exactNeedle.length >= 2) {
 		const at = flatLower.indexOf(exactNeedle);
 		if (at !== -1) {
@@ -874,15 +885,19 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 
 	const totalDocs = index.entries.length;
 	const rawLower = normalizeForMatch(rawQuery);
+	const sourceFilter = options.sourceId?.trim() || undefined;
 	const scored: KbSearchResult[] = [];
 
 	for (const entry of index.entries) {
 		const { doc } = entry;
+		if (sourceFilter && doc.sourceId !== sourceFilter) continue;
 		if (allowedKinds && !allowedKinds.has(doc.kind)) continue;
 
 		let score = 0;
 		const matched = new Set<string>();
 		let primaryMatches = 0;
+		let currentPrimaryRun = 0;
+		let maxPrimaryRun = 0;
 
 		for (const term of q.primary) {
 			const tf = entry.bodyTf.get(term) ?? 0;
@@ -909,6 +924,10 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 			if (hit) {
 				matched.add(term);
 				primaryMatches++;
+				currentPrimaryRun++;
+				if (currentPrimaryRun > maxPrimaryRun) maxPrimaryRun = currentPrimaryRun;
+			} else {
+				currentPrimaryRun = 0;
 			}
 		}
 
@@ -957,10 +976,14 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 			score += phraseHits * 1.1;
 		}
 
-		// 避免短词偶然碰中低相关项：若没有任何主词或短语命中且仅单字碰上，降低阈值权重。
-		if (primaryMatches === 0 && phraseHits === 0) {
-			score *= 0.35;
-		}
+		// 只有零散一个二元组/单字碰撞时视为不相关，返回空而不是给假引用；
+		// 连续主词命中（完整中文术语）或较高覆盖率仍可正常召回。
+		const primaryCoverage = q.primary.length > 0 ? primaryMatches / q.primary.length : 0;
+		const hasSubstantialMatch = phraseHits > 0
+			|| primaryCoverage >= 0.5
+			|| maxPrimaryRun >= 2
+			|| (primaryMatches >= 3 && primaryCoverage >= 0.3);
+		if (!hasSubstantialMatch) continue;
 
 		// 图谱命题出现次数 / 维基页链接数作为温和先验加权。
 		if (doc.provenanceCount && doc.provenanceCount > 0) {

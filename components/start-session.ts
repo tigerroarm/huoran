@@ -1,7 +1,10 @@
 import { clearOpeningPrompt, OPENING_PROMPT_FAILURE, stashOpeningPrompt } from "./opening-prompt";
+import { markFetchFailure } from "./network-failure";
 
 interface SessionCreation {
 	title: string;
+	/** 首页“问答”使用直接答疑会话，不再进入完整系统课的诊断探查流程。 */
+	direct?: true;
 	kind?: "practice";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }
@@ -18,12 +21,26 @@ export class SessionStarter {
 		if (this.created?.identity !== identity) {
 			if (this.created) clearOpeningPrompt(this.created.id);
 			this.created = undefined;
-			const res = await fetchLike("/api/chats", {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(body),
-			});
-			if (!res.ok) throw new Error(OPENING_PROMPT_FAILURE);
+			let res: Response;
+			try {
+				res = await fetchLike("/api/chats", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				});
+			} catch (error) {
+				// 只标记 fetch 本身的传输失败；服务端响应与后续解析错误保持原样。
+				throw markFetchFailure(error);
+			}
+			if (!res.ok) {
+				const raw = (await res.text().catch(() => "")).trim();
+				let message = raw;
+				try {
+					const parsed = JSON.parse(raw) as { error?: unknown };
+					if (typeof parsed?.error === "string" && parsed.error.trim()) message = parsed.error.trim();
+				} catch { /* 非 JSON 错误体保留原文 */ }
+				throw new Error(message || OPENING_PROMPT_FAILURE);
+			}
 			const result = await res.json() as { id?: unknown };
 			if (typeof result.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(result.id)) throw new Error(OPENING_PROMPT_FAILURE);
 			this.created = { identity, id: result.id };

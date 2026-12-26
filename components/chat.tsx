@@ -26,6 +26,7 @@ import {
 	ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { studyPlanLinkContextFromParts } from "@/components/ai-elements/study-link";
 import { PathText } from "@/components/file-path-chip";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -117,6 +118,7 @@ import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
 	activeProblemOf,
+	needsContinuation,
 	pendingQuestionOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
@@ -232,6 +234,24 @@ export function retryFailedResponse(
 /** useLayoutEffect that is silent during SSR (client components still render on the server in Next). */
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
+/** Automatic continuation may only send when the catalog confirms a usable
+ *  model route. An SSR-configured session waits for the catalog's key truth
+ *  instead of firing a request a deleted key would refuse; an unconfigured
+ *  session is known unavailable immediately. A failed catalog read falls back
+ *  to the SSR configured flag so a transient catalog failure never disables
+ *  configured users' continuation. */
+export type AutoContinuationAvailability = "ready" | "unavailable" | "pending";
+export function autoContinueAvailability(input: {
+	catalogLoaded: boolean;
+	catalogFailed: boolean;
+	configured: boolean;
+	modelUsable: boolean;
+}): AutoContinuationAvailability {
+	if (input.catalogLoaded) return input.modelUsable ? "ready" : "unavailable";
+	if (input.catalogFailed) return input.configured ? "ready" : "unavailable";
+	return input.configured ? "pending" : "unavailable";
+}
+
 /** A wake-pipeline steer message: user-role delivery whose metadata marks it
  * as a sub-agent result — rendered as an artifact card, never a bubble. */
 /** The quiet system line (custom-message scheme rendering): centered, muted,
@@ -278,6 +298,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
+	direct = false,
 }: {
 	chatId: string;
 	title: string;
@@ -288,6 +309,8 @@ export function Chat({
 	 *  renders no phase chip (no probe→teach arc applies) and a Practice
 	 *  tag rides the header instead. */
 	kind?: "teach" | "practice";
+	/** 首页“问答”的直接答疑会话：保留消息、工具与图解，只切换为问答状态，不展示探查/计划阶段。 */
+	direct?: boolean;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -302,6 +325,8 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 }) {
+	// 刷题标记优先；直接问答不进入系统课的探查、计划与讲解阶段。
+	const directSession = direct && kind !== "practice";
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -358,6 +383,11 @@ export function Chat({
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
+	// 计划入口只认同一条 assistant 消息里真实完成的 tool-study_plan，避免跨消息把外部链接误改成本地链接。
+	const studyLinkContexts = useMemo(
+		() => messages.map((message) => message.role === "assistant" ? studyPlanLinkContextFromParts(message.parts) : undefined),
+		[messages],
+	);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
@@ -547,21 +577,6 @@ export function Chat({
 		},
 		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk],
 	);
-	// Mount continuation: if the stored transcript ends with a fulfilled tool
-	// (a job result landed while no client was open), resume the lesson — the
-	// SDK's sendAutomaticallyWhen only fires inside addToolOutput, so reloads
-	// need this nudge. Once per mount; the turn that follows ends in text (or
-	// a pending question), so no loop. NEVER while a turn is already running
-	// server-side — that would double-run the teacher (the server would 409
-	// it; the poll below resumes instead).
-	const mountContinuation = useRef(false);
-	useEffect(() => {
-		if (mountContinuation.current) return;
-		mountContinuation.current = true;
-		if (!turnInFlight) continueIfOwed(initialMessages);
-		// mount-only by design (turnInFlight read at initial value)
-	}, []);
-
 	const pendingPlugin = pendingPluginQuestionOf(canonicalMessages);
 	const unreadablePlugin = pluginQuestionCallsOf(canonicalMessages).find(call => call.status === "unreadable");
 	const pluginOwnsDock = !!pendingPlugin || !!unreadablePlugin;
@@ -713,12 +728,95 @@ export function Chat({
 	}, []);
 	// Saved slot completeness is live, but the session's selected route
 	// comes from its own ordinary model control, never today's Strong pin.
-	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
+	const { catalog, catalogFailed, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
+
+	// Auto-continuation eligibility reads the live model truth. 未配模型时只
+	// 标记“待续”，绝不自动发必然 503 的请求或自动弹连接弹窗；连接模型后
+	// 也要等用户明确点“继续”才恢复。
+	// 组件挂载拿到的是共享目录缓存时，先等本轮 /api/models 复验回来再判定
+	// 密钥真值，避免删除密钥后的陈旧快照触发必然失败的续讲。
+	const initialCatalogRef = useRef(catalog);
+	const catalogRevalidated = catalog !== undefined && (initialCatalogRef.current === undefined || catalog !== initialCatalogRef.current);
+	const selectedProvider = selectedModel?.includes(":") ? selectedModel.slice(0, selectedModel.indexOf(":")) : undefined;
+	const activeProvider = selectedProvider ?? catalog?.slots.strong?.model.provider;
+	const activeProviderKeyless = !!catalog && !!activeProvider && !catalog.providers.some((provider) => provider.id === activeProvider && provider.keyPresent);
+	const modelUsable = configured && !zeroKeys && !activeProviderKeyless && !selectedModelUnavailable(catalog, selectedModel);
+	const continuationAvailability = autoContinueAvailability({
+		catalogLoaded: catalogRevalidated,
+		catalogFailed,
+		configured,
+		modelUsable,
+	});
+	const continuationAvailabilityRef = useRef(continuationAvailability);
+	continuationAvailabilityRef.current = continuationAvailability;
+	const [continuationWithheld, setContinuationWithheldState] = useState(false);
+	const continuationWithheldRef = useRef(false);
+	const setContinuationWithheld = useCallback((next: boolean) => {
+		if (continuationWithheldRef.current === next) return;
+		continuationWithheldRef.current = next;
+		setContinuationWithheldState(next);
+	}, []);
+	const latestContinuationRecordRef = useRef<readonly LhMessage[]>(initialMessages);
+	const deferredAutoRecordRef = useRef<readonly LhMessage[] | null>(null);
+	const autoContinueIfOwed = useCallback((record: readonly LhMessage[]) => {
+		latestContinuationRecordRef.current = record;
+		if (!needsContinuation(record)) {
+			deferredAutoRecordRef.current = null;
+			setContinuationWithheld(false);
+			return;
+		}
+		const availability = continuationAvailabilityRef.current;
+		if (availability === "pending") {
+			// 目录仍在加载（SSR 已配置）：先等密钥真值，不抢发必然失败的请求。
+			deferredAutoRecordRef.current = record;
+			return;
+		}
+		deferredAutoRecordRef.current = null;
+		if (availability === "unavailable") {
+			setContinuationWithheld(true);
+			return;
+		}
+		if (continuationWithheldRef.current) return; // 用户连接模型后必须显式继续
+		void continueIfOwed(record);
+	}, [continueIfOwed, setContinuationWithheld]);
+	// Mount continuation: configured sessions still resume an owed tool tail
+	// automatically; unconfigured ones only withhold it for an explicit resume.
+	const mountContinuation = useRef(false);
+	useEffect(() => {
+		if (mountContinuation.current) return;
+		mountContinuation.current = true;
+		if (!turnInFlight) autoContinueIfOwed(initialMessages);
+		// mount-only by design (turnInFlight read at initial value)
+	}, []);
+	// 目录加载完成后，把等待中的已配置续讲补发；加载期间密钥被删则转为待明确继续。
+	useEffect(() => {
+		const deferred = deferredAutoRecordRef.current;
+		if (!deferred || continuationAvailability === "pending") return;
+		if (continuationAvailability === "unavailable") {
+			deferredAutoRecordRef.current = null;
+			setContinuationWithheld(true);
+			return;
+		}
+		if (turnInFlight || status === "submitted" || status === "streaming") return;
+		deferredAutoRecordRef.current = null;
+		if (continuationWithheldRef.current) return;
+		const record = latestContinuationRecordRef.current;
+		if (needsContinuation(record)) void continueIfOwed(record);
+	}, [continuationAvailability, turnInFlight, status, continueIfOwed, setContinuationWithheld]);
+	// History still owes a turn while no usable model exists → withhold until
+	// the learner connects and explicitly resumes; resolved history clears it.
+	useEffect(() => {
+		if (!needsContinuation(canonicalMessages)) {
+			setContinuationWithheld(false);
+			return;
+		}
+		if (continuationAvailability === "unavailable") setContinuationWithheld(true);
+	}, [continuationAvailability, canonicalMessages, setContinuationWithheld]);
 	/** The last explicitly-sent draft (composer send): the
 	 *  refusal flow restores it into the composer, where it waits for the
 	 *  learner to re-send (Save never auto-sends, owner 2026-10-09).
@@ -973,10 +1071,13 @@ export function Chat({
 		// the draft restore, and the dialog open all land TOGETHER after the
 		// record refetch (the honest truth minus the refused send).
 		let cancelled = false;
+		let snapshot = canonicalMessages;
 		void (async () => {
-			try { await readRecord({ isCurrent: () => !cancelled }); }
+			try { snapshot = (await readRecord({ isCurrent: () => !cancelled }))?.messages ?? snapshot; }
 			catch { /* refusal handling still restores the draft on a failed read */ }
 			if (cancelled) return;
+			// 拒绝后仍需显式继续，连接模型不得自动补发这次被拒的自动续讲。
+			if (needsContinuation(snapshot)) setContinuationWithheld(true);
 			if (draftRef.current !== null) {
 				if (!textRef.current && draftRef.current) applyText(draftRef.current);
 				draftRef.current = null;
@@ -1217,6 +1318,19 @@ export function Chat({
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
+	const owedContinuation = needsContinuation(canonicalMessages);
+	const showContinueOwed = owedContinuation && continuationWithheld && continuationAvailability === "ready" && sendAllowed && !busy;
+	const continueOwed = () => {
+		if (!sendAllowed || busy) return;
+		if (continuationAvailabilityRef.current !== "ready") {
+			if (continuationAvailabilityRef.current === "unavailable") setSetupOpen(true);
+			return;
+		}
+		if (!needsContinuation(canonicalMessages)) return;
+		void send({ type: "continue" }).then((accepted) => {
+			if (accepted) setContinuationWithheld(false);
+		});
+	};
 	const pendingTextTarget = textTarget();
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();
@@ -1266,8 +1380,8 @@ export function Chat({
 		// lastAssistantMessageIsCompleteWithToolCalls check.
 		// Current model truth also guards retained/live failures: canonical
 		// sync must never automatically replace a reply that failed to save.
-		continueIfOwed(record.messages);
-	}, [readRecord, continueIfOwed]);
+		autoContinueIfOwed(record.messages);
+	}, [readRecord, autoContinueIfOwed]);
 
 	// The settled terminal's other half (stream-reattach wave): the
 	// transport resolved turn-settled — no turn running, the record is
@@ -1817,7 +1931,7 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
+					{!directSession && planTree && (
 						<Hint label={planOpen ? "收起计划" : "打开完整计划"} side="bottom">
 							<button
 								type="button"
@@ -1848,7 +1962,8 @@ export function Chat({
 				    run behind it would lie. */}
 					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. */}
+					    instead of the phase chip. Direct Q&A has its own quiet
+					    status label; course phases stay folded from transcript. */}
 					{kind === "practice" ? (
 						<span
 							data-testid="phase-chip"
@@ -1860,7 +1975,7 @@ export function Chat({
 							练习
 						</span>
 					) : (
-						<PhaseChip phase={phases.at(-1) ?? "probe"} />
+						<PhaseChip phase={directSession ? "direct" : phases.at(-1) ?? "probe"} />
 					)}
 					<nav aria-label="学习入口" className="lh-no-drag hidden shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-muted-foreground md:flex">
 						<Link href="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">工作台</Link>
@@ -1881,7 +1996,9 @@ export function Chat({
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="新开一页"
-									description="写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"
+									description={directSession
+										? "直接写下你的问题，我会结合资料讲清楚。"
+										: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"}
 								/>
 							)}
 
@@ -1893,7 +2010,7 @@ export function Chat({
 									// PROTOCOL" §4). Key fallback: legacy transcripts (pre id-hygiene)
 									// can still hold empty ids — the index keeps keys unique for them.
 									<SubagentSteerCard key={m.id || `m-${mi}`} message={m} />
-								) : m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
+								) : !directSession && m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
 								// The probe→teach handoff wake (custom-message scheme): the
 								// PLANNING DIVIDER IS the seam (owner ruling 2026-09-26 — it
 								// replaced the "Preparing your plan…" system line; the marker
@@ -1944,7 +2061,7 @@ export function Chat({
 								</Fragment>
 							) : (
 									<Fragment key={m.id || `m-${mi}`}>
-									{m.role === "assistant" &&
+									{!directSession && m.role === "assistant" &&
 									mi > 0 &&
 									phases[mi] === "teach" &&
 									phases[mi - 1] !== "teach" &&
@@ -1972,7 +2089,7 @@ export function Chat({
 												// The step boundary where teaching begins (round 8): when
 												// the teach flip happens in a LATER step, its PhaseDivider
 												// replaces this boundary's plain hairline.
-												const teachBoundary =
+												const teachBoundary = !directSession &&
 													m.role === "assistant" &&
 													mi > 0 &&
 													phases[mi] === "teach" &&
@@ -2002,7 +2119,7 @@ export function Chat({
 														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 														return (
 															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
-																<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
+																<MessageResponse streaming={streamingMarkdown} studyLinkContext={studyLinkContexts[mi]}>{part.text}</MessageResponse>
 															</div>
 														);
 													}
@@ -2021,6 +2138,8 @@ export function Chat({
 													case "data-plan-block":
 														// The plan in the chat (wave 4): a frozen snapshot
 														// block — rendered as carried, never re-derived.
+														// 问答不展示计划入口，避免出现课程诊断式按钮。
+														if (directSession) return null;
 														return (
 															<PlanBlock
 																key={pi}
@@ -2161,7 +2280,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={!directSession && hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -2239,7 +2358,21 @@ export function Chat({
 						) : undefined
 					}
 					setupCta={
-						zeroKeys ? (
+						showContinueOwed ? (
+							<div className="pointer-events-auto mb-2 flex justify-center">
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									data-testid="continue-owed"
+									onClick={continueOwed}
+									className="min-h-11 px-3 sm:min-h-7"
+								>
+									<ArrowRightIcon aria-hidden="true" className="size-3" />
+									继续上次讲解
+								</Button>
+							</div>
+						) : zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
 						) : (
 							!configured && (
@@ -2356,7 +2489,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{!directSession && planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
