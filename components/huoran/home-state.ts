@@ -165,15 +165,19 @@ export function isHomeLearningSnapshot(raw: unknown): raw is HomeLearningSnapsho
 	return isOpenErrorsByCourse(obj.openErrorsByCourse);
 }
 
-/** 旧版全量快照按知识点所属课程统计未解错题，不把题库或历史带入首页。 */
+/** 暂停题保留历史与错题入口，但不计入首页活跃错题；pausedAt=0 同样是有效暂停时间戳。 */
+function isActiveOpenMistake(mistake: LearningSnapshot["mistakes"][number]): boolean {
+	return !mistake.resolvedAt && mistake.question.pausedAt === undefined;
+}
+
+/** 旧版全量快照按知识点所属课程统计未解错题，口径与服务端精简投影一致：跳过已订正与已暂停题。 */
 function deriveOpenErrorsByCourse(
 	snapshot: Pick<LearningSnapshot, "courses" | "topics" | "mistakes">,
 ): Record<string, number> {
 	const topicCourse = new Map(snapshot.topics.map((topic) => [topic.id, topic.courseId]));
 	const counts: Record<string, number> = {};
-	for (const course of snapshot.courses) counts[course.id] = 0;
 	for (const mistake of snapshot.mistakes) {
-		if (mistake.resolvedAt) continue;
+		if (!isActiveOpenMistake(mistake)) continue;
 		const courseId = topicCourse.get(mistake.question.topicId);
 		if (!courseId) continue;
 		counts[courseId] = (counts[courseId] ?? 0) + 1;
@@ -233,7 +237,7 @@ function openErrorsForCourse(snapshot: HomeSnapshot, courseId: string): number {
 			snapshot.topics.filter((topic) => topic.courseId === courseId).map((topic) => topic.id),
 		);
 		return snapshot.mistakes.filter(
-			(mistake) => !mistake.resolvedAt && topicIds.has(mistake.question.topicId),
+			(mistake) => isActiveOpenMistake(mistake) && topicIds.has(mistake.question.topicId),
 		).length;
 	}
 	return 0;
@@ -468,7 +472,7 @@ export function deriveHomeView(
 		&& Object.values(snapshot.openErrorsByCourse).some((count) => count > 0);
 	const hasLegacyMistakes = "mistakes" in snapshot
 		&& Array.isArray(snapshot.mistakes)
-		&& snapshot.mistakes.length > 0;
+		&& snapshot.mistakes.some(isActiveOpenMistake);
 	const hasLearningActivity = snapshot.courses.length > 0
 		|| snapshot.topics.length > 0
 		|| snapshot.plan.length > 0

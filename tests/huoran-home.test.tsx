@@ -159,6 +159,15 @@ function makeMistake(topicId: string, questionId = `q_${topicId}`): LearningSnap
 	};
 }
 
+function pausedMistake(
+	topicId: string,
+	questionId: string,
+	pausedAt: number,
+): LearningSnapshot["mistakes"][number] {
+	const mistake = makeMistake(topicId, questionId);
+	return { ...mistake, question: { ...mistake.question, pausedAt } };
+}
+
 function zeroKeysCatalog(): ModelCatalogResponse {
 	return {
 		models: [],
@@ -612,6 +621,108 @@ describe("home-state pure contracts", () => {
 		assert.deepEqual(view.priorityTasks.map((task) => task.topicId), ["e1", "e2"]);
 		assert.deepEqual(view.dueTopics.map((topic) => topic.id), ["e1", "e3"]);
 		assert.deepEqual(view.extraDueTopics.map((topic) => topic.id), ["e3"], "planned exam topic must not repeat in due list");
+	});
+
+	it("excludes paused questions (including pausedAt=0) from active mistakes across slim/full home, exam and first states", () => {
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const examTopic = { id: "e1", courseId: "exam", title: "特征值", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const otherTopic = { id: "o1", courseId: "other", title: "条件概率", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const examStats = {
+			masteredToday: 0,
+			masteredWeek: 0,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 1,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		};
+		const examPlan = [
+			{ topicId: "e1", title: "特征值", kind: "repair" as const, reason: "本课错题", minutes: 15 },
+		];
+		const fullExam = makeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			mistakes: [
+				makeMistake("e1", "eq-active"),
+				pausedMistake("e1", "eq-paused-zero", 0),
+				pausedMistake("o1", "oq-paused-time", 1_700_000_000_000),
+				{ ...makeMistake("o1", "oq-resolved"), resolvedAt: 50 },
+			],
+			plan: examPlan,
+			stats: examStats,
+		});
+		const slimExam = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			plan: examPlan,
+			stats: examStats,
+			openErrorsByCourse: { exam: 1 },
+		});
+		const examSummary = selectActiveExam(fullExam, 1000);
+		assert.equal(examSummary?.openErrors, 1, "pausedAt=0 与历史暂停题都不是活跃错题");
+		assert.deepEqual(examSummary, selectActiveExam(slimExam, 1000));
+		const fullExamView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: fullExam }, 1000);
+		const slimExamView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: slimExam }, 1000);
+		assert.equal(fullExamView.mode, "exam");
+		assert.equal(fullExamView.openMistakeCount, 1);
+		assert.deepEqual(fullExamView, slimExamView, "考试态全量与精简快照口径一致");
+		const parsedExam = parseHomeLearningSnapshot(fullExam);
+		assert.ok(parsedExam);
+		assert.deepEqual(parsedExam.openErrorsByCourse, { exam: 1 }, "归一化不把暂停题计入分课程错题，也不虚构零计数课程");
+		assert.equal("questions" in parsedExam, false);
+		assert.equal("mistakes" in parsedExam, false);
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedExam }, 1000), slimExamView);
+
+		const plainCourse = { id: "plain", title: "常规课程", goal: "", minutes: 30, createdAt: 1 };
+		const plainTopic = { id: "p1", courseId: "plain", title: "极限", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const returningStats = { ...examStats, openErrors: 1 };
+		const fullReturning = makeSnapshot({
+			date: "2026-12-27",
+			courses: [plainCourse],
+			topics: [plainTopic],
+			mistakes: [
+				makeMistake("p1", "pq-active"),
+				pausedMistake("p1", "pq-paused-zero", 0),
+				pausedMistake("p1", "pq-paused-time", 1_700_000_000_000),
+			],
+			stats: returningStats,
+		});
+		const slimReturning = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [plainCourse],
+			topics: [plainTopic],
+			stats: returningStats,
+			openErrorsByCourse: { plain: 1 },
+		});
+		const fullReturningView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: fullReturning }, 1000);
+		const slimReturningView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: slimReturning }, 1000);
+		assert.equal(fullReturningView.mode, "returning");
+		assert.equal(fullReturningView.openMistakeCount, 1);
+		assert.deepEqual(fullReturningView, slimReturningView, "个人首页全量与精简快照口径一致");
+		const parsedReturning = parseHomeLearningSnapshot(fullReturning);
+		assert.ok(parsedReturning);
+		assert.deepEqual(parsedReturning.openErrorsByCourse, { plain: 1 });
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedReturning }, 1000), slimReturningView);
+
+		const pausedOnly = makeSnapshot({
+			mistakes: [
+				pausedMistake("p1", "q-paused-zero", 0),
+				pausedMistake("p1", "q-paused-time", 1_700_000_000_000),
+				{ ...makeMistake("p1", "q-resolved"), resolvedAt: 10 },
+			],
+		});
+		const emptyView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: makeHomeSnapshot() }, 1000);
+		const pausedOnlyView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: pausedOnly }, 1000);
+		assert.equal(pausedOnlyView.mode, "first");
+		assert.equal(pausedOnlyView.hasLearningActivity, false, "只有暂停/已订正旧错题不得伪造活跃记录");
+		assert.deepEqual(pausedOnlyView, emptyView, "无记录状态全量与精简快照口径一致");
+		const parsedPausedOnly = parseHomeLearningSnapshot(pausedOnly);
+		assert.ok(parsedPausedOnly);
+		assert.deepEqual(parsedPausedOnly.openErrorsByCourse, {});
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedPausedOnly }, 1000), emptyView);
 	});
 
 	it("counts only real delayed review as due while keeping open errors in attention sets", () => {
