@@ -392,6 +392,13 @@ export function DemoLesson({
 	const hasUnresolvedWrong = summary.unresolvedWrongIds.length > 0;
 	const canContinueCalculus =
 		normalizedCoursesHref !== null && !isIncomplete && !hasUnresolvedWrong;
+	// 归档反馈出现时，将「前往课程页恢复」提升为唯一主按钮，避免与「接着学导数」同屏竞争主操作。
+	const isArchivedFeedback =
+		canContinueCalculus && continueFeedback.kind === "archived" && normalizedCoursesHref !== null;
+	// 有继续练习或私人课程入口时，将主流程与「本节复练」辅助操作明确分层。
+	const hasContinueGroup = isIncomplete || canContinueCalculus || normalizedCoursesHref !== null;
+	const secondaryActionVariant =
+		hasContinueGroup || hasUnresolvedWrong ? "ghost" : "outline";
 
 	const navigateTo = useCallback(
 		(href: string) => {
@@ -792,157 +799,163 @@ export function DemoLesson({
 							</ol>
 						</div>
 
-						<div className="space-y-3">
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<div className="flex flex-wrap items-center gap-2">
-									{isIncomplete && (
-										<Button
-											type="button"
-											size="sm"
-											data-testid="demo-continue-practice"
-											onClick={() => goToStep("practice")}
-											className={BTN_TOUCH}
-										>
-											<span>继续本节练习</span>
-											<ArrowRightIcon className="size-4" aria-hidden="true" />
-										</Button>
-									)}
-									{canContinueCalculus && (
-										<Button
-											type="button"
-											size="sm"
-											data-testid="demo-continue-calculus"
-											disabled={continueBusy}
-											onClick={() => void handleContinueCalculus()}
-											className={BTN_TOUCH}
-										>
-											{continueBusy ? (
-												<>
-													<Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
-													<span>正在打开导数课程…</span>
-												</>
-											) : (
-												<>
-													<span>接着学导数</span>
-													<ArrowRightIcon className="size-4" aria-hidden="true" />
-												</>
-											)}
-										</Button>
-									)}
-									{normalizedCoursesHref && (
-										<Button
-											asChild
-											size="sm"
-											variant="outline"
-											className={BTN_TOUCH}
-										>
-											<Link href={normalizedCoursesHref} data-testid="demo-continue-courses">
-												<span>去课程页选课</span>
+						<div data-testid="demo-summary-actions" className="space-y-3">
+							{/* 主流程组：继续学习 / 选课，以及紧贴在相关按钮旁的归档与错误反馈 */}
+							{hasContinueGroup && (
+								<div data-testid="demo-summary-primary-actions" className="space-y-2.5">
+									<div className="flex flex-wrap items-center gap-2">
+										{isIncomplete && (
+											<Button
+												type="button"
+												size="sm"
+												data-testid="demo-continue-practice"
+												onClick={() => goToStep("practice")}
+												className={BTN_TOUCH}
+											>
+												<span>继续本节练习</span>
 												<ArrowRightIcon className="size-4" aria-hidden="true" />
-											</Link>
-										</Button>
-									)}
-									<Button
-										type="button"
-										size="sm"
-										variant={canContinueCalculus || isIncomplete ? "outline" : "default"}
-										data-testid="demo-restart-lesson"
-										onClick={handleRestartLesson}
-										className={BTN_TOUCH}
-									>
-										<RotateCcwIcon className="size-4" aria-hidden="true" />
-										<span>再来一次</span>
-									</Button>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										data-testid="demo-retry-practice"
-										onClick={handleRetryPracticeOnly}
-										className={BTN_TOUCH}
-									>
-										<RefreshCwIcon className="size-4" aria-hidden="true" />
-										<span>只重做练习题</span>
-									</Button>
-								</div>
-								{homeHref && (
-									<Button asChild variant="ghost" size="sm" className={BTN_TOUCH}>
-										<Link href={homeHref}>
-											<ArrowLeftIcon className="size-4" aria-hidden="true" />
-											<span>返回工作台</span>
-										</Link>
-									</Button>
-								)}
-							</div>
-
-							{canContinueCalculus && (
-								<p
-									data-testid="demo-continue-separation-note"
-									className="text-xs leading-relaxed text-[var(--text-secondary)] text-pretty"
-								>
-									正式练习与当前示范记录分开保存，本节成绩不会迁移到课程进度。
-								</p>
-							)}
-
-							{canContinueCalculus && continueFeedback.kind === "archived" && normalizedCoursesHref && (
-								<div
-									role="status"
-									aria-live="polite"
-									data-testid="demo-continue-archived"
-									className="flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
-								>
-									<div className="flex min-w-0 items-start gap-2">
-										<ArchiveIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-										<div className="min-w-0 space-y-1">
-											<p className="font-medium text-[var(--text-primary)]">内置导数课程当前已归档</p>
-											<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
-												原有学习记录已保留，不会自动恢复。前往课程页恢复后即可继续正式练习；本节示范成绩仍留在当前浏览器。
-											</p>
-										</div>
+											</Button>
+										)}
+										{canContinueCalculus && (
+											<Button
+												type="button"
+												size="sm"
+												variant={isArchivedFeedback ? "outline" : "default"}
+												data-testid="demo-continue-calculus"
+												disabled={continueBusy}
+												onClick={() => void handleContinueCalculus()}
+												className={BTN_TOUCH}
+											>
+												{continueBusy ? (
+													<>
+														<Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+														<span>正在打开导数课程…</span>
+													</>
+												) : (
+													<>
+														<span>接着学导数</span>
+														<ArrowRightIcon className="size-4" aria-hidden="true" />
+													</>
+												)}
+											</Button>
+										)}
+										{normalizedCoursesHref && (
+											<Button
+												asChild
+												size="sm"
+												variant="outline"
+												className={BTN_TOUCH}
+											>
+												<Link href={normalizedCoursesHref} data-testid="demo-continue-courses">
+													<span>去选课</span>
+													<ArrowRightIcon className="size-4" aria-hidden="true" />
+												</Link>
+											</Button>
+										)}
 									</div>
-									<Button asChild size="sm" className={cn(BTN_TOUCH, "shrink-0")}>
-										<Link
-											href={courseDetailHref(continueFeedback.courseId, normalizedCoursesHref)}
-											data-testid="demo-continue-restore-link"
+
+									{isArchivedFeedback && (
+										<div
+											role="status"
+											aria-live="polite"
+											data-testid="demo-continue-archived"
+											className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
 										>
-											<span>前往课程页恢复</span>
-											<ArrowRightIcon className="size-4" aria-hidden="true" />
-										</Link>
-									</Button>
+											<div className="flex min-w-0 items-start gap-2">
+												<ArchiveIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+												<div className="min-w-0 space-y-0.5">
+													<p className="font-medium text-[var(--text-primary)]">内置导数课程已归档</p>
+													<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+														原有课程记录已保留，不会自动恢复；去课程页恢复后即可继续正式练习。
+													</p>
+												</div>
+											</div>
+											<Button asChild size="sm" variant="default" className={cn(BTN_TOUCH, "shrink-0")}>
+												<Link
+													href={courseDetailHref(continueFeedback.courseId, normalizedCoursesHref)}
+													data-testid="demo-continue-restore-link"
+												>
+													<span>前往课程页恢复</span>
+													<ArrowRightIcon className="size-4" aria-hidden="true" />
+												</Link>
+											</Button>
+										</div>
+									)}
+
+									{canContinueCalculus && continueFeedback.kind === "error" && (
+										<div
+											role="alert"
+											data-testid="demo-continue-error"
+											className="flex flex-col gap-2.5 rounded-lg border border-[var(--lh-error)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+										>
+											<div className="flex min-w-0 items-start gap-2">
+												<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
+												<div className="min-w-0 space-y-0.5">
+													<p className="break-words font-medium text-[var(--lh-error)]">
+														{continueFeedback.message}
+													</p>
+													<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+														本节示范记录仍留在当前浏览器，可稍后重试。
+													</p>
+												</div>
+											</div>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												data-testid="demo-continue-retry"
+												disabled={continueBusy}
+												onClick={() => void handleContinueCalculus()}
+												className={cn(BTN_TOUCH, "shrink-0")}
+											>
+												<RefreshCwIcon className="size-4" aria-hidden="true" />
+												<span>重试</span>
+											</Button>
+										</div>
+									)}
+
+									{canContinueCalculus && (
+										<p
+											data-testid="demo-continue-separation-note"
+											className="text-xs leading-relaxed text-[var(--text-muted)] text-pretty"
+										>
+											正式练习与本节示范分开保存，示范成绩不会迁移到课程进度。
+										</p>
+									)}
 								</div>
 							)}
 
-							{canContinueCalculus && continueFeedback.kind === "error" && (
-								<div
-									role="alert"
-									data-testid="demo-continue-error"
-									className="flex flex-col gap-3 rounded-lg border border-[var(--lh-error)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+							{/* 辅助复练/重学组：明确区分整节重学与只重做三题；页面头尾已保留返回首页，此处不再重复返回工作台 */}
+							<div
+								data-testid="demo-summary-secondary-actions"
+								className="flex flex-wrap items-center gap-x-2 gap-y-1.5"
+							>
+								{hasContinueGroup && (
+									<span className="text-xs text-[var(--text-muted)]">本节复练：</span>
+								)}
+								<Button
+									type="button"
+									size="sm"
+									variant={secondaryActionVariant}
+									data-testid="demo-restart-lesson"
+									onClick={handleRestartLesson}
+									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
 								>
-									<div className="flex min-w-0 items-start gap-2">
-										<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
-										<div className="min-w-0 space-y-1">
-											<p className="break-words font-medium text-[var(--lh-error)]">
-												{continueFeedback.message}
-											</p>
-											<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
-												本节示范成绩仍保存在本地，可稍后重试。
-											</p>
-										</div>
-									</div>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										data-testid="demo-continue-retry"
-										disabled={continueBusy}
-										onClick={() => void handleContinueCalculus()}
-										className={cn(BTN_TOUCH, "shrink-0")}
-									>
-										<RefreshCwIcon className="size-4" aria-hidden="true" />
-										<span>重试</span>
-									</Button>
-								</div>
-							)}
+									<RotateCcwIcon className="size-4" aria-hidden="true" />
+									<span>重学整节课</span>
+								</Button>
+								<Button
+									type="button"
+									size="sm"
+									variant={secondaryActionVariant}
+									data-testid="demo-retry-practice"
+									onClick={handleRetryPracticeOnly}
+									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
+								>
+									<RefreshCwIcon className="size-4" aria-hidden="true" />
+									<span>重做三道题</span>
+								</Button>
+							</div>
 						</div>
 						{firstLessonEnabled && <FirstLessonRecordPanel snapshot={firstLesson.snapshot} />}
 					</section>
@@ -956,7 +969,7 @@ export function DemoLesson({
 					showHeader ? "px-4 sm:px-6" : "px-0",
 				)}
 			>
-				{showHeader && <span>示范数据仅保存在当前浏览器本地，不会写入服务器或真实学习记录。</span>}
+				{showHeader && <span>示范记录仅存当前浏览器，不上传，不写入正式学习记录。</span>}
 				<div className="flex flex-wrap items-center gap-2">
 					{!confirmClearOpen ? (
 						<Button

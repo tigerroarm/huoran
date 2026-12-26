@@ -514,7 +514,11 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 			assert.equal(host.querySelector('[data-testid="demo-continue-courses"]'), null);
 			assert.ok(host.querySelector('[data-testid="demo-clear-local-trigger"]'));
 			// 公开模式说明由上层外壳统一说一次，DemoLesson 内不再重复隐私/零模型/本地数据说明。
-			assert.doesNotMatch(host.textContent ?? "", /离线可跑|零模型调用|进度仅存于当前浏览器本地|示范数据仅保存在当前浏览器本地/);
+			assert.doesNotMatch(
+				host.textContent ?? "",
+				/离线可跑|零模型调用|进度仅存于当前浏览器本地|示范数据仅保存在当前浏览器本地|示范记录仅存当前浏览器/,
+			);
+			assert.doesNotMatch(host.textContent ?? "", /返回工作台/);
 			// 四个阶段按钮保持可触控（min-h-11）并提供完整无障碍名称。
 			const stepNav = host.querySelector('nav[aria-label="示范课步骤"]')!;
 			assert.equal(stepNav.querySelectorAll("button").length, 4);
@@ -956,6 +960,25 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 			assert.ok(restoreLink);
 			assert.equal(restoreLink.getAttribute("href"), "/courses?id=calc-arch%2F2");
 			assert.match(restoreLink.className, /min-h-11/);
+			assert.equal(restoreLink.getAttribute("data-variant"), "default");
+			// 归档反馈必须紧贴相关按钮旁（位于主流程组内、辅助复练组之前），且归档态绝不同屏出现两个竞争的主按钮。
+			const primaryGroup = host.querySelector('[data-testid="demo-summary-primary-actions"]')!;
+			const secondaryGroup = host.querySelector('[data-testid="demo-summary-secondary-actions"]')!;
+			const summaryActions = host.querySelector('[data-testid="demo-summary-actions"]')!;
+			assert.ok(primaryGroup.contains(archivedBox), "归档反馈必须紧邻在主操作组内");
+			const orderedSummaryNodes = Array.from(summaryActions.querySelectorAll("[data-testid]"));
+			assert.ok(
+				orderedSummaryNodes.indexOf(archivedBox) >
+					orderedSummaryNodes.indexOf(host.querySelector('[data-testid="demo-continue-calculus"]')!) &&
+					orderedSummaryNodes.indexOf(archivedBox) < orderedSummaryNodes.indexOf(secondaryGroup),
+				"归档反馈必须紧接在接着学导数之后、辅助复练组之前，方便学生原地看见",
+			);
+			const primaryButtonsInArchive = summaryActions.querySelectorAll('[data-variant="default"]');
+			assert.equal(primaryButtonsInArchive.length, 1, "归档态总结操作区只允许一个主按钮，避免竞争");
+			assert.equal(primaryButtonsInArchive[0], restoreLink);
+			const continueBtnInArchive = host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')!;
+			assert.equal(continueBtnInArchive.getAttribute("data-variant"), "outline");
+			assert.equal(continueBtnInArchive.disabled, false, "归档态保留接着学导数按钮的点击可达性");
 			assert.equal(storage.getItem(DEMO_STORAGE_KEY), storedBeforeArchive, "归档提示必须保留本机示范成绩");
 		} finally {
 			await act(async () => root.unmount());
@@ -1030,12 +1053,32 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 			const savedBeforeError = storage.getItem(DEMO_STORAGE_KEY);
 			assert.ok(savedBeforeError);
 
-			// 1. 网络异常 → 报错、保留本地成绩与 3/3 评估、不跳转。
+			// 1. 网络异常 → 报错、保留本地成绩与 3/3 评估、不跳转，且错误反馈紧邻按钮旁不竞争主按钮。
 			await act(async () => {
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')?.click();
 				await flush();
 			});
-			assert.match(host.querySelector('[data-testid="demo-continue-error"]')?.textContent ?? "", /网络连接失败/);
+			const errorBox = host.querySelector('[data-testid="demo-continue-error"]')!;
+			assert.match(errorBox.textContent ?? "", /网络连接失败/);
+			assert.ok(
+				host.querySelector('[data-testid="demo-summary-primary-actions"]')?.contains(errorBox),
+				"错误反馈必须紧邻在主操作组内",
+			);
+			const orderedErrorNodes = Array.from(
+				host.querySelectorAll('[data-testid="demo-summary-actions"] [data-testid]'),
+			);
+			assert.ok(
+				orderedErrorNodes.indexOf(errorBox) >
+					orderedErrorNodes.indexOf(host.querySelector('[data-testid="demo-continue-calculus"]')!) &&
+					orderedErrorNodes.indexOf(errorBox) <
+						orderedErrorNodes.indexOf(host.querySelector('[data-testid="demo-summary-secondary-actions"]')!),
+				"错误反馈必须紧接在接着学导数之后、辅助复练组之前",
+			);
+			assert.equal(
+				host.querySelectorAll('[data-testid="demo-summary-actions"] [data-variant="default"]').length,
+				1,
+				"错误态总结操作区保持唯一主按钮",
+			);
 			assert.equal(storage.getItem(DEMO_STORAGE_KEY), savedBeforeError);
 			assert.equal(host.querySelector('[data-testid="demo-summary-verdict"]')?.getAttribute("data-status"), "independent_completed");
 			assert.equal(navigated.length, 0);
@@ -1160,6 +1203,7 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 			});
 
 			assert.equal(host.querySelector('[data-testid="demo-summary-verdict"]')?.getAttribute("data-status"), "independent_completed");
+			assert.equal(host.querySelector('[data-testid="demo-summary-primary-actions"]'), null);
 			assert.equal(host.querySelector('[data-testid="demo-continue-calculus"]'), null);
 			assert.equal(host.querySelector('[data-testid="demo-continue-courses"]'), null);
 			assert.equal(host.querySelector('[data-testid="demo-continue-separation-note"]'), null);
@@ -1167,9 +1211,168 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 			assert.equal(host.querySelector('[data-testid="demo-continue-error"]'), null);
 			assert.equal(host.querySelector('a[href^="/courses"]'), null);
 			assert.equal(host.querySelector('a[href^="/review"]'), null);
+			const restartBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-restart-lesson"]')!;
+			const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-practice"]')!;
+			assert.equal(restartBtn.textContent?.trim(), "重学整节课");
+			assert.equal(retryBtn.textContent?.trim(), "重做三道题");
+			assert.equal(restartBtn.getAttribute("data-variant"), "outline");
+			assert.equal(retryBtn.getAttribute("data-variant"), "outline");
+			assert.match(restartBtn.className, /min-h-11/);
+			assert.match(retryBtn.className, /min-h-11/);
 			assert.equal(fetchCalls, 0);
 		} finally {
 			globalThis.fetch = originalFetch;
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("streamlines summary actions: removes duplicate workbench back link, clarifies restart/retry labels, keeps header/footer home links and touch targets", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="predict" homeHref="/" coursesHref="/courses" showHeader />);
+			});
+
+			// 先选一个预测选项，再进入练习答对三题后查看小结，用于验证「重做三道题」与「重学整节课」的不同交互。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-predict-option-p2"]')?.click();
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-step-tab-practice"]')?.click();
+			});
+			await answerDemoPractice(host, [
+				{ qid: "q1", opt: "a" },
+				{ qid: "q2", opt: "b" },
+				{ qid: "q3", opt: "b" },
+			]);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+
+			// 反例：总结区不再出现重复「返回工作台」，也不再使用易混淆的「再来一次」「只重做练习题」「去课程页选课」。
+			const summarySection = host.querySelector('[data-testid="demo-stage-summary"]')!;
+			assert.doesNotMatch(host.textContent ?? "", /返回工作台/);
+			assert.doesNotMatch(summarySection.textContent ?? "", /去课程页选课|只重做练习题/);
+			assert.equal(summarySection.querySelector('a[href="/"]'), null, "总结操作区不重复渲染返回首页/工作台链接");
+
+			// 页头与页尾均保留「返回首页」可达性且满足移动端 44px 触控高度（页头左侧另有品牌链接，故按文案精准定位）。
+			const headerHomeLink = Array.from(host.querySelectorAll<HTMLAnchorElement>('header a[href="/"]')).find(
+				(link) => /返回首页/.test(link.textContent ?? ""),
+			);
+			const footerHomeLink = host.querySelector<HTMLAnchorElement>('footer a[href="/"]');
+			assert.ok(headerHomeLink);
+			assert.ok(footerHomeLink);
+			assert.match(headerHomeLink.textContent ?? "", /返回首页/);
+			assert.match(footerHomeLink.textContent ?? "", /返回首页/);
+			assert.match(headerHomeLink.className, /min-h-11/);
+			assert.match(footerHomeLink.className, /min-h-11/);
+
+			// 主操作「接着学导数」与次级「去选课」紧邻在同一主流程组，辅助复练分在次级组。
+			const primaryGroup = host.querySelector('[data-testid="demo-summary-primary-actions"]')!;
+			const secondaryGroup = host.querySelector('[data-testid="demo-summary-secondary-actions"]')!;
+			const continueBtn = primaryGroup.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]')!;
+			const coursesLink = primaryGroup.querySelector<HTMLAnchorElement>('[data-testid="demo-continue-courses"]')!;
+			assert.equal(continueBtn.getAttribute("data-variant"), "default");
+			assert.equal(coursesLink.getAttribute("data-variant"), "outline");
+			assert.equal(coursesLink.textContent?.trim(), "去选课");
+			assert.equal(coursesLink.getAttribute("href"), "/courses");
+			assert.match(continueBtn.className, /min-h-11/);
+			assert.match(coursesLink.className, /min-h-11/);
+
+			const restartBtn = secondaryGroup.querySelector<HTMLButtonElement>('[data-testid="demo-restart-lesson"]')!;
+			const retryBtn = secondaryGroup.querySelector<HTMLButtonElement>('[data-testid="demo-retry-practice"]')!;
+			assert.equal(restartBtn.textContent?.trim(), "重学整节课");
+			assert.equal(retryBtn.textContent?.trim(), "重做三道题");
+			assert.equal(restartBtn.getAttribute("data-variant"), "ghost");
+			assert.equal(retryBtn.getAttribute("data-variant"), "ghost");
+			assert.match(restartBtn.className, /min-h-11/);
+			assert.match(retryBtn.className, /min-h-11/);
+
+			// 私人模式页尾保留隐私与正式学习记录区分说明，同时保留本机首课记录面板。
+			const footerText = host.querySelector("footer")?.textContent ?? "";
+			assert.match(footerText, /示范记录.*当前浏览器/);
+			assert.match(footerText, /不上传/);
+			assert.match(footerText, /正式学习记录/);
+			assert.ok(host.querySelector('[data-testid="first-lesson-record"]'));
+
+			// 交互验证 1：「重做三道题」仅清空练习并回到第 3 步，不丢失第 1 步预测。
+			await act(async () => {
+				retryBtn.click();
+			});
+			assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "practice");
+			assert.match(host.querySelector('[data-testid="demo-practice-progress"]')?.textContent ?? "", /0 \/ 3/);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-step-tab-predict"]')?.click();
+			});
+			assert.equal(
+				host.querySelector('[data-testid="demo-predict-option-p2"]')?.getAttribute("aria-checked"),
+				"true",
+				"重做三道题不应清除已有预测记录",
+			);
+
+			// 交互验证 2：「重学整节课」重置整课（含预测与练习）并回到第 1 步。
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-step-tab-summary"]')?.click();
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-restart-lesson"]')?.click();
+			});
+			assert.equal(host.querySelector('[data-testid="demo-lesson"]')?.getAttribute("data-step"), "predict");
+			assert.equal(
+				host.querySelector('[data-testid="demo-predict-option-p2"]')?.getAttribute("aria-checked"),
+				"false",
+				"重学整节课应清空预测并从头开始",
+			);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("counterexample: needs_review summary keeps summary actions secondary so they never compete with wrong-question retry submit", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="practice" homeHref="/" coursesHref="/courses" showHeader />);
+			});
+			await answerDemoPractice(host, [
+				{ qid: "q1", opt: "a" },
+				{ qid: "q2", opt: "d" }, // 错选
+				{ qid: "q3", opt: "b" },
+			]);
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
+			});
+
+			const summaryActions = host.querySelector('[data-testid="demo-summary-actions"]')!;
+			assert.equal(summaryActions.querySelector('[data-testid="demo-continue-calculus"]'), null);
+			assert.equal(
+				summaryActions.querySelectorAll('[data-variant="default"]').length,
+				0,
+				"有待复练错题时，总结操作区不应出现主按钮与上方错题复练竞争",
+			);
+			assert.equal(
+				summaryActions.querySelector('[data-testid="demo-continue-courses"]')?.getAttribute("data-variant"),
+				"outline",
+			);
+			assert.equal(
+				summaryActions.querySelector('[data-testid="demo-restart-lesson"]')?.getAttribute("data-variant"),
+				"ghost",
+			);
+			assert.equal(
+				summaryActions.querySelector('[data-testid="demo-retry-practice"]')?.getAttribute("data-variant"),
+				"ghost",
+			);
+		} finally {
 			await act(async () => root.unmount());
 			host.remove();
 		}
