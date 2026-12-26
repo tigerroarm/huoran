@@ -367,6 +367,67 @@ describe("review-model 纯逻辑契约", () => {
 		assert.equal(queue[0]?.question, undefined);
 	});
 
+	it("计划任务指定后端第二题时首题命中该题，保留任务信息且不回刷知识点第一题", () => {
+		const second: PracticeQuestion = {
+			id: "q/2 题",
+			topicId: "t1",
+			prompt: "第二题：可导与连续的反例？",
+			options: ["连续不一定可导", "可导与连续无关"],
+			source: "course",
+			hasHint: false,
+		};
+		const snapshot: LearningSnapshot = {
+			...makeRichSnapshot([second]),
+			plan: [
+				{ topicId: "t1", title: "可导与连续", kind: "repair", reason: "先订正第二题", minutes: 4, questionId: "q/2 题" },
+				{ topicId: "t2", title: "链式法则", kind: "review", reason: "到期巩固", minutes: 4, questionId: "q2" },
+			],
+		};
+		const parsed = parseReviewQuery({ topic: "t1", question: "q/2 题", minutes: "25" });
+		const queue = buildReviewQueue(snapshot, {
+			mode: "review",
+			topicId: parsed.topic,
+			questionId: parsed.question,
+			courseId: "c1",
+		});
+		assert.deepEqual(queue.map((item) => item.question?.id), ["q/2 题", "q2"]);
+		assert.equal(queue[0]?.reason, "先订正第二题");
+		assert.equal(queue[0]?.kind, "repair");
+		assert.equal(queue[0]?.minutes, 4);
+		assert.ok(!queue.some((item) => item.question?.id === "q1"), "不得回到知识点第一题重复刷");
+	});
+
+	it("跨课程题号交接：指定课程过滤后续计划，但不挤掉服务端指定的题", () => {
+		const snapshot: LearningSnapshot = {
+			...makeRichSnapshot(),
+			plan: [
+				{ topicId: "t1", title: "可导与连续", kind: "repair", reason: "c1 任务", minutes: 4, questionId: "q1" },
+				{ topicId: "t3", title: "线性无关", kind: "review", reason: "c2 任务", minutes: 4, questionId: "q3" },
+			],
+		};
+		const scoped = buildReviewQueue(snapshot, {
+			mode: "review",
+			courseId: "c2",
+			topicId: "t3",
+			questionId: "q3",
+		});
+		assert.deepEqual(scoped.map((item) => item.question?.id), ["q3"]);
+		assert.ok(!scoped.some((item) => item.topicId === "t1"), "指定课程时不得混入其他课程后续任务");
+		assert.equal(scoped[0]?.courseTitle, "线性代数");
+		const allCourses = buildReviewQueue(snapshot, { mode: "review", topicId: "t3", questionId: "q3" });
+		assert.deepEqual(allCourses.map((item) => item.question?.id), ["q3", "q1"]);
+	});
+
+	it("旧链接 /review?topic= 与 /review?question= 保留原语义", () => {
+		const snapshot = makeRichSnapshot();
+		const topicQueue = buildReviewQueue(snapshot, { mode: "review", topicId: "t1" });
+		assert.deepEqual(topicQueue.map((item) => item.question?.id), ["q1"]);
+		const redoQueue = buildReviewQueue(snapshot, { mode: "review", questionId: "q1" });
+		assert.deepEqual(redoQueue.map((item) => item.question?.id), ["q1", "q2"]);
+		assert.equal(redoQueue[0]?.kind, "repair");
+		assert.match(redoQueue[0]?.reason ?? "", /定向练习入口/);
+	});
+
 	it("模拟考试队列严格按服务器 exam.questionIds 过滤并保序，缺失题不补位", () => {
 		const snapshot = makeRichSnapshot();
 		const queue = buildExamQueue(snapshot, ["q3", "q-missing", "q1"]);
@@ -443,6 +504,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 
 		await click('[data-testid="minutes-5"]');
 		assert.ok(getUrls.some((url) => url.includes("minutes=5")), "缩短时间应触发 minutes=5 请求");
+		assert.match(currentHref, /minutes=5/, "选择的时间预算写回地址，刷新后仍保留");
 
 		await setSelectValue('[data-testid="review-course-select"]', "c2");
 		assert.ok(getUrls.some((url) => url.includes("courseId=c2")), "切换课程应携带 courseId=c2");
@@ -557,6 +619,149 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		await click('[data-testid="summary-redo-wrong-btn"]');
 		const starts = commands.filter((c) => c.action === "start");
 		assert.equal(starts.at(-1)?.questionId, "q1", "错题复做应重新 start 答错的 q1");
+	});
+
+	it("首页交接的指定第二题与 25 分钟在初始载入、作答刷新和下一轮刷新中都不丢失", async () => {
+		const base = makeRichSnapshot();
+		const second: PracticeQuestion = {
+			id: "q/2 题",
+			topicId: "t1",
+			prompt: "第二题：可导与连续的反例是什么？",
+			options: ["连续不一定可导", "可导与连续无关"],
+			source: "course",
+			hasHint: false,
+		};
+		const snapshot: LearningSnapshot = {
+			...base,
+			questions: [base.questions[0]!, second, base.questions[1]!, base.questions[2]!],
+			plan: [
+				{ topicId: "t1", title: "可导与连续", kind: "repair", reason: "先订正后端选中的第二题", minutes: 6, questionId: "q/2 题" },
+			],
+		};
+		const getUrls: string[] = [];
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = String(input);
+				getUrls.push(url);
+				const mins = Number(new URL(url, "http://localhost").searchParams.get("minutes") ?? "10");
+				return Response.json({ ...snapshot, minutes: mins });
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				return Response.json({
+					attempt: {
+						id: "att-second",
+						at: 1700000500000,
+						questionId: cmd.sessionId.replace("sess-", ""),
+						topicId: "t1",
+						choice: cmd.choice,
+						answer: 0,
+						correct: true,
+						assistance: "none",
+						kind: "review",
+						explanation: "解析",
+					},
+				});
+			}
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?topic=t1&question=q%2F2%20%E9%A2%98&minutes=25");
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ topic: "t1", question: "q/2 题", minutes: "25" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.equal(new URL(getUrls[0]!, "http://localhost").searchParams.get("minutes"), "25");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /第二题/);
+		assert.doesNotMatch(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		assert.equal(document.querySelector('[data-testid="minutes-25"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(document.querySelector("aside h2")?.textContent ?? "", /今日安排 · 约 25 分钟/);
+
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		const start = commands.find((cmd) => cmd.action === "start");
+		assert.ok(start && start.action === "start");
+		assert.equal(start.questionId, "q/2 题");
+		assert.ok(getUrls.length >= 2, "作答后应后台刷新快照");
+		assert.ok(getUrls.every((url) => new URL(url, "http://localhost").searchParams.get("minutes") === "25"));
+
+		await click('[data-testid="practice-continue-btn"]');
+		const refreshButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+			button.textContent?.includes("刷新最新安排"),
+		);
+		assert.ok(refreshButton);
+		await act(async () => {
+			refreshButton.click();
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(new URL(getUrls.at(-1)!, "http://localhost").searchParams.get("minutes"), "25");
+	});
+
+	it("无题任务交接保留生成入口和预算；独立 /review?question= 旧链接仍以原题重做开头", async () => {
+		const base = makeRichSnapshot();
+		const generated: PracticeQuestion = {
+			id: "q-gen-25",
+			topicId: "t4",
+			prompt: "为无题任务现场生成的题目",
+			options: ["A", "B"],
+			source: "generated",
+			hasHint: false,
+		};
+		const getUrls: string[] = [];
+		const trace: string[] = [];
+		let created = false;
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = String(input);
+				getUrls.push(url);
+				trace.push("GET");
+				return Response.json({
+					...base,
+					questions: created ? [...base.questions, generated] : base.questions,
+					minutes: Number(new URL(url, "http://localhost").searchParams.get("minutes") ?? "10"),
+				});
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			trace.push(cmd.action);
+			if (cmd.action === "generate") {
+				created = true;
+				return Response.json({ questionId: generated.id });
+			}
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		await mount(
+			<ReviewWorkspace initialQuery={parseReviewQuery({ topic: "t4", minutes: "25" })} fetchImpl={fetchMock} />,
+		);
+		assert.equal(new URL(getUrls[0]!, "http://localhost").searchParams.get("minutes"), "25");
+		assert.ok(document.querySelector('[data-testid="review-no-question-card"]'));
+		await click('[data-testid="review-generate-btn"]');
+		assert.ok(trace.indexOf("generate") < trace.lastIndexOf("GET"));
+		assert.ok(trace.lastIndexOf("GET") < trace.indexOf("start"));
+		assert.ok(getUrls.every((url) => new URL(url, "http://localhost").searchParams.get("minutes") === "25"));
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /现场生成/);
+	});
+
+	it("独立旧链接 /review?question= 仍以指定原题开头并保持默认 10 分钟", async () => {
+		const getUrls: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getUrls.push(String(input));
+				return Response.json(makeRichSnapshot());
+			}
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace initialQuery={{ question: "q1" }} fetchImpl={fetchMock} />);
+		assert.equal(new URL(getUrls[0]!, "http://localhost").searchParams.get("minutes"), "10");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		assert.equal(document.querySelector('[data-testid="minutes-10"]')?.getAttribute("aria-pressed"), "true");
+		assert.equal(document.querySelectorAll('[data-testid^="queue-item-"]').length, 2);
 	});
 
 	it("无题知识点点击生成（先 generate 再刷新再 start），且生成失败时忠实报错", async () => {

@@ -54,6 +54,8 @@ import {
 	parseDashboardRefreshPayload,
 	parseHomeLearningSnapshot,
 	pickStarterSuggestions,
+	reviewPlanHref,
+	reviewTaskHref,
 	reviewTopicHref,
 	snapshotNeedsExamScope,
 	SPEECH_LANG,
@@ -309,8 +311,9 @@ export function HuoranHome({
 		if (!snapshotNeedsExamScope(learning.snapshot, activeExam)) return;
 		if (examScopeRequestedRef.current === activeExam.course.id) return;
 		examScopeRequestedRef.current = activeExam.course.id;
-		void fetchLearningSnapshot(null, true, activeExam.course.id);
-	}, [learning, view.activeExam, fetchLearningSnapshot]);
+		// 范围刷新沿用当前有效时间预算，避免返回的课程默认时长覆盖已选值。
+		void fetchLearningSnapshot(activeMinutes, true, activeExam.course.id);
+	}, [learning, view.activeExam, activeMinutes, fetchLearningSnapshot]);
 
 	const handleSelectMinutes = (minutes: number) => {
 		if (minutes === activeMinutes && learning.status === "ready") return;
@@ -926,7 +929,7 @@ export function HuoranHome({
 										{view.extraDueTopics.slice(0, 4).map((item) => (
 											<Link
 												key={item.id}
-												href={reviewTopicHref(item.id)}
+												href={reviewTopicHref(item.id, { minutes: activeMinutes })}
 												className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 											>
 												<div className="min-w-0 flex-1">
@@ -1019,7 +1022,7 @@ export function HuoranHome({
 								<div className="flex flex-wrap items-center gap-2">
 									<Button asChild size="sm" className="min-h-11 sm:min-h-9">
 										<Link
-											href={examSimulationHref(view.activeExam.course.id)}
+											href={examSimulationHref(view.activeExam.course.id, activeMinutes)}
 											data-testid="home-exam-sim-link"
 										>
 											<span>模拟自测</span>
@@ -1027,7 +1030,10 @@ export function HuoranHome({
 										</Link>
 									</Button>
 									<Button asChild variant="outline" size="sm" className="min-h-11 sm:min-h-9">
-										<Link href="/courses" data-testid="home-exam-courses-link">
+										<Link
+											href={reviewPlanHref({ courseId: view.activeExam.course.id, minutes: activeMinutes })}
+											data-testid="home-exam-courses-link"
+										>
 											完整计划
 										</Link>
 									</Button>
@@ -1039,12 +1045,12 @@ export function HuoranHome({
 								</div>
 							</div>
 
-							{/* 三项优先任务 + 时间选择 */}
+							{/* 优先任务 + 时间选择 */}
 							<div className="mt-6 border-t border-[var(--border-hairline)] pt-5" data-testid="home-exam-tasks">
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="flex items-center gap-2">
 										<h2 className="font-ui text-base font-semibold text-[var(--text-primary)]">
-											三项优先任务
+											{priorityTasksHeading(view.priorityTasks.length)}
 										</h2>
 										{refreshingMinutes && (
 											<Loader2Icon aria-label="更新计划中" className="size-3.5 animate-spin text-[var(--text-muted)]" />
@@ -1068,7 +1074,7 @@ export function HuoranHome({
 											{view.priorityTasks.slice(0, 3).map((task, idx) => (
 												<li key={`${task.topicId}-${task.kind}-${idx}`}>
 													<Link
-														href={reviewTopicHref(task.topicId)}
+														href={reviewTaskHref(task, activeMinutes, examCourseId)}
 														className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 													>
 														<div className="flex min-w-0 flex-1 items-start gap-3">
@@ -1149,6 +1155,15 @@ export function HuoranHome({
 	);
 }
 
+/** 考试态优先任务标题随实际任务数变化，不再固定写「三项」。 */
+function priorityTasksHeading(count: number): string {
+	if (count <= 0) return "优先任务";
+	if (count === 1) return "一项优先任务";
+	if (count === 2) return "两项优先任务";
+	if (count === 3) return "三项优先任务";
+	return `${count} 项优先任务`;
+}
+
 function TimeBudgetSelector({
 	activeMinutes,
 	disabled,
@@ -1220,7 +1235,8 @@ function PlanCard({
 					)}
 				</div>
 				<Link
-					href="/courses"
+					href={reviewPlanHref({ minutes: activeMinutes })}
+					data-testid="home-plan-full-link"
 					className="group inline-flex min-h-11 items-center gap-1 font-ui text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
 				>
 					完整计划
@@ -1229,7 +1245,7 @@ function PlanCard({
 			</div>
 
 			<div className="flex-1 border-t border-[var(--border-hairline)] pt-4">
-				<PlanTaskList learning={learning} tasks={tasks} onRetry={onRetry} />
+				<PlanTaskList learning={learning} tasks={tasks} minutes={activeMinutes} onRetry={onRetry} />
 			</div>
 
 			{refreshError && (
@@ -1265,10 +1281,12 @@ function PlanCard({
 function PlanTaskList({
 	learning,
 	tasks,
+	minutes,
 	onRetry,
 }: {
 	learning: LearningFetchState;
 	tasks: readonly StudyTask[];
+	minutes: number | null;
 	onRetry: () => void;
 }) {
 	// 后端数据未到或出错时绝不误报为“无任务”。
@@ -1320,7 +1338,7 @@ function PlanTaskList({
 					)}
 				</div>
 				<Button asChild className="min-h-11 shrink-0 sm:min-h-9">
-					<Link href={reviewTopicHref(next.topicId)} data-testid="home-plan-start">
+					<Link href={reviewTaskHref(next, minutes)} data-testid="home-plan-start">
 						<span className="lh-tabular">开始 · {next.minutes} 分钟</span>
 						<ArrowRightIcon className="size-4" />
 					</Link>
@@ -1332,7 +1350,7 @@ function PlanTaskList({
 					{rest.map((task, idx) => (
 						<Link
 							key={`${task.topicId}-${task.kind}-${idx}`}
-							href={reviewTopicHref(task.topicId)}
+							href={reviewTaskHref(task, minutes)}
 							className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 						>
 							<div className="min-w-0 flex-1">

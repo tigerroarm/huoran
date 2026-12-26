@@ -213,24 +213,36 @@ export function buildReviewQueue(
 	if (options.questionId) {
 		const focused = questionMap.get(options.questionId);
 		const items: ReviewQueueItem[] = [];
+		let focusedTaskIndex = -1;
 		if (focused) {
+			// 首页计划任务同时携带 topic + question 时沿用任务本身的原因与时长；
+			// 独立 /review?question= 仍保持“原题重做”的既有队列语义。
+			if (options.topicId) {
+				focusedTaskIndex = snapshot.plan.findIndex(
+					(task) => task.topicId === options.topicId && task.questionId === focused.id,
+				);
+			}
+			const focusedTask = focusedTaskIndex >= 0 ? snapshot.plan[focusedTaskIndex] : undefined;
 			const topic = topicMap.get(focused.topicId);
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
 			items.push(
 				makeQueueItem(`question:${focused.id}`, topic, course, {
 					topicId: focused.topicId,
-					fallbackTitle: "指定练习题",
-					kind: "repair",
-					reason: "来自定向练习入口，提交后实时更新掌握记录",
-					minutes: 2,
+					fallbackTitle: focusedTask?.title ?? "指定练习题",
+					kind: focusedTask?.kind ?? "repair",
+					reason: focusedTask?.reason || "来自定向练习入口，提交后实时更新掌握记录",
+					minutes: focusedTask?.minutes ?? 2,
 					question: focused,
 				}),
 			);
 		}
-		// 其余今日安排作为可顺延执行的后续任务，跳过同一道题避免重复
+		// 其余今日安排作为可顺延执行的后续任务，跳过同一道题避免重复；
+		// 指定课程时只保留该课程任务，避免跨课程串入队列。
 		for (const [idx, task] of snapshot.plan.entries()) {
+			if (idx === focusedTaskIndex) continue;
 			if (focused && task.questionId === focused.id) continue;
 			const topic = topicMap.get(task.topicId);
+			if (options.courseId && topic && topic.courseId !== options.courseId) continue;
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
 			const question = task.questionId
 				? questionMap.get(task.questionId)

@@ -226,6 +226,10 @@ export function ReviewWorkspace({
 	}, []);
 
 	const queue = round?.queue ?? [];
+	// 非预设预算（如首页课程默认 25 分钟）也保留为当前选中项，不悄悄回落。
+	const durationOptions = (DURATION_PRESETS as readonly number[]).includes(minutes)
+		? DURATION_PRESETS
+		: [...DURATION_PRESETS, minutes].sort((a, b) => a - b);
 	const isRedo = round?.isRedo ?? false;
 	const currentRoundId = round?.id ?? -1;
 	const safeIndex = queue.length > 0 ? Math.min(activeIndex, queue.length - 1) : 0;
@@ -259,11 +263,23 @@ export function ReviewWorkspace({
 		applyRound({ queue: built.queue, isRedo: false });
 	};
 
+	const syncMinutesToUrl = (nextMinutes: number) => {
+		if (typeof window === "undefined" || !window.location) return;
+		try {
+			const url = new URL(window.location.href);
+			url.searchParams.set("minutes", String(nextMinutes));
+			replaceReviewUrl(`${url.pathname}${url.search}${url.hash}`);
+		} catch {
+			// 受限环境下只保留内存中的选择，不影响复习流程。
+		}
+	};
+
 	const handleSelectMinutes = async (nextMinutes: number) => {
 		if (nextMinutes === minutes) return;
 		cancelPendingGenerate();
 		const version = ++contextVersionRef.current;
 		setMinutes(nextMinutes);
+		syncMinutesToUrl(nextMinutes);
 		const refreshCourseId = courseId || undefined;
 		const current = snapshotRef.current;
 		if (current) {
@@ -681,7 +697,7 @@ export function ReviewWorkspace({
 						<span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
 							<ClockIcon className="size-3.5" /> 今日时长
 						</span>
-						{DURATION_PRESETS.map((preset) => {
+						{durationOptions.map((preset) => {
 							const active = minutes === preset;
 							return (
 								<Button

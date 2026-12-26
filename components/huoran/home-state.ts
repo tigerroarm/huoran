@@ -1,5 +1,6 @@
 import {
 	type HomeDashboardData,
+	type HomeLearningSnapshot,
 	type LearningCourse,
 	type LearningSnapshot,
 	type LearningTopic,
@@ -13,13 +14,8 @@ import {
 
 export type HomeViewMode = "first" | "returning" | "exam";
 
-/**
- * 首页精简快照契约（与核心待导出的 HomeLearningSnapshot 同形）：
- * 不含题库、思路、历史、答案等明细，只保留课程/知识点/计划/统计与按课程未解错题数。
- */
-export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistakes"> & {
-	openErrorsByCourse: Record<string, number>;
-};
+/** 首页精简快照契约由 core 公开定义；此处仅保留旧导入路径的兼容再导出。 */
+export type { HomeLearningSnapshot };
 
 /** 兼容旧版全量快照；首页读取后统一归一化为精简结构再进入状态。 */
 export type HomeSnapshot = HomeLearningSnapshot | LearningSnapshot;
@@ -320,12 +316,56 @@ export function buildDashboardApiUrl(timeZone?: string | null): string {
 	return qs ? `/api/huoran/dashboard?${qs}` : "/api/huoran/dashboard";
 }
 
-export function reviewTopicHref(topicId: string): string {
-	return `/review?topic=${encodeURIComponent(topicId)}`;
+export interface ReviewHrefOptions {
+	questionId?: string;
+	minutes?: number | null;
+	courseId?: string | null;
 }
 
-export function examSimulationHref(courseId: string): string {
-	return `/review?mode=exam&course=${encodeURIComponent(courseId)}`;
+function reviewMinutesParam(minutes?: number | null): string | null {
+	if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) return null;
+	return String(Math.round(minutes));
+}
+
+/** 首页任务/知识点直达复习页：保留服务端指定的题目编号与实际时间预算。 */
+export function reviewTopicHref(topicId: string, options?: ReviewHrefOptions): string {
+	const parts = [`topic=${encodeURIComponent(topicId)}`];
+	if (options?.questionId) parts.push(`question=${encodeURIComponent(options.questionId)}`);
+	const minutes = reviewMinutesParam(options?.minutes);
+	if (minutes) parts.push(`minutes=${minutes}`);
+	const courseId = options?.courseId?.trim();
+	if (courseId) parts.push(`course=${encodeURIComponent(courseId)}`);
+	return `/review?${parts.join("&")}`;
+}
+
+/** 首页计划任务交接：任务有题时带上指定题号，无题时仍走知识点入口。 */
+export function reviewTaskHref(
+	task: Pick<StudyTask, "topicId" | "questionId">,
+	minutes?: number | null,
+	courseId?: string | null,
+): string {
+	return reviewTopicHref(task.topicId, {
+		questionId: task.questionId,
+		minutes,
+		courseId,
+	});
+}
+
+/** 首页「完整计划」进入今日完整安排，并带上当前时间预算与可选的课程范围。 */
+export function reviewPlanHref(options?: { minutes?: number | null; courseId?: string | null }): string {
+	const parts: string[] = [];
+	const courseId = options?.courseId?.trim();
+	if (courseId) parts.push(`course=${encodeURIComponent(courseId)}`);
+	const minutes = reviewMinutesParam(options?.minutes);
+	if (minutes) parts.push(`minutes=${minutes}`);
+	return parts.length > 0 ? `/review?${parts.join("&")}` : "/review";
+}
+
+export function examSimulationHref(courseId: string, minutes?: number | null): string {
+	const parts = ["mode=exam", `course=${encodeURIComponent(courseId)}`];
+	const safeMinutes = reviewMinutesParam(minutes);
+	if (safeMinutes) parts.push(`minutes=${safeMinutes}`);
+	return `/review?${parts.join("&")}`;
 }
 
 /**

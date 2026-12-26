@@ -828,7 +828,15 @@ describe("home-state pure contracts", () => {
 		assert.equal(buildLearningApiUrl("Asia/Shanghai", 45, "course_1"), "/api/huoran/learning?view=home&timeZone=Asia%2FShanghai&minutes=45&courseId=course_1");
 		assert.equal(buildDashboardApiUrl("Asia/Shanghai"), "/api/huoran/dashboard?timeZone=Asia%2FShanghai");
 		assert.equal(reviewTopicHref("topic/a b"), "/review?topic=topic%2Fa%20b");
+		assert.equal(
+			reviewTopicHref("topic/a b", { questionId: "q/2 题", minutes: 25, courseId: "course 1" }),
+			"/review?topic=topic%2Fa%20b&question=q%2F2%20%E9%A2%98&minutes=25&course=course%201",
+		);
 		assert.equal(examSimulationHref("course 1"), "/review?mode=exam&course=course%201");
+		assert.equal(
+			examSimulationHref("course 1", 25),
+			"/review?mode=exam&course=course%201&minutes=25",
+		);
 
 		assert.deepEqual(describeModelEntry(false, true), {
 			label: "未配置密钥",
@@ -1252,21 +1260,25 @@ describe("HuoranHome three-state UI", () => {
 					"stats section must come after continue and plan sections",
 				);
 
-				// 计划任务与未排期到期知识点各指向自己的 /review?topic=...，同一题不能在两处重复。
-				const planLink = planSec.querySelector('a[href="/review?topic=topic_chain"]');
-				assert.ok(planLink, "plan task links to /review?topic=...");
+				// 计划任务与未排期到期知识点都带上当前实际时间预算，同一题不能在两处重复。
+				const planLink = planSec.querySelector('a[href="/review?topic=topic_chain&minutes=30"]');
+				assert.ok(planLink, "plan task links to /review?topic=...&minutes=...");
 				const startLink = document.querySelector('[data-testid="home-plan-start"]');
-				assert.equal(startLink?.getAttribute("href"), "/review?topic=topic_chain");
+				assert.equal(startLink?.getAttribute("href"), "/review?topic=topic_chain&minutes=30");
 				assert.match(startLink?.textContent ?? "", /开始 · 15 分钟/);
-				const dueSection = document.querySelector('[data-testid="home-due-section"]');
-				const dueLink = dueSection?.querySelector('a[href="/review?topic=topic_prob"]');
-				assert.ok(dueLink, "unplanned due topic links to /review?topic=...");
 				assert.equal(
-					dueSection?.querySelector('a[href="/review?topic=topic_chain"]'),
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=30",
+				);
+				const dueSection = document.querySelector('[data-testid="home-due-section"]');
+				const dueLink = dueSection?.querySelector('a[href="/review?topic=topic_prob&minutes=30"]');
+				assert.ok(dueLink, "unplanned due topic links keep the selected minutes");
+				assert.equal(
+					dueSection?.querySelector('a[href="/review?topic=topic_chain&minutes=30"]'),
 					null,
 					"planned topic must not repeat in due/mistake list",
 				);
-				assert.equal(document.querySelectorAll('a[href="/review?topic=topic_chain"]').length, 1);
+				assert.equal(document.querySelectorAll('a[href="/review?topic=topic_chain&minutes=30"]').length, 1);
 
 				// 可用时间包含 10 分钟并保持原选项。
 				assert.deepEqual(
@@ -1311,6 +1323,15 @@ describe("HuoranHome three-state UI", () => {
 				const refreshed = requestedMinutes.find((url) => url.includes("minutes=15"));
 				assert.ok(refreshed, `expected minutes=15 request, got ${JSON.stringify(requestedMinutes)}`);
 				assert.equal(new URL(refreshed, "http://localhost").searchParams.get("view"), "home");
+				// 切换时间后，计划任务与「完整计划」入口同步带上新的预算。
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=topic_chain&minutes=15",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=15",
+				);
 			},
 		);
 	});
@@ -1354,7 +1375,7 @@ describe("HuoranHome three-state UI", () => {
 				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
 				assert.ok(requested[0]?.includes("view=home"), "first request asks for the slim home view");
 				assert.equal(document.querySelector('[data-testid="home-plan-error"]'), null);
-				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=topic_chain"]'));
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=topic_chain&minutes=30"]'));
 				const mistakeLink = [...document.querySelectorAll('a[href="/mistakes"]')].find(
 					(el) => /错题本 \(2\)/.test(el.textContent ?? ""),
 				);
@@ -1431,7 +1452,7 @@ describe("HuoranHome three-state UI", () => {
 				const start = document.querySelector('[data-testid="home-plan-start"]');
 				assert.ok(next && start);
 				assert.match(next.textContent ?? "", /复合函数链式法则/);
-				assert.equal(start.getAttribute("href"), "/review?topic=topic_chain");
+				assert.equal(start.getAttribute("href"), "/review?topic=topic_chain&minutes=30");
 				assert.match(start.textContent ?? "", /开始 · 15 分钟/);
 
 				const mainHtml = main?.innerHTML ?? "";
@@ -1444,8 +1465,8 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(statsIndex > dueIndex, "stats move below due/mistake section");
 
 				const due = document.querySelector('[data-testid="home-due-section"]');
-				assert.ok(due?.querySelector('a[href="/review?topic=topic_prob"]'));
-				assert.equal(due?.querySelector('a[href="/review?topic=topic_chain"]'), null);
+				assert.ok(due?.querySelector('a[href="/review?topic=topic_prob&minutes=30"]'));
+				assert.equal(due?.querySelector('a[href="/review?topic=topic_chain&minutes=30"]'), null);
 
 				assert.ok(TIME_BUDGET_OPTIONS.includes(10));
 				const btn10 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
@@ -1459,6 +1480,10 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(
 					requestedMinutes.some((u) => u.includes("minutes=10")),
 					`expected minutes=10 request, got ${JSON.stringify(requestedMinutes)}`,
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=topic_chain&minutes=10",
 				);
 			},
 		);
@@ -1616,7 +1641,7 @@ describe("HuoranHome three-state UI", () => {
 				},
 			},
 			async ({ document, flush }) => {
-				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1"]'));
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1&minutes=30"]'));
 				const btn45 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
 					(el) => el.textContent?.includes("45 分钟"),
 				) as HTMLButtonElement | undefined;
@@ -1626,7 +1651,7 @@ describe("HuoranHome three-state UI", () => {
 				});
 				await flush();
 				assert.ok(document.querySelector('[data-testid="home-plan-refresh-error"]'));
-				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1"]'));
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1&minutes=30"]'));
 			},
 		);
 
@@ -1727,7 +1752,7 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("exam state: shows real examDate countdown, mastery progress, 3 priority tasks, /courses, exam simulation and /mistakes", async () => {
+	it("exam state: shows real examDate countdown, mastery progress, 3 priority tasks, complete plan, exam simulation and /mistakes", async () => {
 		const examSnapshot = makeSnapshot({
 			date: "2026-12-27",
 			courses: [
@@ -1829,11 +1854,11 @@ describe("HuoranHome three-state UI", () => {
 				);
 				assert.equal(
 					document.querySelector('[data-testid="home-exam-sim-link"]')?.getAttribute("href"),
-					"/review?mode=exam&course=math-final",
+					"/review?mode=exam&course=math-final&minutes=30",
 				);
 				assert.equal(
 					document.querySelector('[data-testid="home-exam-courses-link"]')?.getAttribute("href"),
-					"/courses",
+					"/review?course=math-final&minutes=30",
 				);
 				assert.equal(
 					document.querySelector('[data-testid="home-exam-mistakes-link"]')?.getAttribute("href"),
@@ -1844,7 +1869,15 @@ describe("HuoranHome three-state UI", () => {
 				assert.equal(taskLinks.length, 3, "exam mode shows at most 3 priority tasks");
 				assert.deepEqual(
 					taskLinks.map((a) => a.getAttribute("href")),
-					["/review?topic=t2", "/review?topic=t3", "/review?topic=t4"],
+					[
+						"/review?topic=t2&minutes=30&course=math-final",
+						"/review?topic=t3&minutes=30&course=math-final",
+						"/review?topic=t4&minutes=30&course=math-final",
+					],
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-tasks"] h2')?.textContent?.trim(),
+					"三项优先任务",
 				);
 				assert.doesNotMatch(
 					document.querySelector('[data-testid="home-exam-tasks"]')?.textContent ?? "",
@@ -1946,6 +1979,132 @@ describe("HuoranHome three-state UI", () => {
 				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
 				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
 				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "2 / 3");
+			},
+		);
+	});
+
+	it("home plan handoff carries backend question, encoded id, non-preset minutes and no-question link", async () => {
+		const snapshot = makeHomeSnapshot({
+			minutes: 25,
+			date: "2026-12-27",
+			courses: [
+				{ id: "c1", title: "微积分", goal: "", minutes: 25, createdAt: 1 },
+				{ id: "c2", title: "线性代数", goal: "", minutes: 25, createdAt: 2 },
+			],
+			topics: [
+				{ id: "t1", courseId: "c1", title: "平均速度", stage: "guided", attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "先订正错题", prerequisites: [] },
+				{ id: "t3", courseId: "c2", title: "线性无关", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "开始学习", prerequisites: [] },
+			],
+			plan: [
+				{ topicId: "t1", title: "平均速度", kind: "repair", reason: "先订正第一题", minutes: 5, questionId: "q_first" },
+				{ topicId: "t1", title: "平均速度", kind: "check", reason: "后端指定第二题", minutes: 5, questionId: "q/2 题" },
+				{ topicId: "t3", title: "线性无关", kind: "learn", reason: "暂无题，可现场生成", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 1,
+				openErrors: 1,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { c1: 1, c2: 0 },
+		});
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(snapshot),
+			},
+			async ({ document }) => {
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=t1&question=q_first&minutes=25",
+				);
+				const secondTask = document.querySelector(
+					'[data-testid="home-plan-list"] a[href="/review?topic=t1&question=q%2F2%20%E9%A2%98&minutes=25"]',
+				);
+				assert.ok(secondTask, "后端指定的第二题需按题号编码原样传到复习页");
+				const noQuestion = document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t3&minutes=25"]');
+				assert.ok(noQuestion, "无题任务仍保留可执行的知识点入口");
+				assert.equal(
+					new URL(noQuestion.getAttribute("href") ?? "", "http://localhost").searchParams.has("question"),
+					false,
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=25",
+				);
+			},
+		);
+	});
+
+	it("exam plan with a single task matches its heading and preserves exam course and minutes in links", async () => {
+		const examCourse = { id: "exam-c", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 25, createdAt: 1 };
+		const otherCourse = { id: "other-c", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const examTopic = { id: "e1", courseId: "exam-c", title: "特征值", stage: "guided" as const, attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "优先订正", prerequisites: [] };
+		const otherTopic = { id: "o1", courseId: "other-c", title: "条件概率", stage: "guided" as const, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "其他课程", prerequisites: [] };
+		const globalSnapshot = makeHomeSnapshot({
+			minutes: 25,
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			plan: [
+				{ topicId: "o1", title: "条件概率", kind: "repair", reason: "不应出现", minutes: 5, questionId: "q-other" },
+				{ topicId: "e1", title: "特征值", kind: "repair", reason: "本课任务", minutes: 10, questionId: "q/题 2" },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 2,
+				openErrors: 1,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { "exam-c": 1, "other-c": 0 },
+		});
+		const scopedSnapshot = {
+			...globalSnapshot,
+			courses: [examCourse],
+			topics: [examTopic],
+			plan: [globalSnapshot.plan[1]!],
+			openErrorsByCourse: { "exam-c": 1 },
+		};
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					return Response.json(courseId ? scopedSnapshot : globalSnapshot);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				const heading = document.querySelector('[data-testid="home-exam-tasks"] h2');
+				assert.equal(heading?.textContent?.trim(), "一项优先任务");
+				assert.doesNotMatch(heading?.textContent ?? "", /三项/);
+				const taskLinks = [...document.querySelectorAll('[data-testid="home-exam-tasks"] ol a')];
+				assert.deepEqual(
+					taskLinks.map((link) => link.getAttribute("href")),
+					["/review?topic=e1&question=q%2F%E9%A2%98%202&minutes=25&course=exam-c"],
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-courses-link"]')?.getAttribute("href"),
+					"/review?course=exam-c&minutes=25",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-sim-link"]')?.getAttribute("href"),
+					"/review?mode=exam&course=exam-c&minutes=25",
+				);
 			},
 		);
 	});
