@@ -15,7 +15,11 @@ export type ExamLearningCommand =
 		expectedQuestionCount?: number;
 	}
 	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
-	| { action: "exam-get"; examId: string };
+	/**
+	 * openReport 仅表示"学生明确打开了已交卷报告"；服务端只对已交卷整份报告里实际已答题记录查看，
+	 * 未交卷一律忽略。同步/轮询/冲突检查等无意图读取绝不能带它。
+	 */
+	| { action: "exam-get"; examId: string; openReport?: true };
 
 export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
 
@@ -217,6 +221,10 @@ export async function submitLearningExam(
 export async function fetchLearningExam(
 	examId: string,
 	fetchImpl: typeof fetch = fetch,
+	options?: { openReport?: boolean },
 ): Promise<LearningResult> {
-	return sendLearningCommand({ action: "exam-get", examId }, fetchImpl);
+	return sendLearningCommand(
+		{ action: "exam-get", examId, ...(options?.openReport === true ? { openReport: true as const } : {}) },
+		fetchImpl,
+	);
 }

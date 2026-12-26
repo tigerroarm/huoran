@@ -24,6 +24,7 @@ import {
 } from "../components/huoran/review-model.ts";
 import {
 	LearningApiError,
+	fetchLearningExam,
 	fetchLearningSnapshot,
 	fetchReviewLearningSnapshot,
 	isExamChangedConflict,
@@ -54,7 +55,7 @@ type TestLearningCommand =
 		expectedQuestionCount?: number;
 	}
 	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
-	| { action: "exam-get"; examId: string };
+	| { action: "exam-get"; examId: string; openReport?: boolean };
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
 // linkedom 默认不在 document 上声明 oninput；在首次加载 react-dom/client 前补齐，使受控 textarea/input 走标准 input 事件。
@@ -2800,6 +2801,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 			}
 			if (cmd.action === "exam-get") {
 				assert.equal(cmd.examId, exam.id);
+				assert.equal("openReport" in cmd, false, "交卷后的补读不得重复标记报告查看");
 				return Response.json({ exam: { ...exam, attempts: [attempt] } });
 			}
 			throw new Error(`意外命令：${cmd.action}`);
@@ -2845,12 +2847,18 @@ describe("模拟考空白卷更新与冲突恢复", () => {
 		await submitLearningExam("e1", fetchMock);
 		await submitLearningExam("e1", fetchMock, { expectedQuestionCount: 3 });
 		await refreshLearningExam("e1", fetchMock);
+		await fetchLearningExam("e1", fetchMock);
+		await fetchLearningExam("e1", fetchMock, { openReport: true });
+		await fetchLearningExam("e1", fetchMock, { openReport: false });
 		assert.deepEqual(bodies, [
 			{ action: "exam-save", examId: "e1", questionId: "q1", choice: 0 },
 			{ action: "exam-save", examId: "e1", questionId: "q1", choice: 0, reasoning: "思路", expectedQuestionCount: 3 },
 			{ action: "exam-submit", examId: "e1" },
 			{ action: "exam-submit", examId: "e1", expectedQuestionCount: 3 },
 			{ action: "exam-refresh", examId: "e1" },
+			{ action: "exam-get", examId: "e1" },
+			{ action: "exam-get", examId: "e1", openReport: true },
+			{ action: "exam-get", examId: "e1" },
 		]);
 		assert.equal(isExamChangedConflict(new LearningApiError("冲突", 409, "exam_changed")), true);
 		assert.equal(isExamChangedConflict(new LearningApiError("冲突", 409)), false);
@@ -3064,6 +3072,7 @@ describe("模拟考空白卷更新与冲突恢复", () => {
 			}
 			if (cmd.action === "exam-get") {
 				examGetCount += 1;
+				assert.equal("openReport" in cmd, false, "冲突重取不得标记报告查看");
 				if (examGetCount === 1) {
 					return Response.json({ error: "读取最新试卷失败" }, { status: 503 });
 				}
@@ -3181,6 +3190,7 @@ describe("模拟考空白卷更新与冲突恢复", () => {
 				return Response.json({ error: "试卷已在其他窗口交卷", code: "exam_changed" }, { status: 409 });
 			}
 			if (cmd.action === "exam-get") {
+				assert.equal("openReport" in cmd, false, "交卷 409 冲突重取不得标记报告查看");
 				return Response.json({
 					exam: {
 						...exam,
@@ -3258,7 +3268,10 @@ describe("模拟考空白卷更新与冲突恢复", () => {
 			if (cmd.action === "exam-refresh") {
 				return Response.json({ error: "试卷已变化", code: "exam_changed" }, { status: 409 });
 			}
-			if (cmd.action === "exam-get") return Response.json({ exam: lockedExam });
+			if (cmd.action === "exam-get") {
+				assert.equal("openReport" in cmd, false, "刷新冲突重取不得标记报告查看");
+				return Response.json({ exam: lockedExam });
+			}
 			throw new Error(`意外命令：${cmd.action}`);
 		};
 
@@ -3941,6 +3954,14 @@ describe("模拟考试报告恢复与历次成绩", () => {
 		);
 		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
 		assert.equal(historyRequests.length, 0, "未点击历次成绩不得请求历史列表");
+		assert.equal((commands[0] as { action: string; openReport?: boolean }).openReport, true, "深链确实展示报告须带 openReport");
+		const redoNote = document.querySelector('[data-testid="exam-report-redo-note"]');
+		assert.match(
+			redoNote?.textContent ?? "",
+			/24 小时内.*本卷已答题.*不计入独立/,
+		);
+		assert.match(redoNote?.textContent ?? "", /仍可错题复做或重新开考/);
+		assert.ok(redoNote?.className.includes("text-[var(--text-muted)]"), "说明文案使用既有语义辅助色");
 		const report = document.querySelector('[data-testid="exam-report-panel"]');
 		assert.ok(report);
 		assert.match(report.textContent ?? "", /共享报告解析/);
@@ -4113,6 +4134,8 @@ describe("模拟考试报告恢复与历次成绩", () => {
 
 		await click('[data-testid="exam-history-item-hist-1"]');
 		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-start", "exam-get"]);
+		assert.equal("openReport" in commands[0]!, false, "开考不得带 openReport");
+		assert.equal((commands[1] as { action: string; openReport?: boolean }).openReport, true, "主动打开历次报告须带 openReport");
 		assert.match(
 			document.querySelector('[data-testid="exam-report-panel"]')?.textContent ?? "",
 			/历史报告解析一/,
@@ -4122,6 +4145,77 @@ describe("模拟考试报告恢复与历次成绩", () => {
 			document.querySelector('[data-testid="exam-history-item-hist-1"]')?.getAttribute("aria-current"),
 			"true",
 		);
+	});
+
+	it("深链指向未交卷试卷时即使响应误带 attempts 也只恢复作答，不泄露答案解析", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const leaky = {
+			...makeExam({ id: "exam-open", courseId: "c1", questionIds: ["q1"] }),
+			attempts: [{
+				id: "att-leak", at: 1700001000000, questionId: "q1", topicId: "t1", choice: 0, answer: 0,
+				correct: true, assistance: "none" as const, kind: "review" as const, explanation: "不应泄露的解析",
+			}],
+		};
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-open");
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: leaky });
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-open" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-report-redo-note"]'), null);
+		assert.doesNotMatch(document.body.textContent ?? "", /不应泄露的解析/);
+	});
+
+	it("开考返回已交卷试卷但缺成绩单时补读 exam-get，不带 openReport 也不重复交卷", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const submitted = makeExam({
+			id: "exam-start-submitted",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001005000,
+			attempts: [{
+				id: "att-start-submitted",
+				at: 1700001005000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "开考补读的已交卷解析",
+			}],
+		});
+		const { attempts: _attempts, ...examWithoutAttempts } = submitted;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam: examWithoutAttempts });
+			if (cmd.action === "exam-get") {
+				assert.equal("openReport" in cmd, false, "开考补读不得标记报告查看");
+				return Response.json({ exam: submitted });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-start", "exam-get"]);
+		assert.match(
+			document.querySelector('[data-testid="exam-report-panel"]')?.textContent ?? "",
+			/开考补读的已交卷解析/,
+		);
+		assert.equal(commands.some((cmd) => cmd.action === "exam-submit"), false);
 	});
 
 	it("历次成绩空列表给出空态且折叠重开不重复请求", async () => {

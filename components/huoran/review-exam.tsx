@@ -97,7 +97,9 @@ interface ExamChangedConflict {
 
 type ExamLoadRequest =
 	| { kind: "start"; courseId: string; nonce: number }
-	| { kind: "restore"; courseId: string; examId: string; nonce: number };
+	// openReport：仅用户主动打开历次成绩/深链恢复时为 true，才会向 exam-get 带 openReport；
+	// 其余内部读取（刷新、冲突检查、交卷补读）不走 restore，故不会误标记查看解析。
+	| { kind: "restore"; courseId: string; examId: string; nonce: number; openReport: boolean };
 
 const EXAM_CHANGED_FEEDBACK =
 	"本场试卷已在其他窗口更新。已保留你当前未提交的选择与思路，请先重新读取最新试卷并核对。";
@@ -133,7 +135,7 @@ export function ReviewExam({
 	});
 	const [examRequest, setExamRequest] = useState<ExamLoadRequest>(() =>
 		restoredExamId
-			? { kind: "restore", courseId: rawInitialCourseId, examId: restoredExamId, nonce: 0 }
+			? { kind: "restore", courseId: rawInitialCourseId, examId: restoredExamId, nonce: 0, openReport: true }
 			: { kind: "start", courseId: resolveExamCourseId(snapshot, rawInitialCourseId) ?? "", nonce: 0 },
 	);
 	const [phase, setPhase] = useState<ExamPhase>("loading");
@@ -399,7 +401,7 @@ export function ReviewExam({
 	);
 
 	const restoreExam = useCallback(
-		async (examId: string, expectedCourseId?: string) => {
+		async (examId: string, expectedCourseId?: string, openReport = false) => {
 			const seq = ++examSeqRef.current;
 			epochRef.current += 1;
 			saveSeqRef.current += 1;
@@ -429,8 +431,9 @@ export function ReviewExam({
 			setRetaking(false);
 			setRetakeError(null);
 			try {
-				const result = await fetchLearningExam(examId, fetchImpl);
+				const result = await fetchLearningExam(examId, fetchImpl, { openReport });
 				if (seq !== examSeqRef.current) return;
+				// 未交卷即使响应误带 attempts 也只按进度恢复（下方 normalized 不取 attempts），不得展示答案解析。
 				const restored = result.exam;
 				if (!restored || restored.id !== examId || !Array.isArray(restored.questionIds)) {
 					throw new Error("找不到这场模拟考试，链接可能已失效。");
@@ -481,7 +484,7 @@ export function ReviewExam({
 
 	useEffect(() => {
 		if (examRequest.kind === "restore") {
-			void restoreExam(examRequest.examId, examRequest.courseId || undefined);
+			void restoreExam(examRequest.examId, examRequest.courseId || undefined, examRequest.openReport);
 		} else {
 			void startExam(examRequest.courseId, "load");
 		}
@@ -1086,6 +1089,7 @@ export function ReviewExam({
 			courseId: entry.courseId,
 			examId: entry.id,
 			nonce: previous.nonce + 1,
+			openReport: true,
 		}));
 	};
 
@@ -2041,6 +2045,9 @@ function ExamReportPanel({
 							{summary.accuracy}%
 						</span>
 						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
+					</p>
+					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
+						看过本报告后，24 小时内重做本卷已答题不计入独立，仍可错题复做或重新开考。
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
