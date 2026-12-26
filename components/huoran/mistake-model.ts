@@ -31,8 +31,12 @@ export interface MistakeViewItem {
 	resolved: boolean;
 	/** 同一错因（与最近一次答错原因一致）在历史中出现的次数。 */
 	repeatedErrorCount: number;
-	/** 最近一次选择的结构化错因短标签；旧快照无此字段或最新一次答对时缺省。 */
+	/** 最近一次答错的记录（与服务端 findLast(!correct) 一致），错因、标签、检索都以它为准。 */
+	latestWrong: GradedAttempt;
+	/** 最近一次答错对应的结构化错因短标签；旧快照缺字段或该次答错无标签时缺省，不沿用更早的旧标签。 */
 	errorPattern?: string;
+	/** 最近答错之后仅在提示/看解法/24 小时内重做下答对过，尚未独立答对。 */
+	helpedCorrect: boolean;
 	/**
 	 * 同课程同知识点内按 errorPattern 完全一致聚合出至少 2 道不同的待独立订正原题时，
 	 * 仅该组最近一题携带，用于跨题卡点提醒。
@@ -91,14 +95,20 @@ export function readErrorPattern(attempt: GradedAttempt | undefined): string | u
 	return pattern;
 }
 
-/** 每题只看最新一次选择（含看提示/解法后的作答）；最新一次答对则没有错误类型。 */
-function latestAttemptOf(mistake: LearningMistake): GradedAttempt {
-	let latest = mistake.attempt;
-	for (const entry of mistake.history) {
-		// 同一时间戳以 history 中靠后的记录为准，保持稳定且不回退到旧错因。
-		if (entry.at >= latest.at) latest = entry;
-	}
-	return latest;
+/**
+ * 以最近一次答错的原题记录为准（与服务端一致）：之后仅借助提示/解法/重做答对，错因与标签仍保留；
+ * 更新的答错记录没有标签时也不回退沿用旧标签。
+ */
+export function latestWrongOf(mistake: LearningMistake): GradedAttempt {
+	let latest: GradedAttempt | undefined;
+	const consider = (entry: GradedAttempt) => {
+		if (entry.correct || entry.questionId !== mistake.question.id) return;
+		// 同一时间戳以 history 中靠后的记录为准，保持稳定。
+		if (!latest || entry.at >= latest.at) latest = entry;
+	};
+	consider(mistake.attempt);
+	for (const entry of mistake.history) consider(entry);
+	return latest ?? mistake.attempt;
 }
 
 /** 统计与最近一次答错原因相同的历史答错次数；原因为空或通用占位时返回 0。 */
@@ -119,10 +129,11 @@ export function countRepeatedErrorReason(
  */
 export function deriveMistakeStatus(mistake: LearningMistake): MistakeStatus {
 	if (typeof mistake.resolvedAt === "number") return "resolved";
+	const wrongAt = latestWrongOf(mistake).at;
 	const independentCorrection = mistake.history.some(
 		(entry) =>
 			entry.questionId === mistake.question.id
-			&& entry.at > mistake.attempt.at
+			&& entry.at > wrongAt
 			&& entry.correct
 			&& entry.assistance === "none",
 	);
@@ -152,7 +163,7 @@ function attachSharedErrorPatterns(items: MistakeViewItem[]): void {
 			groups.set(key, group);
 		}
 		const questionId = item.mistake.question.id;
-		const at = item.mistake.attempt.at;
+		const at = item.latestWrong.at;
 		const existing = group.byQuestion.get(questionId);
 		// 同题重复记录只算一道；保留最近一条用于确定代表题。
 		if (!existing || at >= existing.at) {
@@ -192,7 +203,16 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
 			const orderedHistory = [...mistake.history].sort((a, b) => b.at - a.at);
 			const status = deriveMistakeStatus(mistake);
-			const errorPattern = readErrorPattern(latestAttemptOf(mistake));
+			const latestWrong = latestWrongOf(mistake);
+			const errorPattern = readErrorPattern(latestWrong);
+			const helpedCorrect = status === "pending"
+				&& mistake.history.some(
+					(entry) =>
+						entry.questionId === mistake.question.id
+						&& entry.correct
+						&& entry.assistance !== "none"
+						&& entry.at > latestWrong.at,
+				);
 			return {
 				mistake,
 				topic,
@@ -202,8 +222,10 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 				stageLabel: topic ? LEARNING_STAGE_LABEL[topic.stage] : undefined,
 				status,
 				resolved: status === "resolved",
-				repeatedErrorCount: countRepeatedErrorReason(mistake.history, mistake.attempt.error),
+				repeatedErrorCount: countRepeatedErrorReason(mistake.history, latestWrong.error),
+				latestWrong,
 				...(errorPattern ? { errorPattern } : {}),
+				helpedCorrect,
 				orderedHistory,
 			} satisfies MistakeViewItem;
 		})
@@ -211,7 +233,7 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 			if (left.status !== right.status) {
 				return STATUS_ORDER[left.status] - STATUS_ORDER[right.status];
 			}
-			return right.mistake.attempt.at - left.mistake.attempt.at;
+			return right.latestWrong.at - left.latestWrong.at;
 		});
 	attachSharedErrorPatterns(items);
 	return items;
@@ -234,8 +256,8 @@ export function filterMistakeItems(
 				item.mistake.question.prompt,
 				item.topicTitle,
 				item.courseTitle ?? "",
-				item.mistake.attempt.error ?? "",
-				item.mistake.attempt.reasoning ?? "",
+				item.latestWrong.error ?? "",
+				item.latestWrong.reasoning ?? "",
 				item.errorPattern ?? "",
 			]
 				.join("\n")

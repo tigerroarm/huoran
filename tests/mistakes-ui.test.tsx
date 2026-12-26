@@ -61,6 +61,33 @@ async function click(selector: string) {
 	});
 }
 
+async function setTextareaValue(selector: string, value: string) {
+	const el = document.querySelector<HTMLTextAreaElement>(selector);
+	assert.ok(el, `期望找到输入框: ${selector}`);
+	await act(async () => {
+		const protoSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
+		if (protoSetter) protoSetter.call(el, value);
+		else el.value = value;
+		el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		el.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+	});
+}
+
+/** 从请求体读取动作名；测试用它区分查看记录与原有学习命令。 */
+function learningActionOf(init?: RequestInit): string | undefined {
+	if (!init?.body) return undefined;
+	try {
+		const parsed = JSON.parse(String(init.body)) as { action?: unknown };
+		return typeof parsed.action === "string" ? parsed.action : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function requestUrlOf(input: RequestInfo | URL): string {
+	return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+}
+
 afterEach(async () => {
 	await act(async () => {
 		root?.unmount();
@@ -366,7 +393,8 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 
 	it("未主动展开前严格不泄题；点击展开后呈现我的答案/思路、错误原因、正确解法与复习历史", async () => {
 		const snapshot = makeMistakeSnapshot();
-		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		const fetchMock: typeof fetch = async (_input, init) =>
+			learningActionOf(init) === "view-mistake" ? Response.json({ viewed: true }) : Response.json(snapshot);
 		await mount(<MistakeBook fetchImpl={fetchMock} />);
 
 		// 待解决排在已解决前面
@@ -411,6 +439,8 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 			document.querySelector<HTMLElement>('[data-testid="mistake-error-reason-mq1"]')?.className.includes("text-base"),
 			"错误原因使用正文可读字号",
 		);
+		assert.match(solutionPanel.textContent ?? "", /上次答错选择/);
+		assert.doesNotMatch(solutionPanel.textContent ?? "", /上次选择/);
 		assert.match(solutionPanel.textContent ?? "", /我觉得没连续就不能保证符号一致/);
 		assert.match(solutionPanel.textContent ?? "", /混淆了极限定义与连续定义/);
 		assert.match(solutionPanel.textContent ?? "", /正确答案：A/);
@@ -495,6 +525,7 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		let resolvedM1 = false;
 		const commands: LearningCommand[] = [];
 		const fetchMock: typeof fetch = async (_input, init) => {
+			if (learningActionOf(init) === "view-mistake") return Response.json({ viewed: true });
 			if (!init?.method || init.method === "GET") {
 				return Response.json(makeMistakeSnapshot({ resolvedM1 }));
 			}
@@ -609,6 +640,240 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 	});
 });
 
+describe("错题查看记录与 24 小时内重练防误判", () => {
+	it("默认与收起不发查看请求；明确展开先记录成功再显示并提示 24 小时内重练不算独立", async () => {
+		const snapshot = makeMistakeSnapshot();
+		const viewRequests: Array<{
+			url: string;
+			method: string;
+			body: unknown;
+			contentType: string | undefined;
+		}> = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (learningActionOf(init) === "view-mistake") {
+				viewRequests.push({
+					url: requestUrlOf(input),
+					method: init?.method ?? "GET",
+					body: JSON.parse(String(init?.body)),
+					contentType: (init?.headers as Record<string, string> | undefined)?.["content-type"],
+				});
+				return Response.json({ viewed: true });
+			}
+			return Response.json(snapshot);
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		assert.equal(viewRequests.length, 0, "默认不记录查看");
+		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.deepEqual(viewRequests, [{
+			url: "/api/huoran/learning",
+			method: "POST",
+			body: { action: "view-mistake", questionId: "mq1", section: "solution" },
+			contentType: "application/json",
+		}]);
+		assert.ok(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'));
+		assert.match(
+			document.querySelector('[data-testid="mistake-view-notice-mq1"]')?.textContent ?? "",
+			/接下来 24 小时内重练这道题，不算独立作答/,
+		);
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.equal(viewRequests.length, 1, "收起不发请求");
+		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+		assert.equal(document.querySelector('[data-testid="mistake-view-notice-mq1"]'), null);
+
+		await click('[data-testid="mistake-toggle-history-mq2"]');
+		assert.equal(viewRequests.length, 2);
+		assert.deepEqual(viewRequests[1]?.body, {
+			action: "view-mistake",
+			questionId: "mq2",
+			section: "history",
+		});
+		assert.ok(document.querySelector('[data-testid="mistake-history-panel-mq2"]'));
+		assert.match(
+			document.querySelector('[data-testid="mistake-view-notice-mq2"]')?.textContent ?? "",
+			/接下来 24 小时内重练这道题，不算独立作答/,
+		);
+	});
+
+	it("查看记录成功前不静默展开，也不提前泄露解析与错因标签", async () => {
+		const snapshot = makeMistakeSnapshot();
+		Object.assign(snapshot.mistakes[0]!.attempt, { errorPattern: "私有错因标签" });
+		let resolveView!: (response: Response) => void;
+		const pendingView = new Promise<Response>((resolve) => {
+			resolveView = resolve;
+		});
+		const fetchMock: typeof fetch = async (_input, init) =>
+			learningActionOf(init) === "view-mistake" ? pendingView : Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="mistake-toggle-solution-mq1"]')?.disabled,
+			true,
+		);
+		assert.ok(!document.body.innerHTML.includes("保密解析_保号性依据极限"));
+		assert.ok(!document.body.innerHTML.includes("私有错因标签"));
+
+		await act(async () => {
+			resolveView(Response.json({ viewed: true }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'));
+		assert.match(
+			document.querySelector('[data-testid="mistake-error-pattern-mq1"]')?.textContent ?? "",
+			/私有错因标签/,
+		);
+	});
+
+	it("HTTP/网络/响应异常均给中文短提示与重试入口，不展开、不丢草稿，重试成功后才展开", async () => {
+		const snapshot = makeMistakeSnapshot();
+		let viewAttempts = 0;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			const action = learningActionOf(init);
+			if (action === "view-mistake") {
+				viewAttempts += 1;
+				if (viewAttempts === 1) return Response.json({ error: "服务端内部敏感错误" }, { status: 500 });
+				if (viewAttempts === 2) throw new TypeError("network down");
+				if (viewAttempts === 3) return Response.json({ viewed: false });
+				return Response.json({ viewed: true });
+			}
+			if (action === "start") return Response.json({ sessionId: "retry-draft" });
+			return Response.json(snapshot);
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		await click('[data-testid="mistake-retry-btn-mq1"]');
+		await click('[data-testid="practice-option-2"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "保留我的推导草稿");
+
+		for (const expectedAttempts of [1, 2, 3]) {
+			await click('[data-testid="mistake-toggle-solution-mq1"]');
+			assert.equal(viewAttempts, expectedAttempts);
+			assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+			const alert = document.querySelector<HTMLElement>('[data-testid="mistake-view-error-mq1"]');
+			assert.ok(alert, "失败时必须出现可感知的错误提示");
+			assert.match(alert.textContent ?? "", /暂时无法记录查看，内容未展开，请重试/);
+			assert.ok(!(alert.textContent ?? "").includes("内部敏感错误"), "不得透出服务端原始错误");
+			assert.ok(document.querySelector('[data-testid="mistake-view-retry-mq1"]'), "必须提供重试入口");
+			assert.equal(
+				document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+				"保留我的推导草稿",
+				"查看失败或重试不得丢掉重练草稿",
+			);
+			assert.equal(
+				document.querySelector('[data-testid="practice-option-2"]')?.getAttribute("aria-checked"),
+				"true",
+			);
+		}
+
+		await click('[data-testid="mistake-view-retry-mq1"]');
+		assert.equal(viewAttempts, 4);
+		assert.ok(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'));
+		assert.equal(document.querySelector('[data-testid="mistake-view-error-mq1"]'), null);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"保留我的推导草稿",
+		);
+	});
+
+	it("防双击与异步串题：请求中锁定按钮，开始重练后迟到响应不展开，各题互不影响", async () => {
+		const snapshot = makeMistakeSnapshot();
+		const viewResolvers = new Map<string, (response: Response) => void>();
+		const viewCalls: Array<{ questionId: string; section: string }> = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			const action = learningActionOf(init);
+			if (action === "view-mistake") {
+				const body = JSON.parse(String(init?.body)) as { questionId: string; section: string };
+				viewCalls.push({ questionId: body.questionId, section: body.section });
+				return new Promise<Response>((resolve) => {
+					viewResolvers.set(`${body.questionId}:${body.section}`, resolve);
+				});
+			}
+			if (action === "start") return Response.json({ sessionId: "retry-pending" });
+			return Response.json(snapshot);
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		const toggle = document.querySelector<HTMLButtonElement>('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.ok(toggle);
+		await act(async () => {
+			toggle.click();
+			toggle.click();
+		});
+		assert.equal(viewCalls.length, 1, "双击只发一次查看请求");
+		assert.equal(toggle.disabled, true);
+		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+
+		await click('[data-testid="mistake-retry-btn-mq1"]');
+		assert.ok(document.querySelector('[data-testid="mistake-inline-practice-mq1"]'));
+		await act(async () => {
+			viewResolvers.get("mq1:solution")!(Response.json({ viewed: true }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(
+			document.querySelector('[data-testid="mistake-solution-panel-mq1"]'),
+			null,
+			"已开始重练后迟到的成功响应不得重新展开解析",
+		);
+		assert.ok(document.querySelector('[data-testid="mistake-inline-practice-mq1"]'));
+
+		await click('[data-testid="mistake-toggle-history-mq2"]');
+		assert.deepEqual(viewCalls.at(-1), { questionId: "mq2", section: "history" });
+		assert.equal(document.querySelector('[data-testid="mistake-history-panel-mq2"]'), null);
+		await act(async () => {
+			viewResolvers.get("mq2:history")!(Response.json({ viewed: true }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(document.querySelector('[data-testid="mistake-history-panel-mq2"]'));
+		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), null);
+	});
+
+	it("借助帮助答对后保留原误区与标签，明确提示还需独立订正且不声称又答错", async () => {
+		const base = makeMistakeSnapshot();
+		const wrong: GradedAttemptWithErrorPattern = {
+			...base.mistakes[0]!.attempt,
+			errorPattern: "漏乘内层导数",
+		};
+		const helped: GradedAttempt = {
+			...wrong,
+			id: "att-helped-hint",
+			at: wrong.at + 1000,
+			choice: 0,
+			correct: true,
+			assistance: "hint",
+			reasoning: "看提示后答对",
+		};
+		const snapshot: LearningSnapshot = {
+			...base,
+			mistakes: [{
+				question: base.mistakes[0]!.question,
+				attempt: wrong,
+				history: [wrong, helped],
+			}],
+		};
+		const fetchMock: typeof fetch = async (_input, init) =>
+			learningActionOf(init) === "view-mistake" ? Response.json({ viewed: true }) : Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待订正/);
+		const cardText = document.querySelector('[data-testid="mistake-card-mq1"]')?.textContent ?? "";
+		assert.ok(!cardText.includes("又答错"));
+		const helpedNote = document.querySelector('[data-testid="mistake-helped-note-mq1"]')?.textContent ?? "";
+		assert.match(helpedNote, /帮助下做对/);
+		assert.match(helpedNote, /还需稍后独立再做对一次才算订正/);
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		const panelText = document.querySelector('[data-testid="mistake-solution-panel-mq1"]')?.textContent ?? "";
+		assert.match(panelText, /上次答错选择/);
+		assert.doesNotMatch(panelText, /上次选择/);
+		assert.match(panelText, /错因标签：漏乘内层导数/);
+		assert.match(panelText, /混淆了极限定义与连续定义/);
+	});
+});
+
 describe("错题三态与重复错因契约", () => {
 	it("按 history 推导待订正 / 已订正·待复习 / 已解决，提示与看答案不算独立", () => {
 		const snapshot = makeThreeStateSnapshot();
@@ -715,7 +980,8 @@ describe("错题三态与重复错因契约", () => {
 				},
 			],
 		};
-		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		const fetchMock: typeof fetch = async (_input, init) =>
+			learningActionOf(init) === "view-mistake" ? Response.json({ viewed: true }) : Response.json(snapshot);
 		await mount(<MistakeBook fetchImpl={fetchMock} />);
 		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /待订正/);
 		await click('[data-testid="mistake-toggle-history-mq1"]');
@@ -999,15 +1265,18 @@ describe("错题本同知识点跨题错因标签", () => {
 		assert.equal(byId.get("filter-7")?.status, "pending");
 		assert.equal(
 			byId.get("filter-7")?.errorPattern,
-			undefined,
-			"最新一次选择是看提示后答对时没有错误类型，不沿用更早的错因标签",
+			"漏乘内层导数",
+			"仅看提示答对仍待订正：以最近一次答错的原题及其标签为准，原误区不消失",
 		);
+		assert.equal(byId.get("filter-7")?.helpedCorrect, true);
+		assert.equal(byId.get("filter-1")?.helpedCorrect, false);
+		assert.equal(byId.get("filter-3")?.helpedCorrect, false, "已独立订正的题不再提示借助帮助");
 		assert.deepEqual(
-			byId.get("filter-2")?.sharedErrorPattern,
-			{ pattern: "漏乘内层导数", questionCount: 2 },
-			"只有 2 道仍待独立订正的同课同知识点原题参与计数",
+			byId.get("filter-7")?.sharedErrorPattern,
+			{ pattern: "漏乘内层导数", questionCount: 3 },
+			"filter-1/2/7 仍待独立订正且同标签，最近答错的 filter-7 为代表",
 		);
-		for (const excluded of ["filter-1", "filter-3", "filter-4", "filter-5", "filter-6", "filter-7"]) {
+		for (const excluded of ["filter-1", "filter-2", "filter-3", "filter-4", "filter-5", "filter-6"]) {
 			assert.equal(
 				byId.get(excluded)?.sharedErrorPattern,
 				undefined,
@@ -1023,8 +1292,8 @@ describe("错题本同知识点跨题错因标签", () => {
 		});
 		assert.deepEqual(
 			filtered.map((item) => item.mistake.question.id).sort(),
-			["filter-1", "filter-2", "filter-5", "filter-6"],
-			"按标签可检索到所有待订正同标签原题",
+			["filter-1", "filter-2", "filter-5", "filter-6", "filter-7"],
+			"按标签可检索到所有待订正同标签原题（含仅靠提示答对的 filter-7）",
 		);
 		const scoped = filterMistakeItems(items, {
 			status: "open",
@@ -1034,7 +1303,7 @@ describe("错题本同知识点跨题错因标签", () => {
 		});
 		assert.deepEqual(
 			scoped.map((item) => item.mistake.question.id),
-			["filter-2", "filter-1"],
+			["filter-7", "filter-2", "filter-1"],
 			"课程与知识点筛选仍按原契约收窄",
 		);
 
@@ -1060,6 +1329,40 @@ describe("错题本同知识点跨题错因标签", () => {
 		);
 	});
 
+	it("最新错误优先：新错无标签不沿用旧标签；提示/解法/重做答对后误区保留且不声称又答错", () => {
+		const q = makeQuestion("latest-1", "topic-chain");
+		const oldWrong = makeAttempt({ id: "att-l-old", questionId: q.id, at: 1000, errorPattern: "漏乘内层导数" });
+		const newWrong = makeAttempt({ id: "att-l-new", questionId: q.id, at: 2000, error: "新的具体误区" });
+		const helped = (id: string, at: number, assistance: GradedAttempt["assistance"]) =>
+			makeAttempt({ id, questionId: q.id, at, choice: 0, correct: true, assistance });
+		const snapshot = makePatternSnapshot({
+			// 刻意给出过期的 mistake.attempt（旧错），模型仍应以 history 中最近一次答错为准。
+			mistakes: [{
+				question: q,
+				attempt: oldWrong,
+				history: [oldWrong, newWrong, helped("h1", 3000, "hint"), helped("h2", 3100, "solution"), helped("h3", 3200, "repeat")],
+			}],
+		});
+		const [item] = buildMistakeViewItems(snapshot);
+		assert.equal(item!.latestWrong.id, "att-l-new");
+		assert.equal(item!.errorPattern, undefined, "更新的答错没有标签时不沿用更早的旧标签");
+		assert.equal(item!.status, "pending");
+		assert.equal(item!.helpedCorrect, true);
+
+		const [repeatOnly] = buildMistakeViewItems(makePatternSnapshot({
+			mistakes: [{ question: q, attempt: newWrong, history: [newWrong, helped("h-repeat", 2500, "repeat")] }],
+		}));
+		assert.equal(repeatOnly!.status, "pending");
+		assert.equal(repeatOnly!.helpedCorrect, true, "24 小时内重做答对仍属借助帮助，不算独立订正");
+
+		const independent = helped("h4", 4000, "none");
+		const [done] = buildMistakeViewItems(makePatternSnapshot({
+			mistakes: [{ question: q, attempt: newWrong, history: [oldWrong, newWrong, independent] }],
+		}));
+		assert.equal(done!.status, "reviewing");
+		assert.equal(done!.helpedCorrect, false);
+	});
+
 	it("隐私：未主动展开错因与解法前 DOM 不出现具体标签，展开后可见、收起后消失", async () => {
 		const q1 = makeQuestion("private-1");
 		const q2 = makeQuestion("private-2");
@@ -1083,7 +1386,8 @@ describe("错题本同知识点跨题错因标签", () => {
 				{ question: q2, attempt: w2, history: [w2] },
 			],
 		});
-		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		const fetchMock: typeof fetch = async (_input, init) =>
+			learningActionOf(init) === "view-mistake" ? Response.json({ viewed: true }) : Response.json(snapshot);
 		await mount(<MistakeBook fetchImpl={fetchMock} />);
 
 		const reminder = document.querySelector<HTMLElement>('[data-testid="mistake-shared-pattern-private-2"]');

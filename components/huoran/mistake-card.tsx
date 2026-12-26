@@ -25,6 +25,7 @@ import { readMaterialRef } from "./material-types";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
+import { MISTAKE_VIEW_ERROR, recordMistakeView, type MistakeViewSection } from "./mistake-view-record";
 
 export interface MistakeCardProps {
 	item: MistakeViewItem;
@@ -66,12 +67,31 @@ export function MistakeCard({
 		errorPattern,
 		sharedErrorPattern,
 		orderedHistory,
+		latestWrong,
+		helpedCorrect,
 	} = item;
-	const { question, attempt } = mistake;
+	// 错因、选择、解析一律以最近一次答错为准；之后借助提示/解法答对不会让原误区消失。
+	const { question } = mistake;
+	const attempt = latestWrong;
 
 	// 防泄题：默认不展开正确解法、错因与复习历史
 	const [detailsOpen, setDetailsOpen] = useState(false);
 	const [historyOpen, setHistoryOpen] = useState(false);
+	// 展开前必须先记“已查看”成功：请求中整卡锁定防双击；失败不展开、不动重练草稿，仅给重试入口。
+	const [viewing, setViewing] = useState<MistakeViewSection | null>(null);
+	const [viewError, setViewError] = useState<{ section: MistakeViewSection; message: string } | null>(null);
+	const viewingRef = useRef(false);
+	// 序号用于作废过期请求（开始重练/卸载后迟到的成功结果不得再展开答案）。
+	const viewSeqRef = useRef(0);
+	const aliveRef = useRef(true);
+	const questionIdRef = useRef(question.id);
+	questionIdRef.current = question.id;
+	useEffect(() => {
+		aliveRef.current = true;
+		return () => {
+			aliveRef.current = false;
+		};
+	}, []);
 
 	// 行内重练 / 变式作答状态
 	const [activePractice, setActivePractice] = useState<{
@@ -85,7 +105,7 @@ export function MistakeCard({
 	const onPinnedChangeRef = useRef(onPinnedChange);
 	onPinnedChangeRef.current = onPinnedChange;
 	// 只要正在重练/看提交后反馈、生成变式，或主动展开了解法/历史，后台刷新都不得撤掉此卡片。
-	const pinned = activePractice !== null || generatingVariant || detailsOpen || historyOpen;
+	const pinned = activePractice !== null || generatingVariant || detailsOpen || historyOpen || viewing !== null || viewError !== null;
 	useEffect(() => {
 		onPinnedChangeRef.current?.(question.id, pinned);
 	}, [question.id, pinned]);
@@ -95,7 +115,48 @@ export function MistakeCard({
 		};
 	}, [question.id]);
 
+	const cancelPendingView = () => {
+		viewSeqRef.current += 1;
+		viewingRef.current = false;
+		setViewing(null);
+	};
+
+	const toggleSection = async (section: MistakeViewSection) => {
+		const isOpen = section === "solution" ? detailsOpen : historyOpen;
+		const setOpen = section === "solution" ? setDetailsOpen : setHistoryOpen;
+		// 收起不发请求。
+		if (isOpen) {
+			setOpen(false);
+			setViewError(null);
+			return;
+		}
+		if (viewingRef.current) return;
+		viewingRef.current = true;
+		const seq = ++viewSeqRef.current;
+		const requestQuestionId = question.id;
+		setViewing(section);
+		setViewError(null);
+		try {
+			await recordMistakeView(requestQuestionId, section, fetchImpl);
+			if (aliveRef.current && seq === viewSeqRef.current && questionIdRef.current === requestQuestionId) {
+				setOpen(true);
+			}
+		} catch (error) {
+			if (aliveRef.current && seq === viewSeqRef.current && questionIdRef.current === requestQuestionId) {
+				setViewError({ section, message: error instanceof Error ? error.message : MISTAKE_VIEW_ERROR });
+			}
+		} finally {
+			// 已被取消或作废的旧请求不得改动后来请求的加载态。
+			if (seq === viewSeqRef.current) {
+				viewingRef.current = false;
+				if (aliveRef.current) setViewing(null);
+			}
+		}
+	};
+
 	const handleStartRetry = () => {
+		cancelPendingView();
+		setViewError(null);
 		// 进入重练前自动收起解析与历史，避免界面上方泄题
 		setDetailsOpen(false);
 		setHistoryOpen(false);
@@ -113,6 +174,8 @@ export function MistakeCard({
 		try {
 			const created = await onGenerateVariant(question);
 			if (!created) return;
+			cancelPendingView();
+			setViewError(null);
 			setDetailsOpen(false);
 			setHistoryOpen(false);
 			setActivePractice((prev) => ({
@@ -251,6 +314,15 @@ export function MistakeCard({
 				</p>
 			)}
 
+			{helpedCorrect && (
+				<p
+					data-testid={`mistake-helped-note-${question.id}`}
+					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
+				>
+					已在提示、解法或 24 小时内重做的帮助下做对，还需稍后独立再做对一次才算订正。
+				</p>
+			)}
+
 			{/* 同知识点跨题提醒：展开前只给数量与查看提示，绝不在 DOM 中提前泄露具体标签 */}
 			{sharedErrorPattern && (
 				<div
@@ -315,7 +387,8 @@ export function MistakeCard({
 						aria-expanded={detailsOpen}
 						data-testid={`mistake-toggle-solution-${question.id}`}
 						className="min-h-11 sm:min-h-9"
-						onClick={() => setDetailsOpen((open) => !open)}
+						disabled={viewing !== null}
+						onClick={() => void toggleSection("solution")}
 					>
 						{detailsOpen ? <ChevronUpIcon className="size-3.5" /> : <ChevronDownIcon className="size-3.5" />}
 						{detailsOpen ? "收起错因与解法" : "查看错因与解法"}
@@ -327,13 +400,43 @@ export function MistakeCard({
 						aria-expanded={historyOpen}
 						data-testid={`mistake-toggle-history-${question.id}`}
 						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-						onClick={() => setHistoryOpen((open) => !open)}
+						disabled={viewing !== null}
+						onClick={() => void toggleSection("history")}
 					>
 						<HistoryIcon className="size-3.5" />
 						复习历史（{orderedHistory.length}）
 					</Button>
 				</div>
 			</div>
+
+			{viewError && (
+				<div
+					role="alert"
+					data-testid={`mistake-view-error-${question.id}`}
+					className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2.5 text-sm text-[var(--semantic-stuck)]"
+				>
+					<span>{viewError.message}</span>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						data-testid={`mistake-view-retry-${question.id}`}
+						className="min-h-11 sm:min-h-9"
+						onClick={() => void toggleSection(viewError.section)}
+					>
+						重试
+					</Button>
+				</div>
+			)}
+
+			{(detailsOpen || historyOpen) && (
+				<p
+					data-testid={`mistake-view-notice-${question.id}`}
+					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
+				>
+					已查看解法或复习历史：接下来 24 小时内重练这道题，不算独立作答。
+				</p>
+			)}
 
 			{variantError && (
 				<div
@@ -358,7 +461,7 @@ export function MistakeCard({
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
 						<p className="mt-1 text-[var(--text-primary)]">
-							上次选择：
+							上次答错选择：
 							<span className="font-mono font-semibold text-[var(--semantic-stuck)]">
 								{myChoiceLetter}
 							</span>
