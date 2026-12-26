@@ -14,7 +14,7 @@ import {
 	RotateCcwIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { ExplorerWidget } from "@/components/artifacts/explorer-widget";
+import { SecantTangentExplorer } from "@/components/artifacts/secant-tangent-explorer";
 import { HuoranBrand } from "@/components/huoran/brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -655,7 +655,7 @@ export function DemoLesson({
 							onInput={syncExplorerDt}
 							onClick={() => queueMicrotask(syncExplorerDt)}
 						>
-							<ExplorerWidget key={explorerResetKey} block={explorerBlock} />
+							<SecantTangentExplorer key={explorerResetKey} block={explorerBlock} />
 						</div>
 
 						{selectedPrediction && (
