@@ -63,7 +63,7 @@ interface PublicMaterial {
 	title: string;
 	size: number;
 	sections: Array<{ title: string; line: number; page?: number }>;
-	kind?: "image" | "video";
+	kind?: "image" | "video" | "pdf";
 	revision?: string;
 	needsReview?: boolean;
 }
@@ -110,6 +110,31 @@ function seedMedia(options: {
 	fs.writeFileSync(path.join(directory, "text.md"), options.text);
 	fs.writeFileSync(path.join(directory, "original"), original);
 	return { id, directory, original, revision };
+}
+
+function seedScannedPdf(options: { text: string; title?: string }): { id: string; revision: string } {
+	const id = nextId();
+	const directory = path.join(materialsDir, id);
+	fs.mkdirSync(directory, { recursive: true });
+	const original = Buffer.from("%PDF-fixture");
+	const title = options.title ?? "扫描讲义";
+	const revision = `rev_${id.slice(4, 28)}`;
+	const meta = {
+		version: 1,
+		id,
+		title,
+		fileName: "扫描讲义.pdf",
+		kind: "pdf",
+		size: original.length,
+		createdAt: "2026-12-01T00:00:00.000Z",
+		sections: [{ title, line: 1 }],
+		pdfOcr: { pageCount: 2 },
+		revision,
+	};
+	fs.writeFileSync(path.join(directory, "meta.json"), JSON.stringify(meta, null, "\t"));
+	fs.writeFileSync(path.join(directory, "text.md"), options.text);
+	fs.writeFileSync(path.join(directory, "original"), original);
+	return { id, revision };
 }
 
 function patchRequest(body: unknown, raw?: string): Request {
@@ -605,6 +630,141 @@ it("其他进程正在校对时立即返回冲突，保留原稿并允许过期�
 	assert.equal((await callPatch(input)).response.status, 200);
 	assert.equal(readLearningMaterial(id)?.text, input.text);
 	assert.ok(!fs.existsSync(lock));
+});
+
+it("扫描版 PDF 校对增删标题后 sections、本地大纲与课程锚点跟随当前正文", async () => {
+	const seeded = seedScannedPdf({
+		text: `${OCR_REVIEW_NOTICE}\n\n--- Page 1 ---\n\n旧识别内容。\n\n--- Page 2 ---\n\n旧识别内容二。`,
+		title: "扫描讲义",
+	});
+	const reviewedText = [
+		"--- Page 1 ---",
+		"",
+		"# 第一章 矩阵乘法",
+		"",
+		"计算两个矩阵的乘积",
+		"",
+		"先比较左边矩阵的列数和右边矩阵的行数。",
+		"",
+		"只有这两个数字相同，才可以相乘。",
+		"",
+		"例题",
+		"",
+		"甲矩阵有三行四列，乙矩阵有四行两列。",
+		"",
+		"相乘得到的矩阵有三行两列。",
+		"",
+		"--- Page 2 ---",
+		"",
+		"# 第二章 矩阵转置",
+		"",
+		"行和列互换位置",
+		"",
+		"原来第一行的数字，成为第一列的数字。",
+		"",
+		"两次转置后，矩阵恢复原样。",
+		"",
+		"例题",
+		"",
+		"一个矩阵有两行五列。",
+		"",
+		"它的转置有五行两列。",
+	].join("\n");
+	const patched = await callPatch({ id: seeded.id, revision: seeded.revision, text: reviewedText });
+	assert.equal(patched.response.status, 200, patched.body.error);
+	assert.equal(patched.body.material?.kind, "pdf");
+	assert.equal(patched.body.material?.needsReview, false);
+	const expectedSections = [
+		{ title: "第一章 矩阵乘法", line: 3, page: 1 },
+		{ title: "第二章 矩阵转置", line: 19, page: 2 },
+	];
+	assert.deepEqual(patched.body.material?.sections, expectedSections);
+	const currentRevision = patched.body.material!.revision!;
+	const detail = await getDetail(seeded.id);
+	assert.equal(detail.body.material?.revision, currentRevision);
+	assert.deepEqual(detail.body.material?.sections, expectedSections);
+	const listed = await (await getMaterials()).json() as { materials: PublicMaterial[] };
+	assert.deepEqual(listed.materials.find((item) => item.id === seeded.id)?.sections, expectedSections);
+	assert.deepEqual(readLearningMaterial(seeded.id)?.material.sections, expectedSections);
+
+	const outlineResponse = await outlinePOST(new Request("http://localhost/api/huoran/materials/outline", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ sourceId: seeded.id, mode: "local" }),
+	}));
+	assert.equal(outlineResponse.status, 200);
+	const outline = await outlineResponse.json() as {
+		sourceRevision?: string;
+		topics?: Array<{ title: string; line: number; page?: number }>;
+		partial?: boolean;
+		error?: string;
+	};
+	assert.equal(outline.error, undefined);
+	assert.equal(outline.sourceRevision, currentRevision);
+	assert.equal(outline.partial, false);
+	assert.deepEqual(outline.topics, expectedSections);
+
+	const courseResponse = await learningPost(new Request("http://localhost/api/huoran/learning", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			action: "create",
+			course: {
+				title: "矩阵课程",
+				goal: "掌握矩阵运算",
+				minutes: 25,
+				sourceId: seeded.id,
+				sourceRevision: outline.sourceRevision,
+				topics: outline.topics!.map((topic) => topic.title),
+				topicAnchors: outline.topics!.map(({ title, line }) => ({ title, line })),
+			},
+		}),
+	}));
+	const courseBody = await courseResponse.json() as { courseId?: string; error?: string };
+	assert.equal(courseResponse.status, 200, courseBody.error);
+	const ledger = new LearningLedger(learningFile());
+	try {
+		const course = ledger.course(courseBody.courseId!)!;
+		const topics = ledger.topics(course.id);
+		assert.deepEqual(topics.map((topic) => ({
+			title: topic.title,
+			line: topic.materialRef?.line,
+			page: topic.materialRef?.page,
+			revision: topic.materialRef?.revision,
+		})), [
+			{ title: "第一章 矩阵乘法", line: 3, page: 1, revision: currentRevision },
+			{ title: "第二章 矩阵转置", line: 19, page: 2, revision: currentRevision },
+		]);
+		const firstSource = questionSource(course, topics[0]!);
+		assert.ok(firstSource);
+		assert.match(firstSource.excerpt, /^# 第一章 矩阵乘法/);
+		assert.match(firstSource.excerpt, /相乘得到的矩阵有三行两列/);
+		const secondSource = questionSource(course, topics[1]!);
+		assert.ok(secondSource);
+		assert.match(secondSource.excerpt, /^# 第二章 矩阵转置/);
+		assert.equal(secondSource.materialRef?.page, 2);
+	} finally {
+		ledger.close();
+	}
+
+	const reducedText = [
+		"--- Page 1 ---",
+		"",
+		"# 第一章 矩阵乘法",
+		"",
+		"只有第一章的内容。",
+		"",
+		"--- Page 2 ---",
+		"",
+		"只剩下正文句子，没有标题。",
+	].join("\n");
+	const reduced = await callPatch({ id: seeded.id, revision: currentRevision, text: reducedText });
+	assert.equal(reduced.response.status, 200, reduced.body.error);
+	assert.deepEqual(reduced.body.material?.sections, [{ title: "第一章 矩阵乘法", line: 3, page: 1 }]);
+	const reducedOutline = await generateMaterialOutline({ sourceId: seeded.id, mode: "local" });
+	assert.equal(reducedOutline.topics[0]?.title, "第一章 矩阵乘法");
+	assert.equal(reducedOutline.topics.some((topic) => topic.title.includes("第二章")), false);
+	assert.ok(reducedOutline.topics.some((topic) => topic.line === 9 && topic.page === 2), "无标题正文仍按正文回退切块");
 });
 
 it("整个校对测试过程未发起任何网络请求", () => {

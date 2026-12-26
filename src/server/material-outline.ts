@@ -19,6 +19,7 @@ import { z } from "zod";
 import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { tokenizeQuery } from "../core/kb-search.ts";
+import { extractMaterialSections, type LearningMaterialSection } from "./learning-material-parse.ts";
 import type { LearningMaterial } from "./learning-materials.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
@@ -317,12 +318,16 @@ function lookLikeStoredHeading(line: ScannedLine, title: string): boolean {
 	return lineKey === titleTextKey || (titleTextKey.length >= 2 && lineKey.startsWith(titleTextKey));
 }
 
-function analyzeLocalStructure(scan: MaterialScan, material: LearningMaterial): LocalStructure {
+function analyzeLocalStructure(
+	scan: MaterialScan,
+	sections: readonly LearningMaterialSection[],
+	materialTitle: string,
+): LocalStructure {
 	const found: LocalHeading[] = [];
 	const allHeadingLines = new Set<number>();
 	const allHeadingLineNumbers: number[] = [];
 
-	for (const section of material.sections) {
+	for (const section of sections) {
 		if (!Number.isSafeInteger(section.line) || section.line < 1 || section.line > scan.totalLines) continue;
 		const scanned = scan.lines[section.line - 1];
 		if (!scanned || looksLikeTocEntry(scanned.raw)) continue;
@@ -365,7 +370,7 @@ function analyzeLocalStructure(scan: MaterialScan, material: LearningMaterial): 
 	if (h1Headings.length === 1 && chapterH2.length >= 2) {
 		const onlyH1 = h1Headings[0]!;
 		const firstChapterLine = Math.min(...chapterH2.map((heading) => heading.line));
-		const materialTitleKey = titleKey(cleanOutlineTitle(material.title, ""));
+		const materialTitleKey = titleKey(cleanOutlineTitle(materialTitle, ""));
 		if (materialTitleKey === onlyH1.key && onlyH1.line < firstChapterLine) bookTitleKey = onlyH1.key;
 	}
 
@@ -504,8 +509,13 @@ function* localTopicCandidates(
 	yield* flush();
 }
 
-function buildLocalOutline(material: LearningMaterial, scan: MaterialScan, signal: AbortSignal): MaterialOutline {
-	const structure = analyzeLocalStructure(scan, material);
+function buildLocalOutline(
+	material: LearningMaterial,
+	scan: MaterialScan,
+	sections: readonly LearningMaterialSection[],
+	signal: AbortSignal,
+): MaterialOutline {
+	const structure = analyzeLocalStructure(scan, sections, material.title);
 	const uniqueHeadingCount = structure.headingByLine.size;
 	const includeAllBody = uniqueHeadingCount < 2;
 	const topics: MaterialOutlineTopic[] = [];
@@ -907,6 +917,7 @@ function selectSampledEntries(
 
 function selectModelChunks(
 	material: LearningMaterial,
+	text: string,
 	scan: MaterialScan,
 	goal: string | undefined,
 	signal: AbortSignal,
@@ -916,7 +927,7 @@ function selectModelChunks(
 	if (full.complete) {
 		return { chunks: full.chunks, sentLines: modelSentLines(full.chunks), partial: false };
 	}
-	const structure = analyzeLocalStructure(scan, material);
+	const structure = analyzeLocalStructure(scan, extractMaterialSections(text), material.title);
 	return selectSampledEntries(entries, structure, goal);
 }
 
@@ -1041,7 +1052,7 @@ export async function generateMaterialOutline(
 	if (!hasUsableText(scan)) throw new MaterialOutlineError("资料中没有可提取的正文。", 422);
 
 	if (request.mode === "local") {
-		const outline = buildLocalOutline(record.material, scan, signal);
+		const outline = buildLocalOutline(record.material, scan, extractMaterialSections(record.text), signal);
 		throwIfAborted(signal);
 		return { ...outline, sourceRevision };
 	}
@@ -1050,7 +1061,7 @@ export async function generateMaterialOutline(
 	throwIfAborted(signal);
 	if (!strong) throw new MaterialOutlineError("生成课程大纲需要先配置可用的文字模型。", 503);
 
-	const { chunks, sentLines, partial: coveragePartial } = selectModelChunks(record.material, scan, request.goal, signal);
+	const { chunks, sentLines, partial: coveragePartial } = selectModelChunks(record.material, record.text, scan, request.goal, signal);
 	throwIfAborted(signal);
 	if (chunks.length === 0) throw new MaterialOutlineError("资料中没有可提取的正文。", 422);
 

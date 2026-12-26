@@ -341,6 +341,83 @@ test("本地大纲可直接创建课程，且每个知识点都能被 questionSo
 	assert.deepEqual(readLearningMaterial(material.id)?.material.sections, material.sections);
 });
 
+test("本地大纲以当前正文真实 Markdown 标题和分页为准，忽略过期 sections 并保留无标题回退", async () => {
+	const text = [
+		"--- Page 1 ---",
+		"",
+		"# 第一章 矩阵乘法",
+		"",
+		"计算两个矩阵的乘积",
+		"",
+		"先比较左边矩阵的列数和右边矩阵的行数。",
+		"",
+		"只有这两个数字相同，才可以相乘。",
+		"",
+		"例题",
+		"",
+		"甲矩阵有三行四列，乙矩阵有四行两列。",
+		"",
+		"相乘得到的矩阵有三行两列。",
+		"",
+		"--- Page 2 ---",
+		"",
+		"# 第二章 矩阵转置",
+		"",
+		"行和列互换位置",
+		"",
+		"原来第一行的数字，成为第一列的数字。",
+		"",
+		"两次转置后，矩阵恢复原样。",
+		"",
+		"例题",
+		"",
+		"一个矩阵有两行五列。",
+		"",
+		"它的转置有五行两列。",
+	].join("\n");
+	const outline = await generateMaterialOutline(
+		{ sourceId: "mat_stale_outline_sections", mode: "local" },
+		undefined,
+		{
+			readMaterial: () => ({
+				material: {
+					id: "mat_stale_outline_sections",
+					title: "扫描讲义",
+					size: 1,
+					sections: [{ title: "扫描讲义", line: 1 }],
+				},
+				text,
+			}),
+		},
+	);
+	assert.deepEqual(outline.topics, [
+		{ title: "第一章 矩阵乘法", line: 3, page: 1 },
+		{ title: "第二章 矩阵转置", line: 19, page: 2 },
+	]);
+	assert.equal(outline.partial, false);
+	assert.match(outline.sourceRevision ?? "", /^rev_[a-f0-9]{24}$/);
+
+	const fallback = await generateMaterialOutline(
+		{ sourceId: "mat_plain_outline_fallback", mode: "local" },
+		undefined,
+		{
+			readMaterial: () => ({
+				material: {
+					id: "mat_plain_outline_fallback",
+					title: "普通笔记",
+					size: 1,
+					sections: [{ title: "旧标题", line: 1 }],
+				},
+				text: "第一行正文说明函数关系。\n\n--- Page 2 ---\n第二页正文说明极限过程。",
+			}),
+		},
+	);
+	assert.ok(fallback.topics.length >= 2);
+	assert.equal(fallback.topics.some((topic) => topic.title === "旧标题"), false);
+	assert.equal(fallback.topics.find((topic) => topic.line === 1)?.page, undefined);
+	assert.equal(fallback.topics.find((topic) => topic.line === 4)?.page, 2);
+});
+
 test("格式错误、已删除、无正文、无模型配置与中止都返回非 2xx {error}", async () => {
 	writeSettings({ version: 1 });
 	const material = await addMaterial("错误测试.md", "# 错误测试\n\n## 有效内容\n\n这里是有用的正文。");

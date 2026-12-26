@@ -159,13 +159,23 @@ function safeUploadName(raw: string): string {
 interface MaterialViewState {
 	revision?: string;
 	needsReview?: boolean;
+	sections?: LearningMaterialSection[];
+}
+
+/** 校对会增删标题或换行，章节索引必须按当前正文只读派生，不改写初始 meta.json。 */
+function sectionsFromText(title: string, text: string): LearningMaterialSection[] {
+	return extractMaterialSections(text).map((section) => ({
+		title: section.title || title,
+		line: section.line,
+		...(section.page === undefined ? {} : { page: section.page }),
+	}));
 }
 
 function publicMaterial(record: StoredLearningMaterial, state?: MaterialViewState): LearningMaterial {
 	const base: LearningMaterial = {
 		id: record.id,
 		title: record.title,
-		sections: record.sections.map((section) => ({ ...section })),
+		sections: (state?.sections ?? record.sections).map((section) => ({ ...section })),
 		size: record.size,
 	};
 	if (!isProofreadable(record)) return base;
@@ -335,6 +345,7 @@ function readProofreadableViewState(record: StoredLearningMaterial): MaterialVie
 		return {
 			revision: proofreading.value.revision,
 			needsReview: materialNeedsReview(record, proofreading.value.text, true),
+			sections: sectionsFromText(record.title, proofreading.value.text),
 		};
 	}
 	const initialText = readOwnedText(directory);
@@ -342,6 +353,7 @@ function readProofreadableViewState(record: StoredLearningMaterial): MaterialVie
 	return {
 		revision: record.revision ?? legacyRevision(record),
 		needsReview: materialNeedsReview(record, initialText, false),
+		sections: sectionsFromText(record.title, initialText),
 	};
 }
 
@@ -378,6 +390,7 @@ export function readLearningMaterial(id: string): { material: LearningMaterial; 
 		material: publicMaterial(record, {
 			revision: content.revision,
 			needsReview: content.needsReview,
+			sections: sectionsFromText(record.title, content.text),
 		}),
 		text: content.text,
 	};
@@ -424,11 +437,7 @@ export async function importLearningMaterial(
 	const parsed = await parseLearningMaterialFile(fileName, bytes, { signal });
 	signal?.throwIfAborted();
 	const title = deriveMaterialTitle(fileName, parsed.text, parsed.title);
-	const sections = extractMaterialSections(parsed.text).map((section) => ({
-		title: section.title || title,
-		line: section.line,
-		...(section.page === undefined ? {} : { page: section.page }),
-	}));
+	const sections = sectionsFromText(title, parsed.text);
 	signal?.throwIfAborted();
 
 	fs.mkdirSync(DIR, { recursive: true });
@@ -643,6 +652,7 @@ export function proofreadLearningMaterial(input: unknown): { material: LearningM
 			material: publicMaterial(record, {
 				revision: nextRevision,
 				needsReview: materialNeedsReview(record, text, true),
+				sections: sectionsFromText(record.title, text),
 			}),
 			text,
 		};
