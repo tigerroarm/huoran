@@ -38,6 +38,7 @@ export * from "./huoran-note-text.ts";
 export * from "./huoran-wiki.ts";
 export * from "./learning-materials.ts";
 export * from "./learning-http.ts";
+export * from "./learning-exams.ts";
 export * from "./practice-reflections.ts";
 export * from "./course-coaching.ts";
 export { learningConnectionPost } from "./learning-connection.ts";

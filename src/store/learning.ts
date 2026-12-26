@@ -11,6 +11,15 @@ export type StoredSession = { id: string; questionId: string; assistance: Graded
 export type StoredExam = Omit<LearningExam, "answers"> & {
 	answers: (LearningExam["answers"][number] & { lockedAt?: number; assistance?: GradedAttempt["assistance"] })[];
 };
+export type SubmittedExamSummary = {
+	id: string;
+	courseId: string;
+	startedAt: number;
+	submittedAt: number;
+	total: number;
+	answered: number;
+	correct: number;
+};
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
 
 const EXAM_SCHEMA = `
@@ -98,6 +107,22 @@ export class LearningLedger {
 	exam(id: string) { return this.#read<StoredExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
 	activeExam(courseId: string) {
 		return this.#read<StoredExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
+	}
+	/** 只读已交卷摘要；在 SQL 内聚合计数，不把题干、作答、思路或尝试明细读入或返回。 */
+	submittedExamSummaries(courseId: string, offset: number, limit: number): SubmittedExamSummary[] {
+		return this.#db.prepare(`SELECT id, course_id,
+				json_extract(body,'$.startedAt') AS started_at, submitted_at,
+				COALESCE(json_array_length(body,'$.questionIds'),0) AS total,
+				COALESCE(json_array_length(body,'$.answers'),0) AS answered,
+				COALESCE((SELECT sum(json_extract(a.value,'$.correct') = 1)
+					FROM json_each(body,'$.attempts') a),0) AS correct
+			FROM exams WHERE course_id=? AND submitted_at IS NOT NULL
+			ORDER BY submitted_at DESC, rowid DESC LIMIT ? OFFSET ?`)
+			.all(courseId, limit, offset).map(row => ({
+				id: String(row.id), courseId: String(row.course_id), startedAt: Number(row.started_at),
+				submittedAt: Number(row.submitted_at), total: Number(row.total),
+				answered: Number(row.answered), correct: Number(row.correct),
+			}));
 	}
 	saveExam(exam: StoredExam) {
 		this.#db.prepare("INSERT INTO exams(id,course_id,submitted_at,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id, submitted_at=excluded.submitted_at, body=excluded.body")
