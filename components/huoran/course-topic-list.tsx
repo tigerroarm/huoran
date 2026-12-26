@@ -20,15 +20,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+	isLearningReviewDue,
 	LEARNING_STAGE_LABEL,
+	scheduledReviewAt,
 	type LearningStage,
 	type LearningTopic,
 	type PracticeQuestion,
 } from "@/src/core";
 import {
 	formatShortDate,
-	isTopicDue,
 	stageTone,
+	topicNextStepLabel,
 	topicReviewHref,
 } from "./course-helpers";
 import { MaterialSourceLink } from "./material-source-link";
@@ -98,14 +100,15 @@ export function CourseTopicList({
 		let mastered = 0;
 		for (const topic of topics) {
 			if (topic.stage === "mastered") mastered += 1;
-			if (topic.activeErrors > 0 || isTopicDue(topic, nowMs)) attention += 1;
+			// 待处理集合保留单独的待订正；到期只认真实延迟复习。
+			if (topic.activeErrors > 0 || isLearningReviewDue(topic, nowMs)) attention += 1;
 		}
 		return { all: topics.length, attention, mastered };
 	}, [topics, nowMs]);
 
 	const visibleTopics = useMemo(() => {
 		if (filter === "attention") {
-			return topics.filter((topic) => topic.activeErrors > 0 || isTopicDue(topic, nowMs));
+			return topics.filter((topic) => topic.activeErrors > 0 || isLearningReviewDue(topic, nowMs));
 		}
 		if (filter === "mastered") {
 			return topics.filter((topic) => topic.stage === "mastered");
@@ -211,11 +214,12 @@ export function CourseTopicList({
 				>
 					{visibleTopics.map((topic, index) => {
 						const questionCount = questionCountByTopic.get(topic.id) ?? 0;
-						const due = isTopicDue(topic, nowMs);
+						const reviewAt = scheduledReviewAt(topic);
+						const due = isLearningReviewDue(topic, nowMs);
 						const tone = stageTone(topic.stage);
 						const generating = generatingIds.has(topic.id);
 						const topicError = topicErrors[topic.id];
-						const dueDate = formatShortDate(topic.dueAt, timeZone);
+						const dueDate = formatShortDate(reviewAt, timeZone);
 						const masteredDate = formatShortDate(topic.masteredAt, timeZone);
 						const resolvedPrereqs = topic.prerequisites.map((id) => ({
 							id,
@@ -226,8 +230,7 @@ export function CourseTopicList({
 						).length;
 						const urgent = topic.activeErrors > 0 || due;
 						const materialRef = readMaterialRef(topic);
-						const reviewLabel =
-							topic.activeErrors > 0 ? "修复错题" : due ? "复习到期" : "进入练习";
+						const reviewLabel = topicNextStepLabel(topic, nowMs);
 
 						return (
 							<li

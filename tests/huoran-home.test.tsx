@@ -27,6 +27,7 @@ import {
 	pickStarterSuggestions,
 	reviewTopicHref,
 	selectActiveExam,
+	selectDueTopics,
 	snapshotNeedsExamScope,
 	type HomeLearningSnapshot,
 } from "../components/huoran/home-state.ts";
@@ -548,7 +549,7 @@ describe("home-state pure contracts", () => {
 			],
 			topics: [
 				{ id: "t1", courseId: "near", title: "条件概率", stage: "mastered", attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
-				{ id: "t2", courseId: "near", title: "贝叶斯公式", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "易混", prerequisites: [] },
+				{ id: "t2", courseId: "near", title: "贝叶斯公式", stage: "transfer", dueAt: 100, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "延迟复习到期", prerequisites: [] },
 			],
 		});
 		const active = selectActiveExam(snapshot, 1000);
@@ -578,7 +579,7 @@ describe("home-state pure contracts", () => {
 			topics: [
 				{ id: "e1", courseId: "exam", title: "特征值", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
 				{ id: "e2", courseId: "exam", title: "矩阵", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
-				{ id: "e3", courseId: "exam", title: "行列式", stage: "guided", dueAt: 50, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "e3", courseId: "exam", title: "行列式", stage: "transfer", dueAt: 50, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "延迟复习到期", prerequisites: [] },
 				{ id: "o1", courseId: "other", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 3, reason: "", prerequisites: [] },
 			],
 			mistakes: [
@@ -606,11 +607,43 @@ describe("home-state pure contracts", () => {
 		assert.equal(view.mode, "exam");
 		assert.equal(view.activeExam?.course.id, "exam");
 		assert.equal(view.activeExam?.openErrors, 1, "other course mistakes must not leak into exam count");
-		assert.equal(view.activeExam?.dueCount, 2, "other course due topics must not leak into exam count");
+		assert.equal(view.activeExam?.dueCount, 1, "到期只算真实延迟复习，且其他课程不泄漏进考试统计");
 		assert.equal(view.openMistakeCount, 1, "global stats.openErrors must not leak in exam mode");
 		assert.deepEqual(view.priorityTasks.map((task) => task.topicId), ["e1", "e2"]);
 		assert.deepEqual(view.dueTopics.map((topic) => topic.id), ["e1", "e3"]);
 		assert.deepEqual(view.extraDueTopics.map((topic) => topic.id), ["e3"], "planned exam topic must not repeat in due list");
+	});
+
+	it("counts only real delayed review as due while keeping open errors in attention sets", () => {
+		const now = 1000;
+		const snapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 }],
+			topics: [
+				{ id: "guided-short", courseId: "exam", title: "引导短时", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "independent-short", courseId: "exam", title: "独立短时", stage: "independent", dueAt: 100, attempts: 2, independentCorrect: 1, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "guided-error", courseId: "exam", title: "引导错题", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "transfer-error", courseId: "exam", title: "迁移错题", stage: "transfer", dueAt: 100, attempts: 2, independentCorrect: 1, activeErrors: 2, reason: "", prerequisites: [] },
+				{ id: "mastered-due", courseId: "exam", title: "掌握到期", stage: "mastered", dueAt: 200, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "transfer-due", courseId: "exam", title: "迁移到期", stage: "transfer", dueAt: 300, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "mastered-future", courseId: "exam", title: "掌握未到期", stage: "mastered", dueAt: 2000, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] },
+			],
+		});
+		const active = selectActiveExam(snapshot, now);
+		assert.equal(active?.dueCount, 2, "只有无错题的 transfer/mastered 到期才计入到期数");
+		assert.deepEqual(
+			selectDueTopics(snapshot, now).map((topic) => topic.id),
+			["transfer-error", "guided-error", "mastered-due", "transfer-due"],
+			"关注集合仍保留单独的待订正，并按错题优先、到期最早排序",
+		);
+		const view = deriveHomeView(emptyDashboard(), { status: "ready", snapshot }, now);
+		assert.deepEqual(view.dueTopics.map((topic) => topic.id), [
+			"transfer-error",
+			"guided-error",
+			"mastered-due",
+			"transfer-due",
+		]);
+		assert.equal(view.activeExam?.dueCount, 2);
 	});
 
 	it("scopes exams and overall open mistakes via openErrorsByCourse and stats.openErrors", () => {
@@ -1768,6 +1801,30 @@ describe("HuoranHome three-state UI", () => {
 					reason: "错题待订正",
 					prerequisites: [],
 				},
+				{
+					id: "topic_guided_short",
+					courseId: "c1",
+					title: "引导短时",
+					stage: "guided",
+					dueAt: Date.now() - 30_000,
+					attempts: 1,
+					independentCorrect: 0,
+					activeErrors: 0,
+					reason: "短时练习",
+					prerequisites: [],
+				},
+				{
+					id: "topic_independent_short",
+					courseId: "c1",
+					title: "独立短时",
+					stage: "independent",
+					dueAt: Date.now() - 35_000,
+					attempts: 2,
+					independentCorrect: 1,
+					activeErrors: 0,
+					reason: "下一次变式",
+					prerequisites: [],
+				},
 			],
 			plan: [
 				{
@@ -1833,6 +1890,9 @@ describe("HuoranHome three-state UI", () => {
 					"planned topic must not repeat in due/mistake list",
 				);
 				assert.equal(document.querySelectorAll('a[href="/review?topic=topic_chain&minutes=30"]').length, 1);
+				assert.equal(document.querySelector('a[href="/review?topic=topic_guided_short&minutes=30"]'), null);
+				assert.equal(document.querySelector('a[href="/review?topic=topic_independent_short&minutes=30"]'), null);
+				assert.match(document.querySelector('[data-testid="home-due-section"]')?.textContent ?? "", /待纠错/);
 
 				// 可用时间包含 10 分钟并保持原选项。
 				assert.deepEqual(
@@ -2133,6 +2193,9 @@ describe("HuoranHome three-state UI", () => {
 					const node = labels.find((el) => el.textContent?.trim() === label);
 					assert.ok(node?.getAttribute("title"), `${label} keeps its definition hint`);
 				}
+				const dueHint = labels.find((el) => el.textContent?.trim() === "待复习")?.getAttribute("title") ?? "";
+				assert.match(dueHint, /延迟复习/);
+				assert.match(dueHint, /不含短时学习步骤与待订正错题/);
 			},
 		);
 	});

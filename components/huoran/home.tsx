@@ -1676,7 +1676,7 @@ function BottomStatsSection({
 			key: "due",
 			label: "待复习",
 			value: stats ? stats.due : "—",
-			hint: "已到复习时间、等待复习的知识点数。",
+			hint: "已到延迟复习时间、等待复习的知识点数，不含短时学习步骤与待订正错题。",
 			testId: "home-stat-due",
 		},
 		{

@@ -3,16 +3,19 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { parseHTML } from "linkedom";
-import type { LearningCommand, LearningSnapshot } from "../src/core/index.ts";
+import type { LearningCommand, LearningSnapshot, LearningTopic } from "../src/core/index.ts";
 import {
 	courseExamHref,
 	coursePackDownloadUrl,
 	diffCalendarDays,
 	formatExamCountdown,
+	isTopicDue,
 	learningSnapshotUrl,
 	parseDailyMinutes,
 	parseTopicsInput,
 	resolveSelectedCourseId,
+	summarizeCourse,
+	topicNextStepLabel,
 	topicReviewHref,
 } from "../components/huoran/course-helpers.ts";
 
@@ -124,7 +127,6 @@ function emptySnapshot(): LearningSnapshot {
 
 function sampleSnapshot(): LearningSnapshot {
 	const pastDue = Date.UTC(2026, 11, 20, 8, 0, 0);
-	const futureDue = Date.UTC(2027, 0, 10, 8, 0, 0);
 	return {
 		courses: [
 			{
@@ -164,7 +166,7 @@ function sampleSnapshot(): LearningSnapshot {
 				title: "平均变化率与瞬时变化率",
 				stage: "mastered",
 				masteredAt: Date.UTC(2026, 11, 18),
-				dueAt: futureDue,
+				dueAt: pastDue,
 				attempts: 5,
 				independentCorrect: 4,
 				activeErrors: 0,
@@ -386,6 +388,36 @@ describe("course-helpers pure contract", () => {
 			"course-a",
 		);
 	});
+
+	test("到期汇总只认真实延迟复习，短时学习阶段与错题给出真实下一步", () => {
+		const course = sampleSnapshot().courses[1]!;
+		const now = Date.now();
+		const topics: LearningTopic[] = [
+			{ id: "mastered-due", courseId: course.id, title: "掌握到期", stage: "mastered", dueAt: now - 2_000, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
+			{ id: "transfer-future", courseId: course.id, title: "迁移未到期", stage: "transfer", dueAt: now + 60_000, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
+			{ id: "guided-short", courseId: course.id, title: "引导短时", stage: "guided", dueAt: now - 1_000, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+			{ id: "independent-short", courseId: course.id, title: "独立短时", stage: "independent", dueAt: now - 1_000, attempts: 2, independentCorrect: 1, activeErrors: 0, reason: "", prerequisites: [] },
+			{ id: "guided-error", courseId: course.id, title: "引导错题", stage: "guided", dueAt: now - 1_000, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+			{ id: "transfer-error", courseId: course.id, title: "迁移错题", stage: "transfer", dueAt: now - 1_000, attempts: 2, independentCorrect: 1, activeErrors: 1, reason: "", prerequisites: [] },
+		];
+		const summary = summarizeCourse(course, topics, [], [], "2026-12-27", now);
+		assert.equal(summary.totalTopics, 6);
+		assert.equal(summary.masteredCount, 1);
+		assert.equal(summary.dueCount, 1);
+		assert.equal(summary.openErrorCount, 2);
+		assert.equal(isTopicDue(topics[0]!, now), true);
+		assert.equal(isTopicDue(topics[1]!, now), false, "未来延迟复习尚未到期");
+		assert.equal(isTopicDue(topics[2]!, now), false, "guided 短时步骤不算到期复习");
+		assert.equal(isTopicDue(topics[3]!, now), false, "independent 短时步骤不算到期复习");
+		assert.equal(isTopicDue(topics[4]!, now), false, "待订正错题不混入到期");
+		assert.equal(isTopicDue(topics[5]!, now), false, "待订正错题不混入到期");
+		assert.equal(topicNextStepLabel(topics[0]!, now), "复习到期");
+		assert.equal(topicNextStepLabel(topics[1]!, now), "进入练习");
+		assert.equal(topicNextStepLabel(topics[2]!, now), "独立检查");
+		assert.equal(topicNextStepLabel(topics[3]!, now), "变式检验");
+		assert.equal(topicNextStepLabel(topics[4]!, now), "修复错题");
+		assert.equal(topicNextStepLabel(topics[5]!, now), "修复错题");
+	});
 });
 
 async function withPublicDemoEnv<T>(enabled: boolean, run: () => Promise<T>): Promise<T> {
@@ -549,6 +581,12 @@ describe("CourseWorkspace UI interactions", () => {
 		// 知识点展示真实阶段、理由与前置关系。
 		assert.match(byTestId("topic-stage-topic-b2").textContent ?? "", /引导下完成/);
 		assert.match(byTestId("topic-reason-topic-b2").textContent ?? "", /切线斜率/);
+		// mastered 且无错题的真实延迟复习展示到期；guided 错题不走“已到期复习”。
+		assert.match(byTestId("course-topic-row-topic-b1").textContent ?? "", /已到期复习/);
+		assert.match(byTestId("topic-review-topic-b1").textContent ?? "", /复习到期/);
+		assert.match(byTestId("course-topic-row-topic-b2").textContent ?? "", /错题 1/);
+		assert.doesNotMatch(byTestId("course-topic-row-topic-b2").textContent ?? "", /已到期复习|下次复习/);
+		assert.match(byTestId("topic-review-topic-b2").textContent ?? "", /修复错题/);
 		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /平均变化率与瞬时变化率/);
 		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /导数的几何意义/);
 		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /尚有 1 项前置未稳定掌握/);
@@ -573,6 +611,64 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(byTestId("course-source-material-link").getAttribute("href"), "/materials?id=src-linear");
 		assert.equal(pushedUrls.at(-1), "/courses?id=course-a");
 		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+	});
+
+	test("知识点列表只对真实延迟复习显示日期与到期，并保留短时阶段下一步", async () => {
+		const snapshot = sampleSnapshot();
+		const now = Date.now();
+		snapshot.topics = snapshot.topics.filter((topic) => topic.courseId !== "course-b");
+		const topics: LearningTopic[] = [
+			{ id: "due-transfer", courseId: "course-b", title: "迁移到期", stage: "transfer", dueAt: now - 2_000, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "延迟复习到期", prerequisites: [] },
+			{ id: "future-mastered", courseId: "course-b", title: "掌握未到期", stage: "mastered", dueAt: now + 5 * 86_400_000, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "等待延迟复习", prerequisites: [] },
+			{ id: "guided-short", courseId: "course-b", title: "引导短时", stage: "guided", dueAt: now - 1_000, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "下一步独立检查", prerequisites: [] },
+			{ id: "independent-short", courseId: "course-b", title: "独立短时", stage: "independent", dueAt: now - 1_000, attempts: 2, independentCorrect: 1, activeErrors: 0, reason: "下一步变式", prerequisites: [] },
+			{ id: "guided-error", courseId: "course-b", title: "引导错题", stage: "guided", dueAt: now - 1_000, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "先订正错题", prerequisites: [] },
+		];
+		snapshot.topics.push(...topics);
+		snapshot.questions = topics.map((topic) => ({
+			id: `q-${topic.id}`,
+			topicId: topic.id,
+			prompt: `${topic.title}练习`,
+			options: ["A", "B"],
+			source: "course" as const,
+			hasHint: true,
+		}));
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+
+		assert.match(byTestId("course-topic-row-due-transfer").textContent ?? "", /已到期复习/);
+		assert.match(byTestId("topic-review-due-transfer").textContent ?? "", /复习到期/);
+
+		assert.match(byTestId("course-topic-row-future-mastered").textContent ?? "", /下次复习 /);
+		assert.doesNotMatch(byTestId("course-topic-row-future-mastered").textContent ?? "", /已到期复习/);
+		assert.match(byTestId("topic-review-future-mastered").textContent ?? "", /进入练习/);
+
+		for (const id of ["guided-short", "independent-short", "guided-error"]) {
+			assert.doesNotMatch(
+				byTestId(`course-topic-row-${id}`).textContent ?? "",
+				/已到期复习|下次复习/,
+			);
+		}
+		assert.match(byTestId("topic-review-guided-short").textContent ?? "", /独立检查/);
+		assert.match(byTestId("topic-review-independent-short").textContent ?? "", /变式检验/);
+		assert.match(byTestId("course-topic-row-guided-error").textContent ?? "", /错题 1/);
+		assert.match(byTestId("topic-review-guided-error").textContent ?? "", /修复错题/);
+
+		const attentionTab = [...document.querySelectorAll('[role="group"] button')].find(
+			(el) => el.textContent?.includes("待处理"),
+		) as HTMLButtonElement | undefined;
+		assert.ok(attentionTab);
+		assert.equal(attentionTab.textContent?.replace(/\s+/g, ""), "待处理2");
+		await act(async () => {
+			attentionTab.click();
+			await flush();
+		});
+		assert.ok(queryTestId("course-topic-row-due-transfer"));
+		assert.ok(queryTestId("course-topic-row-guided-error"));
+		assert.equal(queryTestId("course-topic-row-guided-short"), null);
+		assert.equal(queryTestId("course-topic-row-independent-short"), null);
+		assert.equal(queryTestId("course-topic-row-future-mastered"), null);
 	});
 
 	test("知识点仅凭可信 materialRef 显示看原文链接，旧数据或仅有 citation 不猜测链接", async () => {

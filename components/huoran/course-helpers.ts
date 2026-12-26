@@ -1,9 +1,11 @@
-import type {
-	LearningCourse,
-	LearningMistake,
-	LearningStage,
-	LearningTopic,
-	PracticeQuestion,
+import {
+	isLearningReviewDue,
+	scheduledReviewAt,
+	type LearningCourse,
+	type LearningMistake,
+	type LearningStage,
+	type LearningTopic,
+	type PracticeQuestion,
 } from "@/src/core";
 
 /**
@@ -161,7 +163,7 @@ export function summarizeCourse(
 	const courseTopics = topics.filter((topic) => topic.courseId === course.id);
 	const topicIds = new Set(courseTopics.map((topic) => topic.id));
 	const masteredCount = courseTopics.filter((topic) => topic.stage === "mastered").length;
-	const dueCount = courseTopics.filter((topic) => typeof topic.dueAt === "number" && topic.dueAt <= nowMs).length;
+	const dueCount = courseTopics.filter((topic) => isLearningReviewDue(topic, nowMs)).length;
 	const topicErrors = courseTopics.reduce((sum, topic) => sum + topic.activeErrors, 0);
 	const unresolvedMistakes = mistakes.filter(
 		(mistake) => !mistake.resolvedAt && topicIds.has(mistake.question.topicId),
@@ -180,9 +182,45 @@ export function summarizeCourse(
 	};
 }
 
-/** 判断知识点当前是否已到复习时间。 */
+/** 判断知识点当前是否已到真实延迟复习时间；初学阶段的短时练习与待订正错题不算到期复习。 */
 export function isTopicDue(topic: LearningTopic, nowMs: number): boolean {
-	return typeof topic.dueAt === "number" && topic.dueAt <= nowMs;
+	return isLearningReviewDue(topic, nowMs);
+}
+
+/**
+ * 知识点列表里的下一步动作文案。
+ * FSRS 也会给初学阶段安排短时练习，不能把短时步骤显示成“复习到期”；
+ * 短时阶段仍给出独立检查、变式检验或错题订正的下一步。
+ */
+export function topicNextStepLabel(
+	topic: Pick<LearningTopic, "stage" | "dueAt" | "activeErrors">,
+	nowMs: number,
+): string {
+	if (topic.activeErrors > 0) return "修复错题";
+	if (isLearningReviewDue(topic, nowMs)) return "复习到期";
+	if (topic.stage === "independent") return "变式检验";
+	if (topic.stage === "exploring" || topic.stage === "guided") return "独立检查";
+	return "进入练习";
+}
+
+/** 课程地图的今日计划未覆盖该知识点时，补充与阶段一致的真实下一步。 */
+export function topicNextStepHint(
+	topic: Pick<LearningTopic, "stage" | "dueAt" | "activeErrors">,
+	nowMs: number,
+): string {
+	if (topic.activeErrors > 0) return "先独立订正错题，提示或看答案不算通过";
+	if (isLearningReviewDue(topic, nowMs)) return "按到期安排完成一次独立延迟复习";
+	if (topic.stage === "new") return "确认前置知识后开始学习，并用检查题验证";
+	if (topic.stage === "exploring" || topic.stage === "guided") {
+		return "用无提示的检查题独立完成一次";
+	}
+	if (topic.stage === "independent") return "用不同题目或变式题验证迁移";
+	if (topic.stage === "transfer") {
+		return scheduledReviewAt(topic) !== undefined
+			? "等待到期后的独立延迟复习"
+			: "安排至少 7 天后的独立延迟复习";
+	}
+	return "按到期时间复习即可";
 }
 
 /** 格式化服务器 Unix 毫秒时间戳为 YYYY-MM-DD（在指定时区下）。 */

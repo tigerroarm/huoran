@@ -1,11 +1,12 @@
 import {
+	isLearningReviewDue,
 	LEARNING_STAGE_LABEL,
 	type HomeLearningSnapshot,
 	type LearningCourse,
 	type LearningTopic,
 	type StudyTask,
 } from "@/src/core";
-import { isCourseArchived, isTopicDue } from "./course-helpers";
+import { isCourseArchived } from "./course-helpers";
 import { reviewTopicHref } from "./home-state";
 
 /**
@@ -185,7 +186,7 @@ export function summarizeCourseAtlas(
 	return {
 		totalTopics: topics.length,
 		masteredCount: topics.filter((topic) => topic.stage === "mastered").length,
-		dueCount: topics.filter((topic) => isTopicDue(topic, nowMs)).length,
+		dueCount: topics.filter((topic) => isLearningReviewDue(topic, nowMs)).length,
 		openErrors,
 	};
 }

@@ -1,4 +1,6 @@
 import {
+	isLearningReviewDue,
+	scheduledReviewAt,
 	type HomeDashboardData,
 	type HomeLearningSnapshot,
 	type LearningCourse,
@@ -393,9 +395,8 @@ export function selectActiveExam(
 	const totalTopics = courseTopics.length;
 	const masteredTopics = courseTopics.filter((t) => t.stage === "mastered").length;
 	const progressPct = totalTopics > 0 ? Math.round((masteredTopics / totalTopics) * 100) : null;
-	const dueCount = courseTopics.filter(
-		(t) => (typeof t.dueAt === "number" && t.dueAt <= nowMs) || t.activeErrors > 0,
-	).length;
+	// “到期”只统计真实延迟复习；待订正错题在关注集合与错题入口单独统计，不混入到期数。
+	const dueCount = courseTopics.filter((t) => isLearningReviewDue(t, nowMs)).length;
 	return {
 		course: picked.course,
 		daysLeft: picked.daysLeft,
@@ -408,17 +409,17 @@ export function selectActiveExam(
 	};
 }
 
-/** 选出到期或仍有未解错题的知识点，按待纠错优先、到期最早排序。 */
+/** 选出真实到期复习或仍有未解错题的知识点，按待纠错优先、到期最早排序。 */
 export function selectDueTopics(
 	snapshot: HomeSnapshot,
 	nowMs: number = Date.now(),
 ): LearningTopic[] {
 	return snapshot.topics
-		.filter((t) => t.activeErrors > 0 || (typeof t.dueAt === "number" && t.dueAt <= nowMs))
+		.filter((t) => t.activeErrors > 0 || isLearningReviewDue(t, nowMs))
 		.sort((a, b) => {
 			if (a.activeErrors !== b.activeErrors) return b.activeErrors - a.activeErrors;
-			const aDue = typeof a.dueAt === "number" ? a.dueAt : Number.MAX_SAFE_INTEGER;
-			const bDue = typeof b.dueAt === "number" ? b.dueAt : Number.MAX_SAFE_INTEGER;
+			const aDue = scheduledReviewAt(a) ?? Number.MAX_SAFE_INTEGER;
+			const bDue = scheduledReviewAt(b) ?? Number.MAX_SAFE_INTEGER;
 			return aDue - bDue;
 		});
 }

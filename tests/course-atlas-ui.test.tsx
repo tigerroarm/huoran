@@ -134,7 +134,7 @@ function sampleHomeSnapshot(): HomeLearningSnapshot {
 				attempts: 5,
 				independentCorrect: 4,
 				reason: "已通过基础题与变式题验证，稳定掌握。",
-				dueAt: Date.UTC(2027, 0, 20, 8, 0, 0),
+				dueAt: Date.UTC(2026, 11, 20, 8, 0, 0),
 				masteredAt: Date.UTC(2026, 11, 18),
 			}),
 			topic({
@@ -355,6 +355,24 @@ describe("course-atlas pure contract", () => {
 			dueCount: 1,
 			openErrors: 1,
 		});
+
+		// 到期只认真实延迟复习：guided/independent 的短时步骤与待订正错题都不计入“到期”。
+		const now = Date.UTC(2026, 11, 26);
+		const mixedTopics = [
+			topic({ id: "mastered-due", courseId: "course-b", title: "掌握到期", stage: "mastered", dueAt: now - 2_000 }),
+			topic({ id: "transfer-due", courseId: "course-b", title: "迁移到期", stage: "transfer", dueAt: now - 1_000 }),
+			topic({ id: "transfer-future", courseId: "course-b", title: "迁移未到期", stage: "transfer", dueAt: now + 60_000 }),
+			topic({ id: "guided-short", courseId: "course-b", title: "引导短时", stage: "guided", dueAt: now - 1_000 }),
+			topic({ id: "independent-short", courseId: "course-b", title: "独立短时", stage: "independent", dueAt: now - 1_000 }),
+			topic({ id: "mastered-error", courseId: "course-b", title: "掌握但错题", stage: "mastered", dueAt: now - 1_000, activeErrors: 1 }),
+			topic({ id: "transfer-error", courseId: "course-b", title: "迁移但错题", stage: "transfer", dueAt: now - 1_000, activeErrors: 1 }),
+		];
+		assert.deepEqual(summarizeCourseAtlas("course-b", mixedTopics, { "course-b": 2 }, now), {
+			totalTopics: 7,
+			masteredCount: 2,
+			dueCount: 2,
+			openErrors: 2,
+		});
 	});
 });
 
@@ -392,6 +410,10 @@ describe("course-atlas UI", () => {
 		// 默认选中今日计划首项；展示真实阶段、理由、前置与后继关系。
 		assert.equal(byTestId("course-atlas-selected-title").textContent, "导数的几何意义");
 		assert.match(byTestId("course-atlas-selected-reason").textContent ?? "", /切线斜率/);
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/已到期|下次复习|到期于/,
+		);
 		assert.equal(
 			byTestId("course-atlas-selected-action").getAttribute("href"),
 			"/review?topic=topic-b2&question=q-b2&minutes=25&course=course-b",
@@ -409,6 +431,10 @@ describe("course-atlas UI", () => {
 		await click("course-atlas-prereq-topic-b1");
 		assert.equal(byTestId("course-atlas-selected-title").textContent, "平均变化率与瞬时变化率");
 		assert.equal(document.activeElement, byTestId("course-atlas-selected-title"));
+		assert.match(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/到期于 2026-12-20/,
+		);
 		assert.ok(byTestId("course-atlas-no-prerequisites"));
 		assert.ok(queryTestId("course-atlas-successor-topic-b2"));
 		assert.ok(queryTestId("course-atlas-successor-topic-b3"));
@@ -431,6 +457,81 @@ describe("course-atlas UI", () => {
 		assert.ok(queryTestId("course-atlas-prereq-topic-b1"));
 		assert.ok(queryTestId("course-atlas-prereq-topic-b2"));
 		assert.ok(byTestId("course-atlas-no-successors"));
+	});
+
+	test("知识地图只对真实延迟复习显示日期与到期，短时阶段保留真实下一步", async () => {
+		const now = Date.now();
+		const past = now - 60_000;
+		const future = now + 3 * 86_400_000;
+		const snapshot: HomeLearningSnapshot = {
+			...sampleHomeSnapshot(),
+			courses: [
+				{
+					id: "course-due",
+					title: "复习口径校验",
+					goal: "",
+					minutes: 25,
+					createdAt: Date.UTC(2026, 11, 1),
+				},
+			],
+			topics: [
+				topic({ id: "guided", courseId: "course-due", title: "引导短时", stage: "guided", dueAt: past }),
+				topic({ id: "independent", courseId: "course-due", title: "独立短时", stage: "independent", dueAt: past }),
+				topic({ id: "repair-transfer", courseId: "course-due", title: "迁移错题", stage: "transfer", dueAt: past, activeErrors: 1 }),
+				topic({ id: "due-transfer", courseId: "course-due", title: "迁移到期", stage: "transfer", dueAt: past }),
+				topic({ id: "future-mastered", courseId: "course-due", title: "掌握未到期", stage: "mastered", dueAt: future }),
+			],
+			plan: [],
+			openErrorsByCourse: { "course-due": 1 },
+		};
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountAtlas("course-due");
+		assert.match(document.body.textContent ?? "", /到期1/);
+		assert.match(document.body.textContent ?? "", /待订正1/);
+
+		// 待订正默认聚焦；它不再被误标为到期或给出复习日期。
+		assert.equal(byTestId("course-atlas-selected-title").textContent, "迁移错题");
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/已到期|下次复习|到期于/,
+		);
+		assert.match(byTestId("course-atlas-selected-next").textContent ?? "", /先独立订正错题/);
+		for (const id of ["guided", "independent", "repair-transfer"]) {
+			assert.doesNotMatch(byTestId(`course-atlas-topic-${id}`).textContent ?? "", /已到期/);
+		}
+		assert.match(byTestId("course-atlas-topic-due-transfer").textContent ?? "", /已到期/);
+		assert.doesNotMatch(byTestId("course-atlas-topic-future-mastered").textContent ?? "", /已到期/);
+
+		await click("course-atlas-topic-guided");
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/已到期|下次复习|到期于/,
+		);
+		assert.match(byTestId("course-atlas-selected-next").textContent ?? "", /用无提示的检查题独立完成一次/);
+
+		await click("course-atlas-topic-independent");
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/已到期|下次复习|到期于/,
+		);
+		assert.match(byTestId("course-atlas-selected-next").textContent ?? "", /变式题验证迁移/);
+
+		await click("course-atlas-topic-due-transfer");
+		assert.match(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/到期于 /,
+		);
+
+		await click("course-atlas-topic-future-mastered");
+		assert.match(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/下次复习 /,
+		);
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
+			/到期于 /,
+		);
 	});
 
 	test("课程地图计划链接使用快照预算与当前课程，不串入其他课程或课程默认时长", async () => {

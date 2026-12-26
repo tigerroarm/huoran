@@ -23,7 +23,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+	isLearningReviewDue,
 	LEARNING_STAGE_LABEL,
+	scheduledReviewAt,
 	type HomeLearningSnapshot,
 	type LearningStage,
 	type LearningTopic,
@@ -31,9 +33,9 @@ import {
 import {
 	detectTimeZone,
 	formatShortDate,
-	isTopicDue,
 	readApiError,
 	stageTone,
+	topicNextStepHint,
 	topicReviewHref,
 } from "./course-helpers";
 import { parseHomeLearningSnapshot } from "./home-state";
@@ -203,6 +205,7 @@ export function CourseAtlas({
 	const selectedPlanTask = selectedTopic
 		? planTasks.find((task) => task.topicId === selectedTopic.id) ?? null
 		: null;
+	const selectedReviewAt = selectedTopic ? scheduledReviewAt(selectedTopic) : undefined;
 	const nowMs = Date.now();
 	const summary = resolution?.course
 		? summarizeCourseAtlas(
@@ -625,7 +628,7 @@ export function CourseAtlas({
 											{filteredTopics.map((topic) => {
 												const active =
 													selectedTopic?.id === topic.id;
-												const due = isTopicDue(topic, nowMs);
+												const due = isLearningReviewDue(topic, nowMs);
 												const tone = stageTone(topic.stage);
 												return (
 													<li key={topic.id}>
@@ -721,7 +724,7 @@ export function CourseAtlas({
 											<div className="flex flex-wrap items-center gap-2">
 												<span className="text-xs text-[var(--text-muted)]">当前知识点</span>
 												<StageBadge stage={selectedTopic.stage} />
-												{isTopicDue(selectedTopic, nowMs) && (
+												{isLearningReviewDue(selectedTopic, nowMs) && (
 													<span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-stuck)]">
 														<ClockIcon aria-hidden="true" className="size-3" />
 														<span>已到期</span>
@@ -796,11 +799,11 @@ export function CourseAtlas({
 											<div className="lh-tabular mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-[var(--text-muted)]">
 												<span>已答 {selectedTopic.attempts} 次</span>
 												<span>独立答对 {selectedTopic.independentCorrect} 次</span>
-												{selectedTopic.dueAt !== undefined && (
+												{selectedReviewAt !== undefined && (
 													<span>
-														{isTopicDue(selectedTopic, nowMs) ? "到期于 " : "下次复习 "}
-														{formatShortDate(selectedTopic.dueAt, resolvedTimeZone) ??
-															selectedTopic.dueAt}
+														{isLearningReviewDue(selectedTopic, nowMs) ? "到期于 " : "下次复习 "}
+														{formatShortDate(selectedReviewAt, resolvedTimeZone) ??
+															selectedReviewAt}
 													</span>
 												)}
 												{selectedTopic.masteredAt !== undefined && (
@@ -834,7 +837,8 @@ export function CourseAtlas({
 												</p>
 											) : (
 												<p className="mt-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-													今日服务端计划没有为这个知识点安排任务；可以先按知识点练习，或回到课程页调整计划。
+													今日服务端计划没有为这个知识点安排任务。下一步：
+													{topicNextStepHint(selectedTopic, nowMs)}；也可先按知识点练习，或回到课程页调整计划。
 												</p>
 											)}
 
