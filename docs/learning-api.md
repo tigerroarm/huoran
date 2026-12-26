@@ -64,6 +64,10 @@ await app.setPolicy({
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
 
+展开解法前调用 `await app.viewMistake(questionId, "solution")`，展开历史时用 `"history"`。对应的请求为 `{ action: "view-mistake", questionId, section }`。收到 `{ viewed: true }` 后再展示内容。服务端只接受学生实际答错过的题，按历史里能看到的内容区分提示和答案。明确打开成绩单时调用 `await app.getExam(examId, { openReport: true })`。同步进度时省略该选项。未交卷、只读成绩列表或读取错题列表都不会记为看过答案。
+
+查看时间由服务端记录，24 小时内重练同题不计独立作答。锁定之后再看不会改写之前的答案。查看本身不产生作答、分数或活跃天数，也不改变间隔复习日期。首页和备考日历会优先选择可以独立练习的题目。
+
 学习进度发生变化时，个人服务通过已有的 `GET /api/events` 连接发送 `learning-changed`。数据只含空对象。收到通知或重新连接时，按当前课程和时间重新读取计划，保留正在作答的题目与草稿。
 
 同一会话已在另一窗口提交时，修改选择、提交不同思路或请求帮助会返回 HTTP 409 和 `code: "session_closed"`。保留学生的草稿，等本人确认后重新 `start`。原文版本过期也会返回 409，但不会携带这个错误码。

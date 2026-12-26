@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import { planExamAgenda } from "../core/exam-agenda.ts";
-import { validStudyDate } from "../core/study-stats.ts";
+import { DAY_MS, validStudyDate } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { LearningError } from "./learning-session.ts";
 import { isPublicDemo } from "./public-demo.ts";
@@ -52,6 +52,7 @@ export function learningAgendaGet(request: Request): Response {
 				topics: store.topics(courseId),
 				questions: store.questionIndex(courseId),
 				attempts: store.attemptIndex(courseId),
+				questionViews: store.recentQuestionViews(now, DAY_MS),
 				now,
 				timeZone,
 				minutes,

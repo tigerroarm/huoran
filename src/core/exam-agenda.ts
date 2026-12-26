@@ -4,7 +4,7 @@
  */
 import { scheduledReviewAt } from "./learning.ts";
 import type { LearningCourse, LearningTopic, PlanningAttempt, PlanningQuestion, StudyTask } from "./learning.ts";
-import { planLearning, type LearningPolicy } from "./learning-strategy.ts";
+import { planLearning, type LearningPolicy, type PlanLearningInput } from "./learning-strategy.ts";
 import { DAY_MS, createDayKeyer, validStudyDate } from "./study-stats.ts";
 
 /** 含今天在内最多展望 31 个自然日，避免一次请求展开无限长的未来。 */
@@ -53,6 +53,7 @@ export interface ExamAgendaInput {
 	topics: LearningTopic[];
 	questions: PlanningQuestion[];
 	attempts: PlanningAttempt[];
+	questionViews?: PlanLearningInput["questionViews"];
 	now: number;
 	timeZone?: string;
 	/** 只缩短今天的临时预算；未来日期仍按课程日常时长。 */
@@ -211,6 +212,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			topics,
 			questions,
 			attempts,
+			questionViews: input.questionViews,
 			minutes: todayMinutes,
 			now: input.now,
 			date: today,

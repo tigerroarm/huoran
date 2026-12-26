@@ -54,6 +54,21 @@ const makeQuestion = (id: string, topicId: string): PracticeQuestion => ({
 	hasHint: false,
 });
 
+test("备考日程优先安排能独立完成的任务，看过报告的题次日可正常安排", () => {
+	const now = Date.parse("2027-01-04T04:00:00Z");
+	const old = makeTopic({ id: "old", stage: "transfer", dueAt: now - 1 });
+	const fresh = makeTopic({ id: "fresh", stage: "new" });
+	const input = {
+		course: makeCourse(), topics: [old, fresh], now, minutes: 5, timeZone: "Asia/Shanghai",
+		questions: [makeQuestion("q1", old.id), makeQuestion("q2", fresh.id)], attempts: [],
+	};
+	assert.equal(planExamAgenda(input).days[0]?.items[0]?.topicId, "old");
+	const agenda = planExamAgenda({ ...input, questionViews: new Map([["q1", { at: now }]]) });
+	assert.equal(agenda.days[0]?.items[0]?.topicId, "fresh");
+	assert.equal(agenda.days[1]?.items[0]?.topicId, "old");
+	assert.doesNotMatch(agenda.days[1]?.items[0]?.reason ?? "", /看过/);
+});
+
 test("备考纯函数：今日临时预算、未来日常时长、真实到期日、前置条件与缺口都如实呈现", () => {
 	const now = Date.parse("2027-01-04T04:00:00Z"); // 上海 2027-01-04 12:00
 	const course = makeCourse({ examDate: "2027-01-10", minutes: 25 });

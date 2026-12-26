@@ -183,7 +183,8 @@ test("view-mistake 只允许服务端确认曾答错的题，解法/历史强度
 
 	const legacyAt = start + 60_000;
 	assert.deepEqual(run({ action: "view-mistake", questionId: qLegacy!.id, section: "history" }, legacyAt), { viewed: true });
-	assert.equal(store.recentQuestionView(qLegacy!.id, legacyAt, DAY_MS), undefined, "历史缺少错因与可排除选项时不记提示");
+	assert.deepEqual(store.recentQuestionView(qLegacy!.id, legacyAt, DAY_MS), { assistance: "hint", at: legacyAt },
+		"旧作答缺少错因文字，历史中的错误选项仍提供排除提示");
 
 	assert.equal(events.length, eventsBefore, "错题查看不触发学习变化通知");
 	assert.equal(store.openSession(qHint!.id), undefined, "错题查看不创建练习会话");

@@ -73,6 +73,38 @@ test("真实内存档案：错题短间隔到期仍先 repair，24 小时后仍�
 	assert.match(repairTask?.reason ?? "", /独立订正原错题/);
 });
 
+test("错题解法的查看时间影响选题，但不会代替作答或改变学习进度", (t) => {
+	const { store, questions, answer } = createLedger(t, ["old", "fresh"]);
+	const [old, fresh] = questions as [StoredQuestion, StoredQuestion];
+	answer(old, START, { choice: 1 });
+	const viewedAt = START + 8 * DAY_MS;
+	const before = snapshot(store, viewedAt);
+	assert.equal(before.plan[0]?.questionId, old.id);
+	store.recordQuestionView(old.id, "solution", viewedAt);
+	const after = snapshot(store, viewedAt);
+	assert.equal(after.plan[0]?.questionId, fresh.id);
+	assert.match(after.plan[0]?.reason ?? "", /加练同一知识点/);
+	assert.deepEqual(after.stats, before.stats);
+	assert.deepEqual(after.topics, before.topics);
+	assert.deepEqual(after.mistakes, before.mistakes);
+	assert.equal(snapshot(store, viewedAt - 1).plan[0]?.questionId, old.id);
+	assert.equal(snapshot(store, viewedAt + DAY_MS - 1).plan[0]?.questionId, fresh.id);
+	assert.equal(snapshot(store, viewedAt + DAY_MS).plan[0]?.questionId, old.id);
+});
+
+test("只剩一道题时，刚看过作答历史的排课不能承诺可以独立订正", (t) => {
+	const { store, questions, answer } = createLedger(t, ["only"]);
+	answer(questions[0]!, START, { choice: 1 });
+	const viewedAt = START + 8 * DAY_MS;
+	store.recordQuestionView("only", "hint", viewedAt);
+	const task = snapshot(store, viewedAt + DAY_MS - 1).plan[0]!;
+	assert.equal(task.questionId, "only");
+	assert.equal(task.kind, "repair");
+	assert.match(task.reason, /看过.*间隔 24 小时/);
+	assert.doesNotMatch(task.reason, /已满|已答对|刚答错/);
+	assert.match(snapshot(store, viewedAt + DAY_MS).plan[0]?.reason ?? "", /先独立订正/);
+});
+
 test("真实内存档案：首次独立后短间隔到期仍为 variant，单题当日重做降为 check", (t) => {
 	const { store, questions, answer } = createLedger(t, ["q1", "q2"]);
 	const [q1, q2] = questions as [StoredQuestion, StoredQuestion];

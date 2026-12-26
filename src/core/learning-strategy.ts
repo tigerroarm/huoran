@@ -270,6 +270,8 @@ interface QuestionActivity {
 interface SelectedQuestion {
 	question?: PlanningQuestion;
 	recent?: QuestionActivity;
+	/** 看过答案或提示会限制独立作答，不能为此虚构一次答题。 */
+	viewed: boolean;
 	/** 题库中确实只有选中的这一道题。 */
 	onlyQuestion: boolean;
 	/** 选中的题已经在最近一次失误后独立答对。 */
@@ -284,7 +286,7 @@ interface SelectedQuestion {
 /** 单题重复、24 小时内无法产生新独立证据时，不再把任务称作变式。 */
 function resolveTaskKind(kind: StudyTask["kind"], selected: SelectedQuestion): StudyTask["kind"] {
 	if (kind !== "variant") return kind;
-	if (!selected.question || selected.recent || selected.onlySameQuestion) return "check";
+	if (!selected.question || selected.recent || selected.viewed || selected.onlySameQuestion) return "check";
 	return "variant";
 }
 
@@ -298,6 +300,9 @@ function planReason(
 	const suffix = sprint ? "（考试冲刺）" : "";
 	const { question, recent, onlyQuestion, selectedAlreadyIndependent, otherQuestionsRecent,
 		onlySameQuestion, openErrors } = selected;
+	if (selected.viewed) {
+		return `看过这道题的提示或答案。可以先练习，间隔 24 小时再独立作答${suffix}`;
+	}
 	switch (kind) {
 		case "review":
 			return `已到复习时间，先完成到期复习${suffix}`;
@@ -382,6 +387,8 @@ export interface PlanLearningInput {
 	topics: LearningTopic[];
 	questions: PlanningQuestion[];
 	attempts: PlanningAttempt[];
+	/** 错题本和已交卷报告的查看时间，与实际作答分开传入。 */
+	questionViews?: ReadonlyMap<string, { at: number }>;
 	minutes: number;
 	now: number;
 	date: string;
@@ -450,6 +457,13 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	}
 	const recentQuestionIds = new Set<string>();
 	const recentByQuestion = new Map<string, QuestionActivity>();
+	const viewed = new Set<string>();
+	for (const [id, view] of input.questionViews ?? []) {
+		if (view.at <= input.now && input.now - view.at < DAY_MS) {
+			viewed.add(id);
+			recentQuestionIds.add(id);
+		}
+	}
 	for (const [questionId, activity] of latestByQuestion) {
 		if (input.now - activity.at < DAY_MS) {
 			recentQuestionIds.add(questionId);
@@ -564,6 +578,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		return {
 			...(question ? { question } : {}),
 			...(question && recentByQuestion.has(question.id) ? { recent: recentByQuestion.get(question.id) } : {}),
+			viewed: question !== undefined && viewed.has(question.id),
 			onlyQuestion,
 			selectedAlreadyIndependent,
 			otherQuestionsRecent,
@@ -581,8 +596,8 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 			const selected = selectQuestion(candidate);
 			const kind = resolveTaskKind(candidate.kind, selected);
-			// 刚答对且 24 小时内重做拿不到新的独立证据，先让位给其他主题；到期复习不推迟。
-			if (!allowDeferred && kind !== "review" && selected.recent?.correct) {
+			// 刚看过答案的题先让位给能独立完成的任务。其余到期复习仍优先安排。
+			if (!allowDeferred && (selected.viewed || (kind !== "review" && selected.recent?.correct))) {
 				deferred.push(candidate);
 				continue;
 			}

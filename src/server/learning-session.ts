@@ -244,16 +244,11 @@ export function viewMistake(store: LearningLedger,
 	const history = store.attempts(question.topicId)
 		.filter(attempt => attempt.questionId === question.id && attempt.at <= now);
 	if (!history.some(attempt => !attempt.correct)) {
-		throw new LearningError("只有服务端确认曾经答错的题才能查看错题复盘。", 409);
+		throw new LearningError("这道题还没有答错记录，请刷新错题本。", 409);
 	}
-	if (input.section === "solution") {
-		store.recordQuestionView(question.id, "solution", now);
-	} else if (history.some(attempt => attempt.correct)) {
-		store.recordQuestionView(question.id, "solution", now);
-	} else if (history.some(attempt => !attempt.correct && attempt.choice !== attempt.answer
-		&& typeof attempt.error === "string" && attempt.error.trim().length > 0)) {
-		store.recordQuestionView(question.id, "hint", now);
-	}
+	// 旧作答即使没有错因文字，历史里的错误选项也能帮学生排除一个答案。
+	const showsAnswer = input.section === "solution" || history.some(attempt => attempt.correct);
+	store.recordQuestionView(question.id, showsAnswer ? "solution" : "hint", now);
 	return { viewed: true };
 }
 

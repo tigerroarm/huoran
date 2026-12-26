@@ -74,7 +74,9 @@ CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mast
 ${EXAM_SCHEMA}
 ${SUMMARY_INDEX}
 CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY, hint_at INTEGER, solution_at INTEGER);
+CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY REFERENCES questions(id), hint_at INTEGER, solution_at INTEGER);
+CREATE INDEX IF NOT EXISTS recent_hint_views ON question_views(hint_at) WHERE hint_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS recent_solution_views ON question_views(solution_at) WHERE solution_at IS NOT NULL;
 PRAGMA user_version=5;
 COMMIT;
 `;
@@ -151,7 +153,7 @@ export class LearningLedger {
 				THEN excluded.${column} ELSE question_views.${column} END`)
 			.run(questionId, at);
 	}
-	/** 判题时按题目主键做 O(1) 查询，避免批量加载整张查看表。 */
+	/** 判题时按题目主键查询，避免批量加载整张查看表。 */
 	recentQuestionView(questionId: string, now: number, windowMs: number): QuestionViewEvidence | undefined {
 		const row = this.#db.prepare("SELECT hint_at, solution_at FROM question_views WHERE question_id=?")
 			.get(questionId) as QuestionViewRow | undefined;
@@ -159,8 +161,9 @@ export class LearningLedger {
 	}
 	/** 只读排课投影：过滤未来与过期记录，每题仅返回窗口内最强的一条查看证据。 */
 	recentQuestionViews(now: number, windowMs: number): Map<string, QuestionViewEvidence> {
-		const rows = this.#db.prepare("SELECT question_id, hint_at, solution_at FROM question_views")
-			.all() as Array<{ question_id: unknown } & QuestionViewRow>;
+		const rows = this.#db.prepare(`SELECT question_id, hint_at, solution_at FROM question_views
+			WHERE (hint_at > ? AND hint_at <= ?) OR (solution_at > ? AND solution_at <= ?)`)
+			.all(now - windowMs, now, now - windowMs, now) as Array<{ question_id: unknown } & QuestionViewRow>;
 		const views = new Map<string, QuestionViewEvidence>();
 		for (const row of rows) {
 			const view = activeQuestionView(row, now, windowMs);
