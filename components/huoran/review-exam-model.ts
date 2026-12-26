@@ -271,8 +271,9 @@ export function hasExamDraftContent(draft: ExamDraft | undefined): boolean {
 }
 
 /**
- * 计算当前已加载题库中尚未纳入冻结空白卷的本课新题数量。
- * 约束：仅当试卷未交卷且零锁定答案时返回可更新新题数；存在锁定答案或已交卷一律返回 0。
+ * 计算当前已加载题库中尚未纳入冻结空白卷的本课可用新题数量。
+ * 约束：仅当试卷未交卷且零锁定答案时返回可更新新题数；存在锁定答案或已交卷一律返回 0；
+ * 暂停题不属于可用新题，不能虚增更新提示里的题数。
  */
 export function countPendingExamQuestions(
 	snapshot: ReviewSnapshot,

@@ -38,6 +38,8 @@ import {
 	buildExamQueue,
 	formatOptionLetter,
 	formatTimestamp,
+	getCourseQuestions,
+	isQuestionPaused,
 	resolveExamCourseId,
 	resolveReviewCourseOptions,
 	summarizeCompletedRecords,
@@ -63,6 +65,7 @@ import {
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
+import { ReviewPausedNotice } from "./review-paused-notice";
 import {
 	REASONING_REVIEW_JUDGMENT_LABEL,
 	REASONING_REVIEW_REFERENCE_NOTE,
@@ -533,6 +536,20 @@ export function ReviewExam({
 		[effectiveSnapshot],
 	);
 	const courseOptions = useMemo(() => resolveReviewCourseOptions(stableSnapshot), [stableSnapshot]);
+	const examCourseScopeId = exam?.courseId ?? selectedCourseId;
+	const pausedOnlyCourse = useMemo(() => {
+		if (!examCourseScopeId) return false;
+		const topicIds = new Set(
+			stableSnapshot.topics
+				.filter((topic) => topic.courseId === examCourseScopeId)
+				.map((topic) => topic.id),
+		);
+		const paused = stableSnapshot.questions.some(
+			(question) => topicIds.has(question.topicId) && isQuestionPaused(question),
+		);
+		if (!paused) return false;
+		return getCourseQuestions(stableSnapshot, examCourseScopeId).length === 0;
+	}, [stableSnapshot, examCourseScopeId]);
 
 	const queue = useMemo(
 		() => (exam ? buildExamQueue(stableSnapshot, exam.questionIds) : []),
@@ -1488,6 +1505,17 @@ export function ReviewExam({
 								{loadErrorKind === "restore" ? "无法打开指定考试" : "无法载入模拟考试"}
 							</h2>
 							<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
+							{loadErrorKind === "start" && pausedOnlyCourse && (
+								<ReviewPausedNotice
+									testId="exam-paused-notice"
+									courseLinkTestId="exam-paused-course-link"
+									courseId={examCourseScopeId}
+									title="本课题目均已暂停"
+									className="mt-4"
+								>
+									暂停题不进入新试卷；可回到课程恢复后重新开考，历次成绩仍可在上方查看。
+								</ReviewPausedNotice>
+							)}
 							<div className="mt-4 flex flex-wrap items-center gap-2">
 								<Button
 									type="button"
@@ -1566,6 +1594,15 @@ export function ReviewExam({
 								<RefreshCwIcon className="size-4" /> 重新读取题库
 							</Button>
 						</div>
+					) : pausedOnlyCourse ? (
+						<ReviewPausedNotice
+							testId="exam-paused-notice"
+							courseLinkTestId="exam-paused-course-link"
+							courseId={examCourseScopeId}
+							title="本课题目已全部暂停"
+						>
+							暂停题不进入新试卷，也不会被当作无题去生成新题；可回到课程恢复后重新开考，历次成绩仍可在上方查看。
+						</ReviewPausedNotice>
 					) : (
 						<div
 							data-testid="review-queue-empty"
@@ -1624,7 +1661,11 @@ export function ReviewExam({
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-								{phase === "loading" ? "正在读取本课试卷…" : "当前课程题库暂无可考题目。"}
+								{phase === "loading"
+									? "正在读取本课试卷…"
+									: pausedOnlyCourse
+										? "本课题目已暂停，新试卷暂不生成；仍可查看历次成绩或回课程恢复。"
+										: "当前课程题库暂无可考题目。"}
 							</p>
 						) : (
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">
@@ -2064,6 +2105,7 @@ function ExamReportPanel({
 	reviewJudgments: Record<string, ReasoningReviewJudgment>;
 	onReviewJudgment: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }) {
+	const pausedCount = queue.filter((item) => item.question && isQuestionPaused(item.question)).length;
 	return (
 		<section
 			data-testid="exam-report-panel"
@@ -2089,6 +2131,16 @@ function ExamReportPanel({
 					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
 						看过本报告后，24 小时内重做本卷已答题不算独立作答；错题复做或重新开考不受影响。
 					</p>
+					{pausedCount > 0 && (
+						<p
+							data-testid="exam-report-paused-note"
+							className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+						>
+							{pausedCount === queue.length
+								? `本卷 ${pausedCount} 道题均已暂停，仍保留原卷成绩与解析；暂停题只计原卷成绩，不再进入后续安排或新试卷。`
+								: `本卷含 ${pausedCount} 道已暂停题目，仍保留原卷成绩与解析；暂停题只计原卷成绩，不再进入后续安排或新试卷。`}
+						</p>
+					)}
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
 					{summary.wrongCount > 0 && (
@@ -2152,9 +2204,19 @@ function ExamReportPanel({
 							className="py-4 first:pt-0 last:pb-0"
 						>
 							<div className="flex flex-wrap items-center justify-between gap-2">
-								<span className="text-xs font-medium text-[var(--text-secondary)]">
-									第 {idx + 1} 题 · {item.topicTitle}
-								</span>
+								<div className="flex min-w-0 flex-wrap items-center gap-2">
+									<span className="min-w-0 text-xs font-medium text-[var(--text-secondary)]">
+										第 {idx + 1} 题 · {item.topicTitle}
+									</span>
+									{isQuestionPaused(item.question) && (
+										<span
+											data-testid={`exam-report-item-paused-${idx}`}
+											className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+										>
+											已暂停 · 只计原卷成绩
+										</span>
+									)}
+								</div>
 								{attempt ? (
 									referenceDisputed ? (
 										<span className="inline-flex min-w-0 items-start gap-1 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">

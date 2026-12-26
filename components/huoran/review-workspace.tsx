@@ -30,9 +30,12 @@ import {
 	TASK_KIND_LABEL,
 	buildRedoQueue,
 	buildReviewQueue,
+	findPausedQuestionsInScope,
 	isKnownReviewCourse,
+	isQuestionPaused,
 	isTrulyEmptySnapshot,
 	resolveExamCourseId,
+	resolveQuestionCourseId,
 	resolveReviewCourseOptions,
 	summarizeCompletedRecords,
 	type CompletedRecord,
@@ -44,6 +47,7 @@ import {
 import { ReviewExam } from "./review-exam";
 import { buildExamReviewUrl, buildReviewUrl, replaceReviewUrl } from "./review-exam-model";
 import { readMaterialRef } from "./material-types";
+import { ReviewPausedNotice } from "./review-paused-notice";
 import { ReviewPracticeCard } from "./review-practice-card";
 import { ReviewTopicReading } from "./review-topic-reading";
 
@@ -115,6 +119,8 @@ export function ReviewWorkspace({
 	const agendaPanelId = useId();
 
 	const [activeIndex, setActiveIndex] = useState<number>(0);
+	const activeIndexRef = useRef(activeIndex);
+	activeIndexRef.current = activeIndex;
 
 	// 按 item.key 记录本轮复习已提交的结果（锁定不再修改）
 	const [recordsByKey, setRecordsByKey] = useState<Record<string, CompletedRecord>>({});
@@ -171,6 +177,22 @@ export function ReviewWorkspace({
 		setRoundFinished(false);
 		setGenerateError(null);
 		return value;
+	};
+
+	/**
+	 * 判断刷新后的快照是否刚把当前未提交题目标记暂停：
+	 * 此时必须保留当前冻结卡片、选择与思路，不能重建队列导致草稿丢失或误显示为已提交。
+	 */
+	const shouldPreserveActivePaused = (nextSnapshot: ReviewSnapshot): boolean => {
+		const activeRound = roundRef.current;
+		if (!activeRound || activeRound.queue.length === 0) return false;
+		const index = Math.min(activeIndexRef.current, activeRound.queue.length - 1);
+		const item = activeRound.queue[index];
+		const questionId = item?.question?.id;
+		if (!item || !questionId) return false;
+		if (recordsRef.current[item.key]) return false;
+		const freshQuestion = nextSnapshot.questions.find((question) => question.id === questionId);
+		return Boolean(freshQuestion && isQuestionPaused(freshQuestion));
 	};
 
 	const cancelPendingGenerate = () => {
@@ -256,6 +278,25 @@ export function ReviewWorkspace({
 	const currentRoundId = round?.id ?? -1;
 	const safeIndex = queue.length > 0 ? Math.min(activeIndex, queue.length - 1) : 0;
 	const currentItem = queue[safeIndex];
+	const currentItemLatestQuestion = currentItem?.question
+		? snapshot?.questions.find((question) => question.id === currentItem.question?.id)
+		: undefined;
+	const activeQuestionPaused = isQuestionPaused(currentItemLatestQuestion);
+	const pausedInScope = useMemo(() => {
+		if (!snapshot) return [];
+		return findPausedQuestionsInScope(snapshot, {
+			...(focusedQuestionId ? { questionId: focusedQuestionId } : {}),
+			...(!focusedQuestionId && focusedTopicId ? { topicId: focusedTopicId } : {}),
+			...(!focusedQuestionId && !focusedTopicId && courseId ? { courseId } : {}),
+		});
+	}, [snapshot, focusedQuestionId, focusedTopicId, courseId]);
+	const showPausedNotice =
+		!roundFinished
+		&& queue.length === 0
+		&& pausedInScope.length > 0;
+	const pausedNoticeCourseId = snapshot
+		? (resolveQuestionCourseId(snapshot, pausedInScope[0]) ?? (courseId || undefined))
+		: undefined;
 
 	const completedRecords = useMemo(
 		() =>
@@ -293,6 +334,7 @@ export function ReviewWorkspace({
 		if (result.status !== "ok" || version !== contextVersionRef.current) return;
 		setAgendaRefreshKey((key) => key + 1);
 		if (mode === "exam") return;
+		if (shouldPreserveActivePaused(result.data)) return;
 		const built = buildQueueForContext(result.data, {
 			mode,
 			courseId,
@@ -322,21 +364,13 @@ export function ReviewWorkspace({
 		setMinutes(nextMinutes);
 		syncMinutesToUrl(nextMinutes);
 		const refreshCourseId = courseIdRef.current || undefined;
-		const current = snapshotRef.current;
-		if (current) {
-			const built = buildQueueForContext(current, {
-				mode: modeRef.current,
-				courseId: refreshCourseId ?? "",
-				topicId: focusedTopicId,
-				questionId: focusedQuestionId,
-			});
-			applyRound({ queue: built.queue, isRedo: false });
-		}
+		// 等待最新快照再重建队列，避免在确认当前题是否已暂停前卸载卡片清掉草稿。
 		const result = await fetchAndApplySnapshot(
 			{ minutes: nextMinutes, courseId: refreshCourseId },
 			{ silentError: false, shouldApply: () => version === contextVersionRef.current },
 		);
 		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
+		if (shouldPreserveActivePaused(result.data)) return;
 		const built = buildQueueForContext(result.data, {
 			mode: modeRef.current,
 			courseId: refreshCourseId ?? "",
@@ -544,6 +578,7 @@ export function ReviewWorkspace({
 		);
 		if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
 		setAgendaRefreshKey((key) => key + 1);
+		if (shouldPreserveActivePaused(result.data)) return;
 		const built = buildQueueForContext(result.data, {
 			mode: modeRef.current,
 			courseId: refreshCourseId ?? "",
@@ -968,6 +1003,8 @@ export function ReviewWorkspace({
 								question={currentItem.question}
 								topicTitle={currentItem.topicTitle}
 								courseTitle={currentItem.courseTitle}
+								courseId={currentItem.courseId}
+								paused={activeQuestionPaused}
 								stageLabel={currentItem.stageLabel}
 								taskLabel={TASK_KIND_LABEL[currentItem.kind]}
 								reason={currentItem.reason}
@@ -1032,6 +1069,25 @@ export function ReviewWorkspace({
 								</div>
 							</div>
 						)
+					) : showPausedNotice ? (
+						<ReviewPausedNotice
+							testId="review-paused-notice"
+							courseLinkTestId="review-paused-course-link"
+							courseId={pausedNoticeCourseId}
+							title={
+								focusedQuestionId
+									? "指定题目已暂停"
+									: focusedTopicId
+										? "这个知识点的题目已暂停"
+										: "有题目已暂停"
+							}
+						>
+							{focusedQuestionId
+								? "这道题已暂停，不会自动换成其他题目，也不计入练习安排；可回到课程恢复后再继续。"
+								: focusedTopicId
+									? "暂停题不计入练习安排，也不会被当作无题去生成新题；可回到课程恢复后再继续。"
+									: "暂停题不计入后续安排与掌握记录；可回到课程恢复后再继续。"}
+						</ReviewPausedNotice>
 					) : (
 						/* 场景 E：当前筛选下队列为空（但已有课程/知识点） */
 						<div
@@ -1090,7 +1146,9 @@ export function ReviewWorkspace({
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-								当前筛选条件下今日没有待执行任务。
+								{showPausedNotice
+									? "暂停的题目暂不计入今日执行队列，可从课程恢复后继续。"
+									: "当前筛选条件下今日没有待执行任务。"}
 							</p>
 						) : (
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">

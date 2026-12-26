@@ -46,6 +46,48 @@ export type ReviewSnapshot = Omit<ReviewLearningSnapshot, "courseOptions"> & {
 	mistakes?: LearningSnapshot["mistakes"];
 };
 
+/** pausedAt 只要存在即暂停（含 0）；undefined 才表示可进入练习与安排。 */
+export function isQuestionPaused(
+	question: Pick<PracticeQuestion, "pausedAt"> | null | undefined,
+): boolean {
+	return question?.pausedAt !== undefined;
+}
+
+/** 构造回课程处理暂停题的入口，课程页按 id 打开对应课程。 */
+export function buildCourseRecoveryUrl(courseId?: string | null): string {
+	const trimmed = courseId?.trim();
+	return trimmed ? `/courses?id=${encodeURIComponent(trimmed)}` : "/courses";
+}
+
+export function resolveQuestionCourseId(
+	snapshot: ReviewSnapshot,
+	question: Pick<PracticeQuestion, "topicId"> | null | undefined,
+): string | undefined {
+	if (!question) return undefined;
+	return snapshot.topics.find((topic) => topic.id === question.topicId)?.courseId;
+}
+
+export interface PausedQuestionScope {
+	courseId?: string;
+	topicId?: string;
+	questionId?: string;
+}
+
+/** 查找当前视图范围内仍保留在快照中的暂停题，用于避免把只有暂停题的入口误判为空题。 */
+export function findPausedQuestionsInScope(
+	snapshot: ReviewSnapshot,
+	scope: PausedQuestionScope = {},
+): PracticeQuestion[] {
+	const topicCourse = new Map(snapshot.topics.map((topic) => [topic.id, topic.courseId]));
+	return snapshot.questions.filter((question) => {
+		if (!isQuestionPaused(question)) return false;
+		if (scope.questionId && question.id !== scope.questionId) return false;
+		if (scope.topicId && question.topicId !== scope.topicId) return false;
+		if (scope.courseId && topicCourse.get(question.topicId) !== scope.courseId) return false;
+		return true;
+	});
+}
+
 /** 课程筛选选项：优先生效服务端复习投影给出的全部在学课程，旧版全量快照按可见在学课程降级推导。 */
 export function resolveReviewCourseOptions(
 	snapshot: ReviewSnapshot,
@@ -170,14 +212,16 @@ function indexById<T extends { id: string }>(items: readonly T[]): Map<string, T
 }
 
 /**
- * 获取某门课程专属题库。
- * 约束：模拟考试必须严格限定在本课程所属知识点的题目范围内，不得混入其他课程题目。
+ * 获取某门课程可用于新练习/新试卷的专属题库。
+ * 约束：严格限定本课程知识点，且排除所有暂停题；冻结试卷使用 buildExamQueue，不受暂停过滤。
  */
 export function getCourseQuestions(snapshot: ReviewSnapshot, courseId: string): PracticeQuestion[] {
 	const courseTopicIds = new Set(
 		snapshot.topics.filter((topic) => topic.courseId === courseId).map((topic) => topic.id),
 	);
-	return snapshot.questions.filter((question) => courseTopicIds.has(question.topicId));
+	return snapshot.questions.filter(
+		(question) => courseTopicIds.has(question.topicId) && !isQuestionPaused(question),
+	);
 }
 
 function makeQueueItem(
@@ -211,10 +255,10 @@ function makeQueueItem(
 /**
  * 根据快照与当前上下文构建可执行队列。
  * 优先级：
- * 1. 模拟考试模式：严格限定当前选定课程的题库；
- * 2. 指定单题 (?question=xxx)：优先放入该题；
- * 3. 指定知识点 (?topic=xxx)：列出该知识点题目，若暂无题则放置“待出题”条目；
- * 4. 默认今日安排：忠实呈现后端返回的 snapshot.plan。
+ * 1. 模拟考试模式：严格限定当前选定课程的可用题库（新试卷不含暂停题）；
+ * 2. 指定单题 (?question=xxx)：优先放入该题；该题已暂停时返回空队列，绝不暗中换题；
+ * 3. 指定知识点 (?topic=xxx)：列出该知识点可用题目；仅有暂停题时返回空队列，不误判为待出题；
+ * 4. 默认今日安排：忠实呈现后端返回的 snapshot.plan，但剔除暂停题及暂停题任务。
  */
 export function buildReviewQueue(
 	snapshot: ReviewSnapshot,
@@ -228,6 +272,10 @@ export function buildReviewQueue(
 	const topicMap = indexById(snapshot.topics);
 	const courseMap = indexById(snapshot.courses);
 	const questionMap = indexById(snapshot.questions);
+	const hasPausedTopicQuestion = (topicId: string) =>
+		snapshot.questions.some((q) => q.topicId === topicId && isQuestionPaused(q));
+	const availableTopicQuestions = (topicId: string) =>
+		snapshot.questions.filter((q) => q.topicId === topicId && !isQuestionPaused(q));
 
 	if (options.mode === "exam") {
 		const targetCourseId = options.courseId ?? snapshot.courses[0]?.id;
@@ -249,6 +297,8 @@ export function buildReviewQueue(
 
 	if (options.questionId) {
 		const focused = questionMap.get(options.questionId);
+		// 明确指定到暂停题：不渲染该题，也不拿其它计划题顶替，由页面提示回课程恢复。
+		if (focused && isQuestionPaused(focused)) return [];
 		const items: ReviewQueueItem[] = [];
 		let focusedTaskIndex = -1;
 		if (focused) {
@@ -274,17 +324,27 @@ export function buildReviewQueue(
 				}),
 			);
 		}
-		// 其余今日安排作为可顺延执行的后续任务，跳过同一道题避免重复；
+		// 其余今日安排作为可顺延执行的后续任务，跳过同一道题避免重复、排除暂停题；
 		// 指定课程时只保留该课程任务，避免跨课程串入队列。
 		for (const [idx, task] of snapshot.plan.entries()) {
 			if (idx === focusedTaskIndex) continue;
 			if (focused && task.questionId === focused.id) continue;
 			const topic = topicMap.get(task.topicId);
 			if (options.courseId && topic && topic.courseId !== options.courseId) continue;
+			let question: PracticeQuestion | undefined;
+			if (task.questionId) {
+				const pinned = questionMap.get(task.questionId);
+				if (pinned && isQuestionPaused(pinned)) continue;
+				question = pinned;
+			} else {
+				if (hasPausedTopicQuestion(task.topicId) && availableTopicQuestions(task.topicId).length === 0) {
+					continue;
+				}
+				question = snapshot.questions.find(
+					(q) => q.topicId === task.topicId && q.id !== focused?.id && !isQuestionPaused(q),
+				);
+			}
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
-			const question = task.questionId
-				? questionMap.get(task.questionId)
-				: snapshot.questions.find((q) => q.topicId === task.topicId && q.id !== focused?.id);
 			items.push(
 				makeQueueItem(`plan:${task.topicId}:${task.questionId ?? idx}`, topic, course, {
 					topicId: task.topicId,
@@ -303,8 +363,9 @@ export function buildReviewQueue(
 		const topic = topicMap.get(options.topicId);
 		const course = topic ? courseMap.get(topic.courseId) : undefined;
 		const topicQuestions = snapshot.questions.filter((q) => q.topicId === options.topicId);
-		if (topicQuestions.length > 0) {
-			return topicQuestions.map((question, index) =>
+		const activeTopicQuestions = topicQuestions.filter((q) => !isQuestionPaused(q));
+		if (activeTopicQuestions.length > 0) {
+			return activeTopicQuestions.map((question, index) =>
 				makeQueueItem(`topic:${options.topicId}:${question.id}`, topic, course, {
 					topicId: options.topicId!,
 					fallbackTitle: topic?.title ?? "当前知识点",
@@ -315,7 +376,9 @@ export function buildReviewQueue(
 				}),
 			);
 		}
-		// 知识点存在（或路由直达）但题库暂无题：放入待出题队列项，便于一键生成
+		// 该知识点有题但全部暂停：不当作无题去诱导生成，页面按暂停态提示回课程恢复。
+		if (topicQuestions.length > 0) return [];
+		// 知识点存在（或路由直达）且题库确实无题：放入待出题队列项，便于一键生成
 		return [
 			makeQueueItem(`topic-empty:${options.topicId}`, topic, course, {
 				topicId: options.topicId,
@@ -328,37 +391,46 @@ export function buildReviewQueue(
 		];
 	}
 
-	// 默认模式：严格按后端返回的今日安排 plan 排布队列
+	// 默认模式：严格按后端返回的今日安排 plan 排布队列，剔除暂停题任务，不拿暂停题顶替。
 	const usedQuestionIds = new Set<string>();
-	return snapshot.plan
-		.filter((task) => {
-			if (!options.courseId) return true;
-			const topic = topicMap.get(task.topicId);
-			return !topic || topic.courseId === options.courseId;
-		})
-		.map((task, idx) => {
-			const topic = topicMap.get(task.topicId);
-			const course = topic ? courseMap.get(topic.courseId) : undefined;
-			let question = task.questionId ? questionMap.get(task.questionId) : undefined;
-			if (!question) {
-				question = snapshot.questions.find(
-					(candidate) => candidate.topicId === task.topicId && !usedQuestionIds.has(candidate.id),
-				) ?? snapshot.questions.find((candidate) => candidate.topicId === task.topicId);
-			}
-			if (question) usedQuestionIds.add(question.id);
-			return makeQueueItem(`plan:${task.topicId}:${task.questionId ?? idx}`, topic, course, {
+	const items: ReviewQueueItem[] = [];
+	for (const [idx, task] of snapshot.plan.entries()) {
+		if (options.courseId) {
+			const taskTopic = topicMap.get(task.topicId);
+			if (taskTopic && taskTopic.courseId !== options.courseId) continue;
+		}
+		const topic = topicMap.get(task.topicId);
+		const course = topic ? courseMap.get(topic.courseId) : undefined;
+		let question: PracticeQuestion | undefined;
+		if (task.questionId) {
+			const pinned = questionMap.get(task.questionId);
+			if (pinned && isQuestionPaused(pinned)) continue;
+			question = pinned;
+		}
+		if (!question) {
+			const available = availableTopicQuestions(task.topicId);
+			question = available.find((candidate) => !usedQuestionIds.has(candidate.id))
+				?? available[0];
+			if (!question && hasPausedTopicQuestion(task.topicId)) continue;
+		}
+		if (question) usedQuestionIds.add(question.id);
+		items.push(
+			makeQueueItem(`plan:${task.topicId}:${task.questionId ?? idx}`, topic, course, {
 				topicId: task.topicId,
 				fallbackTitle: task.title,
 				kind: task.kind,
 				reason: task.reason,
 				minutes: task.minutes,
 				question,
-			});
-		});
+			}),
+		);
+	}
+	return items;
 }
 
 /**
  * 按服务器 exam.questionIds 过滤快照并保持服务器给定顺序。
+ * 冻结试卷（含历史）照原样保留，即使题目后来暂停也继续显示与判分；
  * 缺失题目的编号直接跳过，绝不用其它题目补位或伪造答案；交卷报告也只认服务端 attempts。
  */
 export function buildExamQueue(
@@ -400,6 +472,9 @@ export function buildRedoQueue(
 	for (const record of records) {
 		if (record.attempt.correct) continue;
 		if (seen.has(record.question.id)) continue;
+		// 以最新快照的暂停状态为准，避免刚在其它页面暂停的错题被本地旧记录重新带进复做。
+		const latestQuestion = snapshot.questions.find((q) => q.id === record.question.id) ?? record.question;
+		if (isQuestionPaused(latestQuestion)) continue;
 		seen.add(record.question.id);
 		const topic = topicMap.get(record.question.topicId);
 		const course = topic ? courseMap.get(topic.courseId) : undefined;

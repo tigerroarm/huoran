@@ -21,7 +21,23 @@ export type ExamLearningCommand =
 	 */
 	| { action: "exam-get"; examId: string; openReport?: true };
 
-export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
+/** 学生手动暂停/恢复单题；相同状态重复提交保持幂等，不触发模型调用。 */
+export type PauseQuestionCommand = {
+	action: "pause-question";
+	questionId: string;
+	paused: boolean;
+};
+
+/** 暂停命令仅回传题目编号与当前暂停状态，不返回题干、解析或掌握证据。 */
+export interface PauseQuestionResult {
+	questionId: string;
+	paused: boolean;
+}
+
+export type ReviewLearningCommand = LearningCommand | ExamLearningCommand | PauseQuestionCommand;
+
+/** 兼容合并前 core 尚未声明 paused 的返回类型；暂停命令校验后只返回 questionId 与 paused。 */
+export type ReviewLearningResult = LearningResult & { paused?: boolean };
 
 /** 服务端结构化冲突码：当前题的共享未提交会话已在其他窗口结束或提交。 */
 export const SESSION_CLOSED_CONFLICT_CODE = "session_closed";
@@ -145,10 +161,18 @@ export async function fetchReviewLearningSnapshot(
  * 提交真实学习动作（start / hint / solution / answer / generate 等）。
  * 约束：前端绝不提前拦截无密钥状态，确保已有题目零密钥即可作答；若需要调用模型生成新题而未配密钥，由服务端返回具体错误。
  */
+export function sendLearningCommand(
+	command: PauseQuestionCommand,
+	fetchImpl?: typeof fetch,
+): Promise<PauseQuestionResult>;
+export function sendLearningCommand(
+	command: ReviewLearningCommand,
+	fetchImpl?: typeof fetch,
+): Promise<ReviewLearningResult>;
 export async function sendLearningCommand(
 	command: ReviewLearningCommand,
 	fetchImpl: typeof fetch = fetch,
-): Promise<LearningResult> {
+): Promise<ReviewLearningResult | PauseQuestionResult> {
 	const response = await fetchImpl(LEARNING_API_PATH, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
@@ -158,7 +182,28 @@ export async function sendLearningCommand(
 		const detail = await readErrorDetail(response, "操作未能完成，请稍后重试。");
 		throw new LearningApiError(detail.message, response.status, detail.code);
 	}
-	return (await response.json()) as LearningResult;
+	const payload = (await response.json()) as ReviewLearningResult | PauseQuestionResult;
+	if (command.action === "pause-question") {
+		const result = payload as Partial<PauseQuestionResult>;
+		if (
+			typeof result?.questionId !== "string"
+			|| result.questionId.trim().length === 0
+			|| typeof result.paused !== "boolean"
+		) {
+			throw new LearningApiError("暂停状态返回格式异常，请稍后重试。", 502);
+		}
+		return { questionId: result.questionId, paused: result.paused };
+	}
+	return payload as ReviewLearningResult;
+}
+
+/** 幂等暂停或恢复一道题；失败时沿用统一异常，不吞掉错误。 */
+export async function setQuestionPaused(
+	questionId: string,
+	paused: boolean,
+	fetchImpl: typeof fetch = fetch,
+): Promise<PauseQuestionResult> {
+	return sendLearningCommand({ action: "pause-question", questionId, paused }, fetchImpl);
 }
 
 /**
