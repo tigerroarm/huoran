@@ -8,7 +8,8 @@ import {
 	type LearningCourse,
 	type LearningStage,
 	type LearningTopic,
-	type PracticeQuestion,
+	type PlanningAttempt,
+	type PlanningQuestion,
 	type StudyTask,
 } from "./learning.ts";
 
@@ -40,7 +41,7 @@ export interface LearningPolicy {
 	prerequisiteStages?: LearningStage[];
 }
 
-function chronologically(attempts: GradedAttempt[]): GradedAttempt[] {
+function chronologically<T extends { at: number }>(attempts: T[]): T[] {
 	return attempts
 		.map((attempt, index) => ({ attempt, index }))
 		.sort((a, b) => a.attempt.at - b.attempt.at || a.index - b.index)
@@ -172,7 +173,7 @@ function taskMinutesFor(kind: StudyTask["kind"], policy?: LearningPolicy): numbe
 }
 
 /** 找出知识点当前仍未独立订正的错题题号，最近的排前面。 */
-function openErrorQuestionIds(topicId: string, attempts: GradedAttempt[]): string[] {
+function openErrorQuestionIds(topicId: string, attempts: PlanningAttempt[]): string[] {
 	const open = new Set<string>();
 	const latestWrongAt = new Map<string, number>();
 	for (const attempt of chronologically(attempts.filter((entry) => entry.topicId === topicId))) {
@@ -187,11 +188,11 @@ function openErrorQuestionIds(topicId: string, attempts: GradedAttempt[]): strin
 }
 
 function pickQuestion(
-	questions: PracticeQuestion[],
+	questions: PlanningQuestion[],
 	seen: Set<string>,
 	used: Set<string>,
 	preferredIds: string[],
-): PracticeQuestion | undefined {
+): PlanningQuestion | undefined {
 	if (questions.length === 0) return undefined;
 	// 订正错题时优先回到原错题，其余情况尽量匹配没见过的题。
 	for (const id of preferredIds) {
@@ -233,8 +234,8 @@ interface PlanCandidate {
 export interface PlanLearningInput {
 	courses: LearningCourse[];
 	topics: LearningTopic[];
-	questions: PracticeQuestion[];
-	attempts: GradedAttempt[];
+	questions: PlanningQuestion[];
+	attempts: PlanningAttempt[];
 	minutes: number;
 	now: number;
 	date: string;
@@ -278,7 +279,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		}
 	}
 
-	const questionsByTopic = new Map<string, PracticeQuestion[]>();
+	const questionsByTopic = new Map<string, PlanningQuestion[]>();
 	for (const question of input.questions) {
 		const list = questionsByTopic.get(question.topicId);
 		if (list) list.push(question);

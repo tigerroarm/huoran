@@ -3,7 +3,7 @@ import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { exportCourse } from "./learning-courses.ts";
 import { LearningError } from "./learning-session.ts";
-import { learningSnapshot } from "./learning-snapshot.ts";
+import { homeLearningSnapshot, learningSnapshot } from "./learning-snapshot.ts";
 import { resolveLearningQuiz } from "./learning-quiz.ts";
 import { recordEmbeddedQuiz, runLearningCommand, withLedger } from "./learning-service.ts";
 
@@ -52,7 +52,8 @@ export function learningGet(request: Request) {
 		const options = { now: Date.now(), timeZone: params.get("timeZone")?.slice(0, 80),
 			minutes: params.has("minutes") ? minutes.parse(Number(params.get("minutes"))) : undefined,
 			courseId: params.has("courseId") ? id.parse(params.get("courseId")) : undefined };
-		return Response.json(withLedger(store => learningSnapshot(store, options)), { headers });
+		const project = params.get("view") === "home" ? homeLearningSnapshot : learningSnapshot;
+		return Response.json(withLedger(store => project(store, options)), { headers });
 	} catch (error) { return failure(error); }
 }
 

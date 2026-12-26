@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { PATHS } from "../../config.ts";
-import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PracticeQuestion } from "../core/learning.ts";
+import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
 import type { PackQuestion } from "../core/course-pack.ts";
 
 export type StoredQuestion = PracticeQuestion & PackQuestion;
@@ -19,6 +19,13 @@ CREATE INDEX IF NOT EXISTS exams_course ON exams(course_id);
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_exam ON exams(course_id) WHERE submitted_at IS NULL;
 `;
 
+// SQLite 维护表达式索引，首页只读取判定依据，避免反序列化历次解析和学生长答案。
+const SUMMARY_INDEX = `
+CREATE INDEX IF NOT EXISTS summary_evidence ON attempts(topic_id, at, question_id,
+  json_extract(body,'$.correct'), json_extract(body,'$.assistance'), json_extract(body,'$.kind'));
+CREATE INDEX IF NOT EXISTS summary_questions ON questions(topic_id, id);
+`;
+
 const SCHEMA = `
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -33,14 +40,16 @@ CREATE INDEX IF NOT EXISTS topic_history ON attempts(topic_id, at);
 CREATE INDEX IF NOT EXISTS recent_activity ON attempts(at);
 CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mastered=1;
 ${EXAM_SCHEMA}
-PRAGMA user_version=2;
+${SUMMARY_INDEX}
+PRAGMA user_version=3;
 COMMIT;
 `;
 
-const MIGRATE_V1_V2 = `
+const MIGRATE_TO_V3 = `
 BEGIN IMMEDIATE;
 ${EXAM_SCHEMA}
-PRAGMA user_version=2;
+${SUMMARY_INDEX}
+PRAGMA user_version=3;
 COMMIT;
 `;
 
@@ -58,8 +67,8 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			if (version === 0) this.#db.exec(SCHEMA);
-			else if (version === 1) this.#db.exec(MIGRATE_V1_V2);
-			else if (version !== 2) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			else if (version === 1 || version === 2) this.#db.exec(MIGRATE_TO_V3);
+			else if (version !== 3) throw new Error("学习档案来自较新的版本，请先升级豁然。");
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -132,6 +141,25 @@ export class LearningLedger {
 	attempts(topicId?: string) {
 		return topicId === undefined ? this.#read<GradedAttempt>("SELECT body FROM attempts ORDER BY at, rowid")
 			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
+	}
+	questionIndex(courseId?: string): PlanningQuestion[] {
+		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		return this.#db.prepare(`SELECT id, topic_id FROM questions INDEXED BY summary_questions ${scope} ORDER BY rowid`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({ id: String(row.id), topicId: String(row.topic_id) }));
+	}
+	attemptIndex(courseId?: string): PlanningAttempt[] {
+		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		return this.#db.prepare(`SELECT topic_id, question_id, at, json_extract(body,'$.correct') AS correct,
+			json_extract(body,'$.assistance') AS assistance, json_extract(body,'$.kind') AS kind
+			FROM attempts INDEXED BY summary_evidence ${scope} ORDER BY at, rowid`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({
+				topicId: String(row.topic_id), questionId: String(row.question_id), at: Number(row.at), correct: row.correct === 1,
+				assistance: row.assistance as PlanningAttempt["assistance"], kind: row.kind as PlanningAttempt["kind"],
+			}));
+	}
+	courseAttempts(courseId?: string) {
+		return courseId === undefined ? this.attempts() : this.#read<GradedAttempt>(
+			"SELECT body FROM attempts WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?) ORDER BY at, rowid", courseId);
 	}
 	activitySince(since: number) {
 		return this.#db.prepare("SELECT at FROM attempts WHERE at>=? ORDER BY at").all(since).map(row => Number(row.at));

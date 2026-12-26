@@ -363,7 +363,7 @@ test("v1 学习档案原地迁移保留旧证据并兼容新版备份", t => {
 	}
 	const versionDb = new DatabaseSync(file, { readOnly: true });
 	try {
-		assert.equal(Number(versionDb.prepare("PRAGMA user_version").get()?.user_version), 2);
+		assert.equal(Number(versionDb.prepare("PRAGMA user_version").get()?.user_version), 3);
 	} finally {
 		versionDb.close();
 	}
@@ -376,5 +376,5 @@ test("v1 学习档案原地迁移保留旧证据并兼容新版备份", t => {
 	});
 	assert.equal(result.status, 0, result.stderr);
 	const manifest = JSON.parse(readFileSync(join(backup, "manifest.json"), "utf8"));
-	assert.deepEqual(manifest.schemaVersions.sqlite, [2]);
+	assert.deepEqual(manifest.schemaVersions.sqlite, [3]);
 });

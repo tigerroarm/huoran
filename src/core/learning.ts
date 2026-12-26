@@ -104,6 +104,14 @@ export interface LearningSnapshot {
 	};
 }
 
+/** 首页只展示任务和统计，不下载题干、学生作答或完整错题历史。 */
+export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistakes"> & {
+	openErrorsByCourse: Record<string, number>;
+};
+
+export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId">;
+export type PlanningAttempt = Pick<GradedAttempt, "topicId" | "questionId" | "at" | "correct" | "assistance" | "kind">;
+
 export interface LearningCourseInput {
 	title: string;
 	goal?: string;
