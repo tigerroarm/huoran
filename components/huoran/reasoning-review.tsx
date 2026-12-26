@@ -49,6 +49,10 @@ export const REASONING_REVIEW_JUDGMENT_LABEL: Record<ReasoningReviewJudgment, st
 	reference: "题目或参考答案待核对",
 };
 
+/** reference 的统一说明；外层题目上下文与单独批阅共用，避免同一区域重复。 */
+export const REASONING_REVIEW_REFERENCE_NOTE =
+	"成绩暂按题库记录，请对照原题或教材。评语仅作参考，不改成绩和掌握度。";
+
 export function parseReasoningReview(raw: unknown): ReasoningReviewResult | null {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
 	const record = raw as Record<string, unknown>;
@@ -118,6 +122,8 @@ export interface ReasoningReviewProps {
 	className?: string;
 	/** 批阅成功（含已有快照）时回传判定，供外层对分歧项改用中性展示。 */
 	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
+	/** 外层同一题上下文已展示 reference 判定和说明时传 true，避免重复。 */
+	hideReferenceSummary?: boolean;
 }
 
 /**
@@ -125,7 +131,13 @@ export interface ReasoningReviewProps {
  * 仅已提交且写了思路的作答可见；首次点击先内联确认，确认后只 POST attemptId。
  * 切题或卸载时作废旧请求并中止网络调用，迟到响应不得串到新作答。
  */
-export function ReasoningReview({ attempt, fetchImpl, className, onJudgment }: ReasoningReviewProps) {
+export function ReasoningReview({
+	attempt,
+	fetchImpl,
+	className,
+	onJudgment,
+	hideReferenceSummary = false,
+}: ReasoningReviewProps) {
 	const attemptId = typeof attempt.id === "string" ? attempt.id : "";
 	const hasReasoning = typeof attempt.reasoning === "string" && attempt.reasoning.trim().length > 0;
 	if (!hasReasoning || attemptId.trim().length === 0) return null;
@@ -138,6 +150,7 @@ export function ReasoningReview({ attempt, fetchImpl, className, onJudgment }: R
 			fetchImpl={fetchImpl}
 			className={className}
 			onJudgment={onJudgment}
+			hideReferenceSummary={hideReferenceSummary}
 		/>
 	);
 }
@@ -150,12 +163,14 @@ function ReasoningReviewBody({
 	fetchImpl,
 	className,
 	onJudgment,
+	hideReferenceSummary,
 }: {
 	attemptId: string;
 	rawReview: unknown;
 	fetchImpl?: typeof fetch;
 	className?: string;
 	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
+	hideReferenceSummary: boolean;
 }) {
 	const propReview = useMemo(() => parseReasoningReview(rawReview), [rawReview]);
 	const propReviewKey = propReview
@@ -278,9 +293,11 @@ function ReasoningReviewBody({
 							/>
 							思路检查
 						</span>
-						<span className="rounded-sm bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-secondary)]">
-							{REASONING_REVIEW_JUDGMENT_LABEL[result.judgment]}
-						</span>
+						{!(hideReferenceSummary && result.judgment === "reference") && (
+							<span className="rounded-sm bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-secondary)]">
+								{REASONING_REVIEW_JUDGMENT_LABEL[result.judgment]}
+							</span>
+						)}
 					</div>
 					<p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]">
 						{result.feedback}
@@ -290,9 +307,11 @@ function ReasoningReviewBody({
 						{result.nextStep}
 					</p>
 					{result.judgment === "reference" ? (
-						<p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-							评语仅作参考，不改成绩和掌握度。成绩暂按题库记录，请对照原题或教材。
-						</p>
+						hideReferenceSummary ? null : (
+							<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+								{REASONING_REVIEW_REFERENCE_NOTE}
+							</p>
+						)
 					) : (
 						<p className="text-xs leading-relaxed text-[var(--text-muted)]">
 							只针对你写下的思路，评语仅供自查，不改成绩和掌握度。

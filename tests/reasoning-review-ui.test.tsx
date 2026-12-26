@@ -161,6 +161,12 @@ const secondQuestion: PracticeQuestion = {
 
 const SECRET_EXPLANATION = "保密解析_可导必连续但导函数不一定连续";
 const SECRET_REASONING = "我写下的思路_因为可导定义先推出连续";
+const REFERENCE_LABEL = "题目或参考答案待核对";
+const REFERENCE_NOTE = "成绩暂按题库记录，请对照原题或教材。评语仅作参考，不改成绩和掌握度。";
+
+function countOccurrences(text: string, needle: string): number {
+	return text.split(needle).length - 1;
+}
 
 function makeAttempt(overrides: Partial<AttemptWithReview> = {}): AttemptWithReview {
 	return {
@@ -843,6 +849,31 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 		assert.equal(commands.filter((cmd) => cmd.action === "exam-get").length, 1);
 	});
 
+	it("单独 ReasoningReview 遇到 reference 时仍自足展示判定与完整说明", async () => {
+		const standaloneAttempt = makeAttempt({
+			id: "att-standalone-ref",
+			reasoning: SECRET_REASONING,
+			reasoningReview: {
+				judgment: "reference",
+				feedback: "独立批阅反馈。",
+				nextStep: "对照教材核对。",
+			},
+		});
+		const fetchImpl: typeof fetch = async () => {
+			throw new Error("已有快照不应发起网络请求");
+		};
+		await mount(<ReasoningReview attempt={standaloneAttempt} fetchImpl={fetchImpl} />);
+		const feedback = document.querySelector<HTMLElement>('[data-testid="reason-review-feedback-att-standalone-ref"]');
+		assert.ok(feedback);
+		const text = feedback.textContent ?? "";
+		assert.equal(feedback.getAttribute("data-judgment"), "reference");
+		assert.equal(countOccurrences(text, REFERENCE_LABEL), 1);
+		assert.equal(countOccurrences(text, REFERENCE_NOTE), 1);
+		assert.match(text, /思路检查/);
+		assert.match(text, /独立批阅反馈。/);
+		assert.match(text, /自查建议：/);
+	});
+
 	it("练习首次批阅返回 reference 时实时取消红绿断言，中性展示分歧项且不改成绩", async () => {
 		const { fetchMock, commands, reasoningRequests } = basePracticeFetch({
 			reasoning: async () => Response.json({
@@ -872,9 +903,10 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 		assert.match(feedbackText, /你的选择： B/);
 		assert.match(feedbackText, /题库答案： A/);
 		assert.match(feedbackText, /题库解析：/);
-		assert.match(feedbackText, /题库错因提示：/);
-		assert.match(feedbackText, /成绩暂按题库记录，请对照原题或教材/);
-		assert.match(feedbackText, /评语仅作参考/);
+		assert.equal(countOccurrences(feedbackText, REFERENCE_LABEL), 1, "同一题上下文只保留一次 reference 判定");
+		assert.equal(countOccurrences(feedbackText, REFERENCE_NOTE), 1, "同一题上下文只保留一次完整说明");
+		assert.doesNotMatch(feedbackText, /题库错因提示|混淆了导函数连续与原函数连续/);
+		assert.equal(document.querySelector('[data-testid="practice-feedback-error"]'), null, "reference 时隐藏误导性错因");
 		assert.match(feedbackText, /题目参考答案可能有误/);
 		assert.doesNotMatch(feedbackText, /这题答错了|回答正确|正确答案是/);
 		assert.ok(!feedback.className.includes("semantic-stuck"));
@@ -887,10 +919,10 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 			assert.ok(!option.className.includes("semantic-mastered"), "分歧项选项不得保留绿色断言");
 			assert.ok(!option.className.includes("semantic-stuck"), "分歧项选项不得保留红色断言");
 		}
-		assert.match(
-			document.querySelector('[data-testid="reason-review-feedback-att-1"]')?.textContent ?? "",
-			/题目或参考答案待核对/,
-		);
+		const reviewText = document.querySelector('[data-testid="reason-review-feedback-att-1"]')?.textContent ?? "";
+		assert.match(reviewText, /思路检查/);
+		assert.match(reviewText, /题目参考答案可能有误/);
+		assert.doesNotMatch(reviewText, /题目或参考答案待核对|成绩暂按题库记录/, "嵌套批阅区不重复外层判定与说明");
 		assert.equal(commands.filter((cmd) => cmd.action === "answer").length, 1, "思路批阅不得改写提交记录");
 	});
 
@@ -923,11 +955,15 @@ describe("ReasoningReview 错题本与已交卷报告接入", () => {
 		const feedback = document.querySelector<HTMLElement>('[data-testid="practice-feedback"]');
 		assert.ok(feedback);
 		assert.equal(feedback.getAttribute("data-judgment"), "reference");
-		assert.match(feedback.textContent ?? "", /题目或参考答案待核对/);
-		assert.match(feedback.textContent ?? "", /你的选择： C/);
-		assert.match(feedback.textContent ?? "", /题库答案： A/);
-		assert.match(feedback.textContent ?? "", /成绩暂按题库记录，请对照原题或教材/);
-		assert.doesNotMatch(feedback.textContent ?? "", /这题答错了/);
+		const snapshotFeedbackText = feedback.textContent ?? "";
+		assert.equal(countOccurrences(snapshotFeedbackText, REFERENCE_LABEL), 1);
+		assert.equal(countOccurrences(snapshotFeedbackText, REFERENCE_NOTE), 1);
+		assert.match(snapshotFeedbackText, /你的选择： C/);
+		assert.match(snapshotFeedbackText, /题库答案： A/);
+		assert.match(snapshotFeedbackText, /题库解析：/);
+		assert.doesNotMatch(snapshotFeedbackText, /题库错因提示|混淆了导函数连续与原函数连续/);
+		assert.equal(document.querySelector('[data-testid="practice-feedback-error"]'), null);
+		assert.doesNotMatch(snapshotFeedbackText, /这题答错了/);
 		assert.equal(document.querySelector('[aria-label="正确答案"]'), null);
 		assert.equal(document.querySelector('[aria-label="你的错误选择"]'), null);
 
@@ -1062,6 +1098,7 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 			correct: false,
 			reasoning: SECRET_REASONING,
 			error: "题库可能错因提示。",
+			errorPattern: "自动错因标签",
 			explanation: SECRET_EXPLANATION,
 			reasoningReview: {
 				judgment: "reference",
@@ -1078,6 +1115,7 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 			correct: false,
 			reasoning: SECRET_REASONING,
 			error: "实时批阅前的错因提示。",
+			errorPattern: "实时自动错因",
 			explanation: SECRET_EXPLANATION,
 		});
 		const q1: PracticeQuestion = { ...question, id: "mq1" };
@@ -1135,14 +1173,23 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 		const panel1 = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq1"]');
 		assert.ok(panel1);
 		const panel1Text = panel1.textContent ?? "";
-		assert.match(panel1Text, /题目或参考答案待核对/);
+		assert.equal(countOccurrences(panel1Text, REFERENCE_LABEL), 1, "错题解法只保留一次 reference 判定");
+		assert.equal(countOccurrences(panel1Text, REFERENCE_NOTE), 1, "错题解法只保留一次完整说明");
 		assert.match(panel1Text, /你的选择：/);
 		assert.match(panel1Text, /题库答案：/);
 		assert.match(panel1Text, /题库解析/);
-		assert.match(panel1Text, /成绩暂按题库记录，请对照原题或教材/);
-		assert.match(panel1Text, /评语仅作参考/);
 		assert.match(panel1Text, /快照提示参考答案待核对/);
-		assert.doesNotMatch(panel1Text, /当时的选择|正确答案：|正确解法|可能的原因/);
+		assert.doesNotMatch(panel1Text, /当时的选择|正确答案：|正确解法|可能的原因|题库错因提示|题库可能错因提示|错因标签|自动错因标签/);
+		assert.equal(panel1.querySelector('[data-testid="mistake-error-reason-mq1"]'), null, "reference 时隐藏误导性错因");
+		assert.equal(panel1.querySelector('[data-testid="mistake-error-pattern-mq1"]'), null, "reference 时隐藏自动错因归类");
+		assert.equal(
+			panel1.querySelector('[data-testid="mistake-disputed-note-mq1"]')?.textContent?.trim(),
+			REFERENCE_NOTE,
+		);
+		const review1Text = panel1.querySelector('[data-testid="reason-review-feedback-att-m-cached"]')?.textContent ?? "";
+		assert.match(review1Text, /思路检查/);
+		assert.match(review1Text, /快照提示参考答案待核对/);
+		assert.doesNotMatch(review1Text, /题目或参考答案待核对|成绩暂按题库记录/, "嵌套批阅区不重复外层判定与说明");
 		assert.ok(!panel1.innerHTML.includes("semantic-stuck"), "分歧项详情不得保留红色断言");
 		assert.ok(!panel1.innerHTML.includes("semantic-mastered"), "分歧项详情不得保留绿色断言");
 		assert.equal(
@@ -1151,25 +1198,35 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 			"已有错题记录状态保持原样，不伪造改分",
 		);
 
+		await click('[data-testid="mistake-toggle-history-mq1"]');
+		const history1 = document.querySelector<HTMLElement>('[data-testid="mistake-history-panel-mq1"]');
+		assert.ok(history1);
+		const history1Text = history1.textContent ?? "";
+		assert.equal(countOccurrences(history1Text, REFERENCE_LABEL), 1);
+		assert.equal(countOccurrences(history1Text, REFERENCE_NOTE), 1);
+		assert.doesNotMatch(history1Text, /题库错因提示|题库可能错因提示|自动错因标签/);
+
 		await click('[data-testid="mistake-toggle-solution-mq2"]');
-		assert.match(
-			document.querySelector('[data-testid="mistake-solution-panel-mq2"]')?.textContent ?? "",
-			/正确解法/,
-			"实时批阅返回前其他题仍按普通详情显示",
-		);
+		const panel2Before = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq2"]')?.textContent ?? "";
+		assert.match(panel2Before, /正确解法/, "实时批阅返回前其他题仍按普通详情显示");
+		assert.match(panel2Before, /可能的原因/);
+		assert.match(panel2Before, /实时批阅前的错因提示/);
+		assert.match(panel2Before, /错因标签：实时自动错因/);
 		await click('[data-testid="reason-review-open-att-m-live"]');
 		await click('[data-testid="reason-review-confirm-att-m-live"]');
 		assert.deepEqual(reasoningRequests, [{ attemptId: "att-m-live" }]);
 		const panel2 = document.querySelector<HTMLElement>('[data-testid="mistake-solution-panel-mq2"]');
 		assert.ok(panel2);
 		const panel2Text = panel2.textContent ?? "";
-		assert.match(panel2Text, /题目或参考答案待核对/);
+		assert.equal(countOccurrences(panel2Text, REFERENCE_LABEL), 1);
+		assert.equal(countOccurrences(panel2Text, REFERENCE_NOTE), 1);
 		assert.match(panel2Text, /你的选择：/);
 		assert.match(panel2Text, /题库答案：/);
 		assert.match(panel2Text, /题库解析/);
-		assert.match(panel2Text, /成绩暂按题库记录，请对照原题或教材/);
 		assert.match(panel2Text, /实时批阅提示参考答案待核对/);
-		assert.doesNotMatch(panel2Text, /当时的选择|正确答案：|正确解法|可能的原因/);
+		assert.doesNotMatch(panel2Text, /当时的选择|正确答案：|正确解法|可能的原因|题库错因提示|实时批阅前的错因提示|错因标签|实时自动错因/);
+		assert.equal(panel2.querySelector('[data-testid="mistake-error-reason-mq2"]'), null);
+		assert.equal(panel2.querySelector('[data-testid="mistake-error-pattern-mq2"]'), null);
 		assert.ok(!panel2.innerHTML.includes("semantic-stuck"));
 		assert.ok(!panel2.innerHTML.includes("semantic-mastered"));
 	});
@@ -1185,6 +1242,7 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 			correct: false,
 			reasoning: SECRET_REASONING,
 			error: "题库记录的具体错因提示",
+			errorPattern: "报告自动错因",
 			explanation: SECRET_EXPLANATION,
 			reasoningReview: {
 				judgment: "reference",
@@ -1245,13 +1303,21 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 		const item0 = report.querySelector<HTMLElement>('[data-testid="exam-report-item-0"]');
 		assert.ok(item0);
 		const item0Text = item0.textContent ?? "";
-		assert.match(item0Text, /题目或参考答案待核对/);
+		assert.equal(countOccurrences(item0Text, REFERENCE_LABEL), 1, "考后报告同一题只保留一次 reference 判定");
+		assert.equal(countOccurrences(item0Text, REFERENCE_NOTE), 1, "考后报告同一题只保留一次完整说明");
 		assert.match(item0Text, /你的选择：/);
 		assert.match(item0Text, /题库答案：/);
 		assert.match(item0Text, /题库解析/);
-		assert.match(item0Text, /成绩暂按题库记录，请对照原题或教材/);
-		assert.match(item0Text, /评语仅作参考/);
-		assert.doesNotMatch(item0Text, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因/);
+		assert.match(item0Text, /报告快照参考待核对/);
+		assert.doesNotMatch(item0Text, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因|题库错因提示|题库记录的具体错因提示|报告自动错因/);
+		assert.equal(
+			item0.querySelector('[data-testid="exam-report-disputed-note-0"]')?.textContent?.trim(),
+			REFERENCE_NOTE,
+		);
+		const reportReviewText = item0.querySelector('[data-testid="reason-review-feedback-att-report-ref"]')?.textContent ?? "";
+		assert.match(reportReviewText, /思路检查/);
+		assert.match(reportReviewText, /报告快照参考待核对/);
+		assert.doesNotMatch(reportReviewText, /题目或参考答案待核对|成绩暂按题库记录/, "嵌套批阅区不重复外层判定与说明");
 		assert.ok(!item0.innerHTML.includes("semantic-stuck"), "报告分歧项不得保留红色断言");
 		assert.ok(!item0.innerHTML.includes("semantic-mastered"), "报告分歧项不得保留绿色断言");
 		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="题目或参考答案待核对"]'));
@@ -1277,6 +1343,7 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 			correct: false,
 			reasoning: SECRET_REASONING,
 			error: "报告里的错因提示",
+			errorPattern: "实时报告自动错因",
 			explanation: SECRET_EXPLANATION,
 		});
 		const exam: LearningExam = {
@@ -1323,7 +1390,9 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 		assert.ok(report);
 		const scoreBefore = report.querySelector('p.lh-tabular')?.textContent ?? "";
 		assert.match(scoreBefore, /答对 0 题 · 正确率 0%/);
-		assert.match(report.querySelector('[data-testid="exam-report-item-0"]')?.textContent ?? "", /回答错误/);
+		const liveItemBefore = report.querySelector('[data-testid="exam-report-item-0"]')?.textContent ?? "";
+		assert.match(liveItemBefore, /回答错误/);
+		assert.match(liveItemBefore, /可能的原因：报告里的错因提示/);
 		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="需复做"]'));
 
 		await click('[data-testid="reason-review-open-att-report-live"]');
@@ -1332,13 +1401,21 @@ describe("ReasoningReview 分歧项在错题本与已交卷报告的中性展示
 		const item = report.querySelector<HTMLElement>('[data-testid="exam-report-item-0"]');
 		assert.ok(item);
 		const itemText = item.textContent ?? "";
-		assert.match(itemText, /题目或参考答案待核对/);
+		assert.equal(countOccurrences(itemText, REFERENCE_LABEL), 1);
+		assert.equal(countOccurrences(itemText, REFERENCE_NOTE), 1);
 		assert.match(itemText, /你的选择：/);
 		assert.match(itemText, /题库答案：/);
 		assert.match(itemText, /题库解析/);
-		assert.match(itemText, /成绩暂按题库记录，请对照原题或教材/);
 		assert.match(itemText, /实时报告批阅提示参考待核对/);
-		assert.doesNotMatch(itemText, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因/);
+		assert.doesNotMatch(itemText, /回答错误|回答正确|我的答案：|正确答案：|正确解法|可能的原因|题库错因提示|报告里的错因提示|实时报告自动错因/);
+		assert.equal(
+			item.querySelector('[data-testid="exam-report-disputed-note-0"]')?.textContent?.trim(),
+			REFERENCE_NOTE,
+		);
+		const liveReviewText = item.querySelector('[data-testid="reason-review-feedback-att-report-live"]')?.textContent ?? "";
+		assert.match(liveReviewText, /思路检查/);
+		assert.match(liveReviewText, /实时报告批阅提示参考待核对/);
+		assert.doesNotMatch(liveReviewText, /题目或参考答案待核对|成绩暂按题库记录/, "嵌套批阅区不重复外层判定与说明");
 		assert.ok(!item.innerHTML.includes("semantic-stuck"));
 		assert.ok(!item.innerHTML.includes("semantic-mastered"));
 		assert.ok(document.querySelector('[data-testid="queue-item-0"] [aria-label="题目或参考答案待核对"]'));

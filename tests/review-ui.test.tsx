@@ -2556,6 +2556,14 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 
 		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
 		assert.ok(!document.body.textContent!.includes("未解决错题"), "考试期间不显示会随作答变化的统计");
+		const examQueueItem = document.querySelector<HTMLElement>('[data-testid="queue-item-0"]');
+		assert.ok(examQueueItem);
+		assert.match(examQueueItem.textContent ?? "", /2 分钟/);
+		assert.doesNotMatch(examQueueItem.textContent ?? "", /\d+m\b/);
+		const examMinutes = [...examQueueItem.querySelectorAll("span")].find(
+			(span) => span.textContent?.trim() === "2 分钟",
+		);
+		assert.ok(examMinutes?.className.includes("whitespace-nowrap"), "考试队列时长单位不拆行");
 
 		// 先跳到第 2 题作答，第 1 题仍漏答。
 		await click('[data-testid="queue-item-1"]');

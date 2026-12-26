@@ -63,7 +63,13 @@ import {
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
-import { ReasoningReview, parseReasoningReview, type ReasoningReviewJudgment } from "./reasoning-review";
+import {
+	REASONING_REVIEW_JUDGMENT_LABEL,
+	REASONING_REVIEW_REFERENCE_NOTE,
+	ReasoningReview,
+	parseReasoningReview,
+	type ReasoningReviewJudgment,
+} from "./reasoning-review";
 
 export interface ReviewExamProps {
 	snapshot: ReviewSnapshot;
@@ -1678,9 +1684,11 @@ export function ReviewExam({
 															<LockIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-label="已锁定" />
 														) : null}
 													</div>
-													<div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-														<span>{TASK_KIND_LABEL[item.kind]}</span>
-														<span className="lh-tabular font-mono">{item.minutes}m</span>
+													<div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+														<span className="min-w-0 break-words">{TASK_KIND_LABEL[item.kind]}</span>
+														<span className="lh-tabular shrink-0 font-mono whitespace-nowrap">
+															{item.minutes} 分钟
+														</span>
 													</div>
 												</div>
 											</button>
@@ -2149,8 +2157,11 @@ function ExamReportPanel({
 								</span>
 								{attempt ? (
 									referenceDisputed ? (
-										<span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)]">
-											<AlertCircleIcon className="size-3.5" /> 题目或参考答案待核对
+										<span className="inline-flex min-w-0 items-start gap-1 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+											<AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+											<span className="min-w-0 break-words">
+												{REASONING_REVIEW_JUDGMENT_LABEL.reference}
+											</span>
 										</span>
 									) : attempt.correct ? (
 										<span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--semantic-mastered)]">
@@ -2198,7 +2209,7 @@ function ExamReportPanel({
 									<p>
 										{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
 									</p>
-									{attempt.error && (
+									{!referenceDisputed && attempt.error && (
 										<p
 											className={cn(
 												"text-base leading-relaxed",
@@ -2208,7 +2219,7 @@ function ExamReportPanel({
 											)}
 										>
 											<span className="font-semibold">
-												{referenceDisputed ? "题库错因提示：" : "可能的原因："}
+												可能的原因：
 											</span>
 											{attempt.error}
 										</p>
@@ -2224,13 +2235,14 @@ function ExamReportPanel({
 											data-testid={`exam-report-disputed-note-${idx}`}
 											className="text-xs leading-relaxed text-[var(--text-secondary)]"
 										>
-											成绩暂按题库记录，请对照原题或教材。评语仅作参考。
+											{REASONING_REVIEW_REFERENCE_NOTE}
 										</p>
 									)}
 									<ReasoningReview
 										attempt={attempt}
 										fetchImpl={fetchImpl}
 										onJudgment={onReviewJudgment}
+										hideReferenceSummary={referenceDisputed}
 										className="border-t border-[var(--border-hairline)] pt-3"
 									/>
 								</div>

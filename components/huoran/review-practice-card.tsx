@@ -38,7 +38,13 @@ import {
 	QUESTION_SOURCE_LABEL,
 	formatOptionLetter,
 } from "./review-model";
-import { ReasoningReview, parseReasoningReview, type ReasoningReviewJudgment } from "./reasoning-review";
+import {
+	REASONING_REVIEW_JUDGMENT_LABEL,
+	REASONING_REVIEW_REFERENCE_NOTE,
+	ReasoningReview,
+	parseReasoningReview,
+	type ReasoningReviewJudgment,
+} from "./reasoning-review";
 
 function isSameMaterialReference(a: MaterialReference, b: MaterialReference): boolean {
 	return a.id === b.id
@@ -1061,11 +1067,13 @@ export function ReviewPracticeCard({
 								: "border-[var(--semantic-stuck)]",
 					)}
 				>
-					<div className="flex items-center gap-2 text-base font-semibold">
+					<div className="flex flex-wrap items-center gap-2 text-base font-semibold">
 						{referenceDisputed ? (
 							<>
-								<AlertCircleIcon className="size-4 text-[var(--text-secondary)]" aria-hidden="true" />
-								<span className="text-[var(--text-secondary)]">题目或参考答案待核对</span>
+								<AlertCircleIcon className="size-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+								<span className="min-w-0 break-words text-[var(--text-secondary)]">
+									{REASONING_REVIEW_JUDGMENT_LABEL.reference}
+								</span>
 							</>
 						) : attempt.correct ? (
 							<>
@@ -1102,9 +1110,9 @@ export function ReviewPracticeCard({
 							</p>
 							<p
 								data-testid="practice-feedback-disputed-note"
-								className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+								className="mt-2 break-words text-xs leading-relaxed text-[var(--text-secondary)]"
 							>
-								成绩暂按题库记录，请对照原题或教材。评语仅作参考。
+								{REASONING_REVIEW_REFERENCE_NOTE}
 							</p>
 						</>
 					) : (
@@ -1120,9 +1128,9 @@ export function ReviewPracticeCard({
 						</p>
 					)}
 
-					{attempt.error && (
+					{!referenceDisputed && attempt.error && (
 						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
-							<span className="font-semibold">{referenceDisputed ? "题库错因提示：" : "可能的原因："}</span>
+							<span className="font-semibold">可能的原因：</span>
 							{attempt.error}
 						</p>
 					)}
@@ -1136,6 +1144,7 @@ export function ReviewPracticeCard({
 						attempt={attempt}
 						fetchImpl={fetchImpl}
 						onJudgment={handleReviewJudgment}
+						hideReferenceSummary={referenceDisputed}
 						className="mt-3"
 					/>
 

@@ -25,7 +25,13 @@ import { MaterialSourceLink } from "./material-source-link";
 import { readMaterialRef } from "./material-types";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
-import { ReasoningReview, parseReasoningReview, type ReasoningReviewJudgment } from "./reasoning-review";
+import {
+	REASONING_REVIEW_JUDGMENT_LABEL,
+	REASONING_REVIEW_REFERENCE_NOTE,
+	ReasoningReview,
+	parseReasoningReview,
+	type ReasoningReviewJudgment,
+} from "./reasoning-review";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
 import { MISTAKE_VIEW_ERROR, recordMistakeView, type MistakeViewSection } from "./mistake-view-record";
 
@@ -248,7 +254,7 @@ export function MistakeCard({
 						</span>
 					)}
 
-					{repeatedErrorCount > 1 && (
+					{repeatedErrorCount > 1 && !referenceDisputed && (
 						<span
 							data-testid={`mistake-repeat-error-${question.id}`}
 							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
@@ -336,7 +342,7 @@ export function MistakeCard({
 			)}
 
 			{/* 同知识点跨题提醒：展开前只给数量与查看提示，绝不在 DOM 中提前泄露具体标签 */}
-			{sharedErrorPattern && (
+			{sharedErrorPattern && !referenceDisputed && (
 				<div
 					data-testid={`mistake-shared-pattern-${question.id}`}
 					className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
@@ -467,9 +473,17 @@ export function MistakeCard({
 			{detailsOpen && (
 				<section
 					data-testid={`mistake-solution-panel-${question.id}`}
-					aria-label={referenceDisputed ? "错因与题库解析" : "错因与正确解法"}
+					aria-label={referenceDisputed ? "题库解析" : "错因与正确解法"}
 					className="mt-4 space-y-3 border-t border-[var(--border-hairline)] pt-4 text-sm"
 				>
+					{referenceDisputed && (
+						<p className="flex min-w-0 items-start gap-1.5 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+							<AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+							<span className="min-w-0 break-words">
+								{REASONING_REVIEW_JUDGMENT_LABEL.reference}
+							</span>
+						</p>
+					)}
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
 						<p className="mt-1 text-[var(--text-primary)]">
@@ -492,31 +506,23 @@ export function MistakeCard({
 						</p>
 					</div>
 
-					<div className="border-t border-[var(--border-hairline)] pt-3">
-						<h3
-							className={cn(
-								"text-xs font-semibold",
-								referenceDisputed ? "text-[var(--text-secondary)]" : "text-[var(--semantic-stuck)]",
-							)}
-						>
-							{referenceDisputed ? "题库错因提示" : "可能的原因"}
-						</h3>
-						<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
-							{attempt.error
-								|| (referenceDisputed
-									? "题库未记录具体错因，请对照原题或教材核对。"
-									: "可能存在推导偏差，建议对照下方正确解法复核关键条件。")}
-						</p>
-						{errorPattern && (
-							<p
-								data-testid={`mistake-error-pattern-${question.id}`}
-								className="mt-1.5 text-xs text-[var(--text-secondary)]"
-							>
-								错因标签：
-								<span className="font-medium text-[var(--text-primary)]">{errorPattern}</span>
+					{!referenceDisputed && (
+						<div className="border-t border-[var(--border-hairline)] pt-3">
+							<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">可能的原因</h3>
+							<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+								{attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"}
 							</p>
-						)}
-					</div>
+							{errorPattern && (
+								<p
+									data-testid={`mistake-error-pattern-${question.id}`}
+									className="mt-1.5 text-xs text-[var(--text-secondary)]"
+								>
+									错因标签：
+									<span className="font-medium text-[var(--text-primary)]">{errorPattern}</span>
+								</p>
+							)}
+						</div>
+					)}
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
 						<h3
@@ -545,9 +551,9 @@ export function MistakeCard({
 						{referenceDisputed && (
 							<p
 								data-testid={`mistake-disputed-note-${question.id}`}
-								className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+								className="mt-2 break-words text-xs leading-relaxed text-[var(--text-secondary)]"
 							>
-								题目或参考答案待核对。成绩暂按题库记录，请对照原题或教材。评语仅作参考。
+								{REASONING_REVIEW_REFERENCE_NOTE}
 							</p>
 						)}
 					</div>
@@ -556,6 +562,7 @@ export function MistakeCard({
 						attempt={attempt}
 						fetchImpl={fetchImpl}
 						onJudgment={handleReviewJudgment}
+						hideReferenceSummary={referenceDisputed}
 						className="border-t border-[var(--border-hairline)] pt-3"
 					/>
 				</section>
@@ -614,22 +621,12 @@ export function MistakeCard({
 											<span className="font-mono font-semibold">{formatOptionLetter(entry.choice)}</span>
 											{entry.reasoning ? ` · 思路：${entry.reasoning}` : ""}
 										</p>
-										{!entry.correct && entry.error && (
-											<p
-												className={cn(
-													"mt-1",
-													entryReference
-														? "text-[var(--text-secondary)]"
-														: "text-[var(--semantic-stuck)]",
-												)}
-											>
-												{entryReference ? "题库错因提示：" : "错因："}
-												{entry.error}
-											</p>
+										{!entryReference && !entry.correct && entry.error && (
+											<p className="mt-1 text-[var(--semantic-stuck)]">错因：{entry.error}</p>
 										)}
 										{entryReference && (
-											<p className="mt-1 text-[var(--text-secondary)]">
-												成绩暂按题库记录，请对照原题或教材。
+											<p className="mt-1 break-words text-[var(--text-secondary)]">
+												{REASONING_REVIEW_REFERENCE_NOTE}
 											</p>
 										)}
 									</li>
