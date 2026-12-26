@@ -4,21 +4,35 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import {
+	ActivityIcon,
 	BookOpenIcon,
 	BrainIcon,
 	ClipboardCheckIcon,
 	FileTextIcon,
+	FolderOpenIcon,
 	HomeIcon,
 	MoonIcon,
 	NetworkIcon,
+	NotebookPenIcon,
 	PenLineIcon,
+	PlayCircleIcon,
+	PlusIcon,
+	RotateCcwIcon,
 	SearchIcon,
 	SettingsIcon,
 	SlidersHorizontalIcon,
-	SparklesIcon,
 	SunIcon,
 } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
+import {
+	COMMAND_PALETTE_DEFAULT_LIMITS,
+	LEARNING_TOOL_LINKS,
+	openLearningTools,
+	PRIMARY_NAV_ITEMS,
+	slicePaletteCollection,
+	type LearningToolHref,
+	type PrimaryNavHref,
+} from "@/components/huoran/navigation";
 import { useAppearance } from "@/components/settings/appearance";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
 import { useFormatBinding } from "@/components/shortcut-label";
@@ -32,6 +46,25 @@ export function openCommandPalette(): void {
 
 const LIGHT_THEME_ID = "ivory";
 const DARK_THEME_ID = "default";
+
+const PRIMARY_NAV_ICONS: Record<PrimaryNavHref, typeof HomeIcon> = {
+	"/": HomeIcon,
+	"/courses": BookOpenIcon,
+	"/materials": FolderOpenIcon,
+	"/mistakes": NotebookPenIcon,
+	"/review": RotateCcwIcon,
+};
+
+const LEARNING_TOOL_ICONS: Record<LearningToolHref, typeof NetworkIcon> = {
+	"/atlas": NetworkIcon,
+	"/handbooks": FileTextIcon,
+	"/memory": BrainIcon,
+};
+
+const GROUP_HEADING_CLASS =
+	"[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]";
+
+const GROUP_DIVIDER_CLASS = `mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 ${GROUP_HEADING_CLASS}`;
 
 interface PaletteData {
 	chats: ChatListItem[];
@@ -162,9 +195,11 @@ export function CommandPalette() {
 		(e) => e.kind !== "misconception" && e.kind !== "weakness",
 	);
 
-	// Limit only default suggestions; cmdk searches the complete collection.
-	const searching = query.trim().length > 0;
+	// 仅在空查询时限制默认推荐条数，输入关键词时保留全量集合交给 cmdk 检索历史数据。
 	const memoryEntries = [...stuckEntries, ...otherMemoryEntries];
+	const visibleChats = slicePaletteCollection(data.chats, query, COMMAND_PALETTE_DEFAULT_LIMITS.chats);
+	const visibleHandbooks = slicePaletteCollection(data.handbooks, query, COMMAND_PALETTE_DEFAULT_LIMITS.handbooks);
+	const visibleMemoryEntries = slicePaletteCollection(memoryEntries, query, COMMAND_PALETTE_DEFAULT_LIMITS.memory);
 
 	return (
 		<HostDialog
@@ -206,22 +241,13 @@ export function CommandPalette() {
 						{loading ? "正在检索学习空间…" : "没有找到匹配的学习记录、讲义或命令。"}
 					</Command.Empty>
 
-					<Command.Group
-						heading="快捷操作"
-						className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
-					>
+					<Command.Group heading="快捷操作" className={GROUP_HEADING_CLASS}>
 						<PaletteItem
-							value="开始学新知识 新建学习记录 new teach"
+							value="新建学习 开始学新知识 新建学习记录 new teach"
 							onSelect={() => run(() => router.push("/chat/new"))}
-							icon={<SparklesIcon className="size-4" />}
-							label="开始学新知识"
+							icon={<PlusIcon className="size-4" />}
+							label="新建学习"
 							shortcut={formatLabel("mod+n")}
-						/>
-						<PaletteItem
-							value="开始刷题巩固 练习 practice quiz"
-							onSelect={() => run(() => router.push("/chat/new?mode=practice"))}
-							icon={<ClipboardCheckIcon className="size-4" />}
-							label="开始刷题巩固"
 						/>
 						<PaletteItem
 							value="切换浅色深色主题 外观 theme light dark"
@@ -245,43 +271,66 @@ export function CommandPalette() {
 						/>
 					</Command.Group>
 
-					<Command.Group
-						heading="页面导航"
-						className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
-					>
+					<Command.Group heading="页面导航" className={GROUP_DIVIDER_CLASS}>
+						{PRIMARY_NAV_ITEMS.map((item) => {
+							const Icon = PRIMARY_NAV_ICONS[item.href];
+							return (
+								<PaletteItem
+									key={item.href}
+									value={item.keywords}
+									onSelect={() => run(() => router.push(item.href))}
+									icon={<Icon className="size-4" />}
+									label={`前往${item.label}`}
+								/>
+							);
+						})}
 						<PaletteItem
-							value="工作台 首页 home dashboard"
-							onSelect={() => run(() => router.push("/"))}
-							icon={<HomeIcon className="size-4" />}
-							label="前往工作台"
+							value="免密钥示范课 示范课 体验课 demo trial"
+							onSelect={() => run(() => router.push("/demo"))}
+							icon={<PlayCircleIcon className="size-4" />}
+							label="前往免密钥示范课"
+							meta="免密钥"
 						/>
+					</Command.Group>
+
+					{/* 折叠的学习工具（刷题、知识地图、智能讲义、学习记忆、后台任务）保留在命令菜单中，
+					    且置于三个数据分组之前，保证末尾 3 组维持 [12, 8, 8] 的默认展示契约。 */}
+					<Command.Group heading="学习工具" className={GROUP_DIVIDER_CLASS}>
 						<PaletteItem
-							value="知识地图 图谱 atlas graph"
-							onSelect={() => run(() => router.push("/atlas"))}
-							icon={<NetworkIcon className="size-4" />}
-							label="前往知识地图"
-							shortcut={formatLabel("mod+g")}
+							value="开始刷题巩固 刷题 练习 学习工具 practice quiz"
+							onSelect={() => run(() => router.push("/chat/new?mode=practice"))}
+							icon={<ClipboardCheckIcon className="size-4" />}
+							label="开始刷题巩固"
 						/>
+						{LEARNING_TOOL_LINKS.map((tool) => {
+							const Icon = LEARNING_TOOL_ICONS[tool.href];
+							return (
+								<PaletteItem
+									key={tool.href}
+									value={tool.keywords}
+									onSelect={() => run(() => router.push(tool.href))}
+									icon={<Icon className="size-4" />}
+									label={`前往${tool.label}`}
+									shortcut={tool.shortcutAction === "jump-graph" ? formatLabel("mod+g") : undefined}
+								/>
+							);
+						})}
 						<PaletteItem
-							value="智能讲义 讲义 handbook"
-							onSelect={() => run(() => router.push("/handbooks"))}
-							icon={<FileTextIcon className="size-4" />}
-							label="前往智能讲义"
-						/>
-						<PaletteItem
-							value="学习记忆 卡点 memory"
-							onSelect={() => run(() => router.push("/memory"))}
-							icon={<BrainIcon className="size-4" />}
-							label="前往学习记忆"
+							value="后台任务 查看后台任务 运行任务 学习工具 activity jobs background"
+							onSelect={() =>
+								run(() => {
+									// 等待命令面板关闭并释放焦点后，再展开侧栏学习工具并定位后台任务。
+									setTimeout(() => openLearningTools({ focusActivity: true }), 40);
+								})
+							}
+							icon={<ActivityIcon className="size-4" />}
+							label="查看后台任务"
 						/>
 					</Command.Group>
 
 					{data.chats.length > 0 && (
-						<Command.Group
-							heading="学习记录"
-							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
-						>
-							{(searching ? data.chats : data.chats.slice(0, 12)).map((chat) => (
+						<Command.Group heading="学习记录" className={GROUP_DIVIDER_CLASS}>
+							{visibleChats.map((chat) => (
 								<PaletteItem
 									key={chat.id}
 									value={`学习记录 ${chat.title} ${chat.kind ?? "teach"}`}
@@ -295,11 +344,8 @@ export function CommandPalette() {
 					)}
 
 					{data.handbooks.length > 0 && (
-						<Command.Group
-							heading="智能讲义"
-							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
-						>
-							{(searching ? data.handbooks : data.handbooks.slice(0, 8)).map((hb) => (
+						<Command.Group heading="智能讲义" className={GROUP_DIVIDER_CLASS}>
+							{visibleHandbooks.map((hb) => (
 								<PaletteItem
 									key={hb.id}
 									value={`讲义 ${hb.title} ${hb.topic}`}
@@ -313,11 +359,8 @@ export function CommandPalette() {
 					)}
 
 					{(stuckEntries.length > 0 || otherMemoryEntries.length > 0) && (
-						<Command.Group
-							heading="卡点与学习记忆"
-							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
-						>
-							{(searching ? memoryEntries : memoryEntries.slice(0, 8)).map((entry) => {
+						<Command.Group heading="卡点与学习记忆" className={GROUP_DIVIDER_CLASS}>
+							{visibleMemoryEntries.map((entry) => {
 								const isStuck = entry.kind === "misconception" || entry.kind === "weakness";
 								return (
 									<PaletteItem
@@ -373,7 +416,7 @@ function PaletteItem({
 		<Command.Item
 			value={value}
 			onSelect={onSelect}
-			className="flex cursor-pointer items-center gap-3 rounded-[9px] px-3 py-2.5 text-[14px] text-[var(--text-secondary)] transition-colors duration-100 aria-selected:bg-[var(--bg-hover)] aria-selected:text-[var(--text-primary)]"
+			className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-[var(--text-secondary)] transition-colors duration-100 aria-selected:bg-[var(--bg-hover)] aria-selected:text-[var(--text-primary)] md:min-h-0"
 		>
 			<span className="flex size-5 shrink-0 items-center justify-center text-[var(--text-muted)]">{icon}</span>
 			<span className="min-w-0 flex-1 truncate">{label}</span>

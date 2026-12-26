@@ -9,18 +9,25 @@ import type { ChatDeleteMode, ThemeMode } from "@/src/core";
 import {
 	BookOpenIcon,
 	BrainIcon,
+	ChevronDownIcon,
+	ChevronRightIcon,
 	ClipboardCheckIcon,
 	DumbbellIcon,
 	FileTextIcon,
+	FolderOpenIcon,
 	FolderPlusIcon,
-	LayoutGridIcon,
+	HomeIcon,
 	NetworkIcon,
+	NotebookPenIcon,
 	PanelLeftCloseIcon,
 	PanelLeftOpenIcon,
+	PlusIcon,
+	RotateCcwIcon,
 	SearchIcon,
 	SettingsIcon,
+	XIcon,
 } from "lucide-react";
-import { ActivitySection } from "@/components/activity-dock";
+import { ActivitySection, toBlobs, useActivity } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts";
@@ -43,10 +50,20 @@ import { PluginWidgets } from "@/components/plugins";
 import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
-import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { InteractionLayersProvider, useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 import { HuoranBrand } from "@/components/huoran/brand";
 import { HuoranThemeToggle } from "@/components/huoran/theme-toggle";
+import {
+	isLearningToolPath,
+	isNavRouteActive,
+	LEARNING_TOOL_LINKS,
+	OPEN_LEARNING_TOOLS_EVENT,
+	PRIMARY_NAV_ITEMS,
+	type LearningToolHref,
+	type OpenLearningToolsDetail,
+	type PrimaryNavHref,
+} from "@/components/huoran/navigation";
 import { CommandPalette, openCommandPalette } from "@/components/command-palette";
 import { useFormatBinding } from "@/components/shortcut-label";
 
@@ -120,10 +137,11 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; overlay: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ open: boolean; overlay: boolean; toggle: () => void; close: () => void }>({
 	open: false,
 	overlay: false,
 	toggle: () => {},
+	close: () => {},
 });
 
 export function useSidebar() {
@@ -221,6 +239,16 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		});
 	}, [narrow, open]);
 
+	const close = useCallback(() => {
+		// 窄屏/手机覆盖抽屉关闭时不改写桌面侧栏偏好，窗口拉宽后桌面端仍可自动恢复。
+		if (!IS_ELECTRON && narrow) {
+			setOpen(false);
+			return;
+		}
+		localStorage.setItem(STORAGE_KEY, "0");
+		setOpen(false);
+	}, [narrow]);
+
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
 	// is the fix for the interlude bug (the listener sat on the pre-
@@ -235,7 +263,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: IS_ELECTRON ? open && !narrow : open, overlay: !IS_ELECTRON && narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: IS_ELECTRON ? open && !narrow : open, overlay: !IS_ELECTRON && narrow, toggle, close }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -255,23 +283,29 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, toggle } = useSidebar();
+	const { open, overlay, toggle } = useSidebar();
 	return (
 		<span
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
+				"sidebar-motion lh-no-drag relative flex shrink-0 overflow-hidden duration-200",
+				overlay ? "h-11" : "h-9",
+				open ? "w-0 -mr-3" : overlay ? "w-11 mr-0 lh-closed-toggle" : "w-9 mr-0 lh-closed-toggle",
 			)}
 		>
 			<Hint label="打开侧栏" action="toggle-sidebar">
 			<Button
 				variant="ghost"
 				size="icon"
+				data-testid="sidebar-toggle"
 				aria-label="打开侧栏"
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn(
+					"sidebar-motion duration-200",
+					overlay && "size-11",
+					open ? "pointer-events-none opacity-0" : "opacity-100",
+				)}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -349,6 +383,7 @@ export function SessionRow({
 	onContextMenu,
 	depth = 0,
 	compact = false,
+	touchFriendly = false,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
@@ -361,6 +396,8 @@ export function SessionRow({
 	kbdSelected?: boolean;
 	/** Right-click opens the context menu (wave 6: Rename / Delete). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+	/** 移动端覆盖抽屉启用 44px 触控行高，桌面保持既有紧凑节奏。 */
+	touchFriendly?: boolean;
 }) {
 	return (
 		<button
@@ -372,6 +409,7 @@ export function SessionRow({
 			className={cn(
 				"relative flex w-full cursor-pointer items-center gap-2 pr-3 text-left transition-colors duration-150 hover:bg-[var(--bg-hover)]",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2",
+				touchFriendly && "min-h-11",
 				active && "bg-[var(--bg-hover)] text-[var(--text-primary)]",
 				kbdSelected && !active && "bg-[var(--bg-hover)]/70 ring-1 ring-inset ring-border",
 			)}
@@ -456,15 +494,107 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
+const PRIMARY_NAV_ICONS: Record<PrimaryNavHref, typeof HomeIcon> = {
+	"/": HomeIcon,
+	"/courses": BookOpenIcon,
+	"/materials": FolderOpenIcon,
+	"/mistakes": NotebookPenIcon,
+	"/review": RotateCcwIcon,
+};
+
+const LEARNING_TOOL_ICONS: Record<LearningToolHref, typeof NetworkIcon> = {
+	"/atlas": NetworkIcon,
+	"/handbooks": FileTextIcon,
+	"/memory": BrainIcon,
+};
+
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const formatLabel = useFormatBinding();
 	const interactions = useInteractionLayers();
-	const { open, overlay, toggle } = useSidebar();
+	const { open, overlay, toggle, close } = useSidebar();
+	const { feed } = useActivity();
+	const activeTaskCount = useMemo(() => toBlobs(feed).length, [feed]);
+	const asideRef = useRef<HTMLElement>(null);
+	const closeButtonRef = useRef<HTMLButtonElement>(null);
+	const activityAnchorRef = useRef<HTMLDivElement>(null);
+	const pendingActivityFocusRef = useRef(false);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
 	const [profileName, setProfileName] = useState<string>("学习者");
+	const pathname = usePathname();
+	const router = useRouter();
+	const { open: openSettings } = useSettingsDialog();
+	const onToolRoute = isLearningToolPath(pathname);
+	const [toolsOpen, setToolsOpen] = useState(() => onToolRoute);
+
+	const restoreToggleFocus = useCallback(() => {
+		requestAnimationFrame(() => {
+			document.querySelector<HTMLElement>('[data-testid="sidebar-toggle"]')?.focus({ preventScroll: true });
+		});
+	}, []);
+
+	const closeIfOverlay = useCallback(() => {
+		if (overlay) close();
+	}, [overlay, close]);
+
+	// 仅窄屏/手机覆盖抽屉登记为交互层，支持单次 Esc 退出并归还焦点，不改变桌面非模态侧栏语义。
+	useInteractionLayer({
+		kind: "popup",
+		enabled: overlay && open,
+		rootRef: asideRef,
+		onClose: (reason) => {
+			close();
+			if (reason === "escape") restoreToggleFocus();
+			return "closed";
+		},
+	});
+
+	// 路由切换时自动收起手机覆盖抽屉，避免返回/跳转后导航遮挡目标页面。
+	const prevPathnameRef = useRef(pathname);
+	useEffect(() => {
+		if (prevPathnameRef.current !== pathname) {
+			prevPathnameRef.current = pathname;
+			if (overlay && open) close();
+		}
+	}, [pathname, overlay, open, close]);
+
+	// 手机覆盖抽屉打开时将焦点移至顶栏关闭按钮，方便键盘与屏幕阅读器立即退出或顺次浏览。
+	const prevOverlayOpenRef = useRef(false);
+	useEffect(() => {
+		const isOverlayOpen = overlay && open;
+		if (isOverlayOpen && !prevOverlayOpenRef.current && !pendingActivityFocusRef.current) {
+			requestAnimationFrame(() => closeButtonRef.current?.focus({ preventScroll: true }));
+		}
+		prevOverlayOpenRef.current = isOverlayOpen;
+	}, [overlay, open]);
+
+	// 处于旧高级工具路由（知识地图/智能讲义/学习记忆）时自动展开「学习工具」以显式标明当前位置。
+	useEffect(() => {
+		if (onToolRoute) setToolsOpen(true);
+	}, [onToolRoute]);
+
+	// 命令面板「查看后台任务」触发时打开侧栏、展开「学习工具」并滚动定位到后台任务区块。
+	useEffect(() => {
+		const onOpenTools = (event: Event) => {
+			const detail = (event as CustomEvent<OpenLearningToolsDetail>).detail;
+			if (detail?.focusActivity) pendingActivityFocusRef.current = true;
+			if (!open) toggle();
+			setToolsOpen(true);
+			if (detail?.focusActivity) {
+				requestAnimationFrame(() => {
+					pendingActivityFocusRef.current = false;
+					const el = activityAnchorRef.current;
+					el?.scrollIntoView({ block: "nearest" });
+					el?.focus({ preventScroll: true });
+				});
+			}
+		};
+		window.addEventListener(OPEN_LEARNING_TOOLS_EVENT, onOpenTools);
+		return () => window.removeEventListener(OPEN_LEARNING_TOOLS_EVENT, onOpenTools);
+	}, [open, toggle]);
+
 	useEffect(() => {
 		const stored = window.localStorage.getItem(KIND_FILTER_KEY);
 		if (stored === "teach" || stored === "all" || stored === "practice") setKindFilter(stored);
@@ -488,9 +618,6 @@ function SessionsSidebar() {
 		setKindFilter(f);
 		window.localStorage.setItem(KIND_FILTER_KEY, f);
 	}, []);
-	const pathname = usePathname();
-	const router = useRouter();
-	const { open: openSettings } = useSettingsDialog();
 
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
@@ -829,10 +956,12 @@ function SessionsSidebar() {
 							chat={c}
 							depth={depth}
 							compact={compactSessionList}
+							touchFriendly={overlay}
 							active={pathname === `/chat/${c.id}`}
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
+								closeIfOverlay();
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -880,275 +1009,414 @@ function SessionsSidebar() {
 
 	const navItemClass = (active: boolean) =>
 		cn(
-			"flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[14px] transition-colors duration-150",
+			"flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors duration-150",
+			overlay ? "min-h-11 py-2.5" : "py-2",
 			active
 				? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
 				: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
 		);
 
-	const onHome = pathname === "/";
-	const onAtlas = pathname === "/atlas" || pathname.startsWith("/atlas/");
-	const onHandbooks = pathname === "/handbooks" || pathname.startsWith("/handbooks/");
-	const onMemory = pathname === "/memory" || pathname.startsWith("/memory/");
-	const onNewCanvas = pathname === "/chat/new";
 	const profileInitial = profileName.slice(0, 1) || "学";
 
-	return (
+	const sessionListContent = (
 		<>
-		{overlay && open && (
-			<button type="button" aria-label="关闭侧栏" className="fixed inset-0 z-30 bg-black/25 dark:bg-black/45" onClick={toggle} />
-		)}
-		<aside
-			className={cn(
-				"sidebar-motion shrink-0 overflow-hidden duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
-				overlay ? "fixed inset-y-0 left-0 z-40 shadow-[var(--shadow-capsule)]" : "",
-				open ? "w-64" : "w-0",
+			{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
+				<div data-testid="session-rows">
+					{creatingFolder?.parentId === null && (
+						<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
+							onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
+					)}
+					{renderTree(tree ?? [], 0)}
+				</div>
 			)}
-			aria-hidden={!open}
-		>
-			<div className="lh-sidebar flex h-full w-64 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				{/* Brand + collapse toggle — Electron drag region preserved */}
-				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-3.5 py-3">
-					<Hint label="回到工作台" side="right">
-						<span className="lh-no-drag min-w-0">
-							<HuoranBrand className="gap-2.5" />
-						</span>
-					</Hint>
-					<Hint label="收起侧栏" action="toggle-sidebar">
-						<Button
-							variant="ghost"
-							size="icon"
-							aria-label="收起侧栏"
-							onClick={toggle}
-							className="lh-no-drag size-8 rounded-[8px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-						>
-							<PanelLeftCloseIcon className="size-4" />
-						</Button>
-					</Hint>
+			{rows === null ? (
+				<div className="px-4 py-4 text-xs text-[var(--text-muted)]">正在加载…</div>
+			) : rows.length === 0 && (
+				<div className="px-4 py-4 text-xs text-[var(--text-muted)]">
+					{query.trim() ? "没有匹配的学习记录。" : "还没有学习记录。"}
 				</div>
+			)}
+			{organization && (
+				<div data-testid="sidebar-root-drop" aria-label="移出文件夹" data-drop-active={folderDrop.dropTarget === null}
+					className={cn("min-h-12 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-[var(--bg-hover)]")}
+					{...folderDrop.dropProps(null)} />
+			)}
+		</>
+	);
 
-				{/* Global ⌘K Command Palette trigger — borderless soft well */}
-				<div className="px-3 pb-2.5">
-					<button
-						type="button"
-						data-testid="command-palette-trigger"
-						aria-label="打开全局搜索与命令面板"
-						onClick={openCommandPalette}
-						className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-[10px] bg-[var(--bg-hover)] px-3 text-[13.5px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-secondary)]"
+	const learningToolsSection = (
+		<section data-testid="learning-tools-section" className="shrink-0 border-t border-[var(--border-hairline)]">
+			<button
+				type="button"
+				data-testid="learning-tools-toggle"
+				aria-expanded={toolsOpen}
+				aria-controls="sidebar-learning-tools-panel"
+				onClick={() => setToolsOpen((prev) => !prev)}
+				className={cn(
+					"flex w-full cursor-pointer items-center gap-2 px-3.5 text-left text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+					overlay ? "min-h-11 py-2.5" : "py-2.5",
+				)}
+			>
+				{toolsOpen ? (
+					<ChevronDownIcon className="size-3.5 shrink-0" />
+				) : (
+					<ChevronRightIcon className="size-3.5 shrink-0" />
+				)}
+				<span className="min-w-0 flex-1 truncate">学习工具</span>
+				{activeTaskCount > 0 && (
+					<span
+						data-testid="learning-tools-task-count"
+						className="lh-tabular inline-flex shrink-0 items-center gap-1 font-mono text-xs text-[var(--text-secondary)]"
+						title={`${activeTaskCount} 个后台任务进行中`}
 					>
-						<SearchIcon className="size-4 shrink-0" />
-						<span className="min-w-0 flex-1 truncate text-left">搜索…</span>
-						<kbd className="lh-tabular shrink-0 font-mono text-[12px] text-[var(--text-muted)]">
-							{formatLabel("mod+k")}
-						</kbd>
-					</button>
-				</div>
+						<BrailleSpinner label="后台任务进行中" />
+						{activeTaskCount}
+					</span>
+				)}
+			</button>
 
-				{/* 6 Primary Modules */}
-				<nav aria-label="主导航" className="shrink-0 space-y-0.5 pb-2.5">
-					<div className="px-3">
-						<Link href="/" className={navItemClass(onHome)}>
-							<LayoutGridIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="truncate">工作台</span>
-						</Link>
-					</div>
-
-					{/* Core doors always lead explicit plugin sidebar placements. */}
-					<PluginSidebarActions>
-						<button
-							type="button"
-							data-testid="new-session"
-							title="开始学习"
-							onClick={() => void newSession()}
-							className={navItemClass(onNewCanvas)}
-						>
-							<BookOpenIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="min-w-0 truncate">开始学习</span>
-							<span className="sr-only">新建学习记录</span>
-						</button>
+			{toolsOpen && (
+				<div
+					id="sidebar-learning-tools-panel"
+					data-testid="learning-tools-panel"
+					className={cn("pb-2", !overlay && "max-h-64 overflow-y-auto")}
+				>
+					<div className="space-y-0.5 px-3 pb-1.5">
 						<button
 							type="button"
 							data-testid="new-session-practice"
 							title="刷题巩固"
-							onClick={() => router.push("/chat/new?mode=practice")}
+							onClick={() => {
+								closeIfOverlay();
+								router.push("/chat/new?mode=practice");
+							}}
 							className={navItemClass(false)}
 						>
 							<ClipboardCheckIcon className="size-4 shrink-0" strokeWidth={1.75} />
 							<span className="min-w-0 truncate">刷题巩固</span>
 							<span className="sr-only">新建练习记录</span>
 						</button>
-					</PluginSidebarActions>
-
-					<div className="space-y-0.5 px-3">
-						<Link href="/atlas" className={navItemClass(onAtlas)}>
-							<NetworkIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="truncate">知识地图</span>
-						</Link>
-						<Link href="/handbooks" className={navItemClass(onHandbooks)}>
-							<FileTextIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="truncate">智能讲义</span>
-						</Link>
-						<Link href="/memory" className={navItemClass(onMemory)}>
-							<BrainIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="truncate">学习记忆</span>
-						</Link>
-					</div>
-				</nav>
-
-				<div className="mx-3.5 border-t border-[var(--border-hairline)]" />
-
-				{/* 教学空间 / recent sessions tree */}
-				<div className="mx-3.5 mt-3 mb-2 flex items-center justify-between gap-2">
-					<span className="text-[12.5px] font-medium text-[var(--text-muted)]">教学空间</span>
-					<div className="flex items-center gap-1">
-						{organization && (
-							<Hint label="新建文件夹" side="bottom">
-								<button
-									type="button"
-									aria-label="新建文件夹"
-									data-testid="sidebar-add-folder"
-									onClick={() => setCreatingFolder({ parentId: null })}
-									className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+						{LEARNING_TOOL_LINKS.map((tool) => {
+							const Icon = LEARNING_TOOL_ICONS[tool.href];
+							const active = isNavRouteActive(pathname, tool.href);
+							return (
+								<Link
+									key={tool.href}
+									href={tool.href}
+									aria-current={active ? "page" : undefined}
+									onClick={closeIfOverlay}
+									className={navItemClass(active)}
 								>
-									<FolderPlusIcon className="size-4" />
-								</button>
-							</Hint>
-						)}
+									<Icon className="size-4 shrink-0" strokeWidth={1.75} />
+									<span className="truncate">{tool.label}</span>
+								</Link>
+							);
+						})}
+					</div>
+					<div ref={activityAnchorRef} tabIndex={-1} className="outline-none">
+						<ActivitySection />
 					</div>
 				</div>
+			)}
+		</section>
+	);
 
-				{/* Quick session filter input (mod+shift+f) — quiet soft tint */}
-				<div className="mx-3 mb-2">
-					<Hint label="筛选学习记录" action="sessions-search" side="bottom">
-						<span className="relative block">
-							<Input
-								ref={searchRef}
-								data-testid="session-search"
-								value={query}
-								onChange={(e) => {
-									setQuery(e.target.value);
-									setKbdIndex(null);
-								}}
-								onKeyDown={(e) => {
-									if (e.key === "Escape") {
-										if (!interactions.isElementEligible(e.currentTarget)) return;
-										interactions.claimEscape(e);
-										e.stopPropagation();
-										e.currentTarget.blur();
-										return;
-									}
-									if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-									const n = shown?.length ?? 0;
-									if (n === 0) return;
-									if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-										e.preventDefault();
-										const dir = e.key === "ArrowDown" ? 1 : -1;
-										setKbdIndex((i) =>
-											i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
-										);
-										return;
-									}
-									if (e.key === "Enter") {
-										const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
-										if (!target) return;
-										e.preventDefault();
-										router.push(`/chat/${target.id}`);
-										setKbdIndex(null);
-										e.currentTarget.blur();
-									}
-								}}
-								placeholder="筛选记录…"
-								aria-label="搜索学习记录"
-								className="h-8.5 rounded-[9px] border-transparent bg-[var(--bg-hover)] pl-8 pr-2.5 text-[13.5px] placeholder:text-[var(--text-muted)] focus-visible:border-[var(--border-strong)] focus-visible:bg-[var(--bg-canvas)]"
-							/>
-							<SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+	const sidebarFooter = (
+		<div className="shrink-0 space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5">
+			<HuoranThemeToggle fullWidth className={overlay ? "[&_button]:min-h-11" : undefined} />
+			<div className="flex items-center justify-between gap-2 px-0.5">
+				<div className="flex min-w-0 items-center gap-2">
+					<span
+						aria-hidden="true"
+						className="grid size-7 shrink-0 place-items-center rounded-full bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)]"
+					>
+						{profileInitial}
+					</span>
+					<span className="truncate text-sm text-[var(--text-secondary)]">{profileName}</span>
+				</div>
+				<Hint label="设置" action="open-settings" side="right">
+					<button
+						type="button"
+						onClick={() => {
+							closeIfOverlay();
+							openSettings();
+						}}
+						data-testid="settings-entry"
+						aria-label="设置"
+						className={cn(
+							"flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-xs text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+							overlay ? "min-h-11 px-3 text-sm" : "px-2 py-1.5",
+						)}
+					>
+						<SettingsIcon className="size-4" />
+						<span>设置</span>
+					</button>
+				</Hint>
+			</div>
+		</div>
+	);
+
+	return (
+		<>
+		{overlay && open && (
+			<button
+				type="button"
+				data-testid="sidebar-backdrop"
+				aria-label="关闭侧栏"
+				className="fixed inset-0 z-30 bg-black/25 dark:bg-black/45"
+				onClick={() => {
+					close();
+					restoreToggleFocus();
+				}}
+			/>
+		)}
+		<aside
+			ref={asideRef}
+			role={overlay ? "dialog" : undefined}
+			aria-modal={overlay && open ? true : undefined}
+			aria-label={overlay ? "导航侧栏" : undefined}
+			className={cn(
+				"sidebar-motion shrink-0 overflow-hidden duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
+				overlay ? "fixed inset-y-0 left-0 z-40 shadow-[var(--shadow-capsule)]" : "",
+				open ? (overlay ? "w-72 max-w-[85vw]" : "w-64") : "w-0",
+			)}
+			aria-hidden={!open}
+		>
+			<div
+				className={cn(
+					"lh-sidebar flex h-full flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-shell)]",
+					overlay ? "w-72 max-w-[85vw]" : "w-64",
+				)}
+			>
+				{/* Brand + collapse toggle — Electron drag region preserved */}
+				<div className="lh-drag lh-lights-gutter flex shrink-0 items-center justify-between px-3.5 py-3">
+					<Hint label="回到首页" side="right">
+						<span className="lh-no-drag min-w-0" onClick={closeIfOverlay}>
+							<HuoranBrand className="gap-2.5" />
 						</span>
+					</Hint>
+					<Hint label={overlay ? "关闭侧栏" : "收起侧栏"} action="toggle-sidebar">
+						<Button
+							ref={closeButtonRef}
+							variant="ghost"
+							size="icon"
+							data-testid="sidebar-close"
+							aria-label={overlay ? "关闭侧栏" : "收起侧栏"}
+							onClick={() => {
+								if (overlay) {
+									close();
+									restoreToggleFocus();
+								} else {
+									toggle();
+								}
+							}}
+							className={cn(
+								"lh-no-drag rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+								overlay ? "size-11" : "size-8",
+							)}
+						>
+							{overlay ? <XIcon className="size-4" /> : <PanelLeftCloseIcon className="size-4" />}
+						</Button>
 					</Hint>
 				</div>
 
-				{/* Three-way kind filter — borderless soft pill well */}
-				<div data-testid="session-kind-filter-band" className="pb-2">
-					<div className="mx-3 flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-hover)] p-0.5" data-testid="session-kind-filter">
-						{(["teach", "practice", "all"] as const).map((f) => (
-							<button
-								key={f}
+				{/* 窄屏/手机覆盖抽屉让导航、最近学习、学习工具与底部设置整体可滚动，顶栏关闭按钮常驻易退出。 */}
+				<div
+					data-testid="sidebar-scroll-body"
+					className={cn("flex min-h-0 flex-1 flex-col", overlay && "overflow-y-auto overscroll-contain")}
+				>
+					{/* Global ⌘K Command Palette trigger — borderless soft well */}
+					<div className="shrink-0 px-3 pb-2">
+						<button
+							type="button"
+							data-testid="command-palette-trigger"
+							aria-label="打开全局搜索与命令面板"
+							onClick={() => {
+								closeIfOverlay();
+								openCommandPalette();
+							}}
+							className={cn(
+								"flex w-full cursor-pointer items-center gap-2 rounded-lg bg-[var(--bg-hover)] px-3 text-sm text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-secondary)]",
+								overlay ? "min-h-11" : "h-9",
+							)}
+						>
+							<SearchIcon className="size-4 shrink-0" />
+							<span className="min-w-0 flex-1 truncate text-left">搜索…</span>
+							<kbd className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
+								{formatLabel("mod+k")}
+							</kbd>
+						</button>
+					</div>
+
+					{/* 单一主操作「新建学习」领衔插件侧栏操作，避免与旧刷题入口并列制造双主操作。 */}
+					<div className="shrink-0 pb-1.5">
+						<PluginSidebarActions>
+							<Button
 								type="button"
-								data-testid={`kind-filter-${f}`}
-								onClick={() => setFilter(f)}
+								variant="default"
+								data-testid="new-session"
+								title="新建学习"
+								onClick={() => {
+									closeIfOverlay();
+									void newSession();
+								}}
 								className={cn(
-									"flex-1 cursor-pointer rounded-[7px] px-2 py-1 text-[12.5px] font-medium transition-[color,background-color,box-shadow] duration-150",
-									kindFilter === f
-										? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-										: "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+									"w-full justify-start gap-2 rounded-lg px-3 text-sm font-medium",
+									overlay ? "min-h-11" : "h-9",
 								)}
 							>
-								{f === "teach" ? "讲解" : f === "all" ? "全部" : "刷题"}
-							</button>
-						))}
+								<PlusIcon className="size-4 shrink-0" strokeWidth={2} />
+								<span className="min-w-0 truncate">新建学习</span>
+								<span className="sr-only">新建学习记录</span>
+							</Button>
+						</PluginSidebarActions>
 					</div>
-				</div>
 
-				{folderFailure && (
-					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex items-start gap-2 text-[12.5px] text-error">
-						<span className="min-w-0 flex-1">{folderFailure}</span>
-						<button type="button" onClick={clearFolderFailure} className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]">知道了</button>
-					</div>
-				)}
+					{/* 5 Primary Modules */}
+					<nav aria-label="主导航" className="shrink-0 space-y-0.5 px-3 pb-2.5">
+						{PRIMARY_NAV_ITEMS.map((item) => {
+							const Icon = PRIMARY_NAV_ICONS[item.href];
+							const active = isNavRouteActive(pathname, item.href);
+							return (
+								<Link
+									key={item.href}
+									href={item.href}
+									aria-current={active ? "page" : undefined}
+									onClick={closeIfOverlay}
+									className={navItemClass(active)}
+								>
+									<Icon className="size-4 shrink-0" strokeWidth={1.75} />
+									<span className="truncate">{item.label}</span>
+								</Link>
+							);
+						})}
+					</nav>
 
-				{/* Session tree */}
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
-					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
-						<div data-testid="session-rows">
-							{creatingFolder?.parentId === null && (
-								<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
-									onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
+					<div className="mx-3.5 shrink-0 border-t border-[var(--border-hairline)]" />
+
+					{/* 最近学习 / recent sessions tree */}
+					<div className="mx-3.5 mt-3 mb-2 flex shrink-0 items-center justify-between gap-2">
+						<span className="text-xs font-medium text-[var(--text-muted)]">最近学习</span>
+						<div className="flex items-center gap-1">
+							{organization && (
+								<Hint label="新建文件夹" side="bottom">
+									<button
+										type="button"
+										aria-label="新建文件夹"
+										data-testid="sidebar-add-folder"
+										onClick={() => setCreatingFolder({ parentId: null })}
+										className={cn(
+											"flex shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+											overlay ? "size-11" : "size-6",
+										)}
+									>
+										<FolderPlusIcon className="size-4" />
+									</button>
+								</Hint>
 							)}
-							{renderTree(tree ?? [], 0)}
 						</div>
-					)}
-					{rows === null ? (
-						<div className="px-4 py-4 text-[13px] text-[var(--text-muted)]">正在加载…</div>
-					) : rows.length === 0 && (
-						<div className="px-4 py-4 text-[13px] text-[var(--text-muted)]">
-							{query.trim() ? "没有匹配的学习记录。" : "还没有学习记录。"}
-						</div>
-					)}
-					{organization && (
-						<div data-testid="sidebar-root-drop" aria-label="移出文件夹" data-drop-active={folderDrop.dropTarget === null}
-							className={cn("min-h-12 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-[var(--bg-hover)]")}
-							{...folderDrop.dropProps(null)} />
-					)}
-				</OverlayScrollArea>
+					</div>
 
-				<ActivitySection />
-
-				{/* Bottom pinned footer: theme slot + learner profile & settings */}
-				<div className="space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5">
-					<HuoranThemeToggle fullWidth />
-					<div className="flex items-center justify-between gap-2 px-0.5">
-						<div className="flex min-w-0 items-center gap-2">
-							<span
-								aria-hidden="true"
-								className="grid size-7 shrink-0 place-items-center rounded-full bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)]"
-							>
-								{profileInitial}
+					{/* Quick session filter input (mod+shift+f) — quiet soft tint */}
+					<div className="mx-3 mb-2 shrink-0">
+						<Hint label="筛选学习记录" action="sessions-search" side="bottom">
+							<span className="relative block">
+								<Input
+									ref={searchRef}
+									data-testid="session-search"
+									value={query}
+									onChange={(e) => {
+										setQuery(e.target.value);
+										setKbdIndex(null);
+									}}
+									onKeyDown={(e) => {
+										if (e.key === "Escape") {
+											if (!interactions.isElementEligible(e.currentTarget)) return;
+											interactions.claimEscape(e);
+											e.stopPropagation();
+											e.currentTarget.blur();
+											return;
+										}
+										if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+										const n = shown?.length ?? 0;
+										if (n === 0) return;
+										if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+											e.preventDefault();
+											const dir = e.key === "ArrowDown" ? 1 : -1;
+											setKbdIndex((i) =>
+												i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
+											);
+											return;
+										}
+										if (e.key === "Enter") {
+											const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
+											if (!target) return;
+											e.preventDefault();
+											closeIfOverlay();
+											router.push(`/chat/${target.id}`);
+											setKbdIndex(null);
+											e.currentTarget.blur();
+										}
+									}}
+									placeholder="筛选记录…"
+									aria-label="搜索学习记录"
+									className={cn(
+										"rounded-lg border-transparent bg-[var(--bg-hover)] pl-8 pr-2.5 text-sm placeholder:text-[var(--text-muted)] focus-visible:border-[var(--border-strong)] focus-visible:bg-[var(--bg-canvas)]",
+										overlay ? "h-11" : "h-9",
+									)}
+								/>
+								<SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
 							</span>
-							<span className="truncate text-[13.5px] text-[var(--text-secondary)]">{profileName}</span>
-						</div>
-						<Hint label="设置" action="open-settings" side="right">
-							<button
-								type="button"
-								onClick={() => openSettings()}
-								data-testid="settings-entry"
-								aria-label="设置"
-								className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-							>
-								<SettingsIcon className="size-3.5" />
-								<span>设置</span>
-							</button>
 						</Hint>
 					</div>
+
+					{/* Three-way kind filter — borderless soft pill well */}
+					<div data-testid="session-kind-filter-band" className="shrink-0 pb-2">
+						<div className="mx-3 flex items-center gap-0.5 rounded-lg bg-[var(--bg-hover)] p-0.5" data-testid="session-kind-filter">
+							{(["teach", "practice", "all"] as const).map((f) => (
+								<button
+									key={f}
+									type="button"
+									data-testid={`kind-filter-${f}`}
+									onClick={() => setFilter(f)}
+									className={cn(
+										"flex-1 cursor-pointer rounded-md px-2 text-xs font-medium transition-[color,background-color,box-shadow] duration-150",
+										overlay ? "min-h-11 py-2" : "py-1",
+										kindFilter === f
+											? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+											: "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+									)}
+								>
+									{f === "teach" ? "讲解" : f === "all" ? "全部" : "刷题"}
+								</button>
+							))}
+						</div>
+					</div>
+
+					{folderFailure && (
+						<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex shrink-0 items-start gap-2 text-xs text-error">
+							<span className="min-w-0 flex-1">{folderFailure}</span>
+							<button type="button" onClick={clearFolderFailure} className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]">知道了</button>
+						</div>
+					)}
+
+					{/* Session tree */}
+					{overlay ? (
+						<div ref={listRef} data-testid="session-list" className="flex min-h-24 flex-col" {...folderDrop.containerProps}>
+							{sessionListContent}
+						</div>
+					) : (
+						<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+							{sessionListContent}
+						</OverlayScrollArea>
+					)}
+
+					{learningToolsSection}
+					{overlay && sidebarFooter}
 				</div>
+
+				{/* 桌面端底部固定主题切换、用户与设置；移动端随主体滚动保证小屏不被裁切。 */}
+				{!overlay && sidebarFooter}
 			</div>
 
 				{/* Context menu (sessions) */}
