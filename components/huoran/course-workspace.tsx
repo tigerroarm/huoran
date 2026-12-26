@@ -11,6 +11,7 @@ import {
 	ClipboardCheckIcon,
 	ClockIcon,
 	DownloadIcon,
+	FileSearchIcon,
 	FolderOpenIcon,
 	Loader2Icon,
 	NetworkIcon,
@@ -51,6 +52,8 @@ import {
 	type CourseEditDraft,
 } from "./course-forms";
 import { CourseTopicList } from "./course-topic-list";
+import { StudentCourseCoach } from "./course-coach";
+import { TeacherCourseCoach } from "./course-coach-teacher";
 
 type OpenPanel = "none" | "create" | "import";
 
@@ -92,6 +95,8 @@ export function CourseWorkspace({
 	});
 
 	const [openPanel, setOpenPanel] = useState<OpenPanel>("none");
+	const [teacherOpen, setTeacherOpen] = useState(false);
+	const teacherTriggerRef = useRef<HTMLButtonElement>(null);
 	const [createDraft, setCreateDraft] = useState<CourseCreateDraft>(() => emptyCourseCreateDraft());
 	const [createBusy, setCreateBusy] = useState(false);
 	const [createError, setCreateError] = useState<string | null>(null);
@@ -407,6 +412,7 @@ export function CourseWorkspace({
 						data-testid="course-open-create"
 						onClick={() => {
 							setCreateError(null);
+							setTeacherOpen(false);
 							setOpenPanel((current) => (current === "create" ? "none" : "create"));
 						}}
 						aria-expanded={openPanel === "create"}
@@ -423,6 +429,7 @@ export function CourseWorkspace({
 						data-testid="course-open-import"
 						onClick={() => {
 							setImportError(null);
+							setTeacherOpen(false);
 							setOpenPanel((current) => (current === "import" ? "none" : "import"));
 						}}
 						aria-expanded={openPanel === "import"}
@@ -430,6 +437,22 @@ export function CourseWorkspace({
 					>
 						<UploadIcon aria-hidden="true" className="size-4" />
 						<span>导入课程包</span>
+					</Button>
+
+					<Button
+						ref={teacherTriggerRef}
+						type="button"
+						variant="outline"
+						data-testid="course-coach-teacher-toggle"
+						onClick={() => {
+							setOpenPanel("none");
+							setTeacherOpen((current) => !current);
+						}}
+						aria-expanded={teacherOpen}
+						className="min-h-11 sm:min-h-9"
+					>
+						<FileSearchIcon aria-hidden="true" className="size-4" />
+						<span>批阅报告</span>
 					</Button>
 
 					{/* 空态时由下方唯一主行动载入内置课程，避免同一屏重复两个相同入口 */}
@@ -511,6 +534,15 @@ export function CourseWorkspace({
 					error={importError}
 					onSubmit={handleImportPack}
 					onCancel={() => closeTopPanel("import")}
+				/>
+			)}
+
+			{teacherOpen && (
+				<TeacherCourseCoach
+					onClose={() => {
+						setTeacherOpen(false);
+						teacherTriggerRef.current?.focus();
+					}}
 				/>
 			)}
 
@@ -817,6 +849,8 @@ export function CourseWorkspace({
 									/>
 								)}
 							</div>
+
+							<StudentCourseCoach key={selectedCourse.id} courseId={selectedCourse.id} />
 
 							<CourseTopicList
 								topics={selectedTopics}
