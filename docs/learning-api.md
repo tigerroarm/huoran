@@ -72,6 +72,14 @@ await app.setPolicy({
 
 同一会话已在另一窗口提交时，修改选择、提交不同思路或请求帮助会返回 HTTP 409 和 `code: "session_closed"`。保留学生的草稿，等本人确认后重新 `start`。原文版本过期也会返回 409，但不会携带这个错误码。
 
+## 检查已提交的思路
+
+学生明确同意后，调用 `await app.reviewReasoning(attemptId)`，或向 `POST /api/huoran/learning/reasoning` 发送 `{ "attemptId": "…" }`。只接受已批改且留有思路的作答编号。首次检查时会将本题、选项、学生的选择、思路、参考答案和解析发给当前文字模型。课程目标、其他作答和学习档案不参与这次请求。
+
+返回值的 `review` 包含 `judgment`、`feedback` 和 `nextStep`。判定值 `sound`、`concept`、`calculation` 和 `insufficient` 分别表示思路成立、概念或方法有误、计算或执行疏漏、需要更多信息或核查参考解法。题库判分保持原样，评语不会替代作答证据。
+
+已有评语保存在该次作答的 `reasoningReview` 字段。再次请求会返回 `cached: true`，不重复调用模型。没有可用模型且无缓存时返回 503。不要在预取或后台刷新时调用检查接口。
+
 ## 教材定位
 
 从 `GET /api/huoran/materials?id=…` 的响应顶层读取 `sourceRevision`。用 `POST /api/huoran/materials/outline` 取得大纲后，创建课程时可提交 `course.sourceId`、该次大纲返回的 `course.sourceRevision` 和 `course.topicAnchors`。每项包含标题 `title` 和从 1 开始的原文行号 `line`。版本已变化时返回 409，重新取得大纲后再提交。
@@ -84,7 +92,7 @@ await app.setPolicy({
 
 最近七天新增掌握按知识点首次通过计算。延迟复习正确率统计相隔至少七天的独立复习。第七天回访只看首次学习日期加七天的那个本地自然日。例如，周一开始学习，下周一又做题或提问，就算回访。这个指标要等下周一结束后才有结果。单个学习空间的记录无法说明全体学生的留存率。
 
-最近七天的模型费用按本地价格表估算，以美元显示。除聊天和聊天提取外，脚本也读取 `huoran/model-usage.jsonl`，计入出题、从资料提取大纲、生成讲义目录和章节的调用。模型已经返回用量时，即使题目未通过校验，这次调用仍会计入。旧版本缺失的日志无法补算。
+最近七天的模型费用按本地价格表估算，以美元显示。除聊天和聊天提取外，脚本也读取 `huoran/model-usage.jsonl`，计入出题、检查思路、从资料提取大纲、生成讲义目录和章节的调用。模型已经返回用量时，即使题目未通过校验，这次调用仍会计入。旧版本缺失的日志无法补算。
 
 先看 `sources.modelUsage` 和 `metrics.weeklyModelCost` 的覆盖情况。订阅调用单独计数，缺少报价或用量时会标出原因。每个新掌握知识点的费用用当周可计价的金额除以首次掌握数，分母为零时留空。这个数只能用来观察变化，实际扣费以服务商的账单为准。
 

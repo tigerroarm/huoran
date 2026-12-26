@@ -141,7 +141,7 @@ function parseReview(response: string): ReasoningReview {
 async function requestReview(snapshot: ReviewSnapshot, signal: AbortSignal): Promise<ReasoningReview> {
 	if (signal.aborted) throw new LearningError("批阅思路已取消，可以重新请求。", 502);
 	const strong = effectiveSettings().models.strong;
-	if (!strong) throw new LearningError("批阅作答思路需要先在设置中配置强模型。", 503);
+	if (!strong) throw new LearningError("请先在设置中连接一个文字模型，再检查思路。你的作答已保存。", 503);
 	const data = modelPayload(snapshot);
 	const deadline = AbortSignal.any([signal, AbortSignal.timeout(REVIEW_LIMITS.modelTimeoutMs)]);
 	let response = "";
