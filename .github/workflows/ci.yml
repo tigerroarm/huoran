@@ -74,6 +74,9 @@ jobs:
       - run: npm run build
       # Check the fresh trace before any static copying/curation.
       - run: node scripts/smoke-provider-runtime.mjs
+      - name: Huoran command palette and printed handbooks
+        if: matrix.platform == 'linux-x64'
+        run: node scripts/smoke-command-palette-print.mjs
       - name: Huoran desktop UI design smoke
         if: matrix.platform == 'linux-x64'
         run: npm run ui:smoke -- --out "${{ runner.temp }}/huoran-ui-design"

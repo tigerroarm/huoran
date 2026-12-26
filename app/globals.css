@@ -1231,7 +1231,7 @@ body {
 		overflow: visible !important;
 	}
 
-	aside,
+	aside:not([data-print-content="true"]),
 	nav,
 	.lh-sidebar,
 	.lh-capsule,
