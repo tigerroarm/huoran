@@ -38,7 +38,9 @@ import {
 } from "./review-model";
 import { ReviewExam } from "./review-exam";
 import { buildExamReviewUrl, buildReviewUrl, replaceReviewUrl } from "./review-exam-model";
+import { readMaterialRef } from "./material-types";
 import { ReviewPracticeCard } from "./review-practice-card";
+import { ReviewTopicReading } from "./review-topic-reading";
 
 export interface ReviewWorkspaceProps {
 	initialQuery?: ReviewQuery;
@@ -642,6 +644,16 @@ export function ReviewWorkspace({
 	const currentCourseTopics = snapshot.topics.filter(
 		(topic) => !courseId || topic.courseId === courseId,
 	);
+	// 只认可快照里真实存在、且与当前队列项课程一致的知识点；路由参数或引用文案不能充当教材绑定。
+	const focusedTopic = currentItem
+		? snapshot.topics.find(
+			(topic) =>
+				topic.id === currentItem.topicId
+				&& (!currentItem.courseId || topic.courseId === currentItem.courseId)
+				&& snapshot.courses.some((course) => course.id === topic.courseId),
+		) ?? null
+		: null;
+	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
 
 	return (
 		<div className="mt-6 space-y-4">
@@ -812,9 +824,19 @@ export function ReviewWorkspace({
 								<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
 									{currentItem.reason}
 								</p>
+								{focusedTopic && focusedTopicMaterialRef && (
+									<ReviewTopicReading
+										key={`${currentRoundId}:${currentItem.key}:${focusedTopicMaterialRef.id}:${focusedTopicMaterialRef.revision}:${focusedTopicMaterialRef.line}:${focusedTopicMaterialRef.page ?? ""}`}
+										topicId={focusedTopic.id}
+										materialRef={focusedTopicMaterialRef}
+										generating={generating}
+										fetchImpl={fetchImpl}
+									/>
+								)}
 								<div className="mt-5 flex flex-wrap items-center gap-3">
 									<Button
 										type="button"
+										variant={focusedTopicMaterialRef ? "outline" : "default"}
 										data-testid="review-generate-btn"
 										className="min-h-11 sm:min-h-9"
 										disabled={generating}

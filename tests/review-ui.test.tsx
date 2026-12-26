@@ -839,6 +839,348 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际序列: ${trace.join(" -> ")}`);
 	});
 
+	it("无题知识点绑定可信教材时按需先读一节，阅读后可保存 exploring 且不自动生成", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		const commands: TestLearningCommand[] = [];
+		const materialGets: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets.push(url);
+					return Response.json(makeReferenceDetail());
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "understood") return Response.json({ courseId: "c1" });
+			return Response.json({ error: "不应在阅读流程中调用模型" }, { status: 500 });
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		assert.ok(document.querySelector('[data-testid="review-no-question-card"]'));
+		assert.equal(materialGets.length, 0, "未点击前不读取资料，也不调用模型");
+		assert.ok(document.querySelector('[data-testid="review-read-section-btn"]'));
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null, "未看过讲解前不提供已理解");
+
+		await click('[data-testid="review-read-section-btn"]');
+		assert.deepEqual(materialGets, ["/api/huoran/materials?id=mat-calc"]);
+		assert.equal(commands.length, 0, "读摘录不触发任何学习命令或模型调用");
+		const reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /微积分讲义/);
+		assert.match(reading.textContent ?? "", /第 2 页，第 6 行/);
+		assert.match(reading.textContent ?? "", /不计掌握/);
+		assert.match(reading.textContent ?? "", /不增加分数/);
+		const line6 = document.querySelector('[data-testid="review-reading-line-6"]');
+		assert.ok(line6);
+		assert.match(line6.textContent ?? "", /函数在某点可导则在该点连续/);
+		assert.match(line6.className, /ring-1/, "版本匹配时高亮引用行");
+		assert.ok(document.querySelectorAll('[data-testid^="review-reading-line-"]').length <= 3, "最多展示一个短段");
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink);
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.equal(fullLink.getAttribute("target"), null);
+
+		await click('[data-testid="review-understood-btn"]');
+		assert.equal(commands.length, 1);
+		assert.deepEqual(commands[0], { action: "understood", topicId: "t4" });
+		assert.ok(document.querySelector('[data-testid="review-understood-status"]'));
+		assert.match(document.querySelector('[data-testid="review-topic-reading"]')?.textContent ?? "", /可以生成练习题自测/);
+		assert.equal(document.querySelector('[data-testid="review-practice-card"]'), null, "不得自动生成或进入作答");
+		assert.equal(commands.some((cmd) => cmd.action === "generate" || cmd.action === "start"), false);
+		assert.equal(materialGets.length, 1, "保存进度不重复拉取资料");
+	});
+
+	it("教材摘录使用详情顶层版本校验，遇下一节或空行即停并截断长行", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-long", line: 6, revision: "rev_long_2" },
+		});
+		const longChinese = `第 6 行：${"长".repeat(260)}末尾标记甲`;
+		const text = [
+			"第 1 行：第一节开头",
+			"第 2 行：同节内容",
+			"第 3 行：同节内容",
+			"第 4 行：同节内容",
+			"第 5 行：同节内容",
+			longChinese,
+			"第 7 行：同节续行",
+			"第 8 行：下一节不应串入",
+			"第 9 行：下一节后续",
+		].join("\n");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: {
+							id: "mat-long",
+							title: "长行讲义",
+							sections: [{ title: "第一节", line: 1 }, { title: "下一节", line: 8 }],
+							size: 256,
+						},
+						text,
+						sourceRevision: "rev_long_2",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		const reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /长行讲义/);
+		assert.match(reading.textContent ?? "", /第一节/);
+		const longLine = document.querySelector('[data-testid="review-reading-line-6"] span:last-child');
+		assert.ok(longLine);
+		const longText = longLine.textContent ?? "";
+		assert.ok(longText.length <= 200, "超长行必须有显示上限");
+		assert.ok(longText.endsWith("…"), "截断行以省略号收尾");
+		assert.ok(!longText.includes("末尾标记甲"));
+		assert.match(longLine.className, /min-w-0/);
+		assert.match(longLine.className, /wrap-anywhere/);
+		assert.match(reading.textContent ?? "", /片段过长已截断/);
+		assert.ok(document.querySelector('[data-testid="review-reading-line-7"]'), "同节续行可随短段展示");
+		assert.equal(document.querySelector('[data-testid="review-reading-line-8"]'), null, "不得串入下一节");
+		assert.ok(!(reading.textContent ?? "").includes("下一节不应串入"));
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink);
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-long&line=6&revision=rev_long_2");
+	});
+
+	it("旧版引用不展示也不高亮旧行，只给出完整原文等下一步", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		const detail = makeReferenceDetail();
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: { ...detail.material, revision: "rev_calc_3" },
+						text: detail.text,
+						sourceRevision: "rev_calc_2",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			commands.push(JSON.parse(String(init.body)) as TestLearningCommand);
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		const reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /资料已更新/);
+		assert.equal(document.querySelector('[data-testid^="review-reading-line-"]'), null, "旧版不展示旧行");
+		assert.ok(!(reading.textContent ?? "").includes("函数在某点可导则在该点连续"));
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+		assert.equal(document.querySelector('[data-testid="review-reading-retry"]'), null);
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink, "旧版仍提供完整原文入口");
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-calc&line=6&page=2&revision=rev_calc_2");
+		assert.ok(document.querySelector('[data-testid="review-generate-btn"]'), "保留生成练习路径");
+		assert.equal(commands.length, 0, "旧版不调用模型也不自动保存");
+	});
+
+	it("待核对或内容缺失时不展示摘录，并给出可重试或完整原文下一步", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		const detail = makeReferenceDetail();
+		let reviewMode = true;
+		let materialGets = 0;
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets += 1;
+					if (reviewMode) {
+						return Response.json({ ...detail, material: { ...detail.material, needsReview: true } });
+					}
+					return Response.json({ error: "没有找到这份资料" }, { status: 404 });
+				}
+				return Response.json(snapshot);
+			}
+			commands.push(JSON.parse(String(init.body)) as TestLearningCommand);
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		let reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /核对识别文字/);
+		assert.equal(document.querySelector('[data-testid^="review-reading-line-"]'), null);
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+		assert.ok(document.querySelector('[data-testid="review-reading-full-link"]'));
+		assert.equal(commands.length, 0);
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+		reviewMode = false;
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /没有找到这份资料/);
+		assert.equal(document.querySelector('[data-testid^="review-reading-line-"]'), null);
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+		assert.ok(document.querySelector('[data-testid="review-reading-retry"]'), "内容缺失可重试");
+		assert.equal(materialGets, 2);
+		await click('[data-testid="review-reading-retry"]');
+		assert.equal(materialGets, 3);
+		assert.equal(commands.length, 0);
+	});
+
+	it("无教材或引用结构不可信时不展示阅读区，也不拼装问答预填入口", async () => {
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(makeRichSnapshot());
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		assert.ok(document.querySelector('[data-testid="review-no-question-card"]'));
+		assert.equal(document.querySelector('[data-testid="review-topic-reading"]'), null);
+		assert.equal(document.querySelector('[data-testid="review-read-section-btn"]'), null);
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+		assert.ok(document.querySelector('[data-testid="review-generate-btn"]'));
+		assert.equal(document.querySelector('a[href^="/chat"]'), null, "没有可预览的安全预填契约，不臆造提问入口");
+
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+		const invalidSnapshot = makeRichSnapshot();
+		Object.assign(invalidSnapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-calc", line: 6 },
+		});
+		const invalidFetch: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(invalidSnapshot);
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={invalidFetch} />);
+		assert.equal(document.querySelector('[data-testid="review-topic-reading"]'), null, "缺版本号的引用不渲染阅读区");
+		assert.ok(document.querySelector('[data-testid="review-generate-btn"]'));
+	});
+
+	it("切换无题知识点后，上一知识点迟到的资料与保存响应不污染新卡片", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" },
+		});
+		snapshot.topics.push({
+			id: "t5",
+			courseId: "c1",
+			title: "线性无关复习",
+			stage: "new",
+			attempts: 0,
+			independentCorrect: 0,
+			activeErrors: 0,
+			reason: "尚无练习题",
+			prerequisites: [],
+			materialRef: { id: "mat-linear", line: 2, revision: "rev_lin_1" },
+		});
+		snapshot.plan = [
+			{ topicId: "t4", title: "罗尔中值定理", kind: "learn", reason: "尚无练习题", minutes: 3 },
+			{ topicId: "t5", title: "线性无关复习", kind: "check", reason: "尚无练习题", minutes: 3 },
+		];
+		const detail = makeReferenceDetail();
+		let materialGets = 0;
+		let resolveT4Material!: (response: Response) => void;
+		const pendingT4Material = new Promise<Response>((resolve) => {
+			resolveT4Material = resolve;
+		});
+		let resolveUnderstood!: (response: Response) => void;
+		const pendingUnderstood = new Promise<Response>((resolve) => {
+			resolveUnderstood = resolve;
+		});
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					materialGets += 1;
+					if (url.includes("mat-calc")) return pendingT4Material;
+					return Response.json({
+						material: {
+							id: "mat-linear",
+							title: "线性代数讲义",
+							sections: [{ title: "线性无关", line: 1 }],
+							size: 128,
+							revision: "rev_lin_1",
+						},
+						text: "第 1 行：线性无关的定义\n第 2 行：任意向量都不能由其余向量线性表出",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "understood") return pendingUnderstood;
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace fetchImpl={fetchMock} />);
+		const readBtn = document.querySelector<HTMLButtonElement>('[data-testid="review-read-section-btn"]')!;
+		await act(async () => {
+			// 同一事件循环内连续点击两次，只发起一次资料读取。
+			readBtn.click();
+			readBtn.click();
+		});
+		assert.equal(materialGets, 1);
+
+		await click('[data-testid="queue-item-1"]');
+		assert.match(document.querySelector('[data-testid="review-no-question-card"] h2')?.textContent ?? "", /线性无关复习/);
+		await act(async () => {
+			resolveT4Material(Response.json(detail));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(!(document.querySelector('[data-testid="review-no-question-card"]')?.textContent ?? "").includes("微积分讲义"));
+		assert.equal(document.querySelector('[data-testid="review-reading-line-6"]'), null, "迟到响应不得污染新知识点");
+
+		await click('[data-testid="review-read-section-btn"]');
+		assert.match(
+			document.querySelector('[data-testid="review-reading-line-2"]')?.textContent ?? "",
+			/任意向量都不能由其余向量线性表出/,
+		);
+		const understoodBtn = document.querySelector<HTMLButtonElement>('[data-testid="review-understood-btn"]')!;
+		await act(async () => {
+			understoodBtn.click();
+			understoodBtn.click();
+		});
+		assert.equal(commands.length, 1, "同一事件循环内重复点击只保存一次");
+		assert.deepEqual(commands[0], { action: "understood", topicId: "t5" });
+
+		await click('[data-testid="queue-item-0"]');
+		await act(async () => {
+			resolveUnderstood(Response.json({ courseId: "c1" }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(document.querySelector('[data-testid="review-no-question-card"] h2')?.textContent ?? "", /罗尔中值定理/);
+		assert.equal(document.querySelector('[data-testid="review-understood-status"]'), null, "上一知识点的迟到保存响应不得污染新卡片");
+		assert.equal(document.querySelector('[data-testid="review-understood-error"]'), null);
+		assert.equal(commands.length, 1);
+	});
+
 	it("普通练习未交卷显示计为提示的查原文按钮，成功后同页展开原文片段并在提交后恢复普通看原文链接", async () => {
 		const snapshot = makeRichSnapshot();
 		const materialRef = { id: "mat-calc", line: 6, page: 2, revision: "rev_calc_2" };
