@@ -74,8 +74,8 @@ import {
 	HOME_MATERIAL_ACCEPT_ATTR,
 	classifyHomeFiles,
 	readUploadedHomeMaterial,
-	type HomeUploadedMaterial,
 } from "./home-material-import";
+import { useHomeComposerDraft } from "./home-composer-draft";
 import { buildMaterialUrl, SUPPORTED_MATERIAL_LABELS } from "./material-types";
 import {
 	LEARNING_STAGE_LABEL,
@@ -124,12 +124,19 @@ export function HuoranHome({
 	const [planRefreshError, setPlanRefreshError] = useState<string | null>(null);
 	const [scopeError, setScopeError] = useState<string | null>(null);
 
-	const [mode, setMode] = useState<ComposerMode>("ask");
-	const [topic, setTopic] = useState("");
-	const [images, setImages] = useState<HomeOpeningImage[]>([]);
+	const {
+		mode,
+		setMode,
+		topic,
+		setTopic,
+		images,
+		setImages,
+		importedMaterial,
+		setImportedMaterial,
+		clearDraft,
+	} = useHomeComposerDraft();
 	const [draggingFiles, setDraggingFiles] = useState(false);
 	const [importingMaterialName, setImportingMaterialName] = useState<string | null>(null);
-	const [importedMaterial, setImportedMaterial] = useState<HomeUploadedMaterial | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [draftNotice, setDraftNotice] = useState<string | null>(null);
@@ -620,6 +627,8 @@ export function HuoranHome({
 				setError("图片没能保存到本次学习中（可能图片过大或存储空间不足）。请移除部分图片后重试，或开始学习后再上传。");
 				return;
 			}
+			// 成功创建会话且图片交接完成后清除同标签页草稿，返回首页不再复活已发送内容。
+			clearDraft();
 			router.push(target);
 		} catch (err) {
 			setBusy(false);
