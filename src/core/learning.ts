@@ -132,6 +132,11 @@ export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistake
 	openErrorsByCourse: Record<string, number>;
 };
 
+/** 复习页只读投影：保留所选课程题面与统计/计划，不返回错题历史、解析或思路。 */
+export type ReviewLearningSnapshot = Omit<LearningSnapshot, "mistakes"> & {
+	courseOptions: Pick<LearningCourse, "id" | "title">[];
+};
+
 export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId">;
 export type PlanningAttempt = Pick<GradedAttempt, "topicId" | "questionId" | "at" | "correct" | "assistance" | "kind">;
 

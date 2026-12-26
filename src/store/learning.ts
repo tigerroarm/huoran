@@ -168,6 +168,19 @@ export class LearningLedger {
 		return courseId === undefined ? this.#read<StoredQuestion>("SELECT body FROM questions ORDER BY rowid")
 			: this.#read<StoredQuestion>("SELECT q.body FROM questions q JOIN topics t ON q.topic_id=t.id WHERE t.course_id=? ORDER BY q.rowid", courseId);
 	}
+	/** 只读取指定知识点的题目正文，保持全局 rowid 顺序；用于复习投影避免读取未选课程。 */
+	questionsForTopics(topicIds: readonly string[]): StoredQuestion[] {
+		if (topicIds.length === 0) return [];
+		const rows: Array<{ rowid: number; body: string }> = [];
+		for (let offset = 0; offset < topicIds.length; offset += 500) {
+			const ids = topicIds.slice(offset, offset + 500);
+			const placeholders = ids.map(() => "?").join(",");
+			rows.push(...this.#db.prepare(`SELECT rowid, body FROM questions WHERE topic_id IN (${placeholders}) ORDER BY rowid`)
+				.all(...ids) as Array<{ rowid: number; body: string }>);
+		}
+		return rows.sort((a, b) => Number(a.rowid) - Number(b.rowid))
+			.map(row => JSON.parse(String(row.body)) as StoredQuestion);
+	}
 	question(id: string) { return this.#read<StoredQuestion>("SELECT body FROM questions WHERE id=?", id)[0]; }
 	addQuestion(question: StoredQuestion) {
 		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));

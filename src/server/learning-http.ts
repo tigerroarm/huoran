@@ -5,7 +5,7 @@ import { isPublicDemo } from "./public-demo.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { exportCourse } from "./learning-courses.ts";
 import { LearningError } from "./learning-session.ts";
-import { homeLearningSnapshot, learningSnapshot } from "./learning-snapshot.ts";
+import { homeLearningSnapshot, learningSnapshot, reviewLearningSnapshot } from "./learning-snapshot.ts";
 import { resolveLearningQuiz } from "./learning-quiz.ts";
 import { recordEmbeddedQuiz, runLearningCommand, withLedger } from "./learning-service.ts";
 
@@ -43,10 +43,11 @@ const quizRequest = z.discriminatedUnion("source", [
 ]);
 const headers = { "Cache-Control": "private, no-store" };
 
-function failure(error: unknown) {
+function failure(error: unknown, storageRead = false) {
 	if (error instanceof CustomBodyLimitError) return Response.json({ error: "内容太大，请拆分后重试。" }, { status: 413, headers });
 	if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status, headers });
-	if (error instanceof SyntaxError || error instanceof z.ZodError) {
+	// GET 不解析请求体；读到损坏的 JSON 是档案故障，不能误报成提交内容有误。
+	if (error instanceof z.ZodError || (!storageRead && error instanceof SyntaxError)) {
 		return Response.json({ error: "请核对课程、日期或作答内容后再提交。" }, { status: 400, headers });
 	}
 	console.error("[learning]", error instanceof Error ? error.name : "unknown");
@@ -70,14 +71,17 @@ export async function learningPolicy(request: Request) {
 
 export function learningGet(request: Request) {
 	try {
+		if (isPublicDemo()) throw new LearningError("公开示范课不连接个人工作区。", 403);
 		const params = new URL(request.url).searchParams;
 		const options = { now: Date.now(), timeZone: params.get("timeZone")?.slice(0, 80),
 			minutes: params.has("minutes") ? minutes.parse(Number(params.get("minutes"))) : undefined,
 			courseId: params.has("courseId") ? id.parse(params.get("courseId")) : undefined,
 			scope: params.has("scope") ? scope.parse(params.get("scope")) : undefined };
-		const project = params.get("view") === "home" ? homeLearningSnapshot : learningSnapshot;
+		const view = params.get("view");
+		const project = view === "home" ? homeLearningSnapshot
+			: view === "review" ? reviewLearningSnapshot : learningSnapshot;
 		return Response.json(withLedger(store => project(store, options)), { headers });
-	} catch (error) { return failure(error); }
+	} catch (error) { return failure(error, true); }
 }
 
 export async function learningPost(request: Request) {

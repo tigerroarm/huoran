@@ -1,7 +1,7 @@
 import { isLearningReviewDue } from "../core/learning.ts";
 import { planLearning } from "../core/learning-strategy.ts";
 import { createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
-import type { HomeLearningSnapshot, LearningMistake, LearningSnapshot, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
+import type { HomeLearningSnapshot, LearningMistake, LearningSnapshot, PlanningAttempt, PlanningQuestion, PracticeQuestion, ReviewLearningSnapshot } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
 
 /** 发给未交卷学生的选项不包含答案、误区、解析或尚未领取的提示。 */
@@ -36,6 +36,9 @@ function scopeContext(store: LearningLedger, options: SnapshotOptions) {
 		courses,
 		topics: allTopics.filter(topic => visibleCourseIds.has(topic.courseId)),
 		historyTopics: allTopics.filter(topic => historyCourseIds.has(topic.courseId)),
+		// 课程切换清单只列在学课程，不受 courseId 或 scope 筛选影响。
+		courseOptions: allCourses.filter(course => course.archivedAt === undefined)
+			.map(({ id, title }) => ({ id, title })),
 	};
 }
 
@@ -121,6 +124,21 @@ export function homeLearningSnapshot(store: LearningLedger, options: SnapshotOpt
 		index.filter(question => historyTopicIds.has(question.topicId)),
 		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
 	return { ...progress, openErrorsByCourse: Object.fromEntries(openErrorsByCourse) };
+}
+
+export function reviewLearningSnapshot(store: LearningLedger, options: SnapshotOptions): ReviewLearningSnapshot {
+	const context = scopeContext(store, options);
+	const index = store.questionIndex(options.courseId);
+	const attempts = store.attemptIndex(options.courseId);
+	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
+	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
+	const questions = store.questionsForTopics([...visibleTopicIds]).map(studentQuestion);
+	const { errors: _errors, openErrorsByCourse: _counts, ...progress } = summary(store, options, context,
+		index.filter(question => visibleTopicIds.has(question.topicId)),
+		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
+		index.filter(question => historyTopicIds.has(question.topicId)),
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
+	return { ...progress, questions, courseOptions: context.courseOptions };
 }
 
 export function learningSnapshot(store: LearningLedger, options: SnapshotOptions): LearningSnapshot {
