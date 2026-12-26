@@ -4,6 +4,8 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { PATHS } from "../../config.ts";
 import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
 import type { PackQuestion } from "../core/course-pack.ts";
+import { parseLearningPolicy } from "../core/learning-policy.ts";
+import type { LearningPolicy } from "../core/learning-strategy.ts";
 
 export type StoredQuestion = PracticeQuestion & PackQuestion;
 export type StoredSession = { id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number };
@@ -50,15 +52,8 @@ CREATE INDEX IF NOT EXISTS recent_activity ON attempts(at);
 CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mastered=1;
 ${EXAM_SCHEMA}
 ${SUMMARY_INDEX}
-PRAGMA user_version=3;
-COMMIT;
-`;
-
-const MIGRATE_TO_V3 = `
-BEGIN IMMEDIATE;
-${EXAM_SCHEMA}
-${SUMMARY_INDEX}
-PRAGMA user_version=3;
+CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+PRAGMA user_version=4;
 COMMIT;
 `;
 
@@ -75,9 +70,9 @@ export class LearningLedger {
 		try {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
-			if (version === 0) this.#db.exec(SCHEMA);
-			else if (version === 1 || version === 2) this.#db.exec(MIGRATE_TO_V3);
-			else if (version !== 3) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			// v1 到 v4 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
+			if (version === 0 || version === 1 || version === 2 || version === 3) this.#db.exec(SCHEMA);
+			else if (version !== 4) throw new Error("学习档案来自较新的版本，请先升级豁然。");
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -98,6 +93,14 @@ export class LearningLedger {
 	}
 	#read<T>(sql: string, ...args: SQLInputValue[]): T[] {
 		return this.#db.prepare(sql).all(...args).map(row => JSON.parse(String(row.body)) as T);
+	}
+	policy(): LearningPolicy {
+		const [raw] = this.#read<unknown>("SELECT body FROM planning_policy WHERE id=1");
+		return raw === undefined ? {} : parseLearningPolicy(raw);
+	}
+	savePolicy(policy: LearningPolicy) {
+		this.#db.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+			.run(JSON.stringify(parseLearningPolicy(policy)));
 	}
 	courses() { return this.#read<LearningCourse>("SELECT body FROM courses ORDER BY rowid DESC"); }
 	course(id: string) { return this.#read<LearningCourse>("SELECT body FROM courses WHERE id=?", id)[0]; }

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
+import { parseLearningPolicy } from "../core/learning-policy.ts";
+import { isPublicDemo } from "./public-demo.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { exportCourse } from "./learning-courses.ts";
 import { LearningError } from "./learning-session.ts";
@@ -46,6 +48,21 @@ function failure(error: unknown) {
 	}
 	console.error("[learning]", error instanceof Error ? error.name : "unknown");
 	return Response.json({ error: "暂时无法访问学习档案，请稍后重试。" }, { status: 500, headers });
+}
+
+/** 整份替换，空对象恢复默认排课。公开站点不接触任何学习空间。 */
+export async function learningPolicy(request: Request) {
+	try {
+		if (isPublicDemo()) throw new LearningError("公开示范课不读写个人排课设置。", 403);
+		if (request.method === "GET") return Response.json(withLedger(store => store.policy()), { headers });
+		if (request.method !== "POST") throw new LearningError("请选择读取或保存排课设置。", 405);
+		const policy = parseLearningPolicy(await readBoundedJson(request, 4096));
+		withLedger(store => store.savePolicy(policy), true);
+		return Response.json(policy, { headers });
+	} catch (error) {
+		if (error instanceof z.ZodError) return Response.json({ error: "请核对排课设置的字段与取值范围。" }, { status: 400, headers });
+		return failure(error);
+	}
 }
 
 export function learningGet(request: Request) {

@@ -5,6 +5,8 @@
  * LearningResult 与 CoursePack，不增加密钥、认证头或服务端业务逻辑。
  */
 import { parseCoursePack, type CoursePack } from "../core/course-pack.ts";
+import { parseLearningPolicy } from "../core/learning-policy.ts";
+import type { LearningPolicy } from "../core/learning-strategy.ts";
 import type {
 	HomeLearningSnapshot,
 	LearningCommand,
@@ -20,7 +22,7 @@ import type {
  */
 export { planLearning } from "../core/learning-strategy.ts";
 export type { LearningPolicy, PlanLearningInput } from "../core/learning-strategy.ts";
-export { parseLearningPolicy } from "../core/learning-policy.ts";
+export { parseLearningPolicy };
 
 export const LEARNING_API_PATH = "/api/huoran/learning";
 export const LEARNING_PACK_API_PATH = "/api/huoran/learning/pack";
@@ -42,6 +44,7 @@ export interface LearningRequestOptions {
 }
 
 export interface LearningSnapshotQuery extends LearningRequestOptions {
+	scope?: "active" | "archived" | "all";
 	timeZone?: string;
 	minutes?: number;
 	courseId?: string;
@@ -151,6 +154,7 @@ export class LearningClient {
 	private snapshotUrl(query: LearningSnapshotQuery, home: boolean): string {
 		const params = new URLSearchParams();
 		if (home) params.set("view", "home");
+		if (query.scope !== undefined) params.set("scope", query.scope);
 		if (query.timeZone !== undefined && query.timeZone.trim().length > 0) {
 			params.set("timeZone", query.timeZone.trim());
 		}
@@ -176,6 +180,7 @@ export class LearningClient {
 	): Promise<Record<string, unknown>> {
 		const signal = options?.signal ?? this.defaultSignal;
 		const requestInit: RequestInit = {
+			redirect: "error",
 			...init,
 			...(signal !== undefined && { signal }),
 		};
@@ -215,6 +220,22 @@ export class LearningClient {
 			throw new LearningClientError("学习服务返回的数据格式不符合预期。", 502);
 		}
 		return payload;
+	}
+
+	getPolicy(options: LearningRequestOptions = {}) {
+		return this.policyRequest({ method: "GET", cache: "no-store" }, options);
+	}
+
+	setPolicy(policy: LearningPolicy, options: LearningRequestOptions = {}) {
+		return this.policyRequest({ method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify(parseLearningPolicy(policy)) }, options);
+	}
+
+	private async policyRequest(init: RequestInit, options: LearningRequestOptions) {
+		const result = await this.requestJson(this.baseUrl + LEARNING_API_PATH + "/policy", init, options,
+			"暂时无法访问排课设置。", () => true);
+		try { return parseLearningPolicy(result); }
+		catch { throw new LearningClientError("服务返回了无效的排课设置。", 502); }
 	}
 
 	/** 读取完整学习档案（含题目与错题历史），对应 GET /api/huoran/learning。 */
