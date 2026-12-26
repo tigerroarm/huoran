@@ -936,28 +936,31 @@ export function HuoranHome({
 
 	return (
 		<div className="min-h-dvh overflow-x-hidden bg-[var(--bg-shell)]">
-			{/* 顶部栏：左侧导航与品牌，右侧收敛为唯一的模型配置入口 + 主题切换 */}
+			{/* 顶部栏：左侧导航与品牌，右侧收敛为唯一的模型配置入口 + 主题切换。
+			    品牌不参与收缩，手机用短状态保留空间；完整模型名留在桌面与可访问名称中。 */}
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex h-13 w-full max-w-[1160px] items-center justify-between gap-3 px-4 md:px-10">
-					<div className="flex min-w-0 items-center gap-3">
+				<div className="mx-auto flex h-13 w-full max-w-[1160px] items-center justify-between gap-2 px-4 sm:gap-3 md:px-10">
+					<div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
 						<SidebarToggle />
-						<span className="truncate font-ui text-base font-semibold text-[var(--text-primary)]">
+						<span className="shrink-0 whitespace-nowrap font-ui text-base font-semibold text-[var(--text-primary)]">
 							豁然
 						</span>
 						{profileName && (
-							<span className="hidden truncate font-ui text-xs text-[var(--text-muted)] sm:inline">
+							<span className="hidden min-w-0 truncate font-ui text-xs text-[var(--text-muted)] sm:inline">
 								· {profileName}
 							</span>
 						)}
 					</div>
-					<div className="flex shrink-0 items-center gap-2">
+					<div className="flex shrink-0 items-center gap-1 sm:gap-2">
 						{/* 收敛为全页唯一的模型配置入口；保留 smoke 依赖的 home-model-status span:last-child 与 setup-cta-keys */}
-						<div data-testid="home-model-status" className="inline-flex items-center">
+						<div data-testid="home-model-status" className="inline-flex min-w-0 items-center">
 							<button
 								type="button"
 								data-testid={modelEntry.testId}
 								onClick={() => setSetupOpen(true)}
-								className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-hover)] px-3 font-ui text-sm text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)] sm:min-h-8"
+								aria-label={modelEntry.ready ? `已连接：${modelEntry.label}` : modelEntry.label}
+								title={modelEntry.ready ? `已连接：${modelEntry.label}` : modelEntry.label}
+								className="inline-flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-hover)] px-2 font-ui text-sm text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-primary)] sm:min-h-8 sm:gap-2 sm:px-3"
 							>
 								<span
 									aria-hidden="true"
@@ -968,12 +971,26 @@ export function HuoranHome({
 											: "bg-[var(--semantic-stuck)]",
 									)}
 								/>
-								<span className="lh-tabular max-w-[200px] truncate font-ui text-sm">
-									{modelEntry.label}
-								</span>
+								{modelEntry.ready ? (
+									<>
+										<span className="lh-tabular truncate font-ui text-sm sm:hidden">已连接</span>
+										<span className="lh-tabular hidden max-w-[200px] truncate font-ui text-sm sm:inline">
+											{modelEntry.label}
+										</span>
+									</>
+								) : (
+									<span className="lh-tabular truncate font-ui text-sm">
+										{modelEntry.label}
+									</span>
+								)}
 							</button>
 						</div>
-						{showCompactThemeToggle && <HuoranThemeToggle compact />}
+						{showCompactThemeToggle && (
+							<HuoranThemeToggle
+								compact
+								className={cn(sidebarOverlay && "[&_button]:size-11", "max-sm:gap-0")}
+							/>
+						)}
 					</div>
 				</div>
 			</header>

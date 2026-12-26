@@ -175,6 +175,47 @@ function zeroKeysCatalog(): ModelCatalogResponse {
 	};
 }
 
+function customModelCatalog(name: string): ModelCatalogResponse {
+	const model = { provider: "custom", id: "custom-ultra-long-model" };
+	return {
+		models: [
+			{
+				provider: model.provider,
+				id: model.id,
+				name,
+				reasoning: false,
+				input: ["text"],
+				supportedLevels: ["off"],
+				contextWindow: 64000,
+				maxTokens: 8192,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			},
+		],
+		defaults: null,
+		rolePins: {
+			researcher: null,
+			demoBuilder: null,
+			visualMaker: null,
+			extractor: null,
+			auditor: null,
+			sideQuestion: null,
+		},
+		slots: {
+			strong: { model, thinkingLevel: "off" },
+			cheap: { model, thinkingLevel: "off" },
+			vision: { model, thinkingLevel: "off" },
+		},
+		providers: [{ id: model.provider, envVar: "CUSTOM_API_KEY", keyPresent: true }],
+	};
+}
+
+function keyWithoutStrongCatalog(): ModelCatalogResponse {
+	return {
+		...zeroKeysCatalog(),
+		providers: [{ id: "deepseek", envVar: "DEEPSEEK_API_KEY", keyPresent: true }],
+	};
+}
+
 function readyCatalog(): ModelCatalogResponse {
 	return {
 		models: [
@@ -214,6 +255,7 @@ interface MountOptions {
 	dashboard?: HomeDashboardData;
 	initialConfigured?: boolean;
 	profileName?: string;
+	viewportWidth?: number;
 	catalog?: ModelCatalogResponse;
 	learningResponse?: (url: string) => Promise<Response>;
 	dashboardResponse?: (url: string) => Promise<Response>;
@@ -288,6 +330,9 @@ async function withMountedHome(
 	}
 
 	const win = dom.window as unknown as Record<string, unknown>;
+	if (options.viewportWidth !== undefined) {
+		Object.defineProperty(win, "innerWidth", { configurable: true, writable: true, value: options.viewportWidth });
+	}
 	win.isSecureContext = true;
 	if (options.nativeSpeech === "local") {
 		win.SpeechRecognition = LocalFakeSpeechRecognition;
@@ -1015,6 +1060,101 @@ describe("HuoranHome three-state UI", () => {
 			// 语音不可用时不展示语音按钮。
 			assert.equal(document.querySelector('[data-testid="home-voice-button"]'), null);
 		});
+	});
+
+	it("header keeps brand, sidebar, 44px controls, and compact connected status on 320px with a long custom model name", async () => {
+		const longName = "超长自定义模型名称 · Custom Ultra Long Model 2026 Edition With Extra Tokens";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: customModelCatalog(longName),
+				initialConfigured: true,
+				viewportWidth: 320,
+			},
+			async ({ document, flush }) => {
+				const header = document.querySelector("header");
+				assert.ok(header);
+				const headerRow = header.firstElementChild as HTMLElement | null;
+				assert.ok(headerRow);
+				assert.ok(headerRow.className.includes("h-13"), "header height stays stable across states");
+				assert.ok(headerRow.className.includes("gap-2") && headerRow.className.includes("sm:gap-3"));
+
+				const left = headerRow.firstElementChild as HTMLElement | null;
+				assert.ok(left?.className.includes("min-w-0") && left?.className.includes("flex-1"));
+				const brand = [...(left?.querySelectorAll("span") ?? [])].find((el) => el.textContent?.trim() === "豁然");
+				assert.ok(brand, "brand stays present in the header");
+				assert.ok(brand.className.includes("shrink-0") && brand.className.includes("whitespace-nowrap"));
+				assert.ok(!brand.className.includes("truncate"), "brand must never be squeezed or truncated by model status");
+
+				const sidebarButton = document.querySelector('[data-testid="sidebar-toggle"]');
+				assert.ok(sidebarButton);
+				assert.equal(sidebarButton.getAttribute("aria-label"), "打开侧栏");
+				assert.ok(sidebarButton.className.includes("size-11"), "sidebar toggle meets 44px overlay touch target");
+
+				const theme = document.querySelector('[data-testid="huoran-theme-toggle"]');
+				assert.ok(theme, "theme entry remains available on phones");
+				assert.ok(theme.className.includes("[&_button]:size-11"), "compact theme buttons expand to 44px in overlay mode");
+				assert.ok(theme.className.includes("max-sm:gap-0"));
+				const themeButtons = [...theme.querySelectorAll("button")];
+				assert.equal(themeButtons.length, 2);
+				assert.equal(themeButtons.filter((button) => button.hasAttribute("disabled")).length, 0);
+
+				const modelEntry = document.querySelector('[data-testid="home-model-status"]') as HTMLElement | null;
+				const modelButton = modelEntry?.querySelector("button") as HTMLButtonElement | null;
+				assert.ok(modelButton);
+				assert.equal(modelButton.getAttribute("aria-label"), `已连接：${longName}`);
+				assert.equal(modelButton.getAttribute("title"), `已连接：${longName}`);
+				assert.ok(modelButton.className.includes("min-h-11"), "model entry keeps 44px height");
+				const statusSpans = [...modelButton.querySelectorAll("span")];
+				const mobileLabel = statusSpans.find((span) => span.textContent?.trim() === "已连接");
+				assert.ok(mobileLabel?.className.includes("sm:hidden"));
+				const desktopLabel = statusSpans.find((span) => span.textContent?.trim() === longName);
+				assert.ok(desktopLabel?.className.includes("hidden"));
+				assert.ok(desktopLabel?.className.includes("sm:inline"));
+				assert.ok(desktopLabel?.className.includes("truncate") && desktopLabel?.className.includes("max-w-[200px]"));
+				assert.equal(modelEntry?.querySelector("span:last-child")?.textContent?.trim(), longName, "desktop smoke selector still resolves to the actual model name");
+				assert.equal(document.querySelectorAll('[data-testid="home-model-status"]').length, 1);
+
+				await act(async () => {
+					modelButton.click();
+				});
+				await flush();
+				assert.ok(document.querySelector('[data-testid="setup-dialog"]'), "model entry remains clickable on phones");
+			},
+		);
+	});
+
+	it("header preserves unconnected setup-cta hooks and labels at 320px", async () => {
+		await withMountedHome(
+			{dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), viewportWidth: 320},
+			async ({ document }) => {
+				const button = document.querySelector('[data-testid="setup-cta-keys"]');
+				assert.ok(button);
+				assert.equal(document.querySelectorAll('[data-testid="setup-cta-keys"]').length, 1);
+				assert.equal(document.querySelector('[data-testid="setup-cta"]'), null);
+				assert.equal(document.querySelector('[data-testid="home-model-status"] span:last-child')?.textContent?.trim(), "未配置密钥");
+				assert.equal(button.getAttribute("aria-label"), "未配置密钥");
+				assert.equal(button.getAttribute("title"), "未配置密钥");
+				assert.ok(button.className.includes("min-h-11"));
+				assert.ok(document.querySelector('[data-testid="sidebar-toggle"]'));
+				assert.ok(document.querySelector('[data-testid="huoran-theme-toggle"]'));
+				assert.match(document.querySelector("header")?.textContent ?? "", /豁然/);
+			},
+		);
+
+		await withMountedHome(
+			{dashboard: emptyDashboard(), initialConfigured: false, catalog: keyWithoutStrongCatalog(), viewportWidth: 320},
+			async ({ document }) => {
+				const buttons = document.querySelectorAll('[data-testid="setup-cta"]');
+				assert.equal(buttons.length, 1);
+				const button = buttons[0]!;
+				assert.equal(document.querySelectorAll('[data-testid="setup-cta-keys"]').length, 0);
+				assert.equal(document.querySelector('[data-testid="home-model-status"] span:last-child')?.textContent?.trim(), "选择模型");
+				assert.equal(button.getAttribute("aria-label"), "选择模型");
+				assert.equal(button.getAttribute("title"), "选择模型");
+				assert.ok(button.className.includes("min-h-11"));
+			},
+		);
 	});
 
 	it("first-time state: preserves draft input when submitting without API keys and opens setup dialog", async () => {
