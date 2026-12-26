@@ -154,17 +154,16 @@ bcrypt 哈希会在创建目录前报错，因此不会留下半成品。未知�
 
 ## 账号、名单与升级
 
-- 增删成员或轮换口令：更新名单里的成员和哈希，生成到新目录，停掉旧项目后启用新项目；项目名和卷名不变，
-  已有成员的数据卷继续挂载。移除成员只会停止其容器，不会自动删除数据卷；确认不再需要后手动删除。
-- 同一域名重新生成升级时，先备份，使用新镜像标签或重新构建同名镜像，然后：
+更新成员名单或轮换口令后，把新配置生成到独立目录。先核对两份配置的项目名、域名、成员编号和卷名，保留原有成员的编号。备份完成后，再用新镜像更新服务。曾用 `-p` 指定项目名的部署需要继续使用相同的名称。
 
 ```bash
-docker compose -f ./old/docker-compose.yml down      # 不加 -v，保留命名卷
+docker compose -f ./old/docker-compose.yml ps
+docker compose -f ./new/docker-compose.yml config --quiet
 docker compose -f ./new/docker-compose.yml up -d
+docker compose -f ./new/docker-compose.yml ps
 ```
 
-`down` 只移除容器和网络，不删除卷；`up -d` 会重新创建容器并挂载原来的成员卷。应用数据格式升级由应用自身
-处理，升级前仍建议按下面方式备份。升级 Caddy 可先 `docker compose -f <目录>/docker-compose.yml pull caddy`。
+Compose 会重建配置或镜像有变化的服务，重新挂载成员卷。若只替换了 Caddyfile，需单独重载 Caddy。核对新口令能登录、旧口令已失效，再按旧配置逐个停止已移除成员的服务。卷中可能有学生需要取回的记录，先保留备份。
 
 ## 备份与恢复
 

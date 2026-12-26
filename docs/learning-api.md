@@ -42,10 +42,24 @@ await app.setPolicy({
 | 创建、更新和归档 | `create` 提交课程与知识点。`update` 提交目标、考试日期和分钟数。`archive` 提交课程 ID 和 `archived` 布尔值 |
 | 导入课程包 | `import` 的 `pack` 可以是 `"calculus"` 或[版本 1 课程包对象](../src/core/course-pack.ts)。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
 | 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
-| 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
+| 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
 | 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷 |
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
+
+## 教材定位
+
+从 `GET /api/huoran/materials?id=…` 的响应顶层读取 `sourceRevision`。用 `POST /api/huoran/materials/outline` 取得大纲后，创建课程时可提交 `course.sourceId`、该次大纲返回的 `course.sourceRevision` 和 `course.topicAnchors`。每项包含标题 `title` 和从 1 开始的原文行号 `line`。版本已变化时返回 409，重新取得大纲后再提交。
+
+知识点和练习的 `materialRef` 包含 `id`、`line`、`revision` 和可选的 `page`。显示原文时先核对版本。作答期间点开原文要先调用 `app.reference(sessionId)`，成功后按使用提示计。请求只接收会话编号，返回服务端记录的定位，不含题解。交卷后可直接查阅。导出课程包会移除这些本地定位。
+
+## 在本机统计学习结果
+
+在项目根目录运行 `node scripts/learning-outcomes.mjs --time-zone Asia/Shanghai`。默认读取当前学习空间，用 `--data` 可以指定备份恢复后的目录。脚本只读本地文件，输出的 JSON 只有汇总和计算口径。没有可靠记录的指标会带上原因。
+
+最近七天新增掌握按知识点首次通过计算。延迟复习正确率统计相隔至少七天的独立复习。第七天回访只表示这个学习空间在首次学习的第七天后是否再次学习。从个人记录无法推出全体学生留存率。
+
+模型费用按能找到本地价格的聊天和提取调用估算。按资料出题等独立调用以及缺少价格的用量可能没有计入。查看每个新掌握知识点的费用前，请先核对覆盖情况。
 
 ## 分享和备份
 
