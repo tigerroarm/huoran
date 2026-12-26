@@ -63,6 +63,7 @@ npm run dev
 
 - [上手指南](docs/getting-started.md)介绍免密钥学习、模型连接、按资料出题和师生反馈。
 - [数据备份与迁移](docs/huoran-backup.md)介绍备份、完整性检查、恢复和导出。
+- [教学评测](docs/teaching-evaluation.md)展示模型面对连续没听懂、结果碰巧正确、资料缺失等情况时的表现和局限。
 - [部署指南](docs/deploy.md)介绍个人服务和公开示范课的区别。
 - [开发指南](docs/development.md)、[图文讲解](docs/study-ui.md)和[参与贡献](CONTRIBUTING.md)介绍扩展方式。
 
