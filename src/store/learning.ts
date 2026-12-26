@@ -2,12 +2,18 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { PATHS } from "../../config.ts";
-import type { GradedAttempt, LearningCourse, LearningTopic, PracticeQuestion } from "../core/learning.ts";
+import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PracticeQuestion } from "../core/learning.ts";
 import type { PackQuestion } from "../core/course-pack.ts";
 
 export type StoredQuestion = PracticeQuestion & PackQuestion;
 export type StoredSession = { id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number };
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
+
+const EXAM_SCHEMA = `
+CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), submitted_at INTEGER, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS exams_course ON exams(course_id);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_exam ON exams(course_id) WHERE submitted_at IS NULL;
+`;
 
 const SCHEMA = `
 BEGIN IMMEDIATE;
@@ -22,7 +28,15 @@ CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY REFERENCES sessions(id),
 CREATE INDEX IF NOT EXISTS topic_history ON attempts(topic_id, at);
 CREATE INDEX IF NOT EXISTS recent_activity ON attempts(at);
 CREATE INDEX IF NOT EXISTS verified_mastery ON attempts(topic_id, at) WHERE mastered=1;
-PRAGMA user_version=1;
+${EXAM_SCHEMA}
+PRAGMA user_version=2;
+COMMIT;
+`;
+
+const MIGRATE_V1_V2 = `
+BEGIN IMMEDIATE;
+${EXAM_SCHEMA}
+PRAGMA user_version=2;
 COMMIT;
 `;
 
@@ -40,7 +54,8 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			if (version === 0) this.#db.exec(SCHEMA);
-			else if (version !== 1) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			else if (version === 1) this.#db.exec(MIGRATE_V1_V2);
+			else if (version !== 2) throw new Error("学习档案来自较新的版本，请先升级豁然。");
 		} catch (error) {
 			this.#db.close();
 			throw error;
@@ -66,6 +81,14 @@ export class LearningLedger {
 	course(id: string) { return this.#read<LearningCourse>("SELECT body FROM courses WHERE id=?", id)[0]; }
 	saveCourse(course: LearningCourse) {
 		this.#db.prepare("INSERT INTO courses(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(course.id, JSON.stringify(course));
+	}
+	exam(id: string) { return this.#read<LearningExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
+	activeExam(courseId: string) {
+		return this.#read<LearningExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
+	}
+	saveExam(exam: LearningExam) {
+		this.#db.prepare("INSERT INTO exams(id,course_id,submitted_at,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id, submitted_at=excluded.submitted_at, body=excluded.body")
+			.run(exam.id, exam.courseId, exam.submittedAt ?? null, JSON.stringify(exam));
 	}
 	topics(courseId?: string) {
 		return courseId === undefined ? this.#read<LearningTopic>("SELECT body FROM topics ORDER BY rowid")
@@ -95,6 +118,10 @@ export class LearningLedger {
 	expire(id: string) { this.#db.prepare("DELETE FROM sessions WHERE id=? AND closed=0").run(id); }
 	saveSession(session: StoredSession) {
 		this.#db.prepare("INSERT INTO sessions(id,question_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body")
+			.run(session.id, session.questionId, JSON.stringify(session));
+	}
+	saveClosedSession(session: StoredSession) {
+		this.#db.prepare("INSERT INTO sessions(id,question_id,body,closed) VALUES (?,?,?,1)")
 			.run(session.id, session.questionId, JSON.stringify(session));
 	}
 	attempt(id: string) { return this.#read<GradedAttempt>("SELECT body FROM attempts WHERE id=?", id)[0]; }

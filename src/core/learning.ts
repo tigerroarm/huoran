@@ -5,6 +5,16 @@ export const LEARNING_STAGE_LABEL: Record<LearningStage, string> = {
 	transfer: "变式答对", mastered: "稳定掌握",
 };
 
+export interface LearningExam {
+	id: string;
+	courseId: string;
+	startedAt: number;
+	questionIds: string[];
+	answers: { questionId: string; choice: number; reasoning?: string }[];
+	submittedAt?: number;
+	attempts?: GradedAttempt[];
+}
+
 export interface LearningCourse {
 	id: string;
 	title: string;
@@ -51,7 +61,7 @@ export interface GradedAttempt {
 	choice: number;
 	answer: number;
 	correct: boolean;
-	assistance: "none" | "hint" | "solution";
+	assistance: "none" | "hint" | "solution" | "repeat";
 	kind: "practice" | "variant" | "review";
 	reasoning?: string;
 	explanation: string;
@@ -112,7 +122,11 @@ export type LearningCommand =
 	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }
 	| { action: "understood"; topicId: string }
 	| { action: "generate"; topicId: string; variantOf?: string }
-	| { action: "import"; pack: unknown };
+	| { action: "import"; pack: unknown }
+	| { action: "exam-start"; courseId: string }
+	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
+	| { action: "exam-submit"; examId: string }
+	| { action: "exam-get"; examId: string };
 
 export interface LearningResult {
 	courseId?: string;
@@ -121,4 +135,5 @@ export interface LearningResult {
 	hint?: string;
 	solution?: { answer: number; explanation: string };
 	attempt?: GradedAttempt;
+	exam?: LearningExam;
 }

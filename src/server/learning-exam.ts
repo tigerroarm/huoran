@@ -1,0 +1,98 @@
+import { randomUUID } from "node:crypto";
+import type { GradedAttempt, LearningCommand, LearningExam, LearningResult } from "../core/learning.ts";
+import type { LearningLedger } from "../store/learning.ts";
+import { inheritedAssistance, LearningError, required, submitPractice } from "./learning-session.ts";
+
+type ExamSaveInput = Extract<LearningCommand, { action: "exam-save" }>;
+
+/** 交卷前只下发冻结题号与已锁定选择，绝不携带正误、解答、attempts 或错误归因。 */
+function examView(exam: LearningExam): LearningExam {
+	const view: LearningExam = {
+		id: exam.id,
+		courseId: exam.courseId,
+		startedAt: exam.startedAt,
+		questionIds: [...exam.questionIds],
+		answers: exam.answers.map(answer => ({
+			questionId: answer.questionId,
+			choice: answer.choice,
+			...(answer.reasoning !== undefined ? { reasoning: answer.reasoning } : {}),
+		})),
+	};
+	if (exam.submittedAt === undefined) return view;
+	view.submittedAt = exam.submittedAt;
+	view.attempts = (exam.attempts ?? []).map(attempt => ({ ...attempt }));
+	return view;
+}
+
+function examResult(exam: LearningExam): LearningResult {
+	return { exam: examView(exam) };
+}
+
+/** 同一课程存在未交卷试卷时恢复同一份，否则按题库原始顺序冻结题目列表。 */
+export function startExam(store: LearningLedger, courseId: string, now: number): LearningResult {
+	const course = required(store.course(courseId), "找不到这门课程。");
+	const active = store.activeExam(course.id);
+	if (active) return examResult(active);
+	const questionIds = store.questions(course.id).map(question => question.id);
+	if (questionIds.length === 0) throw new LearningError("这门课程还没有题目，无法开始模拟考试。");
+	const exam: LearningExam = { id: randomUUID(), courseId: course.id, startedAt: now, questionIds, answers: [] };
+	store.saveExam(exam);
+	return examResult(exam);
+}
+
+/** 逐题保存并锁定；相同重放幂等，已锁定的不同选择或交卷后修改均拒绝。 */
+export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput): LearningResult {
+	const exam = required(store.exam(input.examId), "找不到这场模拟考试。");
+	if (exam.submittedAt !== undefined) throw new LearningError("这场模拟考试已交卷，不能再修改作答。", 409);
+	if (!exam.questionIds.includes(input.questionId)) throw new LearningError("这道题不在本次模拟试卷中。");
+	const question = required(store.question(input.questionId), "这道题不存在。");
+	if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= question.options.length) {
+		throw new LearningError("请选择这道题中的一个选项。");
+	}
+	const reasoning = input.reasoning?.trim() || undefined;
+	const existing = exam.answers.find(answer => answer.questionId === input.questionId);
+	if (existing) {
+		if (existing.choice === input.choice && existing.reasoning === reasoning) return examResult(exam);
+		throw new LearningError("这道题已经锁定，不能修改作答。", 409);
+	}
+	const updated: LearningExam = {
+		...exam,
+		answers: [...exam.answers, {
+			questionId: input.questionId,
+			choice: input.choice,
+			...(reasoning !== undefined ? { reasoning } : {}),
+		}],
+	};
+	store.saveExam(updated);
+	return examResult(updated);
+}
+
+export function getExam(store: LearningLedger, examId: string): LearningResult {
+	return examResult(required(store.exam(examId), "找不到这场模拟考试。"));
+}
+
+/** 至少答一题才能交卷；未作答不记录错题，全部作答在交卷事务内按冻结顺序统一批改。 */
+export function submitExam(store: LearningLedger, examId: string, now: number): LearningResult {
+	const exam = required(store.exam(examId), "找不到这场模拟考试。");
+	if (exam.submittedAt !== undefined) return examResult(exam);
+	const answers = new Map(exam.answers.map(answer => [answer.questionId, answer]));
+	if (!exam.questionIds.some(questionId => answers.has(questionId))) {
+		throw new LearningError("请至少作答一道题后再交卷。");
+	}
+	const attempts: GradedAttempt[] = [];
+	for (const questionId of exam.questionIds) {
+		const answer = answers.get(questionId);
+		if (!answer) continue;
+		const question = required(store.question(questionId), "这场模拟考试的题目缺失，暂时无法批改。");
+		const session = {
+			id: randomUUID(), questionId, started: now,
+			assistance: inheritedAssistance(store, question, now),
+		};
+		// 使用独立已关闭会话，既复用原判题/调度机制，也不占用普通练习的未交卷会话槽位。
+		store.saveClosedSession(session);
+		attempts.push(submitPractice(store, session, question, { choice: answer.choice, reasoning: answer.reasoning }, now));
+	}
+	const submitted: LearningExam = { ...exam, submittedAt: now, attempts };
+	store.saveExam(submitted);
+	return examResult(submitted);
+}

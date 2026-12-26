@@ -48,7 +48,7 @@ test("学生订正、独立变式和延迟复习写入个人档案，重启后�
 	assert.equal(snapshot().topics[0]!.attempts, 1);
 	assert.equal(snapshot().mistakes[0]!.attempt.reasoning, "私人思路");
 	assert.notEqual(snapshot().plan.find(item => item.topicId === topic.id)?.questionId, questions[0]!.id);
-	assert.equal(submit(0).assistance, "solution");
+	assert.equal(submit(0).assistance, "repeat");
 	assert.equal(stage(), "guided");
 	assert.equal(snapshot().stats.correctedToday, 0);
 	now += DAY_MS;

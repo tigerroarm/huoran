@@ -6,6 +6,7 @@ import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse } from "./learning-courses.ts";
 import { generatePracticeQuestion } from "./learning-generation.ts";
+import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { actOnSession, getHelp, LearningError, required, startPractice, submitPractice } from "./learning-session.ts";
 import { readLearningMaterial } from "./learning-materials.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
@@ -51,6 +52,10 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			const question = required(store.question(input.questionId), "这道题不存在。");
 			return { sessionId: startPractice(store, question, now).id, questionId: question.id };
 		}
+		case "exam-start": return startExam(store, input.courseId, now);
+		case "exam-save": return saveExamAnswer(store, input);
+		case "exam-submit": return submitExam(store, input.examId, now);
+		case "exam-get": return getExam(store, input.examId);
 		default: return actOnSession(store, input, now);
 	}
 }

@@ -16,15 +16,42 @@ export function required<T>(item: T | undefined, message: string): T {
 
 export const delayedMs = LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
+const ASSISTANCE_PRIORITY: Record<GradedAttempt["assistance"], number> = {
+	none: 0, repeat: 1, hint: 2, solution: 3,
+};
+
+function strongestAssistance(a: GradedAttempt["assistance"], b: GradedAttempt["assistance"]) {
+	return ASSISTANCE_PRIORITY[b] > ASSISTANCE_PRIORITY[a] ? b : a;
+}
+
+/** 24h 内重做记 repeat；已有提示或看答案的证据不能降级为普通重做。 */
+function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number): GradedAttempt["assistance"] {
+	let assistance: GradedAttempt["assistance"] = "none";
+	for (const attempt of store.attempts(question.topicId)) {
+		if (attempt.questionId !== question.id || now - attempt.at >= DAY_MS) continue;
+		assistance = strongestAssistance(assistance, attempt.assistance === "none" ? "repeat" : attempt.assistance);
+	}
+	return assistance;
+}
+
+/** 交卷判分前继承同一题仍有效的提示、看答案或近期练过证据，不能借模拟考洗成独立作答。 */
+export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number): GradedAttempt["assistance"] {
+	let assistance = recentAssistance(store, question, now);
+	const pending = store.openSession(question.id);
+	if (pending && now - pending.started < DAY_MS) {
+		assistance = strongestAssistance(assistance, pending.assistance);
+	}
+	return assistance;
+}
+
 /** 同一道题跨标签页复用未交卷的作答。刚看过解析再打开题目，不能清掉辅助标记。 */
 export function startPractice(store: LearningLedger, question: StoredQuestion, now: number): StoredSession {
 	const pending = store.openSession(question.id);
 	if (pending && now - pending.started < DAY_MS) return pending;
-	const recent = store.attempts(question.topicId).some(attempt => attempt.questionId === question.id && now - attempt.at < DAY_MS);
+	const assistance = recentAssistance(store, question, now);
 	if (pending) store.expire(pending.id);
 	const session: StoredSession = {
-		id: randomUUID(), questionId: question.id, started: now,
-		assistance: recent ? "solution" : "none",
+		id: randomUUID(), questionId: question.id, started: now, assistance,
 	};
 	store.saveSession(session);
 	return session;
