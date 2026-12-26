@@ -341,6 +341,68 @@ export function buildOriginalDownloadUrl(materialId: string): string {
 	return `/api/huoran/materials?id=${encodeURIComponent(materialId)}&original=1`;
 }
 
+export interface MaterialSearchLocation {
+	materialId: string;
+	line?: number;
+	page?: number;
+}
+
+export interface KnowledgeSearchHitSummary {
+	/** 命中内容的真实来源，用于图谱笔记/概念页等无法在资料阅读器定位的条目。 */
+	source: string;
+	/** 可直接阅读的摘要文本；优先使用检索生成的真实摘录。 */
+	summary: string;
+}
+
+function isPositiveAnchorNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+/**
+ * 只有命中真实存在于当前资料清单且带有有效原文锚点（行或页）时，才允许定位。
+ * 图谱笔记/概念页等 sourceId 绝不能触发 `/api/huoran/materials` 请求。
+ */
+export function resolveMaterialSearchLocation(
+	hit: Pick<KbSearchResult, "sourceId" | "lineStart" | "lineEnd" | "page">,
+	materials: readonly MaterialItem[],
+): MaterialSearchLocation | null {
+	const sourceId = typeof hit.sourceId === "string" ? hit.sourceId.trim() : "";
+	if (!sourceId) return null;
+	if (!materials.some((item) => item.id === sourceId)) return null;
+
+	const page = isPositiveAnchorNumber(hit.page) ? hit.page : undefined;
+	let line = isPositiveAnchorNumber(hit.lineStart) ? hit.lineStart : undefined;
+	if (line !== undefined && hit.lineEnd !== undefined) {
+		if (!isPositiveAnchorNumber(hit.lineEnd) || hit.lineEnd < line) line = undefined;
+	}
+	if (line === undefined && page === undefined) return null;
+	return {
+		materialId: sourceId,
+		...(line !== undefined ? { line } : {}),
+		...(page !== undefined ? { page } : {}),
+	};
+}
+
+export function formatMaterialSearchAnchor(location: Pick<MaterialSearchLocation, "line" | "page">): string {
+	const parts: string[] = [];
+	if (isPositiveAnchorNumber(location.page)) parts.push(`第 ${location.page} 页`);
+	if (isPositiveAnchorNumber(location.line)) parts.push(`第 ${location.line} 行`);
+	return parts.join(" · ");
+}
+
+export function describeKnowledgeSearchHit(hit: KbSearchResult): KnowledgeSearchHitSummary {
+	const explicitSource = [hit.citation, hit.filePath]
+		.map((value) => (typeof value === "string" ? value.trim() : ""))
+		.find(Boolean);
+	const wikiSource = hit.kind === "维基" && hit.wikiSlug ? `wiki/concepts/${hit.wikiSlug}.md` : "";
+	const fallbackSource = hit.kind === "命题" ? "知识图谱" : hit.kind === "维基" ? "概念页" : "资料库";
+	const summary = (hit.excerpt ?? "").trim() || (hit.statement ?? "").trim();
+	return {
+		source: explicitSource || wikiSource || fallbackSource,
+		summary,
+	};
+}
+
 /** 当未显式划词时，从当前行周围抽取一段干净的原文作为兜底上下文。 */
 export function extractLineNeighborhood(lines: readonly string[], centerLine: number, radius = 8): string {
 	if (lines.length === 0) return "";

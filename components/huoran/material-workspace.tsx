@@ -13,7 +13,6 @@ import {
 import {
 	AlertCircleIcon,
 	BookOpenIcon,
-	FileTextIcon,
 	FolderOpenIcon,
 	Loader2Icon,
 	MessageSquareTextIcon,
@@ -33,20 +32,24 @@ import { MaterialReader } from "./material-reader";
 import {
 	buildMaterialChatPrompt,
 	buildMaterialUrl,
+	describeKnowledgeSearchHit,
 	extractLineNeighborhood,
 	findPageForLine,
 	findSectionForLine,
+	formatMaterialSearchAnchor,
 	formatMaterialSize,
 	isSupportedMaterialFile,
 	MATERIAL_ACCEPT_ATTR,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	resolveMaterialSearchLocation,
 	SUPPORTED_MATERIAL_LABELS,
 	type KnowledgeSearchResponse,
 	type MaterialDetailResponse,
 	type MaterialItem,
 	type MaterialListResponse,
 	type MaterialLocationParams,
+	type MaterialSearchLocation,
 	type MaterialTextSelection,
 	type MaterialUploadResponse,
 } from "./material-types";
@@ -106,7 +109,24 @@ export function MaterialWorkspace({
 	const starterRef = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const detailReqRef = useRef(0);
+	const listReqRef = useRef(0);
 	const searchReqRef = useRef(0);
+	// 用户显式切换选择（点资料/搜索结果/跳行等）时递增，避免更早发起的慢响应覆盖。
+	const selectionIntentRef = useRef(0);
+	const activeMaterialRef = useRef<MaterialItem | null>(null);
+	const pendingDetailIdRef = useRef<string | null>(null);
+	const selectedIdRef = useRef<string | null>(initialLocation?.id ?? null);
+	const activeTextRef = useRef("");
+	const materialsRef = useRef<MaterialItem[]>([]);
+	const urlLocationRef = useRef<{
+		id: string | null;
+		line: number | null;
+		page: number | null;
+	}>({
+		id: initialLocation?.id ?? null,
+		line: initialLocation?.line ?? null,
+		page: initialLocation?.line ? null : (initialLocation?.page ?? null),
+	});
 
 	const [materials, setMaterials] = useState<MaterialItem[]>([]);
 	const [listLoading, setListLoading] = useState(true);
@@ -119,6 +139,12 @@ export function MaterialWorkspace({
 	const [activeText, setActiveText] = useState("");
 	const [detailLoading, setDetailLoading] = useState(Boolean(initialLocation?.id));
 	const [detailError, setDetailError] = useState<string | null>(null);
+	const [failedLoad, setFailedLoad] = useState<{
+		id: string;
+		title?: string;
+		line: number | null;
+		page: number | null;
+	} | null>(null);
 
 	const [highlightedLine, setHighlightedLine] = useState<number | null>(initialLocation?.line ?? null);
 	const [pendingPage, setPendingPage] = useState<number | null>(
@@ -142,6 +168,9 @@ export function MaterialWorkspace({
 	const [setupOpen, setSetupOpen] = useState(false);
 	const [courseDialogOpen, setCourseDialogOpen] = useState(false);
 
+	activeTextRef.current = activeText;
+	materialsRef.current = materials;
+
 	const goTo = useCallback(
 		(href: string) => {
 			if (navigate) {
@@ -155,10 +184,18 @@ export function MaterialWorkspace({
 		[navigate],
 	);
 
-	// 同步浏览器地址栏为规范的引用定位链接 `/materials?id=...&line=...`，便于复制与刷新还原。
-	const syncUrl = useCallback((id: string | null, line?: number | null) => {
+	const commitSelectedId = useCallback((id: string | null) => {
+		selectedIdRef.current = id;
+		setSelectedId(id);
+	}, []);
+
+	const commitActiveMaterial = useCallback((material: MaterialItem | null) => {
+		activeMaterialRef.current = material;
+		setActiveMaterial(material);
+	}, []);
+
+	const replaceUrl = useCallback((nextUrl: string) => {
 		if (typeof window === "undefined" || !window.history?.replaceState) return;
-		const nextUrl = id ? buildMaterialUrl({ id, ...(line ? { line } : {}) }) : "/materials";
 		try {
 			window.history.replaceState(null, "", nextUrl);
 		} catch {
@@ -166,99 +203,163 @@ export function MaterialWorkspace({
 		}
 	}, []);
 
+	const buildUrlForLocation = useCallback((location: { id: string | null; line?: number | null; page?: number | null }) => {
+		if (!location.id) return "/materials";
+		return buildMaterialUrl({
+			id: location.id,
+			...(location.line ? { line: location.line } : {}),
+			...(location.line ? {} : location.page ? { page: location.page } : {}),
+		});
+	}, []);
+
+	// 同步浏览器地址栏为规范的引用定位链接 `/materials?id=...&line=...`，便于复制与刷新还原。
+	const syncUrl = useCallback((id: string | null, line?: number | null, page?: number | null) => {
+		const nextLocation = {
+			id,
+			line: line ?? null,
+			page: line ? null : (page ?? null),
+		};
+		urlLocationRef.current = nextLocation;
+		if (typeof window === "undefined" || !window.history?.replaceState) return;
+		replaceUrl(buildUrlForLocation(nextLocation));
+	}, [buildUrlForLocation, replaceUrl]);
+
+	// 取消挂起的原文加载：用户重新选择或跳行时，旧请求不得晚到覆盖当前阅读内容。
+	const cancelPendingDetail = useCallback(() => {
+		detailReqRef.current += 1;
+		pendingDetailIdRef.current = null;
+		setDetailLoading(false);
+		setDetailError(null);
+		setFailedLoad(null);
+	}, []);
+
 	const loadMaterialDetail = useCallback(
-		async (id: string, opts?: { line?: number | null; page?: number | null; sync?: boolean }) => {
+		async (
+			id: string,
+			opts?: {
+				line?: number | null;
+				page?: number | null;
+				sync?: boolean;
+				fromHistory?: boolean;
+				restoreUrl?: string;
+				title?: string;
+			},
+		) => {
 			const reqId = ++detailReqRef.current;
-			setSelectedId(id);
+			pendingDetailIdRef.current = id;
 			setDetailLoading(true);
 			setDetailError(null);
-			setSelection(null);
+			setFailedLoad(null);
 			setChatError(null);
 			const nextLine = opts?.line ?? null;
 			const nextPage = nextLine ? null : (opts?.page ?? null);
-			setHighlightedLine(nextLine);
-			setPendingPage(nextPage);
-
-			if (opts?.sync !== false) {
-				syncUrl(id, nextLine);
-			}
+			const targetTitle = opts?.title
+				?? materialsRef.current.find((item) => item.id === id)?.title
+				?? (activeMaterialRef.current?.id === id ? activeMaterialRef.current.title : undefined);
 
 			try {
 				const response = await fetch(`/api/huoran/materials?id=${encodeURIComponent(id)}`);
 				const data = (await response.json().catch(() => ({}))) as Partial<MaterialDetailResponse> & { error?: string };
 				if (reqId !== detailReqRef.current) return;
 				if (!response.ok || !data.material) {
-					setActiveText("");
-					setDetailError(data.error ?? "没能读取这份资料的原文，请稍后重试。");
+					pendingDetailIdRef.current = null;
+					const message = data.error ?? "没能读取这份资料，请稍后重试。";
+					setDetailError(message);
+					setFailedLoad({ id, line: nextLine, page: nextPage, ...(targetTitle ? { title: targetTitle } : {}) });
 					setDetailLoading(false);
+					if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 					return;
 				}
+				const saved = data.material;
 				const text = typeof data.text === "string" ? data.text : "";
-				setActiveMaterial(data.material);
-				setActiveText(text);
-				setMaterials((prev) => {
-					const exists = prev.some((item) => item.id === data.material!.id);
-					return exists
-						? prev.map((item) => (item.id === data.material!.id ? data.material! : item))
-						: [data.material!, ...prev];
-				});
+				let resolvedLine = nextLine;
+				let resolvedPage = nextPage;
 
-				// 如果 URL 仅指定了页码，原文就绪后自动定位到该页首行。
-				if (!nextLine && nextPage) {
-					const parsed = parseMaterialDocument(text, data.material.sections);
-					const anchor = parsed.pages.find((p) => p.page === nextPage);
+				// 原文成功返回后才提交正文、高亮与地址栏，失败时保留上一份资料与定位。
+				setMaterials((prev) => {
+					const exists = prev.some((item) => item.id === saved.id);
+					return exists ? prev.map((item) => (item.id === saved.id ? saved : item)) : [saved, ...prev];
+				});
+				commitActiveMaterial(saved);
+				commitSelectedId(saved.id);
+				setActiveText(text);
+				setSelection(null);
+				setChatError(null);
+
+				// 只给了页码时，原文就绪后自动定位到该页首行。
+				if (resolvedLine === null && resolvedPage !== null) {
+					const parsed = parseMaterialDocument(text, saved.sections);
+					const anchor = parsed.pages.find((p) => p.page === resolvedPage);
 					if (anchor) {
-						const lineNo = parsed.pageBreakAtLine.has(anchor.startLine)
+						resolvedLine = parsed.pageBreakAtLine.has(anchor.startLine)
 							? Math.min(parsed.totalLines, anchor.startLine + 1)
 							: anchor.startLine;
-						setHighlightedLine(lineNo);
-						setPendingPage(null);
-						syncUrl(id, lineNo);
+						resolvedPage = null;
 					}
 				}
+				setHighlightedLine(resolvedLine);
+				setPendingPage(resolvedPage);
 				setDetailLoading(false);
+				setFailedLoad(null);
+				pendingDetailIdRef.current = null;
+
+				if (opts?.sync !== false) {
+					syncUrl(saved.id, resolvedLine, resolvedPage);
+				} else if (opts?.fromHistory) {
+					urlLocationRef.current = {
+						id: saved.id,
+						line: resolvedLine,
+						page: resolvedLine ? null : resolvedPage,
+					};
+				}
 			} catch {
 				if (reqId !== detailReqRef.current) return;
-				setActiveText("");
-				setDetailError("网络异常，暂时无法读取资料原文。");
+				pendingDetailIdRef.current = null;
+				setDetailError("网络异常，暂时无法读取资料。");
+				setFailedLoad({ id, line: nextLine, page: nextPage, ...(targetTitle ? { title: targetTitle } : {}) });
 				setDetailLoading(false);
+				if (opts?.restoreUrl) replaceUrl(opts.restoreUrl);
 			}
 		},
-		[syncUrl],
+		[commitActiveMaterial, commitSelectedId, replaceUrl, syncUrl],
 	);
 
 	const loadMaterialsList = useCallback(
 		async (preferredId?: string | null) => {
+			const reqId = ++listReqRef.current;
 			setListLoading(true);
 			setListError(null);
 			try {
 				const response = await fetch("/api/huoran/materials");
 				const data = (await response.json().catch(() => ({}))) as Partial<MaterialListResponse> & { error?: string };
+				if (reqId !== listReqRef.current) return;
 				if (!response.ok || !Array.isArray(data.materials)) {
-					setListError(data.error ?? "资料列表加载失败，请重试。");
+					setListError(data.error ?? "资料列表没能加载，请重试。");
 					setListLoading(false);
 					return;
 				}
-				setMaterials(data.materials);
+				const active = activeMaterialRef.current;
+				const serverList = data.materials;
+				const mergedList = active && !serverList.some((item) => item.id === active.id)
+					? [active, ...serverList]
+					: serverList;
+				setMaterials(mergedList);
 				setListLoading(false);
 
-				const targetId = preferredId ?? selectedId;
-				if (targetId) {
-					const matched = data.materials.find((item) => item.id === targetId);
-					if (matched) setActiveMaterial((prev) => (prev?.id === matched.id ? prev : matched));
-					return;
-				}
-				if (data.materials.length > 0) {
-					const first = data.materials[0]!;
-					setActiveMaterial(first);
-					void loadMaterialDetail(first.id, { sync: false });
+				const targetId = preferredId ?? selectedIdRef.current;
+				// 已经加载正文、正在加载指定目标，或用户已选中过资料时，列表返回不得再抢占选择。
+				if (active || targetId || detailReqRef.current > 0) return;
+				if (mergedList.length > 0) {
+					const first = mergedList[0]!;
+					void loadMaterialDetail(first.id, { sync: false, title: first.title });
 				}
 			} catch {
-				setListError("网络异常，未能获取资料列表。");
+				if (reqId !== listReqRef.current) return;
+				setListError("网络异常，资料列表没能加载。");
 				setListLoading(false);
 			}
 		},
-		[loadMaterialDetail, selectedId],
+		[loadMaterialDetail],
 	);
 
 	const runKnowledgeSearch = useCallback(async (rawQuery: string) => {
@@ -280,7 +381,7 @@ export function MaterialWorkspace({
 			if (reqId !== searchReqRef.current) return;
 			if (!response.ok || !Array.isArray(data.results)) {
 				setSearchHits([]);
-				setSearchError(data.error ?? "检索暂时失败，请稍后再试。");
+				setSearchError(data.error ?? "搜索暂时失败，请稍后再试。");
 				setSearchLoading(false);
 				return;
 			}
@@ -289,7 +390,7 @@ export function MaterialWorkspace({
 		} catch {
 			if (reqId !== searchReqRef.current) return;
 			setSearchHits([]);
-			setSearchError("网络异常，检索未能完成。");
+			setSearchError("网络异常，搜索没能完成。");
 			setSearchLoading(false);
 		}
 	}, []);
@@ -324,15 +425,52 @@ export function MaterialWorkspace({
 				page: params.get("page"),
 				q: params.get("q"),
 			});
-			if (parsed.id && parsed.id !== selectedId) {
-				void loadMaterialDetail(parsed.id, { line: parsed.line ?? null, page: parsed.page ?? null, sync: false });
-			} else if (parsed.id && parsed.line) {
-				setHighlightedLine(parsed.line);
+			const currentId = activeMaterialRef.current?.id ?? selectedIdRef.current;
+			if (parsed.id) selectionIntentRef.current += 1;
+			if (parsed.id && parsed.id !== currentId) {
+				const restoreUrl = buildUrlForLocation(urlLocationRef.current);
+				void loadMaterialDetail(parsed.id, {
+					line: parsed.line ?? null,
+					page: parsed.page ?? null,
+					sync: false,
+					fromHistory: true,
+					restoreUrl,
+				});
+				return;
+			}
+			if (parsed.id && parsed.id === currentId) {
+				if (activeMaterialRef.current) cancelPendingDetail();
+				if (parsed.line) {
+					setHighlightedLine(parsed.line);
+					setPendingPage(null);
+					urlLocationRef.current = { id: parsed.id, line: parsed.line, page: null };
+				} else if (parsed.page) {
+					const active = activeMaterialRef.current;
+					const parsedDoc = active && activeTextRef.current
+						? parseMaterialDocument(activeTextRef.current, active.sections)
+						: null;
+					const anchor = parsedDoc?.pages.find((p) => p.page === parsed.page);
+					if (parsedDoc && anchor) {
+						const lineNo = parsedDoc.pageBreakAtLine.has(anchor.startLine)
+							? Math.min(parsedDoc.totalLines, anchor.startLine + 1)
+							: anchor.startLine;
+						setHighlightedLine(lineNo);
+						setPendingPage(null);
+						urlLocationRef.current = { id: parsed.id, line: lineNo, page: null };
+					} else {
+						setPendingPage(parsed.page);
+						urlLocationRef.current = { id: parsed.id, line: null, page: parsed.page };
+					}
+				} else {
+					setHighlightedLine(null);
+					setPendingPage(null);
+					urlLocationRef.current = { id: parsed.id, line: null, page: null };
+				}
 			}
 		};
 		window.addEventListener("popstate", onPopState);
 		return () => window.removeEventListener("popstate", onPopState);
-	}, [loadMaterialDetail, selectedId]);
+	}, [buildUrlForLocation, cancelPendingDetail, loadMaterialDetail]);
 
 	const handleUploadFiles = async (files: readonly File[]) => {
 		if (files.length === 0 || uploading) return;
@@ -356,6 +494,7 @@ export function MaterialWorkspace({
 			return;
 		}
 
+		const intentAtStart = selectionIntentRef.current;
 		setUploading(true);
 		const failures: string[] = rejected.map((name) => `${name}（格式不支持）`);
 		let lastUploaded: { material: MaterialItem; text?: string } | null = null;
@@ -389,18 +528,34 @@ export function MaterialWorkspace({
 		}
 		if (successCount > 0 && lastUploaded) {
 			setUploadNotice(`已导入 ${successCount} 份资料：${lastUploaded.material.title}`);
+			const uploaded = lastUploaded;
+			// 上传是慢请求：期间用户若已主动切换/跳行，只把新资料放进列表，不抢当前阅读内容。
+			if (selectionIntentRef.current !== intentAtStart) return;
 			setLeftTab("library");
-			setActiveMaterial(lastUploaded.material);
-			if (lastUploaded.text !== undefined) {
-				setSelectedId(lastUploaded.material.id);
-				setActiveText(lastUploaded.text);
-				setDetailError(null);
-				setDetailLoading(false);
-				setHighlightedLine(null);
+			cancelPendingDetail();
+			if (uploaded.text !== undefined) {
+				commitActiveMaterial(uploaded.material);
+				commitSelectedId(uploaded.material.id);
+				setActiveText(uploaded.text);
 				setSelection(null);
-				syncUrl(lastUploaded.material.id, null);
+				setChatError(null);
+				setHighlightedLine(null);
+				setPendingPage(null);
+				syncUrl(uploaded.material.id, null);
 			} else {
-				void loadMaterialDetail(lastUploaded.material.id);
+				// 上传已成功，先把新资料作为当前资料展示并加载正文；正文失败时仍保留该资料与一致地址。
+				commitActiveMaterial(uploaded.material);
+				commitSelectedId(uploaded.material.id);
+				setActiveText("");
+				setSelection(null);
+				setChatError(null);
+				setHighlightedLine(null);
+				setPendingPage(null);
+				syncUrl(uploaded.material.id, null);
+				void loadMaterialDetail(uploaded.material.id, {
+					title: uploaded.material.title,
+					sync: false,
+				});
 			}
 		}
 	};
@@ -419,9 +574,12 @@ export function MaterialWorkspace({
 	};
 
 	const handleDeleteActive = async () => {
-		if (!activeMaterial) return;
-		const targetId = activeMaterial.id;
+		const target = activeMaterialRef.current ?? activeMaterial;
+		if (!target) return;
+		const targetId = target.id;
+		const intentAtStart = selectionIntentRef.current;
 		setDetailError(null);
+		setFailedLoad(null);
 		try {
 			const response = await fetch(`/api/huoran/materials?id=${encodeURIComponent(targetId)}`, {
 				method: "DELETE",
@@ -431,17 +589,29 @@ export function MaterialWorkspace({
 				setDetailError(data.error ?? "删除资料失败，请稍后再试。");
 				return;
 			}
-			const remaining = materials.filter((item) => item.id !== targetId);
+			const remaining = materialsRef.current.filter((item) => item.id !== targetId);
+			materialsRef.current = remaining;
 			setMaterials(remaining);
+			// 删除请求期间用户若已切到别份资料或取消挂起加载，不覆盖新的选择。
+			if (activeMaterialRef.current && activeMaterialRef.current.id !== targetId) return;
+			if (pendingDetailIdRef.current && pendingDetailIdRef.current !== targetId) return;
+			if (selectionIntentRef.current !== intentAtStart && pendingDetailIdRef.current === null && activeMaterialRef.current === null) return;
+			cancelPendingDetail();
 			setSelection(null);
 			setHighlightedLine(null);
+			setPendingPage(null);
 			if (remaining.length > 0) {
 				const next = remaining[0]!;
-				setActiveMaterial(next);
-				void loadMaterialDetail(next.id);
+				commitActiveMaterial(null);
+				commitSelectedId(next.id);
+				activeTextRef.current = "";
+				setActiveText("");
+				syncUrl(next.id, null);
+				void loadMaterialDetail(next.id, { sync: false, title: next.title });
 			} else {
-				setSelectedId(null);
-				setActiveMaterial(null);
+				commitSelectedId(null);
+				commitActiveMaterial(null);
+				activeTextRef.current = "";
 				setActiveText("");
 				syncUrl(null, null);
 			}
@@ -452,12 +622,15 @@ export function MaterialWorkspace({
 
 	const handleJumpToLine = useCallback(
 		(line: number) => {
-			if (!selectedId) return;
+			const id = activeMaterialRef.current?.id ?? selectedIdRef.current;
+			if (!id) return;
+			selectionIntentRef.current += 1;
+			cancelPendingDetail();
 			setHighlightedLine(line);
 			setPendingPage(null);
-			syncUrl(selectedId, line);
+			syncUrl(id, line, null);
 		},
-		[selectedId, syncUrl],
+		[cancelPendingDetail, syncUrl],
 	);
 
 	// 复用现有聊天入口（SessionStarter -> POST /api/chats + stashOpeningPrompt -> /chat/<id>）
@@ -531,16 +704,46 @@ export function MaterialWorkspace({
 		}
 	};
 
-	const handleOpenSearchHit = (hit: KbSearchResult) => {
-		if (!hit.sourceId) return;
-		const targetLine = hit.lineStart ?? 1;
-		if (hit.sourceId === selectedId && !detailError && !detailLoading) {
-			handleJumpToLine(targetLine);
-			return;
+	const handleOpenSearchHit = (hit: KbSearchResult, targetOverride?: MaterialSearchLocation) => {
+		const target = targetOverride ?? resolveMaterialSearchLocation(hit, materialsRef.current);
+		if (!target) return;
+		const line = target.line ?? null;
+		const page = line === null ? (target.page ?? null) : null;
+		const found = materialsRef.current.find((item) => item.id === target.materialId);
+		const active = activeMaterialRef.current;
+		selectionIntentRef.current += 1;
+
+		// 已加载同一份资料时直接按行/页定位，不重复请求原文。
+		if (active?.id === target.materialId) {
+			if (line !== null) {
+				cancelPendingDetail();
+				setHighlightedLine(line);
+				setPendingPage(null);
+				syncUrl(active.id, line, null);
+				return;
+			}
+			if (page !== null) {
+				const parsed = parseMaterialDocument(activeTextRef.current, active.sections);
+				const anchor = parsed.pages.find((entry) => entry.page === page);
+				if (anchor) {
+					const lineNo = parsed.pageBreakAtLine.has(anchor.startLine)
+						? Math.min(parsed.totalLines, anchor.startLine + 1)
+						: anchor.startLine;
+					cancelPendingDetail();
+					setHighlightedLine(lineNo);
+					setPendingPage(null);
+					syncUrl(active.id, lineNo, null);
+					return;
+				}
+			}
 		}
-		const found = materials.find((item) => item.id === hit.sourceId);
-		if (found) setActiveMaterial(found);
-		void loadMaterialDetail(hit.sourceId, { line: targetLine, page: hit.page ?? null });
+
+		void loadMaterialDetail(target.materialId, {
+			line,
+			page,
+			sync: true,
+			title: found?.title ?? (active?.id === target.materialId ? active.title : undefined),
+		});
 	};
 
 	const filteredMaterials = useMemo(() => {
@@ -553,7 +756,7 @@ export function MaterialWorkspace({
 		);
 	}, [materials, filterText]);
 
-	const currentMaterial = activeMaterial ?? materials.find((item) => item.id === selectedId) ?? null;
+	const currentMaterial = activeMaterial;
 
 	return (
 		<div className="pt-8">
@@ -592,10 +795,10 @@ export function MaterialWorkspace({
 							</div>
 							<div className="min-w-0 flex-1">
 								<p className="text-sm font-medium text-[var(--text-primary)]">
-									{uploading ? "正在解析并导入资料…" : "上传或拖放资料"}
+									{uploading ? "正在导入…" : "添加资料"}
 								</p>
 								<p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-									支持 {SUPPORTED_MATERIAL_LABELS.join("、")}
+									支持 PDF、Word、Markdown、网页与字幕
 								</p>
 							</div>
 						</div>
@@ -611,7 +814,7 @@ export function MaterialWorkspace({
 								className="min-h-11 w-full sm:min-h-8"
 							>
 								<UploadIcon className="size-4" />
-								{uploading ? "导入中…" : "选择本地文件"}
+								{uploading ? "导入中…" : "选择文件"}
 							</Button>
 						</div>
 
@@ -619,7 +822,7 @@ export function MaterialWorkspace({
 							<p
 								role="status"
 								data-testid="material-upload-notice"
-								className="mt-2.5 text-xs text-[var(--semantic-mastered)]"
+								className="mt-2.5 break-words text-xs text-[var(--semantic-mastered)]"
 							>
 								{uploadNotice}
 							</p>
@@ -628,7 +831,7 @@ export function MaterialWorkspace({
 							<p
 								role="alert"
 								data-testid="material-upload-error"
-								className="mt-2.5 text-xs text-[var(--semantic-stuck)]"
+								className="mt-2.5 break-words text-xs text-[var(--semantic-stuck)]"
 							>
 								{uploadError}
 							</p>
@@ -686,7 +889,7 @@ export function MaterialWorkspace({
 											aria-label="筛选已上传资料"
 											value={filterText}
 											onChange={(event) => setFilterText(event.target.value)}
-											placeholder="筛选资料或章节名…"
+											placeholder="筛选资料或章节…"
 											className="h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-3 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-8"
 										/>
 									</div>
@@ -711,14 +914,12 @@ export function MaterialWorkspace({
 											className="min-h-11 w-full sm:min-h-8"
 										>
 											<RefreshCwIcon className="size-3.5" />
-											重试加载
+											重试
 										</Button>
 									</div>
 								) : filteredMaterials.length === 0 ? (
-									<div data-testid="material-list-empty" className="px-2 py-8 text-center text-xs text-[var(--text-muted)]">
-										{materials.length === 0
-											? "还没有上传资料。从上方选择或拖入课件、教材、字幕即可开始。"
-											: "没有匹配该筛选词的资料。"}
+									<div data-testid="material-list-empty" className="px-2 py-6 text-center text-xs text-[var(--text-muted)]">
+										{materials.length === 0 ? "还没有资料，可在上方添加。" : "没有匹配的资料。"}
 									</div>
 								) : (
 									<ul data-testid="material-list" className="max-h-[60dvh] space-y-1 overflow-y-auto">
@@ -731,9 +932,12 @@ export function MaterialWorkspace({
 														data-testid={`material-item-${item.id}`}
 														aria-current={active ? "true" : undefined}
 														onClick={() => {
-															if (item.id === selectedId && !detailError) return;
-															setActiveMaterial(item);
-															void loadMaterialDetail(item.id);
+															selectionIntentRef.current += 1;
+															if (activeMaterialRef.current?.id === item.id) {
+																cancelPendingDetail();
+																return;
+															}
+															void loadMaterialDetail(item.id, { title: item.title });
 														}}
 														className={cn(
 															"flex min-h-11 w-full cursor-pointer flex-col items-start gap-1 rounded-lg px-3 py-2 text-left transition-colors sm:min-h-10",
@@ -770,24 +974,26 @@ export function MaterialWorkspace({
 										<SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
 										<input
 											type="search"
-											aria-label="检索资料关键词或公式"
+											aria-label="搜索概念、术语或公式"
 											data-testid="material-search-input"
 											value={searchQuery}
 											onChange={(event) => setSearchQuery(event.target.value)}
-											placeholder="输入概念、术语或公式…"
-											className="h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-7 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-9"
+											placeholder="搜索概念、术语或公式…"
+											className="h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-10 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-9 sm:pr-7"
 										/>
 										{searchQuery && (
 											<button
 												type="button"
-												aria-label="清空检索词"
+												aria-label="清空搜索词"
 												onClick={() => {
+													searchReqRef.current += 1;
+													setSearchLoading(false);
 													setSearchQuery("");
 													setSearchHits([]);
 													setHasSearched(false);
 													setSearchError(null);
 												}}
-												className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+												className="absolute right-0 top-1/2 inline-flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] sm:right-1.5 sm:size-6"
 											>
 												<XIcon className="size-3.5" />
 											</button>
@@ -813,15 +1019,37 @@ export function MaterialWorkspace({
 
 								{!searchLoading && hasSearched && searchHits.length === 0 && !searchError && (
 									<p data-testid="material-search-empty" className="py-6 text-center text-xs text-[var(--text-muted)]">
-										没有找到与“{searchQuery.trim()}”相关的片段，换个关键词或公式符号试试。
+										没有找到与“{searchQuery.trim()}”相关的内容，换个关键词试试。
 									</p>
 								)}
 
 								{searchHits.length > 0 && (
 									<ul data-testid="material-search-results" className="max-h-[56dvh] space-y-2 overflow-y-auto">
 										{searchHits.map((hit, idx) => {
-											const snippet = hit.excerpt || hit.statement;
-											const canLocate = Boolean(hit.sourceId);
+											const target = resolveMaterialSearchLocation(hit, materials);
+											const canLocate = target !== null;
+											const { source, summary } = describeKnowledgeSearchHit(hit);
+											const snippet = summary;
+											const anchorLabel = target ? formatMaterialSearchAnchor(target) : "";
+											const chatQuote = {
+												materialTitle: hit.title,
+												selection: snippet
+													? {
+															text: snippet,
+															...(target?.line !== undefined ? { lineStart: target.line } : {}),
+															...(target?.line !== undefined
+																&& typeof hit.lineEnd === "number"
+																&& Number.isSafeInteger(hit.lineEnd)
+																&& hit.lineEnd >= target.line
+																? { lineEnd: hit.lineEnd }
+																: {}),
+															...(target?.page !== undefined ? { page: target.page } : {}),
+															...(hit.headingPath?.length
+																? { sectionTitle: hit.headingPath[hit.headingPath.length - 1] }
+																: {}),
+														}
+													: null,
+											};
 											return (
 												<li
 													key={`${hit.id}-${idx}`}
@@ -830,7 +1058,7 @@ export function MaterialWorkspace({
 													<button
 														type="button"
 														data-testid={`material-search-hit-${idx}`}
-														disabled={!canLocate}
+														data-locatable={canLocate ? "true" : "false"} aria-disabled={!canLocate} tabIndex={canLocate ? undefined : -1}
 														onClick={() => handleOpenSearchHit(hit)}
 														className={cn(
 															"w-full text-left",
@@ -839,18 +1067,18 @@ export function MaterialWorkspace({
 													>
 														<div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
 															<span>{hit.kind}</span>
-															{hit.lineStart !== undefined && (
+															{canLocate && anchorLabel && (
 																<span className="lh-tabular font-mono">
-																	{hit.page !== undefined ? `p.${hit.page} · ` : ""}L{hit.lineStart}
+																	{anchorLabel}
 																</span>
 															)}
 														</div>
 														<p className="mt-1 line-clamp-1 break-words text-sm font-medium text-[var(--text-primary)]">
 															{hit.title}
 														</p>
-														{hit.citation && (
-															<p className="mt-0.5 truncate font-mono text-xs text-[var(--text-muted)]">
-																{hit.citation}
+														{source && (
+															<p className="mt-0.5 line-clamp-2 break-words text-xs text-[var(--text-secondary)]">
+																来源：{source}
 															</p>
 														)}
 														{snippet && (
@@ -877,20 +1105,7 @@ export function MaterialWorkspace({
 															variant="ghost"
 															size="xs"
 															disabled={chatBusy}
-															onClick={() =>
-																void startMaterialChat("explain", {
-																	materialTitle: hit.title,
-																	selection: snippet
-																		? {
-																				text: snippet,
-																				lineStart: hit.lineStart,
-																				lineEnd: hit.lineEnd,
-																				page: hit.page,
-																				sectionTitle: hit.headingPath?.[hit.headingPath.length - 1],
-																			}
-																		: null,
-																})
-															}
+															onClick={() => void startMaterialChat("explain", chatQuote)}
 															className="min-h-11 sm:min-h-6"
 														>
 															<MessageSquareTextIcon className="size-3" />
@@ -901,20 +1116,7 @@ export function MaterialWorkspace({
 															variant="ghost"
 															size="xs"
 															disabled={chatBusy}
-															onClick={() =>
-																void startMaterialChat("practice", {
-																	materialTitle: hit.title,
-																	selection: snippet
-																		? {
-																				text: snippet,
-																				lineStart: hit.lineStart,
-																				lineEnd: hit.lineEnd,
-																				page: hit.page,
-																				sectionTitle: hit.headingPath?.[hit.headingPath.length - 1],
-																			}
-																		: null,
-																})
-															}
+															onClick={() => void startMaterialChat("practice", chatQuote)}
 															className="min-h-11 sm:min-h-6"
 														>
 															<BookOpenIcon className="size-3" />
@@ -934,78 +1136,111 @@ export function MaterialWorkspace({
 				{/* 右栏：当前资料阅读、定位与定向任务区 */}
 				<div className="min-w-0">
 					{currentMaterial ? (
-						<MaterialReader
-							material={currentMaterial}
-							text={activeText}
-							loading={detailLoading}
-							error={detailError}
-							highlightedLine={highlightedLine}
-							selection={selection}
-							chatBusy={chatBusy}
-							chatError={chatError}
-							onRetry={() => void loadMaterialDetail(currentMaterial.id, { line: highlightedLine })}
-							onJumpToLine={handleJumpToLine}
-							onSelectionChange={setSelection}
-							onAskChat={(mode) => void startMaterialChat(mode)}
-							onOpenCourseDialog={() => setCourseDialogOpen(true)}
-							onDeleteMaterial={handleDeleteActive}
-						/>
-					) : detailLoading ? (
+						<>
+							{detailError && (
+								<div
+									data-testid="material-reader-error"
+									className="mb-4 flex flex-col gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:flex-row sm:items-center sm:justify-between"
+								>
+									<p role="alert" className="flex min-w-0 items-start gap-2 break-words text-sm text-[var(--semantic-stuck)]">
+										<AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+										<span>
+											{failedLoad?.title ? `未能读取《${failedLoad.title}》：${detailError}` : detailError}
+										</span>
+									</p>
+									{failedLoad && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onClick={() =>
+												void loadMaterialDetail(failedLoad.id, {
+													line: failedLoad.line,
+													page: failedLoad.page,
+													sync: true,
+													title: failedLoad.title,
+												})
+											}
+											className="min-h-11 shrink-0 sm:min-h-8"
+										>
+											<RefreshCwIcon className="size-4" />
+											重试
+										</Button>
+									)}
+								</div>
+							)}
+							<MaterialReader
+								material={currentMaterial}
+								text={activeText}
+								loading={detailLoading}
+								error={null}
+								highlightedLine={highlightedLine}
+								selection={selection}
+								chatBusy={chatBusy}
+								chatError={chatError}
+								onRetry={() =>
+									void loadMaterialDetail(currentMaterial.id, {
+										line: highlightedLine,
+										title: currentMaterial.title,
+									})
+								}
+								onJumpToLine={handleJumpToLine}
+								onSelectionChange={setSelection}
+								onAskChat={(mode) => void startMaterialChat(mode)}
+								onOpenCourseDialog={() => setCourseDialogOpen(true)}
+								onDeleteMaterial={handleDeleteActive}
+							/>
+						</>
+					) : detailLoading || listLoading ? (
 						<div
 							data-testid="material-initial-loading"
-							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-8"
+							className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 sm:p-8"
 						>
 							<div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
 								<Loader2Icon className="size-4 animate-spin" />
-								<span>正在定位学习资料…</span>
+								<span>正在读取资料…</span>
 							</div>
 						</div>
 					) : detailError ? (
 						<div
 							data-testid="material-initial-error"
-							className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-8"
+							className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 sm:p-8"
 						>
 							<p role="alert" className="text-sm text-[var(--semantic-stuck)]">
-								{detailError}
+								{failedLoad?.title ? `未能读取《${failedLoad.title}》：${detailError}` : detailError}
 							</p>
-							{selectedId && (
+							{(failedLoad || selectedId) && (
 								<Button
 									type="button"
 									variant="outline"
 									size="sm"
-									onClick={() => void loadMaterialDetail(selectedId, { line: highlightedLine })}
+									onClick={() => {
+										const retry = failedLoad ?? {
+											id: selectedId!,
+											line: highlightedLine,
+											page: pendingPage,
+											title: undefined,
+										};
+										void loadMaterialDetail(retry.id, {
+											line: retry.line,
+											page: retry.page,
+											sync: true,
+											title: retry.title,
+										});
+									}}
 									className="min-h-11 sm:min-h-8"
 								>
 									<RefreshCwIcon className="size-4" />
-									重新加载资料
+									重试
 								</Button>
 							)}
 						</div>
 					) : (
 						<div
 							data-testid="material-empty-stage"
-							className="flex flex-col items-start gap-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-8"
+							className="px-1 py-2 text-sm leading-relaxed text-[var(--text-muted)]"
 						>
-							<div className="flex size-10 items-center justify-center rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-								<FileTextIcon className="size-5" />
-							</div>
-							<div className="max-w-lg space-y-1.5">
-								<h2 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
-									把课件、教材或讲义放进工作台
-								</h2>
-								<p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-									上传 PDF、Markdown、Word、PPT、网页或字幕后，你可以按目录和页/行快速定位原文、检索知识点、把章节整理成课程，或直接划选段落让豁然定向讲解与出题。
-								</p>
-							</div>
-							<Button
-								type="button"
-								variant="default"
-								onClick={() => fileInputRef.current?.click()}
-								className="min-h-11 sm:min-h-9"
-							>
-								<UploadIcon className="size-4" />
-								上传第一份资料
-							</Button>
+							添加课件、教材或字幕后，可在这里阅读、搜索和生成课程。
 						</div>
 					)}
 				</div>

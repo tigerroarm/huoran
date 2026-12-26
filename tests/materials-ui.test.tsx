@@ -77,12 +77,15 @@ const {
 	buildMaterialUrl,
 	buildOriginalDownloadUrl,
 	computeLineWindow,
+	describeKnowledgeSearchHit,
 	deriveInitialCourseTopics,
+	formatMaterialSearchAnchor,
 	formatMaterialSize,
 	isSupportedMaterialFile,
 	MAX_PROMPT_QUOTE_CHARS,
 	parseMaterialDocument,
 	parseMaterialLocationParams,
+	resolveMaterialSearchLocation,
 } = await import("../components/huoran/material-types.ts");
 const { MaterialWorkspace } = await import("../components/huoran/material-workspace.tsx");
 const { default: MaterialsPage } = await import("../app/materials/page.tsx");
@@ -322,6 +325,63 @@ describe("material-types 纯逻辑契约", () => {
 		assert.match(built.prompt, /第 2 页/);
 		assert.match(built.prompt, /第 10–15 行/);
 		assert.ok(built.prompt.length < MAX_PROMPT_QUOTE_CHARS + 260);
+	});
+
+	it("全库检索只把当前资料清单内带有效行/页锚点的命中视为可定位，并给出真实来源与摘要", () => {
+		assert.deepEqual(
+			resolveMaterialSearchLocation({ sourceId: "mat-attn", lineStart: 3, lineEnd: 3 }, SAMPLE_MATERIALS),
+			{ materialId: "mat-attn", line: 3 },
+		);
+		assert.deepEqual(
+			resolveMaterialSearchLocation({ sourceId: "mat-calc", page: 2 }, SAMPLE_MATERIALS),
+			{ materialId: "mat-calc", page: 2 },
+		);
+
+		// 反例：图谱笔记/概念页 sourceId、非清单资料、缺失或非法锚点均不得定位。
+		assert.equal(
+			resolveMaterialSearchLocation({ sourceId: "notes/线性代数.md", lineStart: 4, lineEnd: 4 }, SAMPLE_MATERIALS),
+			null,
+		);
+		assert.equal(
+			resolveMaterialSearchLocation({ sourceId: "mat_removed", lineStart: 4, lineEnd: 4 }, SAMPLE_MATERIALS),
+			null,
+		);
+		assert.equal(resolveMaterialSearchLocation({ sourceId: "mat-attn" }, SAMPLE_MATERIALS), null);
+		assert.equal(
+			resolveMaterialSearchLocation({ sourceId: "mat-attn", lineStart: 0, page: 0 }, SAMPLE_MATERIALS),
+			null,
+		);
+		assert.equal(
+			resolveMaterialSearchLocation({ sourceId: "mat-attn", lineStart: 3, lineEnd: 1 }, SAMPLE_MATERIALS),
+			null,
+		);
+
+		assert.equal(
+			formatMaterialSearchAnchor({ page: 2, line: 6 }),
+			"第 2 页 · 第 6 行",
+		);
+		const noteSummary = describeKnowledgeSearchHit({
+			id: "note#s0",
+			title: "梯度下降笔记",
+			statement: "沿负梯度方向更新参数。",
+			citation: "线性代数笔记.md § 梯度下降 (L12)",
+			kind: "资料",
+			sourceId: "notes/linear-algebra.md",
+			lineStart: 12,
+			lineEnd: 12,
+			score: 10,
+		});
+		assert.equal(noteSummary.source, "线性代数笔记.md § 梯度下降 (L12)");
+		assert.equal(noteSummary.summary, "沿负梯度方向更新参数。");
+		const propositionSummary = describeKnowledgeSearchHit({
+			id: "node-1",
+			title: "注意力机制",
+			statement: "按权重聚合上下文信息。",
+			kind: "命题",
+			score: 8,
+		});
+		assert.equal(propositionSummary.source, "知识图谱");
+		assert.equal(propositionSummary.summary, "按权重聚合上下文信息。");
 	});
 });
 
@@ -779,6 +839,425 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		await submitFormOf(lineInput);
 		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
 		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=3");
+	});
+
+	it("全库检索同时展示图谱笔记与导入资料：仅真实资料可定位，其他命中显示来源与摘要且不请求材料接口", async () => {
+		const materialFetches: string[] = [];
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url) => {
+				if (url.startsWith("/api/huoran/materials?id=")) {
+					const id = new URL(url, "http://localhost:3000").searchParams.get("id");
+					if (id) materialFetches.push(id);
+				}
+				if (url.startsWith("/api/huoran/knowledge")) {
+					return Response.json({
+						query: "注意力",
+						results: [
+							{
+								id: "mat-attn#s0",
+								title: "Transformer 注意力笔记.md · 缩放点积注意力",
+								statement: "除以根号 d_k 防止梯度消失。",
+								excerpt: "除以根号 d_k 防止梯度消失。",
+								citation: "Transformer 注意力笔记.md § 缩放点积注意力 (L3)",
+								score: 12,
+								kind: "资料",
+								sourceId: "mat-attn",
+								lineStart: 3,
+								lineEnd: 3,
+							},
+							{
+								id: "note#s2",
+								title: "梯度下降笔记",
+								statement: "沿负梯度方向更新参数。",
+								excerpt: "沿负梯度方向更新参数。",
+								citation: "线性代数笔记.md § 梯度下降 (L12)",
+								score: 10,
+								kind: "资料",
+								sourceId: "notes/linear-algebra.md",
+								lineStart: 12,
+								lineEnd: 12,
+							},
+							{
+								id: "node-attn",
+								title: "注意力机制",
+								statement: "按权重聚合上下文信息。",
+								citation: "知识图谱 · 注意力机制",
+								score: 9,
+								kind: "命题",
+							},
+							{
+								id: "wiki:attention",
+								title: "注意力",
+								statement: "概念页摘要：注意力分配权重。",
+								excerpt: "概念页摘要：注意力分配权重。",
+								citation: "wiki/concepts/attention.md",
+								score: 8,
+								kind: "维基",
+							},
+							{
+								id: "mat-calc#p2",
+								title: "高等数学 · 导数讲义.pdf · 拉格朗日中值定理",
+								statement: "若函数连续可导则存在中值点。",
+								excerpt: "若函数连续可导则存在中值点。",
+								citation: "高等数学 · 导数讲义.pdf p.2 § 拉格朗日中值定理",
+								score: 7,
+								kind: "资料",
+								sourceId: "mat-calc",
+								page: 2,
+							},
+							{
+								id: "mat-attn#bad",
+								title: "无锚点命中",
+								statement: "无效锚点不应假定位到第 1 行。",
+								excerpt: "无效锚点不应假定位到第 1 行。",
+								citation: "Transformer 注意力笔记.md",
+								score: 6,
+								kind: "资料",
+								sourceId: "mat-attn",
+								lineStart: 0,
+							},
+							{
+								id: "removed#s0",
+								title: "已移除资料命中",
+								statement: "不在当前清单",
+								excerpt: "不在当前清单",
+								citation: "removed.md (L2)",
+								score: 5,
+								kind: "资料",
+								sourceId: "mat_removed",
+								lineStart: 2,
+								lineEnd: 2,
+							},
+						],
+					});
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		materialFetches.length = 0;
+		const replacedBefore = replacedUrls.length;
+		await clickTestId("material-tab-search");
+		const searchInput = document.querySelector<HTMLInputElement>('[data-testid="material-search-input"]')!;
+		await setInputValue(searchInput, "注意力");
+		await submitFormOf(searchInput);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+
+		const results = document.querySelector('[data-testid="material-search-results"]')!;
+		assert.match(results.textContent!, /Transformer 注意力笔记/);
+		assert.match(results.textContent!, /梯度下降笔记/);
+		assert.match(results.textContent!, /注意力机制/);
+		assert.match(results.textContent!, /线性代数笔记\.md § 梯度下降 \(L12\)/);
+		assert.match(results.textContent!, /沿负梯度方向更新参数/);
+		assert.match(results.textContent!, /按权重聚合上下文信息/);
+		for (const idx of [1, 2, 3, 5, 6]) {
+			const hit = document.querySelector(`[data-testid="material-search-hit-${idx}"]`)!;
+			assert.equal(hit.getAttribute("data-locatable"), "false", `hit ${idx} 不应可定位`);
+			const li = hit.closest("li")!;
+			assert.match(li.textContent!, /来源：/);
+			assert.ok(!li.textContent!.includes("定位原文"), `hit ${idx} 不应提供假定位`);
+		}
+		assert.equal(
+			document.querySelector('[data-testid="material-search-hit-0"]')!.getAttribute("data-locatable"),
+			"true",
+		);
+
+		for (const idx of [1, 2, 3, 5, 6]) {
+			await act(async () => {
+				document.querySelector<HTMLElement>(`[data-testid="material-search-hit-${idx}"]`)!.click();
+			});
+		}
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(materialFetches.length, 0, "非资料或无效锚点命中不得请求 /api/huoran/materials");
+		assert.equal(replacedUrls.length, replacedBefore, "不可定位命中不得改动地址栏");
+
+		// 真实资料且带行锚点：点击命中可定位并同步地址栏
+		await clickTestId("material-search-hit-0");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "Transformer 注意力笔记.md");
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-attn&line=3");
+		assert.deepEqual(materialFetches, ["mat-attn"]);
+
+		// 仅页码锚点的命中同样可定位到该页首行
+		await clickTestId("material-search-hit-4");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+		assert.equal(document.querySelector('[data-line="6"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=6");
+		assert.deepEqual(materialFetches, ["mat-attn", "mat-calc"]);
+	});
+
+	it("切换材料加载失败保留原正文/高亮/地址栏并提示重试，恢复后正确切换", async () => {
+		let failAttn = true;
+		const requests: string[] = [];
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url) => {
+				if (url.startsWith("/api/huoran/materials?id=mat-attn")) {
+					requests.push(url);
+					if (failAttn) {
+						failAttn = false;
+						return Response.json({ error: "资料暂时无法读取" }, { status: 503 });
+					}
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3 }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		const urlsBefore = replacedUrls.length;
+
+		await clickTestId("material-item-mat-attn");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		// 失败时不得清空/替换原资料，也不能把地址栏或高亮切到目标资料。
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+		assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+		assert.equal(replacedUrls.length, urlsBefore);
+		assert.ok(!replacedUrls.some((url) => url.includes("mat-attn")));
+		assert.match(document.querySelector('[data-testid="material-reader-error"]')!.textContent!, /资料暂时无法读取/);
+
+		const retry = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="material-reader-error"] button')]
+			.find((button) => button.textContent?.includes("重试"));
+		assert.ok(retry, "失败提示应提供重试");
+		await act(async () => {
+			retry.click();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "Transformer 注意力笔记.md");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /缩放点积注意力/);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-attn");
+		assert.equal(document.querySelector('[data-testid="material-reader-error"]'), null);
+		assert.ok(requests.length >= 2);
+	});
+
+	it("慢请求不覆盖用户选择：取消挂起加载、旧列表响应与慢上传都不抢占当前资料", async () => {
+		// 1) 慢原文请求被“再次点击当前资料”取消后，成功或失败都不得覆盖当前资料与地址栏。
+		const slowResolvers: Array<(response: Response) => void> = [];
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url) => {
+				if (url.startsWith("/api/huoran/materials?id=mat-attn")) {
+					return new Promise<Response>((resolve) => {
+						slowResolvers.push(resolve);
+					});
+				}
+				return undefined;
+			},
+		});
+
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+
+		await clickTestId("material-item-mat-attn");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		});
+		assert.ok(document.querySelector('[data-testid="material-reader-loading"]'), "切换慢资料时应显示读取中");
+		await clickTestId("material-item-mat-calc");
+		assert.equal(document.querySelector('[data-testid="material-reader-loading"]'), null);
+		await act(async () => {
+			slowResolvers[0]!(Response.json({ material: SAMPLE_MATERIALS[1], text: ATTN_TEXT }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+		assert.ok(!replacedUrls.some((url) => url.includes("mat-attn")));
+
+		await clickTestId("material-item-mat-attn");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		});
+		await clickTestId("material-item-mat-calc");
+		await act(async () => {
+			slowResolvers[1]!(Response.json({ error: "迟到失败" }, { status: 500 }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+		assert.equal(document.querySelector('[data-testid="material-reader-error"]'), null, "被取消请求的迟到失败不得显示错误");
+
+		// 2) 慢列表响应在用户已上传并阅读新资料后返回，只刷新清单，不改当前选择与地址栏。
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		let resolveList!: (response: Response) => void;
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url, init) => {
+				const method = (init?.method ?? "GET").toUpperCase();
+				if (url === "/api/huoran/materials" && method === "GET") {
+					return new Promise<Response>((resolve) => {
+						resolveList = resolve;
+					});
+				}
+				if (url === "/api/huoran/materials" && method === "POST") {
+					return Response.json({
+						material: {
+							id: "mat_new_upload",
+							title: "新上传.md",
+							size: 128,
+							sections: [{ title: "新上传", line: 1 }],
+						},
+						text: "# 新上传\n新内容",
+					});
+				}
+				return undefined;
+			},
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		assert.ok(document.querySelector('[data-testid="material-initial-loading"]'), "列表未返回时不应闪出空态卡");
+		const dropzone = document.querySelector<HTMLElement>('[data-testid="material-dropzone"]')!;
+		const dropEvent = Object.assign(new dom.window.Event("drop", { bubbles: true, cancelable: true }), {
+			dataTransfer: {
+				files: [new File(["# 新上传"], "新上传.md", { type: "text/markdown" })],
+			},
+		});
+		await act(async () => {
+			dropzone.dispatchEvent(dropEvent);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "新上传.md");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /新内容/);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat_new_upload");
+
+		await act(async () => {
+			resolveList(Response.json({ materials: SAMPLE_MATERIALS }));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "新上传.md");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /新内容/);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat_new_upload");
+		assert.ok(document.querySelector('[data-testid="material-item-mat_new_upload"]'), "列表响应后仍保留已上传资料");
+		assert.ok(document.querySelector('[data-testid="material-item-mat-calc"]'));
+
+		// 3) 慢上传完成后，用户已切到另一份资料：只提示导入结果，不改当前阅读与地址栏。
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+
+		let resolveSlowUpload!: (response: Response) => void;
+		let uploadStarted = false;
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url, init) => {
+				if (url === "/api/huoran/materials" && init?.method === "POST") {
+					uploadStarted = true;
+					return new Promise<Response>((resolve) => {
+						resolveSlowUpload = resolve;
+					});
+				}
+				return undefined;
+			},
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const lateDropzone = document.querySelector<HTMLElement>('[data-testid="material-dropzone"]')!;
+		await act(async () => {
+			lateDropzone.dispatchEvent(Object.assign(new dom.window.Event("drop", { bubbles: true, cancelable: true }), {
+				dataTransfer: {
+					files: [new File(["late"], "慢上传.md", { type: "text/markdown" })],
+				},
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(uploadStarted, true);
+		await clickTestId("material-item-mat-attn");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "Transformer 注意力笔记.md");
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-attn");
+
+		await act(async () => {
+			resolveSlowUpload(Response.json({
+				material: {
+					id: "mat_late_upload",
+					title: "慢上传.md",
+					size: 10,
+					sections: [],
+				},
+				text: "# 慢上传\n不应抢占",
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+		assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "Transformer 注意力笔记.md");
+		assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /缩放点积注意力/);
+		assert.equal(replacedUrls.at(-1), "/materials?id=mat-attn");
+		assert.match(document.querySelector('[data-testid="material-upload-notice"]')!.textContent!, /慢上传\.md/);
+		assert.ok(document.querySelector('[data-testid="material-item-mat_late_upload"]'), "慢上传结果仍进入资料列表");
+	});
+
+	it("浏览器后退到读取失败的目标资料时恢复原地址与高亮，不留下错配", async () => {
+		globalThis.fetch = makeDefaultFetch({
+			onRequest: async (url) => {
+				if (url.startsWith("/api/huoran/materials?id=mat-attn")) {
+					return Response.json({ error: "资料已不可用" }, { status: 404 });
+				}
+				return undefined;
+			},
+		});
+		await mount(
+			<MaterialWorkspace
+				initialConfigured
+				initialLocation={{ id: "mat-calc", line: 3 }}
+				modelSetupOverride={{ configured: true, zeroKeys: false }}
+			/>,
+		);
+		const previousSearch = dom.window.location.search;
+		try {
+			dom.window.location.search = "?id=mat-attn&line=2";
+			await act(async () => {
+				dom.window.dispatchEvent(new dom.window.Event("popstate"));
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			assert.equal(document.querySelector('[data-testid="material-active-title"]')!.textContent, "高等数学 · 导数讲义.pdf");
+			assert.match(document.querySelector('[data-testid="material-lines-container"]')!.textContent!, /导数衡量函数/);
+			assert.equal(document.querySelector('[data-line="3"]')?.getAttribute("data-highlighted"), "true");
+			assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=3");
+			assert.match(document.querySelector('[data-testid="material-reader-error"]')!.textContent!, /资料已不可用/);
+		} finally {
+			dom.window.location.search = previousSearch;
+		}
 	});
 
 	it("app/materials/page.tsx 向 HuoranPageShell 传入 active=/materials 并透传 URL 定位参数，公开模式重定向 /demo", async () => {

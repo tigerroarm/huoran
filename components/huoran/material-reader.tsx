@@ -248,7 +248,7 @@ export function MaterialReader({
 			className="min-w-0 space-y-4"
 		>
 			{/* 资料头条与核心任务操作栏 */}
-			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5">
+			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-5">
 				<div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
 					<div className="min-w-0 space-y-1.5">
 						<div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -257,7 +257,7 @@ export function MaterialReader({
 							{material.sections.length > 0 && (
 								<>
 									<span aria-hidden="true">·</span>
-									<span className="lh-tabular">{material.sections.length} 个目录章节</span>
+									<span className="lh-tabular">{material.sections.length} 节</span>
 								</>
 							)}
 							{parsed.totalLines > 0 && (
@@ -304,7 +304,7 @@ export function MaterialReader({
 							className="min-h-11 sm:min-h-8"
 						>
 							{chatBusy ? <Loader2Icon className="size-4 animate-spin" /> : <MessageSquareTextIcon className="size-4" />}
-							按资料讲解
+							讲解全文
 						</Button>
 
 						<Button
@@ -317,7 +317,7 @@ export function MaterialReader({
 							className="min-h-11 sm:min-h-8"
 						>
 							<BookOpenIcon className="size-4" />
-							按资料出题
+							出题
 						</Button>
 
 						<Button
@@ -332,7 +332,7 @@ export function MaterialReader({
 								data-testid="material-download-link"
 							>
 								<DownloadIcon className="size-4" />
-								下载原件
+								下载原文件
 							</a>
 						</Button>
 
@@ -366,7 +366,7 @@ export function MaterialReader({
 							className="min-h-11 sm:min-h-8"
 						>
 							<ListTreeIcon className="size-4" />
-							目录（{material.sections.length}）
+							目录
 						</Button>
 					)}
 
@@ -382,7 +382,7 @@ export function MaterialReader({
 							>
 								{parsed.pages.map((p) => (
 									<option key={p.page} value={p.page}>
-										第 {p.page} 页（L{p.startLine}）
+										第 {p.page} 页
 									</option>
 								))}
 							</select>
@@ -430,26 +430,25 @@ export function MaterialReader({
 						className="ml-auto min-h-11 text-[var(--text-secondary)] sm:min-h-8"
 					>
 						{copiedLink ? <ClipboardCheckIcon className="size-4 text-[var(--semantic-mastered)]" /> : <Link2Icon className="size-4" />}
-						{copiedLink ? "已复制引用链接" : `复制定位 L${activeLine}`}
+						{copiedLink ? "已复制链接" : "复制链接"}
 					</Button>
 				</div>
 
 				{/* 选中文本定向问答状态栏 */}
-				{selection && (
+				{selection && !loading && (
 					<div
 						data-testid="material-selection-bar"
-						className="mt-4 flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+						className="mt-4 flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 sm:flex-row sm:items-center sm:justify-between sm:p-3.5"
 					>
 						<div className="min-w-0 flex-1 space-y-1">
 							<div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
 								<QuoteIcon className="size-3.5 text-[var(--accent-primary)]" />
-								<span className="font-medium text-[var(--text-primary)]">已选中原文片段</span>
+								<span className="font-medium text-[var(--text-primary)]">已选原文</span>
 								<span className="lh-tabular font-mono">{selection.text.length} 字</span>
 								{selection.page !== undefined && <span className="lh-tabular">第 {selection.page} 页</span>}
 								{selection.lineStart !== undefined && (
 									<span className="lh-tabular font-mono">
-										L{selection.lineStart}
-										{selection.lineEnd && selection.lineEnd > selection.lineStart ? `–L${selection.lineEnd}` : ""}
+										第 {selection.lineStart}{selection.lineEnd && selection.lineEnd > selection.lineStart ? `–${selection.lineEnd} 行` : " 行"}
 									</span>
 								)}
 							</div>
@@ -471,7 +470,7 @@ export function MaterialReader({
 								onClick={() => onAskChat("explain")}
 								className="min-h-11 sm:min-h-8"
 							>
-								讲解选中文本
+								讲解选中
 							</Button>
 							<Button
 								type="button"
@@ -482,7 +481,7 @@ export function MaterialReader({
 								onClick={() => onAskChat("practice")}
 								className="min-h-11 sm:min-h-8"
 							>
-								按选中出题
+								出题
 							</Button>
 							<Button
 								type="button"
@@ -518,9 +517,9 @@ export function MaterialReader({
 					className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
 				>
 					<div className="mb-2.5 flex items-center justify-between gap-2">
-						<span className="text-xs font-medium text-[var(--text-muted)]">章节目录（点击定位原文）</span>
+						<span className="text-xs font-medium text-[var(--text-muted)]">目录</span>
 						{activeSection && (
-							<span className="truncate text-xs text-[var(--text-secondary)]">
+							<span className="min-w-0 flex-1 truncate text-right text-xs text-[var(--text-secondary)]">
 								当前：{activeSection.title}
 							</span>
 						)}
@@ -541,9 +540,9 @@ export function MaterialReader({
 												: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
 										)}
 									>
-										<span className="truncate">{section.title}</span>
+										<span className="min-w-0 flex-1 truncate">{section.title}</span>
 										<span className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
-											{section.page !== undefined ? `p.${section.page} · ` : ""}L{section.line}
+											{section.page !== undefined ? `第 ${section.page} 页 · ` : ""}第 {section.line} 行
 										</span>
 									</button>
 								</li>
@@ -556,10 +555,10 @@ export function MaterialReader({
 			{/* 原文阅读主面板 */}
 			<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5 text-xs text-[var(--text-muted)]">
-					<span>划选任意原文可直接定向讲解或出题；键盘用户可点击右侧“选用”按钮。</span>
+					<span>划选原文即可讲解或出题，也可点右侧“选用”。</span>
 					{lineWindow.windowed && (
 						<span data-testid="material-window-status" className="lh-tabular font-mono text-[var(--text-secondary)]">
-							显示第 {lineWindow.startLine}–{lineWindow.endLine} 行 / 共 {parsed.totalLines} 行
+							第 {lineWindow.startLine}–{lineWindow.endLine} 行 · 共 {parsed.totalLines} 行
 						</span>
 					)}
 				</div>
@@ -568,7 +567,7 @@ export function MaterialReader({
 					<div data-testid="material-reader-loading" className="space-y-3 p-6">
 						<div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
 							<Loader2Icon className="size-4 animate-spin" />
-							<span>正在读取原文内容…</span>
+							<span>正在读取…</span>
 						</div>
 						<div className="h-4 w-3/4 rounded bg-[var(--bg-elevated)]" />
 						<div className="h-4 w-full rounded bg-[var(--bg-elevated)]" />
@@ -581,17 +580,17 @@ export function MaterialReader({
 						</p>
 						<Button type="button" variant="outline" size="sm" onClick={onRetry} className="min-h-11 sm:min-h-8">
 							<RefreshCwIcon className="size-4" />
-							重新读取原文
+							重试
 						</Button>
 					</div>
 				) : parsed.totalLines === 0 ? (
-					<div data-testid="material-reader-empty" className="p-8 text-center text-sm text-[var(--text-muted)]">
-						这份资料暂未提取出可读文本，你可以点击上方“下载原件”查看原始文件。
+					<div data-testid="material-reader-empty" className="p-5 sm:p-8 text-center text-sm text-[var(--text-muted)]">
+						这份资料没有可读文字，可下载原文件查看。
 					</div>
 				) : (
 					<>
 						{lineWindow.windowed && lineWindow.startLine > 1 && (
-							<div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2">
+							<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2">
 								<Button
 									type="button"
 									variant="outline"
@@ -601,7 +600,7 @@ export function MaterialReader({
 									className="min-h-11 sm:min-h-8"
 								>
 									<ChevronLeftIcon className="size-4" />
-									上一屏
+									上一段
 								</Button>
 								<Button
 									type="button"
@@ -610,7 +609,7 @@ export function MaterialReader({
 									onClick={() => setWindowAnchor(1)}
 									className="min-h-11 sm:min-h-8"
 								>
-									回到第 1 行
+									回到开头
 								</Button>
 							</div>
 						)}
@@ -632,11 +631,11 @@ export function MaterialReader({
 											data-line={lineNo}
 											data-page={pageBreak}
 											className={cn(
-												"flex items-center gap-3 px-2 py-2 text-xs font-medium text-[var(--text-muted)]",
+												"flex items-center gap-2 px-1 py-2 text-xs font-medium text-[var(--text-muted)] sm:gap-3 sm:px-2",
 												isHighlighted && "bg-[var(--bg-hover)] text-[var(--text-primary)]",
 											)}
 										>
-											<span className="lh-tabular w-12 shrink-0 select-none text-right font-mono text-xs text-[var(--text-muted)]">
+											<span className="lh-tabular w-8 shrink-0 select-none text-right font-mono text-xs text-[var(--text-muted)] sm:w-12">
 												{lineNo}
 											</span>
 											<span className="h-px flex-1 bg-[var(--border-hairline)]" />
@@ -651,7 +650,7 @@ export function MaterialReader({
 										data-line={lineNo}
 										data-highlighted={isHighlighted ? "true" : undefined}
 										className={cn(
-											"group flex items-start gap-3 rounded-md px-2 py-1 transition-colors",
+											"group flex items-start gap-2 rounded-md px-1 py-1 transition-colors sm:gap-3 sm:px-2",
 											isHighlighted
 												? "border-l-2 border-[var(--accent-primary)] bg-[var(--bg-hover)]"
 												: "hover:bg-[var(--bg-hover)]/60",
@@ -661,7 +660,7 @@ export function MaterialReader({
 											type="button"
 											aria-label={`定位到第 ${lineNo} 行`}
 											onClick={() => onJumpToLine(lineNo, findPageForLine(parsed.pages, lineNo))}
-											className="lh-tabular mt-0.5 w-12 shrink-0 cursor-pointer select-none text-right font-mono text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+											className="lh-tabular mt-0.5 min-h-11 w-8 shrink-0 cursor-pointer select-none text-right font-mono text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] sm:min-h-0 sm:w-12"
 										>
 											{lineNo}
 										</button>
@@ -673,7 +672,7 @@ export function MaterialReader({
 										<div className="flex shrink-0 items-center gap-1">
 											{isHighlighted && (
 												<span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--accent-primary)]">
-													定位
+													当前
 												</span>
 											)}
 											{content.trim().length > 0 && (
@@ -700,9 +699,9 @@ export function MaterialReader({
 						</div>
 
 						{lineWindow.windowed && lineWindow.endLine < parsed.totalLines && (
-							<div className="flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2">
+							<div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2">
 								<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-									下方还有 {parsed.totalLines - lineWindow.endLine} 行
+									后面还有 {parsed.totalLines - lineWindow.endLine} 行
 								</span>
 								<Button
 									type="button"
@@ -712,7 +711,7 @@ export function MaterialReader({
 									onClick={goNextWindow}
 									className="min-h-11 sm:min-h-8"
 								>
-									下一屏
+									下一段
 									<ChevronRightIcon className="size-4" />
 								</Button>
 							</div>
