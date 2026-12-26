@@ -99,7 +99,11 @@ export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, ch
 		question = addPracticeQuestion(store, topicId, quiz.question, quiz.source, quiz.stableId);
 	}
 	const previous = store.attempts(question.topicId).find(a => a.questionId === question.id);
-	if (previous) return { attempt: previous };
+	if (previous && choice !== null) {
+		if (previous.choice === choice) return { attempt: previous };
+		// 卡片只收首答。重做必须走新的作答会话，不能把旧判分标在学生刚选的答案上。
+		return { conflict: true as const, questionId: question.id };
+	}
 	const session = startPractice(store, question, now);
 	if (choice === null) {
 		getHelp(store, session, question, "solution", now);

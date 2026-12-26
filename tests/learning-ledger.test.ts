@@ -107,7 +107,12 @@ test("同一嵌入题只收一次，先看解答不能获得独立分，错误�
 	const record = (choice: number | null) => store.transaction(() => recordEmbeddedQuiz(store, quiz, choice, undefined, start));
 	assert.deepEqual(record(null), { viewed: true });
 	assert.equal(record(quiz.question.answer).attempt?.assistance, "solution");
-	record(0);
+	const replay = record(quiz.question.answer);
+	assert.equal(replay.attempt?.id, store.attempts()[0]?.id);
+	const otherChoice = (quiz.question.answer + 1) % quiz.question.options.length;
+	assert.deepEqual(record(otherChoice), { conflict: true, questionId: quiz.stableId });
+	assert.deepEqual(record(null), { viewed: true });
+	assert.equal(store.openSession(quiz.stableId)?.assistance, "solution");
 	assert.equal(store.attempts().length, 1);
 	assert.throws(() => store.transaction(() => runLocalCommand(store, { action: "create", course: { title: "重复", topics: ["a", "a"] } }, start)));
 	assert.equal(store.courses().length, 1);

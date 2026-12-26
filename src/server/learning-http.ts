@@ -90,6 +90,9 @@ export async function learningQuizPost(request: Request) {
 		const quiz = resolveLearningQuiz(input);
 		if (!quiz) return Response.json({ ungraded: true }, { headers });
 		const result = withLedger(store => recordEmbeddedQuiz(store, quiz, input.choice, input.reasoning, Date.now()), true);
+		if (result.conflict) {
+			return Response.json({ error: "这道题已提交过，请到复习页重做原题。", questionId: result.questionId }, { status: 409, headers });
+		}
 		return Response.json(result, { headers });
 	} catch (error) { return failure(error); }
 }
