@@ -5,6 +5,13 @@ import { buildAttempt, inheritedAssistance, LearningError, replayTopic, required
 
 type ExamSaveInput = Extract<LearningCommand, { action: "exam-save" }>;
 
+/** 旧窗口拿旧题数锁题或交卷时，先于其它校验识别卷面已变化，避免写入错卷证据。 */
+function assertExpectedQuestionCount(exam: LearningExam | StoredExam, expected: number | undefined) {
+	if (expected !== undefined && expected !== exam.questionIds.length) {
+		throw new LearningError("试卷题目已更新，请重新读取试卷后再操作。", 409, "exam_changed");
+	}
+}
+
 /** 交卷前只下发冻结题号与已锁定选择，绝不携带正误、解答、attempts 或错误归因。 */
 function examView(exam: LearningExam): LearningExam {
 	const view: LearningExam = {
@@ -56,6 +63,7 @@ export function startExam(store: LearningLedger, courseId: string, now: number):
 /** 逐题保存并锁定；相同重放幂等，已锁定的不同选择或交卷后修改均拒绝。 */
 export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput, now: number): LearningResult {
 	const exam = required(store.exam(input.examId), "找不到这场模拟考试。");
+	assertExpectedQuestionCount(exam, input.expectedQuestionCount);
 	if (exam.submittedAt !== undefined) throw new LearningError("这场模拟考试已交卷，不能再修改作答。", 409);
 	if (!exam.questionIds.includes(input.questionId)) throw new LearningError("这道题不在本次模拟试卷中。");
 	const question = required(store.question(input.questionId), "这道题不存在。");
@@ -86,9 +94,29 @@ export function getExam(store: LearningLedger, examId: string): LearningResult {
 	return examResult(reconcileExam(store, required(store.exam(examId), "找不到这场模拟考试。")));
 }
 
-/** 交卷只触发批改。按锁定时间记分，同毫秒按卷面题序，避免拖延交卷换来延迟复习。 */
-export function submitExam(store: LearningLedger, examId: string, now: number): LearningResult {
+/**
+ * 仅未交卷且零锁定答案的试卷可按最新题库刷新：保留原编号、原题序与原开始时间，只在末尾追加新增题。
+ * 已锁定或已交卷说明其它窗口已进入作答，按并发冲突拒绝；题库无变化时原样返回且不写库。
+ */
+export function refreshExam(store: LearningLedger, examId: string, _now?: number): LearningResult {
 	const exam = required(store.exam(examId), "找不到这场模拟考试。");
+	if (exam.submittedAt !== undefined || exam.answers.length > 0) {
+		throw new LearningError("这场模拟考试已有锁定作答或已交卷，无法刷新试卷。", 409, "exam_changed");
+	}
+	const course = required(store.course(exam.courseId), "找不到这门课程。");
+	const currentIds = store.questions(course.id).map(question => question.id);
+	const frozen = new Set(exam.questionIds);
+	const appended = currentIds.filter(questionId => !frozen.has(questionId));
+	if (appended.length === 0) return examResult(exam);
+	const updated: StoredExam = { ...exam, questionIds: [...exam.questionIds, ...appended] };
+	store.saveExam(updated);
+	return examResult(updated);
+}
+
+/** 交卷只触发批改。按锁定时间记分，同毫秒按卷面题序，避免拖延交卷换来延迟复习。 */
+export function submitExam(store: LearningLedger, examId: string, now: number, expectedQuestionCount?: number): LearningResult {
+	const exam = required(store.exam(examId), "找不到这场模拟考试。");
+	assertExpectedQuestionCount(exam, expectedQuestionCount);
 	if (exam.submittedAt !== undefined) return examResult(reconcileExam(store, exam));
 	const answers = new Map(exam.answers.map(answer => [answer.questionId, answer]));
 	if (!exam.questionIds.some(questionId => answers.has(questionId))) {

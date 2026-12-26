@@ -175,8 +175,9 @@ export type LearningCommand =
 	| { action: "import"; pack: unknown }
 	| { action: "continue-course"; pack: LearningBuiltinPack }
 	| { action: "exam-start"; courseId: string }
-	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
-	| { action: "exam-submit"; examId: string }
+	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string; expectedQuestionCount?: number }
+	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
+	| { action: "exam-refresh"; examId: string }
 	| { action: "exam-get"; examId: string };
 
 export interface LearningResult {

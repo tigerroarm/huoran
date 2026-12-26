@@ -33,11 +33,13 @@ export const LEARNING_PACK_API_PATH = "/api/huoran/learning/pack";
 
 export class LearningClientError extends Error {
 	readonly status: number;
+	readonly code?: string;
 
-	constructor(message: string, status = 500) {
+	constructor(message: string, status = 500, code?: string) {
 		super(message);
 		this.name = "LearningClientError";
 		this.status = status;
+		if (code !== undefined) this.code = code;
 	}
 }
 
@@ -67,6 +69,13 @@ export interface LearningExamAnswerInput {
 	questionId: string;
 	choice: number;
 	reasoning?: string;
+	/** 当前窗口看到的题目数量；与试卷不一致时服务端返回 409 exam_changed。 */
+	expectedQuestionCount?: number;
+}
+
+export interface LearningExamSubmitOptions extends LearningRequestOptions {
+	/** 当前窗口看到的题目数量；与试卷不一致时服务端返回 409 exam_changed。 */
+	expectedQuestionCount?: number;
 }
 
 export interface LearningClientOptions extends LearningRequestOptions {
@@ -112,6 +121,13 @@ function extractErrorMessage(payload: unknown): string | undefined {
 	if (!isRecord(payload)) return undefined;
 	const error = payload.error;
 	if (typeof error === "string" && error.trim().length > 0) return error.trim();
+	return undefined;
+}
+
+function extractErrorCode(payload: unknown): string | undefined {
+	if (!isRecord(payload)) return undefined;
+	const code = payload.code;
+	if (typeof code === "string" && code.trim().length > 0) return code.trim();
 	return undefined;
 }
 
@@ -215,7 +231,8 @@ export class LearningClient {
 
 		if (!response.ok) {
 			const message = parsed ? extractErrorMessage(payload) : undefined;
-			throw new LearningClientError(message || fallbackMessage, response.status);
+			const code = parsed ? extractErrorCode(payload) : undefined;
+			throw new LearningClientError(message || fallbackMessage, response.status, code);
 		}
 
 		const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
@@ -371,11 +388,22 @@ export class LearningClient {
 			questionId: input.questionId,
 			choice: input.choice,
 			...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+			...(input.expectedQuestionCount !== undefined && { expectedQuestionCount: input.expectedQuestionCount }),
 		}, options);
 	}
 
-	submitExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
-		return this.send({ action: "exam-submit", examId }, options);
+	submitExam(examId: string, options: LearningExamSubmitOptions = {}): Promise<LearningResult> {
+		const { expectedQuestionCount, ...requestOptions } = options;
+		return this.send({
+			action: "exam-submit",
+			examId,
+			...(expectedQuestionCount !== undefined && { expectedQuestionCount }),
+		}, requestOptions);
+	}
+
+	/** 仅空白未交卷可按最新题库刷新；题库未变化时返回原卷，冲突见 409 exam_changed。 */
+	refreshExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "exam-refresh", examId }, options);
 	}
 
 	getExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {

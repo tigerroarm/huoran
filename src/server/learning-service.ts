@@ -7,7 +7,7 @@ import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, emptyTopic, importCourse,
 	materialLinePages, splitMaterialLines } from "./learning-courses.ts";
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
-import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
+import { getExam, refreshExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice } from "./learning-session.ts";
 import type { StoredQuestion } from "../store/learning.ts";
@@ -84,7 +84,8 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		}
 		case "exam-start": return startExam(store, input.courseId, now);
 		case "exam-save": return saveExamAnswer(store, input, now);
-		case "exam-submit": return submitExam(store, input.examId, now);
+		case "exam-refresh": return refreshExam(store, input.examId, now);
+		case "exam-submit": return submitExam(store, input.examId, now, input.expectedQuestionCount);
 		case "exam-get": return getExam(store, input.examId);
 		case "reference": {
 			const existing = store.attempt(input.sessionId);

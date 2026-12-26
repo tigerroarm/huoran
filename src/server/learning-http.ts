@@ -14,6 +14,7 @@ const title = z.string().trim().min(1).max(120);
 const minutes = z.number().int().min(1).max(480);
 const choice = z.number().int().min(0).max(7);
 const reasoning = z.string().trim().max(4000).optional();
+const expectedQuestionCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional();
 const goal = z.string().trim().max(2000);
 const examDate = z.union([z.iso.date(), z.literal("")]).optional();
 const anchor = z.object({ title, line: z.number().int().min(1) });
@@ -34,8 +35,9 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("import"), pack: z.unknown() }),
 	z.strictObject({ action: z.literal("continue-course"), pack: z.literal("calculus") }),
 	z.strictObject({ action: z.literal("exam-start"), courseId: id }),
-	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning }),
-	z.strictObject({ action: z.literal("exam-submit"), examId: id }),
+	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning, expectedQuestionCount }),
+	z.strictObject({ action: z.literal("exam-submit"), examId: id, expectedQuestionCount }),
+	z.strictObject({ action: z.literal("exam-refresh"), examId: id }),
 	z.strictObject({ action: z.literal("exam-get"), examId: id }),
 ]);
 const quizRequest = z.discriminatedUnion("source", [

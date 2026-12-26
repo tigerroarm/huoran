@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { DAY_MS } from "../src/core/study-stats.ts";
+import { subscribe } from "../src/core/events.ts";
 import type { LearningCommand } from "../src/core/learning.ts";
+import { addPracticeQuestion } from "../src/server/learning-courses.ts";
 import { LearningLedger } from "../src/store/learning.ts";
 import { LearningError } from "../src/server/learning-session.ts";
 import { runLocalCommand } from "../src/server/learning-service.ts";
@@ -314,6 +316,176 @@ test("跨页重做、锁定时已看提示和迟交后的活动时间都按真�
 	assert.equal(topic.independentCorrect, 1);
 	assert.equal(topic.lastAt, other.at);
 	assert.equal(topic.stage, "independent");
+});
+
+test("空白未交卷可按最新题库刷新同一试卷并幂等，锁定或交卷后返回 exam_changed", t => {
+	const store = withStore(t);
+	let now = start;
+	const run = commandRunner(store, () => now);
+	const events: string[] = [];
+	const off = subscribe(event => { if (event.type === "learning-changed") events.push(event.type); });
+	t.after(off);
+	const courseId = run({ action: "import", pack: coursePack("刷新课程", [
+		{ title: "刷新主题", prompts: ["原题一", "原题二"] },
+	]) }).courseId!;
+	const topic = store.topics(courseId)[0]!;
+	const started = run({ action: "exam-start", courseId }).exam!;
+	assert.deepEqual(run({ action: "exam-refresh", examId: started.id }).exam, started, "题库无变化时幂等返回原卷");
+
+	const added = store.transaction(() => addPracticeQuestion(store, topic.id, {
+		prompt: "新增题", options: ["甲", "乙", "丙"], answer: 2,
+		explanation: "秘密新解析", hint: "秘密新提示",
+	}, "generated"));
+	const eventsBeforeRefresh = events.length;
+	now += 5000;
+	const refreshed = run({ action: "exam-refresh", examId: started.id }).exam!;
+	assert.equal(refreshed.id, started.id);
+	assert.equal(refreshed.startedAt, started.startedAt, "刷新保留真实开考时间");
+	assert.deepEqual(refreshed.questionIds, [...started.questionIds, added.id], "原题序保留，新题只追加");
+	assert.deepEqual(refreshed.answers, []);
+	assert.equal("submittedAt" in refreshed, false);
+	assert.equal(JSON.stringify(refreshed).includes("秘密新解析"), false);
+	assert.equal(events.length, eventsBeforeRefresh, "刷新不触发学习变化通知");
+	assert.deepEqual(run({ action: "exam-refresh", examId: started.id }).exam, refreshed, "再次刷新幂等");
+	assert.equal(events.length, eventsBeforeRefresh);
+	assert.deepEqual(run({ action: "exam-start", courseId }).exam, refreshed);
+	assert.deepEqual(run({ action: "exam-get", examId: started.id }).exam, refreshed);
+	assert.equal(store.attempts().length, 0);
+	assert.equal(store.topics(courseId).every(item => item.attempts === 0 && item.stage === "new"), true);
+
+	now += 1000;
+	const newQuestion = store.question(added.id)!;
+	const lockedAt = now;
+	run({
+		action: "exam-save", examId: started.id, questionId: newQuestion.id,
+		choice: newQuestion.answer, expectedQuestionCount: refreshed.questionIds.length,
+	});
+	assert.equal(store.exam(started.id)!.answers[0]!.lockedAt, lockedAt);
+	assert.throws(
+		() => run({ action: "exam-refresh", examId: started.id }),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	now += 1000;
+	run({ action: "exam-submit", examId: started.id, expectedQuestionCount: refreshed.questionIds.length });
+	assert.throws(
+		() => run({ action: "exam-refresh", examId: started.id }),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+});
+
+test("旧窗口用旧题数锁题或交卷返回 exam_changed，未传可选字段兼容历史", t => {
+	const store = withStore(t);
+	let now = start;
+	const run = commandRunner(store, () => now);
+	const courseId = run({ action: "import", pack: coursePack("旧窗口课程", [
+		{ title: "旧窗口主题", prompts: ["旧卷题"] },
+	]) }).courseId!;
+	const topic = store.topics(courseId)[0]!;
+	const started = run({ action: "exam-start", courseId }).exam!;
+	const oldQuestion = store.question(started.questionIds[0]!)!;
+	store.transaction(() => addPracticeQuestion(store, topic.id, {
+		prompt: "新增题", options: ["甲", "乙", "丙"], answer: 1,
+		explanation: "新解析", hint: "新提示",
+	}, "generated"));
+	const refreshed = run({ action: "exam-refresh", examId: started.id }).exam!;
+	const oldCount = started.questionIds.length;
+	const newCount = refreshed.questionIds.length;
+	assert.equal(newCount, oldCount + 1);
+
+	assert.throws(
+		() => run({
+			action: "exam-save", examId: started.id, questionId: oldQuestion.id,
+			choice: oldQuestion.answer, expectedQuestionCount: oldCount,
+		}),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	assert.deepEqual(store.exam(started.id)!.answers, []);
+	assert.throws(
+		() => run({ action: "exam-submit", examId: started.id, expectedQuestionCount: oldCount }),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	assert.equal(store.exam(started.id)!.submittedAt, undefined);
+
+	run({ action: "exam-save", examId: started.id, questionId: oldQuestion.id, choice: oldQuestion.answer, expectedQuestionCount: newCount });
+	assert.throws(
+		() => run({ action: "exam-submit", examId: started.id, expectedQuestionCount: oldCount }),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	const submitted = run({ action: "exam-submit", examId: started.id, expectedQuestionCount: newCount }).exam!;
+	assert.ok(submitted.submittedAt);
+
+	const legacyCourse = run({ action: "import", pack: coursePack("历史兼容课程", [
+		{ title: "历史主题", prompts: ["历史原题"] },
+	]) }).courseId!;
+	const legacyTopic = store.topics(legacyCourse)[0]!;
+	const legacyExam = run({ action: "exam-start", courseId: legacyCourse }).exam!;
+	const legacyQuestion = store.question(legacyExam.questionIds[0]!)!;
+	store.transaction(() => addPracticeQuestion(store, legacyTopic.id, {
+		prompt: "历史新增题", options: ["甲", "乙", "丙"], answer: 0,
+		explanation: "解析", hint: "提示",
+	}, "generated"));
+	run({ action: "exam-refresh", examId: legacyExam.id });
+	run({ action: "exam-save", examId: legacyExam.id, questionId: legacyQuestion.id, choice: legacyQuestion.answer });
+	const legacySubmitted = run({ action: "exam-submit", examId: legacyExam.id }).exam!;
+	assert.ok(legacySubmitted.submittedAt, "不传 expectedQuestionCount 的历史调用保持可用");
+});
+
+test("双连接交错时刷新与锁题互不覆盖，晚到的旧题数一律 exam_changed", t => {
+	const dir = mkdtempSync(join(tmpdir(), "huoran-exam-race-"));
+	const file = join(dir, "learning.sqlite");
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const first = new LearningLedger(file);
+	const second = new LearningLedger(file);
+	t.after(() => { try { first.close(); } catch { /* 已关闭 */ } try { second.close(); } catch { /* 已关闭 */ } });
+	const run = (store: LearningLedger, command: Exclude<LearningCommand, { action: "generate" }>, at: number) =>
+		store.transaction(() => runLocalCommand(store, command, at));
+
+	const lockedCourse = run(first, { action: "import", pack: coursePack("先锁后刷", [
+		{ title: "先锁主题", prompts: ["先锁题"] },
+	]) }, start).courseId!;
+	const lockedTopic = first.topics(lockedCourse)[0]!;
+	const lockedExam = run(first, { action: "exam-start", courseId: lockedCourse }, start).exam!;
+	const lockedQuestion = first.question(lockedExam.questionIds[0]!)!;
+	first.transaction(() => addPracticeQuestion(first, lockedTopic.id, {
+		prompt: "后来新题", options: ["甲", "乙", "丙"], answer: 0, explanation: "解析", hint: "提示",
+	}, "generated"));
+	run(second, {
+		action: "exam-save", examId: lockedExam.id, questionId: lockedQuestion.id,
+		choice: lockedQuestion.answer, expectedQuestionCount: lockedExam.questionIds.length,
+	}, start + 1000);
+	assert.throws(
+		() => run(first, { action: "exam-refresh", examId: lockedExam.id }, start + 2000),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	assert.deepEqual(first.exam(lockedExam.id)!.questionIds, lockedExam.questionIds, "另一窗口锁题后不得再扩卷");
+	assert.equal(first.exam(lockedExam.id)!.answers.length, 1);
+
+	const refreshedCourse = run(first, { action: "import", pack: coursePack("先刷后锁", [
+		{ title: "先刷主题", prompts: ["先刷题"] },
+	]) }, start).courseId!;
+	const refreshedTopic = first.topics(refreshedCourse)[0]!;
+	const refreshedExam = run(first, { action: "exam-start", courseId: refreshedCourse }, start).exam!;
+	const refreshedQuestion = first.question(refreshedExam.questionIds[0]!)!;
+	first.transaction(() => addPracticeQuestion(first, refreshedTopic.id, {
+		prompt: "先刷新题", options: ["甲", "乙", "丙"], answer: 1, explanation: "解析", hint: "提示",
+	}, "generated"));
+	const expanded = run(first, { action: "exam-refresh", examId: refreshedExam.id }, start + 1000).exam!;
+	assert.equal(expanded.questionIds.length, refreshedExam.questionIds.length + 1);
+	assert.throws(
+		() => run(second, {
+			action: "exam-save", examId: refreshedExam.id, questionId: refreshedQuestion.id,
+			choice: refreshedQuestion.answer, expectedQuestionCount: refreshedExam.questionIds.length,
+		}, start + 2000),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	assert.throws(
+		() => run(second, {
+			action: "exam-submit", examId: refreshedExam.id, expectedQuestionCount: refreshedExam.questionIds.length,
+		}, start + 3000),
+		(error: unknown) => error instanceof LearningError && error.status === 409 && error.code === "exam_changed",
+	);
+	assert.deepEqual(run(second, { action: "exam-get", examId: refreshedExam.id }, start + 3500).exam, expanded);
+	assert.equal(run(second, { action: "exam-refresh", examId: refreshedExam.id }, start + 4000).exam?.id, refreshedExam.id);
 });
 
 test("v1 学习档案原地迁移保留旧证据并兼容新版备份", t => {

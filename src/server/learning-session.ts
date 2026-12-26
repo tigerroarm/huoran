@@ -6,7 +6,7 @@ import { DAY_MS } from "../core/study-stats.ts";
 import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
 
 export class LearningError extends Error {
-	constructor(message: string, readonly status = 400, readonly code?: "session_closed") { super(message); }
+	constructor(message: string, readonly status = 400, readonly code?: "session_closed" | "exam_changed") { super(message); }
 }
 
 export function required<T>(item: T | undefined, message: string): T {

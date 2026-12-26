@@ -270,6 +270,46 @@ describe("LearningClient 交互、考试与导出", () => {
 		}
 	});
 
+	it("考试刷新与 expectedQuestionCount 走同一 POST 契约，409 code 透传且不带凭据", async () => {
+		const bodies: LearningCommand[] = [];
+		const calls: FetchCall[] = [];
+		const fetchImpl: typeof fetch = async (input, init) => {
+			calls.push({ url: requestUrl(input), init });
+			bodies.push(JSON.parse(String(init?.body)) as LearningCommand);
+			return new Response(JSON.stringify({ exam: { id: "e1" } }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		};
+		const client = createLearningClient({ fetch: fetchImpl });
+
+		assert.deepEqual(await client.refreshExam("e1"), { exam: { id: "e1" } });
+		await client.saveExamAnswer({ examId: "e1", questionId: "q1", choice: 1, expectedQuestionCount: 2 });
+		await client.submitExam("e1", { expectedQuestionCount: 2 });
+		assert.deepEqual(bodies, [
+			{ action: "exam-refresh", examId: "e1" },
+			{ action: "exam-save", examId: "e1", questionId: "q1", choice: 1, expectedQuestionCount: 2 },
+			{ action: "exam-submit", examId: "e1", expectedQuestionCount: 2 },
+		]);
+		for (const call of calls) {
+			assert.equal(call.url, "/api/huoran/learning");
+			assert.equal(call.init?.method, "POST");
+			assert.deepEqual(call.init?.headers, { "content-type": "application/json" });
+			assert.equal(call.init?.credentials, undefined);
+			const headers = call.init?.headers as Record<string, string> | undefined;
+			assert.equal(headers?.authorization, undefined);
+			assert.equal(headers?.["x-api-key"], undefined);
+		}
+
+		const conflict = makeJsonFetch({ error: "试卷题目已更新。", code: "exam_changed" }, { status: 409 });
+		const conflictClient = createLearningClient({ fetch: conflict.fetchImpl });
+		await assert.rejects(
+			conflictClient.submitExam("e1", { expectedQuestionCount: 1 }),
+			(error: unknown) => error instanceof LearningClientError
+				&& error.status === 409 && error.code === "exam_changed" && error.message === "试卷题目已更新。",
+		);
+	});
+
 	it("reference 只提交会话 ID 并返回服务端核对后的 materialRef", async () => {
 		const materialRef = { id: "mat_ref", line: 6, page: 2, revision: "rev_1" };
 		const { calls, fetchImpl } = makeJsonFetch({ materialRef });

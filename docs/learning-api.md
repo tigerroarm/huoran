@@ -52,7 +52,11 @@ await app.setPolicy({
 | 继续内置课 | `await app.send({ action: "continue-course", pack: "calculus" })` 返回 `courseId` 和 `courseState`。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果。需要新副本时用 `import` |
 | 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
-| 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷 |
+| 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷。`exam-refresh` 仅刷新未交卷且尚未锁定答案的试卷 |
+
+模拟考保留原有冻结题序。空白未交卷试卷可用 `exam-refresh`（SDK 为 `refreshExam(examId)`）按最新题库刷新：同一 `examId` 只在末尾追加新增题，保留原题号、原题序和开始时间；题库没有变化时原样返回（幂等）。已有锁定答案或已交卷时请求刷新返回 HTTP 409 和 `code: "exam_changed"`。
+
+`exam-save` 和 `exam-submit` 可选的 `expectedQuestionCount` 是请求方当前看到的试卷题目数量（SDK 分别通过 `saveExamAnswer` 的输入字段和 `submitExam` 的选项传入）。请求给了且与服务端试卷不一致时返回 HTTP 409 和 `code: "exam_changed"`；不传时保持历史行为。旧窗口看到该错误后应重新 `exam-get` 或 `exam-refresh` 取得最新卷面再操作。刷新本身不产生作答证据、统计或分数，交卷前仍不返回答案、解析与分数。
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
 
