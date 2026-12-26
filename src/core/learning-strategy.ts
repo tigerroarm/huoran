@@ -217,10 +217,10 @@ function taskMinutesFor(kind: StudyTask["kind"], policy?: LearningPolicy): numbe
 }
 
 /** 找出知识点当前仍未独立订正的错题题号，最近的排前面。 */
-function openErrorQuestionIds(topicId: string, attempts: PlanningAttempt[]): string[] {
+function openErrorQuestionIds(attempts: PlanningAttempt[]): string[] {
 	const open = new Set<string>();
 	const latestWrongAt = new Map<string, number>();
-	for (const attempt of chronologically(attempts.filter((entry) => entry.topicId === topicId))) {
+	for (const attempt of chronologically(attempts)) {
 		if (!attempt.correct) {
 			open.add(attempt.questionId);
 			latestWrongAt.set(attempt.questionId, attempt.at);
@@ -236,6 +236,7 @@ function pickQuestion(
 	seen: Set<string>,
 	used: Set<string>,
 	preferredIds: string[],
+	avoidIds?: Set<string>,
 ): PlanningQuestion | undefined {
 	if (questions.length === 0) return undefined;
 	// 订正错题时优先回到原错题，其余情况尽量匹配没见过的题。
@@ -245,21 +246,94 @@ function pickQuestion(
 	}
 	const unseen = questions.find((question) => !seen.has(question.id) && !used.has(question.id));
 	if (unseen) return unseen;
+	if (avoidIds) {
+		const different = questions.find((question) => !used.has(question.id) && !avoidIds.has(question.id));
+		if (different) return different;
+	}
 	return questions.find((question) => !used.has(question.id));
 }
 
-function planReason(kind: StudyTask["kind"], topic: LearningTopic, sprint: boolean): string {
+interface QuestionActivity {
+	at: number;
+	correct: boolean;
+	assistance: PlanningAttempt["assistance"];
+}
+
+interface SelectedQuestion {
+	question?: PlanningQuestion;
+	recent?: QuestionActivity;
+	onlySameQuestion: boolean;
+	openErrors: string[];
+}
+
+/** 单题重复、24 小时内无法产生新独立证据时，不再把任务称作变式。 */
+function resolveTaskKind(kind: StudyTask["kind"], selected: SelectedQuestion): StudyTask["kind"] {
+	if (kind !== "variant") return kind;
+	if (!selected.question || selected.recent || selected.onlySameQuestion) return "check";
+	return "variant";
+}
+
+function planReason(
+	kind: StudyTask["kind"],
+	topic: LearningTopic,
+	sprint: boolean,
+	selected: SelectedQuestion,
+	recentQuestionIds: Set<string>,
+): string {
 	const suffix = sprint ? "（考试冲刺）" : "";
+	const { question, recent, onlySameQuestion, openErrors } = selected;
 	switch (kind) {
 		case "review":
 			return `已到复习时间，先完成到期复习${suffix}`;
-		case "repair":
-			return `有 ${topic.activeErrors} 道未解决的错题，先独立订正${suffix}`;
+		case "learn":
+			return question
+				? `前置知识已具备，开始学习新知识点${suffix}`
+				: `前置知识已具备，但暂无现成题目，可先学习讲解或生成题目${suffix}`;
+		case "repair": {
+			const count = topic.activeErrors;
+			if (!question) {
+				return `有 ${count} 道未解决的错题，但当前没有可用题目，先回顾原题解析并补充题目${suffix}`;
+			}
+			if (!openErrors.includes(question.id)) {
+				if (openErrors.some((id) => recentQuestionIds.has(id))) {
+					return `有 ${count} 道未解决的错题，原题须相隔至少 24 小时再独立订正；本次先加练同一知识点，不计独立${suffix}`;
+				}
+				if (recent?.correct) {
+					return `有 ${count} 道未解决的错题，所选题目 24 小时内已答对，重做不计独立；满 24 小时后再做${suffix}`;
+				}
+				return `有 ${count} 道未解决的错题，原错题暂无对应题目；本次先加练同一知识点，不计订正${suffix}`;
+			}
+			if (!recent) {
+				return `有 ${count} 道未解决的错题，已满 24 小时，先独立订正原错题${suffix}`;
+			}
+			if (!recent.correct) {
+				return `有 ${count} 道未解决的错题，刚答错的原题 24 小时内重做不计独立；可先看讲解做订正练习${suffix}`;
+			}
+			return `有 ${count} 道未解决的错题，原题 24 小时内已练过，重做不计独立；满 24 小时后再独立订正${suffix}`;
+		}
 		case "variant":
 			return `已能独立答对，用变式题检验迁移${suffix}`;
-		case "learn":
-			return `前置知识已具备，开始学习新知识点${suffix}`;
 		case "check":
+			if (!question) {
+				return topic.stage === "independent"
+					? `已能独立答对，但暂无现成题目；请补充或生成新题后再验证迁移${suffix}`
+					: `检查当前知识点的独立掌握情况，但暂无可用题目；可先补充或生成题目${suffix}`;
+			}
+			if (recent) {
+				if (!recent.correct) {
+					return `刚答错的题 24 小时内重做不计独立；可先看讲解，满 24 小时后再独立订正${suffix}`;
+				}
+				if (onlySameQuestion) {
+					return `只有同一道题，24 小时内重做不计独立；请补充新题，或满 24 小时后再独立作答${suffix}`;
+				}
+				return `相关题目 24 小时内刚练过，重做不计独立；可先回顾讲解，满 24 小时后再独立作答${suffix}`;
+			}
+			if (onlySameQuestion && topic.stage === "independent") {
+				return `只有同一道题，重做原题不能验证迁移；可先独立重做巩固，或补充新题${suffix}`;
+			}
+			if (onlySameQuestion) {
+				return `目前只有这一道题，可先独立作答；后续验证迁移需补充新题${suffix}`;
+			}
 			return `检查当前知识点的独立掌握情况${suffix}`;
 	}
 }
@@ -329,8 +403,52 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		if (list) list.push(question);
 		else questionsByTopic.set(question.topicId, [question]);
 	}
-	const seenQuestions = new Set(input.attempts.map((attempt) => attempt.questionId));
-	const recent = new Set(input.attempts.filter(a => input.now - a.at < DAY_MS).map(a => a.questionId));
+	// 单遍汇总题目最近一次作答与知识点历史，避免为每个候选重复扫描全部历史。
+	const seenQuestions = new Set<string>();
+	const attemptsByTopic = new Map<string, PlanningAttempt[]>();
+	const latestByQuestion = new Map<string, QuestionActivity>();
+	for (const attempt of input.attempts) {
+		seenQuestions.add(attempt.questionId);
+		const topicAttempts = attemptsByTopic.get(attempt.topicId);
+		if (topicAttempts) topicAttempts.push(attempt);
+		else attemptsByTopic.set(attempt.topicId, [attempt]);
+		const previous = latestByQuestion.get(attempt.questionId);
+		if (!previous || attempt.at >= previous.at) {
+			latestByQuestion.set(attempt.questionId, {
+				at: attempt.at,
+				correct: attempt.correct,
+				assistance: attempt.assistance,
+			});
+		}
+	}
+	const recentQuestionIds = new Set<string>();
+	const recentByQuestion = new Map<string, QuestionActivity>();
+	for (const [questionId, activity] of latestByQuestion) {
+		if (input.now - activity.at < DAY_MS) {
+			recentQuestionIds.add(questionId);
+			recentByQuestion.set(questionId, activity);
+		}
+	}
+	const openErrorsByTopic = new Map<string, string[]>();
+	const openErrorsFor = (topicId: string): string[] => {
+		const cached = openErrorsByTopic.get(topicId);
+		if (cached) return cached;
+		const ids = openErrorQuestionIds(attemptsByTopic.get(topicId) ?? []);
+		openErrorsByTopic.set(topicId, ids);
+		return ids;
+	};
+	const independentByTopic = new Map<string, Set<string>>();
+	const independentQuestionsFor = (topicId: string): Set<string> => {
+		const cached = independentByTopic.get(topicId);
+		if (cached) return cached;
+		const ids = new Set<string>();
+		for (const attempt of chronologically(attemptsByTopic.get(topicId) ?? [])) {
+			if (!attempt.correct) ids.clear();
+			else if (attempt.assistance === "none") ids.add(attempt.questionId);
+		}
+		independentByTopic.set(topicId, ids);
+		return ids;
+	};
 	const usedQuestions = new Set<string>();
 
 	const candidates: PlanCandidate[] = [];
@@ -402,42 +520,64 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 	const plannedTopics = new Set<string>();
 	const tasks: StudyTask[] = [];
-
-	for (const candidate of candidates) {
-		if (remaining <= 0 || tasks.length >= maxTasks) break;
-		if (plannedTopics.has(candidate.topic.id)) continue;
-		const courseBudget = courseRemaining.get(candidate.courseId) ?? 0;
-		if (courseBudget <= 0) continue;
-
-		const wanted = taskMinutesFor(candidate.kind, policy);
-		const minutes = Math.min(wanted, remaining, courseBudget);
-		if (minutes <= 0) continue;
-
+	const deferred: PlanCandidate[] = [];
+	const selectQuestion = (candidate: PlanCandidate): SelectedQuestion => {
 		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
-		const preferredIds = candidate.topic.activeErrors > 0
-			? openErrorQuestionIds(candidate.topic.id, input.attempts)
-			: [];
-		const available = topicQuestions.filter(q => !recent.has(q.id));
-		const question = pickQuestion(available.length ? available : topicQuestions, seenQuestions, usedQuestions, preferredIds);
-
-		const task: StudyTask = {
-			topicId: candidate.topic.id,
-			title: candidate.topic.title,
-			kind: candidate.kind,
-			reason: planReason(candidate.kind, candidate.topic, candidate.sprint),
-			minutes,
+		const openErrors = candidate.topic.activeErrors > 0 ? openErrorsFor(candidate.topic.id) : [];
+		const available = topicQuestions.filter((q) => !recentQuestionIds.has(q.id));
+		const pool = available.length ? available : topicQuestions;
+		const avoidIds = candidate.kind === "variant" ? independentQuestionsFor(candidate.topic.id) : undefined;
+		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, avoidIds);
+		return {
+			...(question ? { question } : {}),
+			...(question && recentByQuestion.has(question.id) ? { recent: recentByQuestion.get(question.id) } : {}),
+			onlySameQuestion: question !== undefined
+				&& seenQuestions.has(question.id)
+				&& !pool.some((q) => q.id !== question.id),
+			openErrors,
 		};
-		// 题库没有对应题目时允许不带 questionId，计划仍可执行。
-		if (question) {
-			task.questionId = question.id;
-			usedQuestions.add(question.id);
-		}
+	};
+	const runCandidates = (list: PlanCandidate[], allowDeferred: boolean) => {
+		for (const candidate of list) {
+			if (remaining <= 0 || tasks.length >= maxTasks) break;
+			if (plannedTopics.has(candidate.topic.id)) continue;
+			const courseBudget = courseRemaining.get(candidate.courseId) ?? 0;
+			if (courseBudget <= 0) continue;
 
-		tasks.push(task);
-		plannedTopics.add(candidate.topic.id);
-		remaining -= minutes;
-		courseRemaining.set(candidate.courseId, courseBudget - minutes);
-	}
+			const selected = selectQuestion(candidate);
+			const kind = resolveTaskKind(candidate.kind, selected);
+			// 刚答对且 24 小时内重做拿不到新的独立证据，先让位给其他主题；到期复习不推迟。
+			if (!allowDeferred && kind !== "review" && selected.recent?.correct) {
+				deferred.push(candidate);
+				continue;
+			}
+
+			const wanted = taskMinutesFor(kind, policy);
+			const minutes = Math.min(wanted, remaining, courseBudget);
+			if (minutes <= 0) continue;
+
+			const task: StudyTask = {
+				topicId: candidate.topic.id,
+				title: candidate.topic.title,
+				kind,
+				reason: planReason(kind, candidate.topic, candidate.sprint, selected, recentQuestionIds),
+				minutes,
+			};
+			// 题库没有对应题目时允许不带 questionId，计划仍可执行。
+			if (selected.question) {
+				task.questionId = selected.question.id;
+				usedQuestions.add(selected.question.id);
+			}
+
+			tasks.push(task);
+			plannedTopics.add(candidate.topic.id);
+			remaining -= minutes;
+			courseRemaining.set(candidate.courseId, courseBudget - minutes);
+		}
+	};
+
+	runCandidates(candidates, false);
+	if (deferred.length > 0) runCandidates(deferred, true);
 
 	return tasks;
 }

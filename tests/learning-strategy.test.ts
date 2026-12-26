@@ -372,6 +372,269 @@ describe("planLearning", () => {
 		});
 		assert.deepEqual(plan.map((task) => task.topicId), ["kept-topic"]);
 	});
+
+	it("24 小时边界前后区分原题独立订正与同知识点加练", () => {
+		const courses = [makeCourse("course-a")];
+		const wrongAt = 10 * DAY;
+		const history = [
+			makeAttempt({ at: wrongAt, questionId: "wrong", correct: false, assistance: "none" }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.activeErrors, 1);
+		const questions = [makeQuestion("wrong", topic.id), makeQuestion("fresh", topic.id)];
+
+		const before = planLearning({
+			courses, topics: [topic], questions, attempts: history,
+			minutes: 5, now: wrongAt + DAY - 1, date: "2026-01-01",
+		});
+		assert.equal(before[0]?.questionId, "fresh");
+		assert.equal(before[0]?.kind, "repair");
+		assert.match(before[0]?.reason ?? "", /同一知识点/);
+		assert.match(before[0]?.reason ?? "", /24 小时/);
+		assert.match(before[0]?.reason ?? "", /不计独立/);
+		assert.doesNotMatch(before[0]?.reason ?? "", /先独立订正/);
+
+		for (const now of [wrongAt + DAY, wrongAt + DAY + 1]) {
+			const eligible = planLearning({
+				courses, topics: [topic], questions, attempts: history,
+				minutes: 5, now, date: "2026-01-01",
+			});
+			assert.equal(eligible[0]?.questionId, "wrong");
+			assert.equal(eligible[0]?.kind, "repair");
+			assert.match(eligible[0]?.reason ?? "", /已满 24 小时/);
+			assert.match(eligible[0]?.reason ?? "", /独立订正原错题/);
+		}
+	});
+
+	it("提示作答不关闭错题，刚错且无替代题时注明不计独立", () => {
+		const courses = [makeCourse("course-a")];
+		const wrongAt = 10 * DAY;
+		const hintAt = wrongAt + 3_600_000;
+		const history = [
+			makeAttempt({ at: wrongAt, questionId: "wrong", correct: false, assistance: "none" }),
+			makeAttempt({ at: hintAt, questionId: "wrong", correct: true, assistance: "hint" }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.activeErrors, 1);
+
+		const mixed = planLearning({
+			courses, topics: [topic],
+			questions: [makeQuestion("wrong", topic.id), makeQuestion("fresh", topic.id)],
+			attempts: history, minutes: 5, now: hintAt + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(mixed[0]?.questionId, "fresh");
+		assert.match(mixed[0]?.reason ?? "", /同一知识点/);
+		assert.doesNotMatch(mixed[0]?.reason ?? "", /先独立订正/);
+
+		const onlyQuestion = [makeQuestion("wrong", topic.id)];
+		const recent = planLearning({
+			courses, topics: [topic], questions: onlyQuestion,
+			attempts: history, minutes: 5, now: hintAt + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(recent[0]?.questionId, "wrong");
+		assert.match(recent[0]?.reason ?? "", /24 小时/);
+		assert.match(recent[0]?.reason ?? "", /不计独立/);
+		assert.doesNotMatch(recent[0]?.reason ?? "", /先独立订正/);
+
+		const eligible = planLearning({
+			courses, topics: [topic], questions: onlyQuestion,
+			attempts: history, minutes: 5, now: hintAt + DAY, date: "2026-01-01",
+		});
+		assert.equal(eligible[0]?.questionId, "wrong");
+		assert.match(eligible[0]?.reason ?? "", /已满 24 小时/);
+		assert.match(eligible[0]?.reason ?? "", /独立订正原错题/);
+
+		const wrongOnlyHistory = [
+			makeAttempt({ at: wrongAt, questionId: "wrong", correct: false, assistance: "none" }),
+		];
+		const wrongOnlyTopic = assessLearning(makeTopic(), wrongOnlyHistory);
+		const justWrong = planLearning({
+			courses, topics: [wrongOnlyTopic], questions: onlyQuestion, attempts: wrongOnlyHistory,
+			minutes: 5, now: wrongAt + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(justWrong[0]?.questionId, "wrong");
+		assert.equal(justWrong[0]?.kind, "repair");
+		assert.match(justWrong[0]?.reason ?? "", /刚答错/);
+		assert.match(justWrong[0]?.reason ?? "", /讲解|订正练习/);
+		assert.match(justWrong[0]?.reason ?? "", /不计独立/);
+	});
+
+	it("有刚错题时先加练未见题并保留未订正原题", () => {
+		const courses = [makeCourse("course-a")];
+		const wrongAt = 10 * DAY;
+		const questions = ["wrong", "fresh-1", "fresh-2"].map((id) => makeQuestion(id, "topic-a"));
+		const history = [
+			makeAttempt({ at: wrongAt, questionId: "wrong", correct: false, assistance: "none" }),
+		];
+
+		const firstTopic = assessLearning(makeTopic(), history);
+		const first = planLearning({
+			courses, topics: [firstTopic], questions, attempts: history,
+			minutes: 5, now: wrongAt + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(first[0]?.questionId, "fresh-1");
+		assert.match(first[0]?.reason ?? "", /同一知识点/);
+
+		const secondHistory = [
+			...history,
+			makeAttempt({ at: wrongAt + 2 * 3_600_000, questionId: "fresh-1", correct: true }),
+		];
+		const secondTopic = assessLearning(makeTopic(), secondHistory);
+		assert.equal(secondTopic.activeErrors, 1);
+		const second = planLearning({
+			courses, topics: [secondTopic], questions, attempts: secondHistory,
+			minutes: 5, now: wrongAt + 3 * 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(second[0]?.questionId, "fresh-2");
+		assert.match(second[0]?.reason ?? "", /同一知识点/);
+
+		const thirdHistory = [
+			...secondHistory,
+			makeAttempt({ at: wrongAt + 4 * 3_600_000, questionId: "fresh-2", correct: true }),
+		];
+		const thirdTopic = assessLearning(makeTopic(), thirdHistory);
+		assert.equal(thirdTopic.activeErrors, 1);
+		const third = planLearning({
+			courses, topics: [thirdTopic], questions, attempts: thirdHistory,
+			minutes: 5, now: wrongAt + 5 * 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(third[0]?.questionId, "wrong");
+		assert.match(third[0]?.reason ?? "", /刚答错/);
+		assert.match(third[0]?.reason ?? "", /不计独立/);
+	});
+
+	it("只有同一道题时不谎称变式，刚答对且无新证据时让位给其他主题", () => {
+		const courses = [makeCourse("course-a")];
+		const now = 10 * DAY;
+		const history = [
+			makeAttempt({ at: now - DAY, questionId: "q-only", correct: true }),
+			makeAttempt({ at: now - 2 * 3_600_000, questionId: "q-only", correct: true }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.stage, "independent");
+		const questions = [makeQuestion("q-only", topic.id)];
+		const other = makeTopic({ id: "topic-b", title: "其他主题", stage: "new" });
+		const otherQuestion = makeQuestion("q-b", "topic-b");
+
+		const plan = planLearning({
+			courses, topics: [topic, other], questions: [...questions, otherQuestion],
+			attempts: history, minutes: 5, now, date: "2026-01-01",
+		});
+		assert.deepEqual(plan.map((task) => task.topicId), ["topic-b"]);
+
+		const alone = planLearning({
+			courses, topics: [topic], questions, attempts: history,
+			minutes: 5, now, date: "2026-01-01",
+		});
+		assert.equal(alone[0]?.kind, "check");
+		assert.doesNotMatch(alone[0]?.reason ?? "", /变式/);
+		assert.match(alone[0]?.reason ?? "", /同一道题/);
+		assert.match(alone[0]?.reason ?? "", /24 小时/);
+		assert.match(alone[0]?.reason ?? "", /补充新题/);
+		assert.doesNotMatch(alone[0]?.reason ?? "", /反复/);
+
+		const oldHistory = [
+			makeAttempt({ at: now - 3 * DAY, questionId: "q-only", correct: true }),
+			makeAttempt({ at: now - 2 * DAY, questionId: "q-only", correct: true }),
+		];
+		const oldTopic = assessLearning(makeTopic(), oldHistory);
+		const oldPlan = planLearning({
+			courses, topics: [oldTopic], questions, attempts: oldHistory,
+			minutes: 5, now, date: "2026-01-01",
+		});
+		assert.equal(oldPlan[0]?.kind, "check");
+		assert.doesNotMatch(oldPlan[0]?.reason ?? "", /变式/);
+		assert.match(oldPlan[0]?.reason ?? "", /只有同一道题/);
+		assert.match(oldPlan[0]?.reason ?? "", /补充新题/);
+
+		const seenOtherHistory = [
+			makeAttempt({ at: now - 3 * DAY, questionId: "q-only", correct: true }),
+			makeAttempt({ at: now - 3 * DAY + 1, questionId: "q-only", correct: true }),
+			makeAttempt({ at: now - 2 * DAY, questionId: "q-hint", correct: true, assistance: "hint" }),
+		];
+		const seenOtherTopic = assessLearning(makeTopic(), seenOtherHistory);
+		const seenOtherPlan = planLearning({
+			courses, topics: [seenOtherTopic],
+			questions: [makeQuestion("q-only", seenOtherTopic.id), makeQuestion("q-hint", seenOtherTopic.id)],
+			attempts: seenOtherHistory, minutes: 5, now, date: "2026-01-01",
+		});
+		assert.equal(seenOtherPlan[0]?.kind, "variant");
+		assert.equal(seenOtherPlan[0]?.questionId, "q-hint");
+	});
+
+	it("独立订正后不再安排错题任务，并优先用未见题验证迁移", () => {
+		const courses = [makeCourse("course-a")];
+		const wrongAt = 10 * DAY;
+		const correctedAt = wrongAt + DAY;
+		const history = [
+			makeAttempt({ at: wrongAt, questionId: "q1", correct: false, assistance: "none" }),
+			makeAttempt({ at: correctedAt, questionId: "q1", correct: true, assistance: "none" }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.activeErrors, 0);
+		assert.equal(topic.stage, "independent");
+		const plan = planLearning({
+			courses, topics: [topic],
+			questions: [makeQuestion("q1", topic.id), makeQuestion("q2", topic.id)],
+			attempts: history, minutes: 5, now: correctedAt + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(plan[0]?.kind, "variant");
+		assert.equal(plan[0]?.questionId, "q2");
+		assert.doesNotMatch(plan[0]?.reason ?? "", /错题|订正/);
+	});
+
+	it("考试冲刺下仍准确区分加练和独立订正并保留冲刺优先", () => {
+		const courses = [
+			makeCourse("exam", { examDate: "2026-01-03" }),
+			makeCourse("other", { examDate: "2026-02-01" }),
+		];
+		const now = 10 * DAY;
+		const history = [
+			makeAttempt({ at: now - 3_600_000, topicId: "exam-topic", questionId: "wrong", correct: false, assistance: "none" }),
+		];
+		const examTopic = assessLearning(makeTopic({ id: "exam-topic", courseId: "exam" }), history);
+		const otherTopic = makeTopic({ id: "other-topic", courseId: "other", stage: "mastered", dueAt: now - 100 });
+		const plan = planLearning({
+			courses, topics: [otherTopic, examTopic],
+			questions: [
+				makeQuestion("wrong", "exam-topic"), makeQuestion("fresh", "exam-topic"),
+				makeQuestion("oq", "other-topic"),
+			],
+			attempts: history, minutes: 10, now, date: "2026-01-01",
+		});
+		assert.equal(plan[0]?.topicId, "exam-topic");
+		assert.equal(plan[0]?.questionId, "fresh");
+		assert.match(plan[0]?.reason ?? "", /同一知识点/);
+		assert.match(plan[0]?.reason ?? "", /考试冲刺/);
+		assert.equal(plan[1]?.topicId, "other-topic");
+
+		const recentCorrect = [
+			makeAttempt({ at: now - 3_600_000, topicId: "exam-topic", questionId: "eq", correct: true }),
+		];
+		const blockedExam = assessLearning(makeTopic({ id: "exam-topic", courseId: "exam" }), recentCorrect);
+		const blockedPlan = planLearning({
+			courses, topics: [otherTopic, blockedExam],
+			questions: [makeQuestion("eq", "exam-topic"), makeQuestion("oq", "other-topic")],
+			attempts: recentCorrect, minutes: 5, now, date: "2026-01-01",
+		});
+		assert.equal(blockedPlan[0]?.topicId, "other-topic");
+		assert.equal(blockedPlan.some((task) => task.topicId === "exam-topic"), false);
+	});
+
+	it("新题缺失时给出可行下一步而不谎称变式", () => {
+		const courses = [makeCourse("course-a")];
+		const history = [makeAttempt({ at: DAY, questionId: "q1", correct: true })];
+		const topic = assessLearning(makeTopic(), history);
+		const plan = planLearning({
+			courses, topics: [topic], questions: [], attempts: history,
+			minutes: 5, now: DAY + 3_600_000, date: "2026-01-01",
+		});
+		assert.equal(plan[0]?.questionId, undefined);
+		assert.equal(plan[0]?.kind, "check");
+		assert.doesNotMatch(plan[0]?.reason ?? "", /变式/);
+		assert.match(plan[0]?.reason ?? "", /新题/);
+		assert.match(plan[0]?.reason ?? "", /补充|生成/);
+	});
 });
 
 describe("learningGuidance", () => {
