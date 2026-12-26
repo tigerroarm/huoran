@@ -30,11 +30,11 @@ import {
 	actionForBinding,
 	bindingForAction,
 	eventBinding,
-	formatBinding,
 	isTypingSurface,
 	kbdEventForAction,
 	KEYBOARD_ACTIONS,
 } from "@/src/core";
+import { useFormatBinding } from "@/components/shortcut-label";
 import { pluginQuestionKeySuppressed, composingQuestionKey } from "./plugin-question-keys";
 import { isDictationActive } from "@/components/dictation";
 import { dispatchFocusedPluginShortcut, hasLegacyInteractionForeground, isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -207,6 +207,7 @@ export function KeyboardShortcuts() {
  *  stay discoverable. */
 function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const headingId = useId();
+	const formatLabel = useFormatBinding();
 	const { rows: pluginRows } = usePluginShortcutRows();
 	const scopes = ["global", "chat", "graph"] as const;
 	const scopeLabels: Record<(typeof scopes)[number], string> = {
@@ -244,7 +245,7 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 										<div key={a.id} className="flex items-center justify-between gap-4 text-sm">
 											<span className="text-muted-foreground">{KEYBOARD_ACTION_LABELS_ZH[a.id] ?? a.label}</span>
 											<kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">
-												{binding ? formatBinding(binding) : "未绑定"}
+												{binding ? formatLabel(binding) : "未绑定"}
 											</kbd>
 										</div>
 									);
@@ -256,7 +257,7 @@ function CheatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 				{[...new Set(pluginRows.map(row => row.pluginId))].map(pluginId => <div key={pluginId} className="mb-4" data-testid={`kbd-cheat-plugin-${pluginId}`}>
 					<div className="mb-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">{pluginRows.find(row => row.pluginId === pluginId)!.pluginName}</div>
 					{pluginRows.filter(row => row.pluginId === pluginId).map(row => <div key={row.id} className="mb-1 text-sm">
-						<div className="flex items-center justify-between gap-4"><span className="text-muted-foreground">{row.name}</span><kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">{row.binding ? formatBinding(row.binding) : "未绑定"}</kbd></div>
+						<div className="flex items-center justify-between gap-4"><span className="text-muted-foreground">{row.name}</span><kbd className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-card-foreground">{row.binding ? formatLabel(row.binding) : "未绑定"}</kbd></div>
 						<div className="text-xs text-muted-foreground/70">{pluginScopeLabelZh(pluginShortcutScopeLabel(row))}{row.reason ? ` · 未启用：${row.reason}` : ""}</div>
 					</div>)}
 				</div>)}
