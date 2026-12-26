@@ -7,6 +7,10 @@ import type { PackQuestion } from "../core/course-pack.ts";
 
 export type StoredQuestion = PracticeQuestion & PackQuestion;
 export type StoredSession = { id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number };
+/** 锁定时的证据只在服务端保存，公开试卷不暴露辅助情况。 */
+export type StoredExam = Omit<LearningExam, "answers"> & {
+	answers: (LearningExam["answers"][number] & { lockedAt?: number; assistance?: GradedAttempt["assistance"] })[];
+};
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
 
 const EXAM_SCHEMA = `
@@ -82,11 +86,11 @@ export class LearningLedger {
 	saveCourse(course: LearningCourse) {
 		this.#db.prepare("INSERT INTO courses(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(course.id, JSON.stringify(course));
 	}
-	exam(id: string) { return this.#read<LearningExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
+	exam(id: string) { return this.#read<StoredExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
 	activeExam(courseId: string) {
-		return this.#read<LearningExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
+		return this.#read<StoredExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
 	}
-	saveExam(exam: LearningExam) {
+	saveExam(exam: StoredExam) {
 		this.#db.prepare("INSERT INTO exams(id,course_id,submitted_at,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET course_id=excluded.course_id, submitted_at=excluded.submitted_at, body=excluded.body")
 			.run(exam.id, exam.courseId, exam.submittedAt ?? null, JSON.stringify(exam));
 	}

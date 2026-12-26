@@ -53,7 +53,7 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			return { sessionId: startPractice(store, question, now).id, questionId: question.id };
 		}
 		case "exam-start": return startExam(store, input.courseId, now);
-		case "exam-save": return saveExamAnswer(store, input);
+		case "exam-save": return saveExamAnswer(store, input, now);
 		case "exam-submit": return submitExam(store, input.examId, now);
 		case "exam-get": return getExam(store, input.examId);
 		default: return actOnSession(store, input, now);

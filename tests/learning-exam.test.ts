@@ -70,6 +70,7 @@ test("模拟考冻结本课题序、交卷前严格保密、跨标签页幂等�
 	assert.throws(() => run({ action: "exam-save", examId: otherExam.id, questionId: q1[0]!, choice: 0 }), LearningError);
 
 	const firstQuestion = store.question(q1[0]!)!;
+	const lockedAt = now;
 	const saved = run({
 		action: "exam-save", examId: started.id, questionId: firstQuestion.id,
 		choice: firstQuestion.answer, reasoning: "  先移项  ",
@@ -98,7 +99,7 @@ test("模拟考冻结本课题序、交卷前严格保密、跨标签页幂等�
 	assert.equal(submitted.submittedAt, now);
 	assert.equal(submitted.attempts?.length, 1);
 	assert.equal(submitted.attempts?.[0]?.questionId, firstQuestion.id);
-	assert.equal(submitted.attempts?.[0]?.at, now);
+	assert.equal(submitted.attempts?.[0]?.at, lockedAt);
 	assert.equal(submitted.attempts?.[0]?.correct, true);
 	assert.equal(submitted.attempts?.[0]?.reasoning, "先移项");
 	assert.equal(store.attempts().length, 1);
@@ -243,7 +244,7 @@ test("24h 内重做记 repeat 不记独立，提示/看答案覆盖重做并继�
 	assert.equal(answer(q6!).attempt.assistance, "none");
 });
 
-test("交卷判分使用交卷时间而非开始或保存时间，延迟复习只能由真实新作答成立", t => {
+test("第六天锁定、第七天交卷不算延迟复习，第七天独立作答才算", t => {
 	const store = withStore(t);
 	let now = start;
 	const run = commandRunner(store, () => now);
@@ -270,11 +271,47 @@ test("交卷判分使用交卷时间而非开始或保存时间，延迟复习�
 	now = start + 7 * DAY_MS;
 	const submitted = run({ action: "exam-submit", examId: exam.id }).exam!;
 	const attempt = submitted.attempts![0]!;
-	assert.equal(attempt.at, now);
+	assert.equal(attempt.at, start + 6 * DAY_MS);
 	assert.equal(submitted.submittedAt, now);
-	assert.equal(attempt.kind, "review");
+	assert.equal(attempt.kind, "practice");
+	assert.equal(store.topic(q1.topicId)!.stage, "transfer");
+	assert.equal(store.topic(q1.topicId)!.masteredAt, undefined);
+	const nextExam = run({ action: "exam-start", courseId }).exam!;
+	run({ action: "exam-save", examId: nextExam.id, questionId: q1.id, choice: q1.answer });
+	const review = run({ action: "exam-submit", examId: nextExam.id }).exam!.attempts![0]!;
+	assert.equal(review.kind, "review");
+	assert.equal(review.assistance, "none");
 	assert.equal(store.topic(q1.topicId)!.stage, "mastered");
 	assert.equal(store.topic(q1.topicId)!.masteredAt, now);
+});
+
+test("跨页重做、锁定时已看提示和迟交后的活动时间都按真实证据计算", t => {
+	const store = withStore(t);
+	let now = start;
+	const run = commandRunner(store, () => now);
+	const courseId = run({ action: "import", pack: coursePack("跨页", [
+		{ title: "同一主题", prompts: ["第一题", "第二题"] },
+	]) }).courseId!;
+	const [one, two] = store.questions(courseId);
+	const open = run({ action: "start", questionId: one!.id }).sessionId!;
+	const helped = run({ action: "start", questionId: two!.id }).sessionId!;
+	run({ action: "hint", sessionId: helped });
+	const examId = run({ action: "exam-start", courseId }).exam!.id;
+	for (const q of [one!, two!]) {
+		const exam = run({ action: "exam-save", examId, questionId: q.id, choice: q.answer }).exam!;
+		assert.doesNotMatch(JSON.stringify(exam), /lockedAt|assistance|attempts|correct/);
+	}
+	now += 60_000;
+	const other = run({ action: "answer", sessionId: open, choice: one!.answer }).attempt!;
+	assert.equal(other.assistance, "repeat");
+	assert.doesNotMatch(store.topic(one!.topicId)!.reason, /使用了提示|答案帮助/);
+	now += 8 * DAY_MS;
+	const report = run({ action: "exam-submit", examId }).exam!;
+	assert.deepEqual(report.attempts?.map(a => [a.assistance, a.at]), [["none", start], ["hint", start]]);
+	const topic = store.topic(one!.topicId)!;
+	assert.equal(topic.independentCorrect, 1);
+	assert.equal(topic.lastAt, other.at);
+	assert.equal(topic.stage, "independent");
 });
 
 test("v1 学习档案原地迁移保留旧证据并兼容新版备份", t => {

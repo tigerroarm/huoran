@@ -28,8 +28,14 @@ function strongestAssistance(a: GradedAttempt["assistance"], b: GradedAttempt["a
 function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number): GradedAttempt["assistance"] {
 	let assistance: GradedAttempt["assistance"] = "none";
 	for (const attempt of store.attempts(question.topicId)) {
-		if (attempt.questionId !== question.id || now - attempt.at >= DAY_MS) continue;
+		if (attempt.questionId !== question.id || attempt.at > now || now - attempt.at >= DAY_MS) continue;
 		assistance = strongestAssistance(assistance, attempt.assistance === "none" ? "repeat" : attempt.assistance);
+	}
+	// 考试锁定的题还没有分数，但从另一页再做同一题已经属于重做。
+	const courseId = store.topic(question.topicId)?.courseId;
+	const locked = courseId ? store.activeExam(courseId)?.answers.find(a => a.questionId === question.id) : undefined;
+	if (locked?.lockedAt !== undefined && now - locked.lockedAt < DAY_MS) {
+		assistance = strongestAssistance(assistance, "repeat");
 	}
 	return assistance;
 }
@@ -85,11 +91,15 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 	}
 	const topic = required(store.topic(question.topicId), "知识点不存在。");
 	const history = store.attempts(topic.id);
+	// 允许学生在保存试卷后继续练习。迟交的答案只按当时已有的证据判定。
+	const late = history.length > 0 && history.at(-1)!.at > now;
+	const before = late ? history.filter(a => a.at <= now) : history;
+	const atAnswer = late ? assessLearning(topic, before) : topic;
 	const correct = input.choice === question.answer;
 	const attempt: GradedAttempt = {
 		id: session.id, topicId: topic.id, questionId: question.id, at: now,
 		choice: input.choice, answer: question.answer, correct,
-		assistance: session.assistance, kind: classify(history, question, now, topic),
+		assistance: session.assistance, kind: classify(before, question, now, atAnswer),
 		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
 		explanation: question.explanation,
 		...(!correct ? { error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。" } : {}),
@@ -97,6 +107,13 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 	const next = assessLearning(topic, [...history, attempt]);
 	const justMastered = next.stage === "mastered" && topic.stage !== "mastered";
 	store.submit(attempt, justMastered);
+	if (late) {
+		// 已有更晚的 FSRS 评分，不能用过去的时间往回推进调度时钟。
+		if (next.stage === "transfer" && next.transferAt !== undefined) next.dueAt = next.transferAt + delayedMs;
+		else if (next.activeErrors > 0 && topic.activeErrors === 0) next.dueAt = next.lastAt;
+		store.saveTopic(next);
+		return attempt;
+	}
 	const previous = store.schedule(topic.id) ?? scheduler.createSchedule(now);
 	// 看完答案当天再做，只记录本次作答，不让重复点击推远原来的复习日期。
 	if (!correct || session.assistance === "none" || !topic.dueAt) {
@@ -117,6 +134,9 @@ export function actOnSession(store: LearningLedger, input: Extract<LearningComma
 	}
 	const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 	const question = required(store.question(session.questionId), "练习题不存在。");
-	if (input.action === "answer") return { attempt: submitPractice(store, session, question, input, now) };
+	if (input.action === "answer") {
+		const assistance = strongestAssistance(session.assistance, recentAssistance(store, question, now));
+		return { attempt: submitPractice(store, { ...session, assistance }, question, input, now) };
+	}
 	return getHelp(store, session, question, input.action, now);
 }

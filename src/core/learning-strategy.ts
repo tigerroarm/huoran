@@ -125,11 +125,13 @@ export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]):
 		} else if (stage === "independent") {
 			parts.push("已独立答对，下一步用不同题目或变式验证迁移");
 		} else if (stage === "guided") {
-			parts.push("在提示或答案帮助下答对，尚未独立通过");
+			parts.push(last?.assistance === "repeat" ? "重做原题答对，尚未独立通过" : "在提示或答案帮助下答对，尚未独立通过");
 		} else {
 			parts.push("已开始作答，尚未通过检查");
 		}
-		if (last && last.correct && last.assistance !== "none") {
+		if (last?.correct && last.assistance === "repeat") {
+			parts.push("24 小时内重做同题，不计入独立证据");
+		} else if (last && last.correct && last.assistance !== "none") {
 			parts.push("最近一次使用了提示或答案，不计入独立证据");
 		} else if (last && !last.correct) {
 			parts.push("最近一次作答答错，错题已重新打开");
