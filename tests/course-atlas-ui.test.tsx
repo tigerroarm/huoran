@@ -3,7 +3,8 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { parseHTML } from "linkedom";
-import type { HomeLearningSnapshot, LearningTopic, StudyTask } from "../src/core/index.ts";
+import type { HomeLearningSnapshot, LearningSnapshot, LearningTopic, StudyTask } from "../src/core/index.ts";
+import { buildReviewQueue, parseReviewQuery } from "../components/huoran/review-model.ts";
 import {
 	buildCourseAtlasRelations,
 	courseAtlasApiUrl,
@@ -233,8 +234,83 @@ describe("course-atlas pure contract", () => {
 			courseAtlasApiUrl("course-b", ""),
 			"/api/huoran/learning?view=home&courseId=course-b&scope=all",
 		);
-		assert.equal(courseAtlasTaskHref({ topicId: "topic-1", questionId: "q 1" }), "/review?question=q%201");
+		// 今日计划题必须保留知识点上下文，不能退化成 /review?question= 原题重做。
+		assert.equal(
+			courseAtlasTaskHref({ topicId: "topic-1", questionId: "q 1" }),
+			"/review?topic=topic-1&question=q%201",
+		);
 		assert.equal(courseAtlasTaskHref({ topicId: "topic 1" }), "/review?topic=topic%201");
+		assert.equal(
+			courseAtlasTaskHref(
+				{ topicId: "topic/a b", questionId: "q/2 题" },
+				{ minutes: 25, courseId: "course 1" },
+			),
+			"/review?topic=topic%2Fa%20b&question=q%2F2%20%E9%A2%98&minutes=25&course=course%201",
+		);
+		// 无选课、无有效预算或空白题号时保持原链接形状，不注入空参数。
+		assert.equal(
+			courseAtlasTaskHref(
+				{ topicId: "topic-1", questionId: "q-1" },
+				{ minutes: 0, courseId: "   " },
+			),
+			"/review?topic=topic-1&question=q-1",
+		);
+		assert.equal(
+			courseAtlasTaskHref({ topicId: "topic-1", questionId: "   " }),
+			"/review?topic=topic-1",
+		);
+	});
+
+	test("今日计划链接进入对应任务语境并按所选课程隔离其他课程", () => {
+		const snapshot = sampleHomeSnapshot();
+		snapshot.minutes = 40;
+		snapshot.plan = [
+			snapshot.plan[0]!,
+			{
+				topicId: "topic-archived-1",
+				title: "牛顿第二定律",
+				kind: "review",
+				reason: "其他课程任务",
+				minutes: 10,
+				questionId: "q-other",
+			},
+		];
+		const href = courseAtlasTaskHref(snapshot.plan[0]!, {
+			minutes: snapshot.minutes,
+			courseId: "course-b",
+		});
+		const params = new URL(href, "http://localhost").searchParams;
+		const query = parseReviewQuery({
+			topic: params.get("topic") ?? undefined,
+			question: params.get("question") ?? undefined,
+			minutes: params.get("minutes") ?? undefined,
+			course: params.get("course") ?? undefined,
+		});
+		assert.equal(query.topic, "topic-b2");
+		assert.equal(query.question, "q-b2");
+		assert.equal(query.minutes, 40);
+		assert.equal(query.course, "course-b");
+
+		const fullSnapshot: LearningSnapshot = {
+			...snapshot,
+			questions: [
+				{ id: "q-b2", topicId: "topic-b2", prompt: "题", options: ["A", "B"], source: "course", hasHint: false },
+				{ id: "q-other", topicId: "topic-archived-1", prompt: "别课题", options: ["A", "B"], source: "course", hasHint: false },
+			],
+			mistakes: [],
+		};
+		const queue = buildReviewQueue(fullSnapshot, {
+			mode: query.mode ?? "review",
+			courseId: query.course,
+			topicId: query.topic,
+			questionId: query.question,
+		});
+		assert.equal(queue.length, 1);
+		assert.equal(queue[0]?.topicId, "topic-b2");
+		assert.equal(queue[0]?.kind, "repair");
+		assert.equal(queue[0]?.reason, "有 1 道未解决的错题，先独立订正");
+		assert.equal(queue[0]?.minutes, 5);
+		assert.equal(queue[0]?.courseId, "course-b");
 	});
 
 	test("只使用真实前后置关系，缺失前置单列且不虚构节点", () => {
@@ -307,7 +383,10 @@ describe("course-atlas UI", () => {
 		const planLinks = [...byTestId("course-atlas-plan").querySelectorAll("a")].map((link) =>
 			link.getAttribute("href"),
 		);
-		assert.deepEqual(planLinks, ["/review?question=q-b2", "/review?topic=topic-b3"]);
+		assert.deepEqual(planLinks, [
+			"/review?topic=topic-b2&question=q-b2&minutes=25&course=course-b",
+			"/review?topic=topic-b3&minutes=25&course=course-b",
+		]);
 		assert.equal(byTestId("course-atlas-next-task-title").textContent, "导数的几何意义");
 
 		// 默认选中今日计划首项；展示真实阶段、理由、前置与后继关系。
@@ -315,7 +394,7 @@ describe("course-atlas UI", () => {
 		assert.match(byTestId("course-atlas-selected-reason").textContent ?? "", /切线斜率/);
 		assert.equal(
 			byTestId("course-atlas-selected-action").getAttribute("href"),
-			"/review?question=q-b2",
+			"/review?topic=topic-b2&question=q-b2&minutes=25&course=course-b",
 		);
 		assert.equal(
 			byTestId("course-atlas-topic-review").getAttribute("href"),
@@ -344,9 +423,46 @@ describe("course-atlas UI", () => {
 		await click("course-atlas-successor-topic-b3");
 		assert.equal(byTestId("course-atlas-selected-title").textContent, "链式法则");
 		assert.equal(document.activeElement, byTestId("course-atlas-selected-title"));
+		assert.equal(
+			byTestId("course-atlas-selected-action").getAttribute("href"),
+			"/review?topic=topic-b3&minutes=25&course=course-b",
+		);
+		assert.equal(queryTestId("course-atlas-topic-review"), null);
 		assert.ok(queryTestId("course-atlas-prereq-topic-b1"));
 		assert.ok(queryTestId("course-atlas-prereq-topic-b2"));
 		assert.ok(byTestId("course-atlas-no-successors"));
+	});
+
+	test("课程地图计划链接使用快照预算与当前课程，不串入其他课程或课程默认时长", async () => {
+		const snapshot = sampleHomeSnapshot();
+		snapshot.minutes = 40;
+		snapshot.courses[0]!.minutes = 15;
+		snapshot.plan.push({
+			topicId: "topic-archived-1",
+			title: "牛顿第二定律",
+			kind: "review",
+			reason: "其他课程任务",
+			minutes: 10,
+			questionId: "q-other",
+		});
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountAtlas("course-b");
+		assert.deepEqual(
+			[...byTestId("course-atlas-plan").querySelectorAll("a")].map((link) => link.getAttribute("href")),
+			[
+				"/review?topic=topic-b2&question=q-b2&minutes=40&course=course-b",
+				"/review?topic=topic-b3&minutes=40&course=course-b",
+			],
+		);
+		assert.equal(
+			byTestId("course-atlas-selected-action").getAttribute("href"),
+			"/review?topic=topic-b2&question=q-b2&minutes=40&course=course-b",
+		);
+		assert.equal(
+			byTestId("course-atlas-topic-review").getAttribute("href"),
+			"/review?topic=topic-b2",
+		);
 	});
 
 	test("搜索可过滤节点并在 Escape 或清空按钮后恢复，空结果给出下一步", async () => {
@@ -490,7 +606,7 @@ describe("course-atlas UI", () => {
 		assert.ok(byTestId("course-atlas-no-successors"));
 		assert.equal(
 			byTestId("course-atlas-selected-action").getAttribute("href"),
-			"/review?question=q-last",
+			"/review?topic=node-200&question=q-last&minutes=25&course=course-big",
 		);
 
 		await setInputValue("course-atlas-search", "知识点 137");

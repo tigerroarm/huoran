@@ -314,6 +314,8 @@ export function CourseAtlas({
 	const course = resolution.course;
 	const archived = resolution.kind === "archived";
 	const backToCourse = coursePageHref(course.id);
+	// 今日计划入口统一带当前快照的时间预算与所选课程范围，防止跨课程串题。
+	const planReviewOptions = { minutes: snapshot?.minutes, courseId: course.id };
 
 	return (
 		<div className="space-y-6">
@@ -475,7 +477,7 @@ export function CourseAtlas({
 											</div>
 											<Button asChild className="min-h-11 shrink-0 sm:min-h-9">
 												<Link
-													href={courseAtlasTaskHref(planTasks[0])}
+													href={courseAtlasTaskHref(planTasks[0], planReviewOptions)}
 													data-testid="course-atlas-next-task-link"
 												>
 													<span>
@@ -518,7 +520,7 @@ export function CourseAtlas({
 														size="sm"
 														className="min-h-11 shrink-0 sm:min-h-9"
 													>
-														<Link href={courseAtlasTaskHref(task)}>
+														<Link href={courseAtlasTaskHref(task, planReviewOptions)}>
 															<span>{task.questionId ? "做计划题" : "按知识点练习"}</span>
 															<ArrowRightIcon aria-hidden="true" className="size-3.5" />
 														</Link>
@@ -847,7 +849,7 @@ export function CourseAtlas({
 															<Link
 																href={
 																	selectedPlanTask
-																		? courseAtlasTaskHref(selectedPlanTask)
+																		? courseAtlasTaskHref(selectedPlanTask, planReviewOptions)
 																		: topicReviewHref(selectedTopic.id)
 																}
 																data-testid="course-atlas-selected-action"
@@ -888,4 +890,3 @@ export function CourseAtlas({
 		</div>
 	);
 }
-

@@ -5,7 +5,8 @@ import {
 	type LearningTopic,
 	type StudyTask,
 } from "@/src/core";
-import { isCourseArchived, isTopicDue, topicReviewHref } from "./course-helpers";
+import { isCourseArchived, isTopicDue } from "./course-helpers";
+import { reviewTopicHref } from "./home-state";
 
 /**
  * 课程知识地图的纯前端视图逻辑：
@@ -35,12 +36,20 @@ export function courseAtlasApiUrl(courseId: string, timeZone?: string): string {
 	return `/api/huoran/learning?${params.toString()}`;
 }
 
-/** 服务端计划直接给出 questionId 时直达该题，否则按知识点进入复习工作台。 */
-export function courseAtlasTaskHref(task: Pick<StudyTask, "topicId" | "questionId">): string {
-	if (task.questionId && task.questionId.trim()) {
-		return `/review?question=${encodeURIComponent(task.questionId.trim())}`;
-	}
-	return topicReviewHref(task.topicId);
+/**
+ * 服务端今日计划直达复习页：始终保留知识点上下文，有题时附带服务端指定题号，
+ * 并按需带上时间预算与课程范围；避免只带 question 退化成“原题重做”或跨课程串题。
+ */
+export function courseAtlasTaskHref(
+	task: Pick<StudyTask, "topicId" | "questionId">,
+	options?: { minutes?: number | null; courseId?: string | null },
+): string {
+	const questionId = task.questionId?.trim();
+	return reviewTopicHref(task.topicId, {
+		questionId: questionId || undefined,
+		minutes: options?.minutes,
+		courseId: options?.courseId,
+	});
 }
 
 export interface CourseAtlasResolution {
