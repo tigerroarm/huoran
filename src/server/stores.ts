@@ -14,6 +14,7 @@ import { settingsStore } from "../store/settings.ts";
 import { themeStore } from "../store/themes.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
+import { isPublicDemo } from "./public-demo.ts";
 import { configureWorkerRequestAdmission } from "../agent/worker-request-admission.ts";
 /** The wired adapters. Satisfies core/graph.ts's GraphDeps structurally. */
 export const stores = {
@@ -39,9 +40,11 @@ export function effectiveSettings(): EffectiveSettings {
 	return resolveSettings(settingsStore.readSettings());
 }
 
-// Runtime policy is supplied at the composition root, never imported by agents.
-configureWorkerRequestAdmission(() => effectiveSettings().agent.workerRequestConcurrency);
-
-// Boot: register the custom endpoint (when configured) into piModels(); the
-// POST /api/custom-provider route re-syncs after every connect.
-syncCustomProvider();
+// 公开示范加载 server barrel 时不初始化个人设置读取与自定义模型源。
+if (!isPublicDemo()) {
+	// Runtime policy is supplied at the composition root, never imported by agents.
+	configureWorkerRequestAdmission(() => effectiveSettings().agent.workerRequestConcurrency);
+	// Boot: register the custom endpoint (when configured) into piModels(); the
+	// POST /api/custom-provider route re-syncs after every connect.
+	syncCustomProvider();
+}

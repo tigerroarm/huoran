@@ -101,15 +101,19 @@ export function composeInstructions(kind: AgentKind, switches?: Record<string, b
 		.join("\n\n---\n\n");
 }
 
-// The switch-free source composition, cached per kind (module-load once).
-// With promptSwitches provided, baseAgentOptions composes FRESH per turn —
-// an override file written while its switch is ON must flip the next
-// turn's composition; the cache serves only the switches-less path.
-const composedInstructions: Record<AgentKind, string> = {
-	prober: composeInstructions("prober"),
-	teacher: composeInstructions("teacher"),
-	practice: composeInstructions("practice"),
-};
+// The switch-free source composition, cached per kind on first use. With
+// promptSwitches provided, baseAgentOptions composes FRESH per turn — an
+// override file written while its switch is ON must flip the next turn's
+// composition; the cache serves only the switches-less path. 延迟到首次使用，
+// 避免公开示范 SSR 导入 server barrel 时读取个人提示词覆盖文件。
+const composedInstructions: Partial<Record<AgentKind, string>> = {};
+function defaultInstructions(kind: AgentKind): string {
+	const cached = composedInstructions[kind];
+	if (cached !== undefined) return cached;
+	const composed = composeInstructions(kind);
+	composedInstructions[kind] = composed;
+	return composed;
+}
 
 // Money channel (wave 4): the chat-handler passes a per-turn collector;
 // every model call's usage lands in the chat record's turns log
@@ -330,7 +334,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
 	const composedPrompt = opts.promptSwitches
 		? composeInstructions(kind, opts.promptSwitches)
-		: composedInstructions[kind]!;
+		: defaultInstructions(kind);
 	const promptWithMemory = opts.extraSystemContext?.trim()
 		? `${composedPrompt}\n\n---\n\n${opts.extraSystemContext.trim()}`
 		: composedPrompt;
