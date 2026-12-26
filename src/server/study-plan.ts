@@ -194,7 +194,7 @@ export function studyPlan(input: StudyPlanQuery = {}, options: StudyPlanOptions 
 					minutes: task.minutes,
 					stage: LEARNING_STAGE_LABEL[topic.stage] ?? "尚未学习",
 					link: task.questionId
-						? `/review?question=${encodeURIComponent(task.questionId)}&minutes=${snapshot.minutes}`
+						? `/review?question=${encodeURIComponent(task.questionId)}&topic=${encodeURIComponent(task.topicId)}&minutes=${snapshot.minutes}${matched ? `&course=${encodeURIComponent(matched.id)}` : ""}`
 						: `/courses?id=${encodeURIComponent(course.id)}`,
 				});
 			}

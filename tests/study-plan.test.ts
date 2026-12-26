@@ -267,6 +267,11 @@ test("10 分钟真实计划、可执行链接、未设考试日提示、信息�
 	assert.ok(withQuestion, "有题任务必须返回 /review?question=...");
 	assert.equal(new URL(withQuestion.link, "http://localhost").searchParams.get("question"), questionId);
 	assert.equal(new URL(withQuestion.link, "http://localhost").searchParams.get("minutes"), "10");
+	const specific = studyPlan({ course: "高数计划", minutes: 10 });
+	const link = new URL(specific.tasks.find(task => task.link.startsWith("/review?question="))!.link, "http://localhost");
+	assert.equal(link.searchParams.get("course"), courseId);
+	assert.equal(link.searchParams.get("question"), questionId);
+	assert.ok(link.searchParams.get("topic"));
 	const withoutQuestion = result.tasks.find((task) => !task.link.startsWith("/review?question="));
 	assert.ok(withoutQuestion, "无题任务必须返回 /courses?id=...");
 	assert.equal(withoutQuestion.link, `/courses?id=${courseId}`);
