@@ -8,6 +8,7 @@ import {
 	ArrowLeftIcon,
 	ArrowRightIcon,
 	CheckCircle2Icon,
+	ChevronDownIcon,
 	InfoIcon,
 	Loader2Icon,
 	RefreshCwIcon,
@@ -582,7 +583,7 @@ export function DemoLesson({
 								小车在 t = 1 s 那一刻的速度是多少？
 							</h2>
 							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:text-base sm:leading-relaxed">
-								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒）。三个整秒时刻的位置：
+								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒），这里的 s 是相对起点的位置。三个整秒时刻的位置：
 							</p>
 							<div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-center font-mono text-xs lh-tabular">
 								{TIME_SNAPSHOTS.map((snap) => (
@@ -603,8 +604,9 @@ export function DemoLesson({
 							</div>
 							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
 								在 <span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 到{" "}
-								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，小车跑了 3 m，平均速度是{" "}
-								<span className="font-mono font-medium text-[var(--text-primary)]">3 m/s</span>。那么在{" "}
+								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，位移{" "}
+								<span className="font-mono text-[var(--text-primary)]">Δs = 4 − 1 = 3 m</span>，平均速度{" "}
+								<span className="font-mono text-[var(--text-primary)]">Δs / Δt = 3 m/s</span>。那么在{" "}
 								<span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 这一瞬间，仪表盘显示的瞬时速度最接近哪一项？
 							</p>
 
@@ -664,12 +666,13 @@ export function DemoLesson({
 				{state.currentStep === "explore" && (
 					<section data-testid="demo-stage-explore" aria-labelledby="demo-explore-heading" className="space-y-3">
 						<div className="space-y-1.5">
-							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 拖动滑块缩小时间间隔</p>
+							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 先预测再拖动观察</p>
 							<h2 id="demo-explore-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
-								把 Δt 从 1.00 s 拖向 0.05 s，看割线怎样变成切线
+								把 Δt 从 1.00 s 拖向 0.05 s，平均速度会接近哪里？
 							</h2>
-							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
-								拖动滑块或点「逼近」，看 Δt 变小时，割线斜率（平均速度）怎样稳定靠拢切线斜率 2.00 m/s。
+							<p data-testid="demo-explore-prompt" className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
+								<span className="font-medium text-[var(--text-primary)]">先猜一猜：</span>
+								Δt 缩到 0.05 s 时，平均速度会接近哪个有限值？先预测，再拖动滑块或点「逼近」，最后回答。
 							</p>
 						</div>
 
@@ -700,21 +703,41 @@ export function DemoLesson({
 							</div>
 						)}
 
-						<div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-							<h3 className="text-sm font-semibold text-[var(--text-primary)]">一句话推导</h3>
-							<ul className="space-y-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-								<li>
-									<span className="font-mono text-[var(--text-primary)]">平均速度 = Δs / Δt = [(1 + Δt)² − 1] / Δt = 2 + Δt</span>
-								</li>
-								<li>
-									当 <span className="font-mono text-[var(--text-primary)]">Δt → 0</span>，割线与切线重合，平均速度收敛到{" "}
-									<span className="font-mono font-medium text-[var(--accent-primary)]">v(1) = 2.00 m/s</span>。
-								</li>
-								<li>
-									推广到任意时刻 <span className="font-mono text-[var(--text-primary)]">t</span>：导数{" "}
-									<span className="font-mono text-[var(--text-primary)]">s&apos;(t) = 2t</span> 就是该时刻的瞬时速度。
-								</li>
-							</ul>
+						<div className="border-t border-[var(--border-hairline)] pt-3">
+							<details data-testid="demo-explore-derivation" className="group">
+								<summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] sm:min-h-9 [&::-webkit-details-marker]:hidden">
+									<ChevronDownIcon className="size-4 shrink-0 text-[var(--text-muted)] transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+									<span>拖动后再看一句话推导</span>
+								</summary>
+								<ul className="mt-2 space-y-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">s(t)</span> 是相对起点的位置，
+										<span className="font-mono text-[var(--text-primary)]">Δs = s(t₀ + Δt) − s(t₀)</span> 是位移，不是路程。平均速度按位移定义为{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δs / Δt</span>。小车单向直线运动时路程与位移大小相等，但平均速度仍按位移计算。
+									</li>
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">Δt = 0</span> 时分母为 0，原式没有定义。平均速度{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δs / Δt</span> 就是差商。本题{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt ≠ 0</span> 时约分得{" "}
+										<span className="font-mono text-[var(--text-primary)]">[(1 + Δt)² − 1] / Δt = 2 + Δt</span>。
+									</li>
+									<li>
+										当 <span className="font-mono text-[var(--text-primary)]">Δt</span> 趋近 0 时，若差商趋近同一个有限值，这个极限才是导数。图中用正{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt</span> 往后看，用负{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt</span> 检查另一侧，两侧都趋近{" "}
+										<span className="font-mono text-[var(--text-primary)]">2 m/s</span>。
+									</li>
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">Δt = 0.05 s</span> 时平均速度是{" "}
+										<span className="font-mono text-[var(--text-primary)]">2.05 m/s</span>，只是近似。瞬时速度是极限{" "}
+										<span className="font-mono font-medium text-[var(--accent-primary)]">v(1) = 2 m/s</span>，两者不能混同。
+									</li>
+									<li>
+										推广到任意时刻 <span className="font-mono text-[var(--text-primary)]">t</span>：导数{" "}
+										<span className="font-mono text-[var(--text-primary)]">s&apos;(t) = 2t</span> 就是该时刻的瞬时速度。
+									</li>
+								</ul>
+							</details>
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">

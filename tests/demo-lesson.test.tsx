@@ -9,6 +9,8 @@ import {
 	DEMO_ANCHOR_T0,
 	DEMO_EXPLORER_BLOCK,
 	DEMO_PRACTICE_QUESTIONS,
+	DEMO_PREDICTION_OPTIONS,
+	DEMO_TAKEAWAYS,
 	demoAverageVelocity,
 	demoDisplacement,
 	demoInstantVelocity,
@@ -106,6 +108,34 @@ describe("demo lesson math and explorer alignment", () => {
 		assert.equal(normalized.blocks[0]?.initial, 1.0);
 		assert.equal(normalized.blocks[0]?.min, 0.05);
 		assert.equal(normalized.blocks[0]?.max, 1.5);
+	});
+
+	it("states the derivative as a two-layer limit and separates 0.05 s approximation from instantaneous velocity", () => {
+		const q1 = DEMO_PRACTICE_QUESTIONS.find((question) => question.id === "q1")!;
+		const q1Retry = q1.retry;
+		// 反例：不得再把导数概括成「先消去公因子」，也不得把 0/0 当成可代入的值。
+		assert.doesNotMatch(q1.explanation, /导数的本质是在 Δt ≠ 0 时先消去公因子/);
+		assert.match(q1.explanation, /Δt = 0 时分母为 0/);
+		assert.match(q1.explanation, /不能直接代入/);
+		assert.match(q1.explanation, /Δt ≠ 0 时约分得到 Δs \/ Δt = 2 \+ Δt/);
+		assert.match(q1.explanation, /趋近同一个有限值，这个极限才是导数/);
+		assert.match(q1Retry.explanation, /2\.05 m\/s 只是近似/);
+		assert.match(q1Retry.explanation, /极限 2\.00 m\/s 才是瞬时速度/);
+
+		// 图中只画正 Δt，负 Δt 从另一侧检验，两侧差商都趋近有限值 2。
+		assert.equal(Number(demoAverageVelocity(DEMO_ANCHOR_T0, -0.05).toFixed(2)), 1.95);
+		assert.ok(Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, -0.05) - demoInstantVelocity(DEMO_ANCHOR_T0)) < 0.1);
+		assert.ok(Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, 0.05) - demoInstantVelocity(DEMO_ANCHOR_T0)) < 0.1);
+		assert.ok(Number.isNaN(demoAverageVelocity(DEMO_ANCHOR_T0, 0)));
+
+		const p2 = DEMO_PREDICTION_OPTIONS.find((option) => option.id === "p2")!;
+		assert.match(p2.reflection, /2\.05 m\/s/);
+		assert.match(p2.reflection, /极限 2\.00 m\/s/);
+		assert.doesNotMatch(p2.reflection, /收敛到 2\.00 m\/s/);
+
+		const takeaways = DEMO_TAKEAWAYS.join("\n");
+		assert.match(takeaways, /Δs 是位移，不是路程/);
+		assert.match(takeaways, /趋近同一个有限值，这个极限才是导数/);
 	});
 
 	it("ensures every practice and retry question has a valid correct option and non-leaking hint", () => {
@@ -709,6 +739,43 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-accept"]')?.click();
 			});
 			assert.equal(storage.getItem(DEMO_STORAGE_KEY), null);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("opens explore with a prediction prompt and keeps the derivation collapsed", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="explore" showHeader={false} homeHref={null} />);
+			});
+			const stage = host.querySelector('[data-testid="demo-stage-explore"]')!;
+			const prompt = stage.querySelector('[data-testid="demo-explore-prompt"]');
+			assert.ok(prompt);
+			assert.match(prompt.textContent ?? "", /先猜一猜/);
+			assert.match(prompt.textContent ?? "", /Δt 缩到 0\.05 s 时，平均速度会接近哪个有限值/);
+			assert.match(prompt.textContent ?? "", /先预测.*再拖动.*最后回答/);
+			assert.ok(stage.querySelector('[data-testid="explorer-widget"]'));
+
+			const derivation = stage.querySelector('[data-testid="demo-explore-derivation"]');
+			assert.ok(derivation);
+			assert.equal(derivation.tagName, "DETAILS");
+			assert.equal(derivation.hasAttribute("open"), false, "一打开观察步骤不得直接展开推导答案");
+			const summary = derivation.querySelector("summary");
+			assert.ok(summary);
+			assert.match(summary.textContent ?? "", /拖动后再看一句话推导/);
+			assert.match(summary.className, /min-h-11/, "移动端摘要触控目标保持 44px");
+			const derivationText = derivation.textContent ?? "";
+			assert.match(derivationText, /是位移，不是路程/);
+			assert.match(derivationText, /图中用正 Δt 往后看，用负 Δt 检查另一侧，两侧都趋近 2 m\/s/);
+			assert.match(derivationText, /Δt = 0\.05 s 时平均速度是 2\.05 m\/s，只是近似/);
+			assert.match(derivationText, /两者不能混同/);
 		} finally {
 			await act(async () => root.unmount());
 			host.remove();
