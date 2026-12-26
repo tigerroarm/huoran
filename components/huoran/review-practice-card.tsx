@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+	AlertCircleIcon,
 	ArrowRightIcon,
 	BookOpenIcon,
 	CheckCircle2Icon,
@@ -31,7 +32,7 @@ import {
 	type MaterialDetailResponse,
 	type MaterialReference,
 } from "./material-types";
-import { sendLearningCommand } from "./review-api";
+import { isSessionClosedConflict, sendLearningCommand } from "./review-api";
 import {
 	ASSISTANCE_LABEL,
 	QUESTION_SOURCE_LABEL,
@@ -64,6 +65,17 @@ interface ReferenceExcerpt {
 	lines: Array<{ lineNo: number; content: string }>;
 	truncated: boolean;
 }
+
+type ConflictTrigger = "answer" | "hint" | "solution" | "reference";
+
+interface SessionConflictState {
+	message: string;
+	trigger: ConflictTrigger;
+	retryError: string | null;
+}
+
+const SESSION_CLOSED_FEEDBACK =
+	"这道题已在其他窗口提交，当前作答已结束。已保留你的选项和思路，请重新开始后再提交。";
 
 export interface ReviewPracticeCardProps {
 	question: PracticeQuestion;
@@ -138,6 +150,7 @@ export function ReviewPracticeCard({
 	const [submitting, setSubmitting] = useState(false);
 	const [attempt, setAttempt] = useState<GradedAttempt | null>(lockedAttempt ?? null);
 	const [actionError, setActionError] = useState<string | null>(null);
+	const [sessionConflict, setSessionConflict] = useState<SessionConflictState | null>(null);
 
 	const [referenceLoading, setReferenceLoading] = useState(false);
 	const [referenceRecorded, setReferenceRecorded] = useState(false);
@@ -148,12 +161,24 @@ export function ReviewPracticeCard({
 	const [referencePanelOpen, setReferencePanelOpen] = useState(true);
 
 	const startSeqRef = useRef(0);
+	const sessionEpochRef = useRef(0);
+	const startingRef = useRef(false);
 	const submittingRef = useRef(false);
+	const hintInFlightRef = useRef(false);
+	const solutionInFlightRef = useRef(false);
 	const usedHintRef = useRef(false);
 	const viewedSolutionRef = useRef(false);
 	const referenceSeqRef = useRef(0);
 	const referenceInFlightRef = useRef(false);
 	const referenceDoneRef = useRef(false);
+	const restartButtonRef = useRef<HTMLButtonElement>(null);
+	const submitButtonRef = useRef<HTMLButtonElement>(null);
+	const hintButtonRef = useRef<HTMLButtonElement>(null);
+	const solutionButtonRef = useRef<HTMLButtonElement>(null);
+	const referenceButtonRef = useRef<HTMLButtonElement>(null);
+	const firstOptionRef = useRef<HTMLButtonElement>(null);
+	const pendingFocusTargetRef = useRef<"restart" | "recovered" | null>(null);
+	const pendingFocusTriggerRef = useRef<ConflictTrigger | null>(null);
 	const locked = attempt !== null;
 	const questionRef = useRef(question);
 	questionRef.current = question;
@@ -168,28 +193,142 @@ export function ReviewPracticeCard({
 		viewedSolutionRef.current = false;
 	}, [question.id]);
 
-	const startSession = async (questionId: string) => {
-		const seq = ++startSeqRef.current;
-		setStarting(true);
+	// 进入跨窗口会话结束冲突态：保留草稿与本轮已显示的辅助内容，仅失效旧 sessionId 并阻止继续撞 409。
+	const enterSessionConflict = (trigger: ConflictTrigger) => {
+		sessionEpochRef.current += 1;
+		submittingRef.current = false;
+		hintInFlightRef.current = false;
+		solutionInFlightRef.current = false;
+		if (referenceInFlightRef.current) {
+			referenceSeqRef.current += 1;
+			referenceInFlightRef.current = false;
+			setReferenceLoading(false);
+		}
+		setSubmitting(false);
+		setLoadingHint(false);
+		setLoadingSolution(false);
+		setSessionId(null);
 		setStartError(null);
 		setActionError(null);
+		setReferenceError(null);
+		pendingFocusTargetRef.current = "restart";
+		pendingFocusTriggerRef.current = trigger;
+		setSessionConflict({
+			message: SESSION_CLOSED_FEEDBACK,
+			trigger,
+			retryError: null,
+		});
+	};
+
+	const startSession = async (questionId: string, mode: "initial" | "restart" = "initial") => {
+		// 冲突重开时防连点；切题初始化仍允许用更高 seq 取代上一题在途 start。
+		if (mode === "restart" && (startingRef.current || lockedRef.current)) return;
+		const seq = ++startSeqRef.current;
+		sessionEpochRef.current += 1;
+		startingRef.current = true;
+		submittingRef.current = false;
+		hintInFlightRef.current = false;
+		solutionInFlightRef.current = false;
+		if (referenceInFlightRef.current) {
+			referenceSeqRef.current += 1;
+			referenceInFlightRef.current = false;
+			setReferenceLoading(false);
+		}
+		setSubmitting(false);
+		setLoadingHint(false);
+		setLoadingSolution(false);
+		setStarting(true);
+		if (mode === "restart") {
+			setSessionConflict((prev) => (prev ? { ...prev, retryError: null } : prev));
+		} else {
+			setStartError(null);
+			setSessionConflict(null);
+		}
+		setActionError(null);
+		setReferenceError(null);
 		try {
 			const result = await sendLearningCommand({ action: "start", questionId }, fetchImpl);
-			if (seq !== startSeqRef.current) return;
+			if (seq !== startSeqRef.current || lockedRef.current || questionRef.current.id !== questionId) return;
 			if (!result.sessionId) {
-				setStartError("题目会话未建立，请重试。");
 				setSessionId(null);
+				if (mode === "restart") {
+					pendingFocusTargetRef.current = "restart";
+					setSessionConflict((prev) => ({
+						message: prev?.message ?? SESSION_CLOSED_FEEDBACK,
+						trigger: prev?.trigger ?? pendingFocusTriggerRef.current ?? "answer",
+						retryError: "题目会话未建立，请重试。",
+					}));
+				} else {
+					setStartError("题目会话未建立，请重试。");
+				}
 			} else {
 				setSessionId(result.sessionId);
+				setStartError(null);
+				setSessionConflict(null);
+				if (mode === "restart") {
+					pendingFocusTargetRef.current = "recovered";
+				}
 			}
 		} catch (error) {
-			if (seq !== startSeqRef.current) return;
+			if (seq !== startSeqRef.current || lockedRef.current || questionRef.current.id !== questionId) return;
+			const message = error instanceof Error && error.message.trim().length > 0
+				? error.message
+				: "题目加载失败，请重试。";
 			setSessionId(null);
-			setStartError(error instanceof Error ? error.message : "题目加载失败，请重试。");
+			if (mode === "restart") {
+				pendingFocusTargetRef.current = "restart";
+				setSessionConflict((prev) => ({
+					message: prev?.message ?? SESSION_CLOSED_FEEDBACK,
+					trigger: prev?.trigger ?? pendingFocusTriggerRef.current ?? "answer",
+					retryError: `重新开始失败：${message}`,
+				}));
+			} else {
+				setStartError(message);
+			}
 		} finally {
-			if (seq === startSeqRef.current) setStarting(false);
+			if (seq === startSeqRef.current) {
+				startingRef.current = false;
+				setStarting(false);
+			}
 		}
 	};
+
+	const handleRestartSession = async () => {
+		if (lockedRef.current || startingRef.current) return;
+		pendingFocusTriggerRef.current = sessionConflict?.trigger ?? "answer";
+		await startSession(questionRef.current.id, "restart");
+	};
+
+	// 冲突进入、重启失败或重启成功后恢复键盘焦点，避免按钮禁用/卸载导致焦点掉回 body。
+	useEffect(() => {
+		const target = pendingFocusTargetRef.current;
+		if (!target || locked || starting) return;
+		if (target === "restart") {
+			if (!sessionConflict) return;
+			pendingFocusTargetRef.current = null;
+			restartButtonRef.current?.focus();
+			return;
+		}
+		if (!sessionId || sessionConflict) return;
+		pendingFocusTargetRef.current = null;
+		const trigger = pendingFocusTriggerRef.current;
+		pendingFocusTriggerRef.current = null;
+		const preferred =
+			trigger === "hint"
+				? hintButtonRef.current
+				: trigger === "solution"
+					? solutionButtonRef.current
+					: trigger === "reference"
+						? referenceButtonRef.current
+						: submitButtonRef.current;
+		if (preferred && !preferred.disabled) {
+			preferred.focus();
+		} else if (submitButtonRef.current && !submitButtonRef.current.disabled) {
+			submitButtonRef.current.focus();
+		} else if (firstOptionRef.current && !firstOptionRef.current.disabled) {
+			firstOptionRef.current.focus();
+		}
+	}, [locked, starting, sessionId, sessionConflict]);
 
 	// 切换题目时重置局部作答草稿与原文查阅状态，并按是否已锁定决定是否立刻发起 start
 	useEffect(() => {
@@ -198,8 +337,19 @@ export function ReviewPracticeCard({
 		setHintText(null);
 		setSolution(null);
 		setActionError(null);
+		setSessionConflict(null);
 		setAttempt(lockedAttempt ?? null);
 		setSessionId(null);
+		sessionEpochRef.current += 1;
+		startingRef.current = false;
+		submittingRef.current = false;
+		hintInFlightRef.current = false;
+		solutionInFlightRef.current = false;
+		setSubmitting(false);
+		setLoadingHint(false);
+		setLoadingSolution(false);
+		pendingFocusTargetRef.current = null;
+		pendingFocusTriggerRef.current = null;
 		referenceSeqRef.current += 1;
 		referenceInFlightRef.current = false;
 		referenceDoneRef.current = false;
@@ -215,44 +365,66 @@ export function ReviewPracticeCard({
 			setStarting(false);
 			setStartError(null);
 		} else {
-			void startSession(question.id);
+			void startSession(question.id, "initial");
 		}
 		return () => {
-			// 卸载或题目/锁定状态切换后，迟到的原文响应一律丢弃。
+			// 卸载或题目/锁定状态切换后，迟到的会话与原文响应一律丢弃。
+			startSeqRef.current += 1;
+			sessionEpochRef.current += 1;
+			startingRef.current = false;
+			submittingRef.current = false;
+			hintInFlightRef.current = false;
+			solutionInFlightRef.current = false;
 			referenceSeqRef.current += 1;
 			referenceInFlightRef.current = false;
 		};
 	}, [question.id, lockedAttempt?.id]);
 
-	// 本地提交成功后立即让仍在途的原文请求失效，避免锁定后回填或误宣称已查原文。
+	// 本地提交成功后立即让仍在途的会话与原文请求失效，避免锁定后回填或误宣称已查原文。
 	useEffect(() => {
 		if (!locked) return;
+		sessionEpochRef.current += 1;
 		referenceSeqRef.current += 1;
 		referenceInFlightRef.current = false;
 		setReferenceLoading(false);
+		setSessionConflict(null);
 	}, [locked]);
 
 	const handleHint = async () => {
-		if (!sessionId || locked || loadingHint || examMode) return;
+		if (!sessionId || locked || hintInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
+		const epoch = sessionEpochRef.current;
+		hintInFlightRef.current = true;
 		setLoadingHint(true);
 		setActionError(null);
 		try {
 			const result = await sendLearningCommand({ action: "hint", sessionId }, fetchImpl);
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
 			usedHintRef.current = true;
 			setHintText(result.hint ?? "本题暂无更多提示。");
 		} catch (error) {
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
+			if (isSessionClosedConflict(error)) {
+				enterSessionConflict("hint");
+				return;
+			}
 			setActionError(error instanceof Error ? error.message : "获取提示失败。");
 		} finally {
-			setLoadingHint(false);
+			if (epoch === sessionEpochRef.current) {
+				hintInFlightRef.current = false;
+				setLoadingHint(false);
+			}
 		}
 	};
 
 	const handleSolution = async () => {
-		if (!sessionId || locked || loadingSolution || examMode) return;
+		if (!sessionId || locked || solutionInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
+		const epoch = sessionEpochRef.current;
+		solutionInFlightRef.current = true;
 		setLoadingSolution(true);
 		setActionError(null);
 		try {
 			const result = await sendLearningCommand({ action: "solution", sessionId }, fetchImpl);
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
 			if (result.solution) {
 				viewedSolutionRef.current = true;
 				setSolution(result.solution);
@@ -260,9 +432,17 @@ export function ReviewPracticeCard({
 				setActionError("服务端未返回本题解析。");
 			}
 		} catch (error) {
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
+			if (isSessionClosedConflict(error)) {
+				enterSessionConflict("solution");
+				return;
+			}
 			setActionError(error instanceof Error ? error.message : "获取解法失败。");
 		} finally {
-			setLoadingSolution(false);
+			if (epoch === sessionEpochRef.current) {
+				solutionInFlightRef.current = false;
+				setLoadingSolution(false);
+			}
 		}
 	};
 
@@ -321,15 +501,16 @@ export function ReviewPracticeCard({
 	const handleReference = async () => {
 		const expectedRef = materialRef;
 		if (!expectedRef || !sessionId || lockedRef.current || examMode) return;
-		if (submittingRef.current || starting) return;
+		if (submittingRef.current || startingRef.current || starting) return;
 		if (referenceInFlightRef.current || referenceDoneRef.current) return;
+		const epoch = sessionEpochRef.current;
 		const seq = ++referenceSeqRef.current;
 		referenceInFlightRef.current = true;
 		setReferenceLoading(true);
 		setReferenceError(null);
 		try {
 			const result = await sendLearningCommand({ action: "reference", sessionId }, fetchImpl);
-			if (seq !== referenceSeqRef.current) return;
+			if (epoch !== sessionEpochRef.current || seq !== referenceSeqRef.current) return;
 			// 只信任服务端回传且与当前题引用逐字段一致的原文锚点，结构非法或位置变化都不打开资料。
 			const returnedRef = readMaterialRef(result);
 			const currentRef = readMaterialRef(questionRef.current);
@@ -343,15 +524,21 @@ export function ReviewPracticeCard({
 				return;
 			}
 			if (lockedRef.current) return;
+			usedHintRef.current = true;
 			referenceDoneRef.current = true;
 			setReferenceRecorded(true);
 			setReferencePanelOpen(true);
 			void loadReferenceExcerpt(seq, returnedRef);
 		} catch (error) {
-			if (seq !== referenceSeqRef.current) return;
+			if (epoch !== sessionEpochRef.current || seq !== referenceSeqRef.current) return;
+			if (isSessionClosedConflict(error)) {
+				enterSessionConflict("reference");
+				return;
+			}
+			// 资料版本失效、缺失或旧版未带 code 的 409 均保留服务端原文，不伪装为跨窗口重复交卷。
 			setReferenceError(error instanceof Error ? error.message : "原文查阅未记录成功，请重试。");
 		} finally {
-			if (seq === referenceSeqRef.current) {
+			if (epoch === sessionEpochRef.current && seq === referenceSeqRef.current) {
 				referenceInFlightRef.current = false;
 				setReferenceLoading(false);
 			}
@@ -359,7 +546,8 @@ export function ReviewPracticeCard({
 	};
 
 	const handleSubmit = async () => {
-		if (!sessionId || selectedChoice === null || locked || submittingRef.current || referenceInFlightRef.current) return;
+		if (!sessionId || selectedChoice === null || locked || submittingRef.current || referenceInFlightRef.current || startingRef.current) return;
+		const epoch = sessionEpochRef.current;
 		submittingRef.current = true;
 		setSubmitting(true);
 		setActionError(null);
@@ -374,6 +562,7 @@ export function ReviewPracticeCard({
 				},
 				fetchImpl,
 			);
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
 			if (!result.attempt) {
 				setActionError("提交已返回但缺少判题记录，请重试。");
 				return;
@@ -381,11 +570,18 @@ export function ReviewPracticeCard({
 			setAttempt(result.attempt);
 			onAnswered?.(result.attempt);
 		} catch (error) {
+			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
+			if (!examMode && isSessionClosedConflict(error)) {
+				enterSessionConflict("answer");
+				return;
+			}
 			// 提交失败必须保留学习者已选选项与思路草稿，不清空输入
 			setActionError(error instanceof Error ? error.message : "提交失败，已保留你的答案和思路。");
 		} finally {
-			submittingRef.current = false;
-			setSubmitting(false);
+			if (epoch === sessionEpochRef.current) {
+				submittingRef.current = false;
+				setSubmitting(false);
+			}
 		}
 	};
 
@@ -469,6 +665,7 @@ export function ReviewPracticeCard({
 							/>
 						) : (
 							<Button
+								ref={referenceButtonRef}
 								type="button"
 								variant="ghost"
 								size="sm"
@@ -586,14 +783,14 @@ export function ReviewPracticeCard({
 			)}
 
 			{/* 启动作答会话状态提示 */}
-			{starting && !locked && (
+			{starting && !locked && !sessionConflict && (
 				<div className="mt-4 flex items-center gap-2 text-xs text-[var(--text-secondary)]" role="status">
 					<Loader2Icon className="size-3.5 animate-spin" />
 					<span>正在建立本题作答会话…</span>
 				</div>
 			)}
 
-			{startError && !locked && (
+			{startError && !locked && !sessionConflict && (
 				<div
 					role="alert"
 					data-testid="practice-start-error"
@@ -604,8 +801,9 @@ export function ReviewPracticeCard({
 						type="button"
 						variant="outline"
 						size="sm"
+						disabled={starting}
 						className="min-h-11 sm:min-h-8"
-						onClick={() => void startSession(question.id)}
+						onClick={() => void startSession(question.id, "initial")}
 					>
 						<RefreshCwIcon className="size-3.5" /> 重新开始本题
 					</Button>
@@ -626,6 +824,7 @@ export function ReviewPracticeCard({
 
 					return (
 						<button
+							ref={index === 0 ? firstOptionRef : undefined}
 							key={`${question.id}-opt-${index}`}
 							type="button"
 							role="radio"
@@ -731,8 +930,50 @@ export function ReviewPracticeCard({
 				</div>
 			)}
 
+			{/* 跨窗口会话已结束冲突恢复提示：保留草稿与辅助状态，绝不自动提交 */}
+			{!locked && !examMode && sessionConflict && (
+				<div
+					role="alert"
+					data-testid="practice-session-conflict"
+					className="mt-4 flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--semantic-stuck)] sm:flex-row sm:items-center sm:justify-between"
+				>
+					<div className="flex min-w-0 items-start gap-2">
+						<AlertCircleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+						<div className="min-w-0 space-y-1">
+							<p className="leading-relaxed">{sessionConflict.message}</p>
+							{sessionConflict.retryError && (
+								<p
+									data-testid="practice-session-conflict-retry-error"
+									className="text-xs leading-relaxed"
+								>
+									{sessionConflict.retryError}
+								</p>
+							)}
+						</div>
+					</div>
+					<Button
+						ref={restartButtonRef}
+						type="button"
+						variant="outline"
+						size="sm"
+						data-testid="practice-restart-session-btn"
+						aria-busy={starting || undefined}
+						disabled={starting}
+						className="min-h-11 w-full shrink-0 sm:min-h-9 sm:w-auto"
+						onClick={() => void handleRestartSession()}
+					>
+						{starting ? (
+							<Loader2Icon className="size-3.5 animate-spin" />
+						) : (
+							<RefreshCwIcon className="size-3.5" />
+						)}
+						{starting ? "正在重新开始…" : "重新开始这道题"}
+					</Button>
+				</div>
+			)}
+
 			{/* 错误提示（网络失败或服务端拒收，不清空草稿） */}
-			{actionError && (
+			{actionError && !sessionConflict && (
 				<div
 					role="alert"
 					data-testid="practice-action-error"
@@ -748,12 +989,13 @@ export function ReviewPracticeCard({
 					<div className="flex flex-wrap items-center gap-2">
 						{!examMode && question.hasHint && (
 							<Button
+								ref={hintButtonRef}
 								type="button"
 								variant="outline"
 								size="sm"
 								data-testid="practice-hint-btn"
 								className="min-h-11 sm:min-h-9"
-								disabled={!sessionId || loadingHint || submitting || Boolean(hintText)}
+								disabled={!sessionId || loadingHint || submitting || starting || Boolean(hintText)}
 								onClick={() => void handleHint()}
 							>
 								{loadingHint ? <Loader2Icon className="size-3.5 animate-spin" /> : <LightbulbIcon className="size-3.5" />}
@@ -762,12 +1004,13 @@ export function ReviewPracticeCard({
 						)}
 						{!examMode && (
 							<Button
+								ref={solutionButtonRef}
 								type="button"
 								variant="ghost"
 								size="sm"
 								data-testid="practice-solution-btn"
 								className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-								disabled={!sessionId || loadingSolution || submitting || Boolean(solution)}
+								disabled={!sessionId || loadingSolution || submitting || starting || Boolean(solution)}
 								onClick={() => void handleSolution()}
 							>
 								{loadingSolution ? <Loader2Icon className="size-3.5 animate-spin" /> : <EyeIcon className="size-3.5" />}
@@ -776,6 +1019,7 @@ export function ReviewPracticeCard({
 						)}
 					</div>
 					<Button
+						ref={submitButtonRef}
 						type="button"
 						data-testid="practice-submit-btn"
 						className="min-h-11 w-full sm:min-h-9 sm:w-auto"

@@ -11,14 +11,26 @@ export type ExamLearningCommand =
 
 export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
 
+/** 服务端结构化冲突码：当前题的共享未提交会话已在其他窗口结束或提交。 */
+export const SESSION_CLOSED_CONFLICT_CODE = "session_closed";
+
 export class LearningApiError extends Error {
 	readonly status: number;
+	readonly code?: string;
 
-	constructor(message: string, status = 500) {
+	constructor(message: string, status = 500, code?: string) {
 		super(message);
 		this.name = "LearningApiError";
 		this.status = status;
+		if (code !== undefined) this.code = code;
 	}
+}
+
+/** 仅依据 HTTP 409 与结构化 code 识别已结束会话冲突，绝不靠正则猜错误文案。 */
+export function isSessionClosedConflict(error: unknown): error is LearningApiError {
+	return error instanceof LearningApiError
+		&& error.status === 409
+		&& error.code === SESSION_CLOSED_CONFLICT_CODE;
 }
 
 export interface FetchSnapshotOptions {
@@ -40,16 +52,23 @@ export function resolveClientTimeZone(): string {
 	return "Asia/Shanghai";
 }
 
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+async function readErrorDetail(
+	response: Response,
+	fallback: string,
+): Promise<{ message: string; code?: string }> {
 	try {
-		const body = (await response.json()) as { error?: unknown };
-		if (typeof body?.error === "string" && body.error.trim().length > 0) {
-			return body.error.trim();
-		}
+		const body = (await response.json()) as { error?: unknown; code?: unknown };
+		const message = typeof body?.error === "string" && body.error.trim().length > 0
+			? body.error.trim()
+			: fallback;
+		const code = typeof body?.code === "string" && body.code.trim().length > 0
+			? body.code.trim()
+			: undefined;
+		return code ? { message, code } : { message };
 	} catch {
 		// 非 JSON 错误体直接回退到默认提示
 	}
-	return fallback;
+	return { message: fallback };
 }
 
 function buildSnapshotParams(
@@ -76,8 +95,8 @@ async function requestSnapshot<T>(
 		signal,
 	});
 	if (!response.ok) {
-		const message = await readErrorMessage(response, "暂时无法读取学习进度，请稍后重试。");
-		throw new LearningApiError(message, response.status);
+		const detail = await readErrorDetail(response, "暂时无法读取学习进度，请稍后重试。");
+		throw new LearningApiError(detail.message, response.status, detail.code);
 	}
 	return (await response.json()) as T;
 }
@@ -114,8 +133,8 @@ export async function sendLearningCommand(
 		body: JSON.stringify(command),
 	});
 	if (!response.ok) {
-		const message = await readErrorMessage(response, "操作未能完成，请稍后重试。");
-		throw new LearningApiError(message, response.status);
+		const detail = await readErrorDetail(response, "操作未能完成，请稍后重试。");
+		throw new LearningApiError(detail.message, response.status, detail.code);
 	}
 	return (await response.json()) as LearningResult;
 }
