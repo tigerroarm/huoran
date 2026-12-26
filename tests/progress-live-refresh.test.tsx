@@ -1108,7 +1108,8 @@ describe("首页与错题本实时刷新契约（learning-changed / resync / 隐
 
 	it("跨本地自然日与隐藏超时恢复在获焦/可见时仅补刷一次", async () => {
 		const source = createFakeSource();
-		let currentMs = Date.parse("2026-12-27T23:00:00+08:00");
+		// 用本地日历字段构造，保证测试在任意时区都落在生产代码使用的当地自然日边界。
+		let currentMs = new Date(2026, 11, 27, 23, 0, 0).getTime();
 		let refreshCalls = 0;
 
 		function HookProbe() {
@@ -1151,7 +1152,7 @@ describe("首页与错题本实时刷新契约（learning-changed / resync / 隐
 			assert.equal(refreshCalls, 1, "长时间隐藏恢复可见时应补刷一次以防休眠丢通知");
 
 			// 4. 跨到本地次日 2026-12-28 后获焦：触发 1 次跨本地日刷新
-			currentMs = Date.parse("2026-12-28T00:00:05+08:00");
+			currentMs = new Date(2026, 11, 28, 0, 0, 5).getTime();
 			await act(async () => { env.window.dispatchEvent(new env.window.Event("focus")); });
 			assert.equal(refreshCalls, 2, "跨本地自然日后获焦应刷新一次");
 
