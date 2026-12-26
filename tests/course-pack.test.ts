@@ -84,6 +84,7 @@ describe("parseCoursePack 接受合法数据", () => {
 		assert.equal("prerequisites" in parsed.topics[0]!, false);
 		assert.equal("hint" in parsed.topics[0]!.questions[0]!, false);
 		assert.equal("errors" in parsed.topics[0]!.questions[0]!, false);
+		assert.equal("errorPatterns" in parsed.topics[0]!.questions[0]!, false);
 		assert.equal("citation" in parsed.topics[0]!.questions[0]!, false);
 	});
 
@@ -115,6 +116,20 @@ describe("parseCoursePack 接受合法数据", () => {
 		assert.deepEqual(parsed.topics[1]!.prerequisites, ["第一节"]);
 		assert.equal(parsed.topics[0]!.questions[0]!.citation, "自编题");
 		assert.deepEqual(parsed.topics[1]!.questions[0]!.errors, ["漏掉了指数 3。", ""]);
+	});
+
+	it("接受与选项对齐的可选错因标签并归一化空白", () => {
+		const parsed = parseCoursePack(pack({
+			topics: [{
+				title: "基础",
+				questions: [question({
+					options: ["甲", "乙", "丙"],
+					answer: 1,
+					errorPatterns: [" 漏乘内层导数 ", " ", "  "],
+				})],
+			}],
+		}));
+		assert.deepEqual(parsed.topics[0]!.questions[0]!.errorPatterns, ["漏乘内层导数", "", ""]);
 	});
 
 	it("返回全新数据，不保留输入引用", () => {
@@ -158,11 +173,34 @@ describe("内置 calculusCourse 的内容约定", () => {
 				assert.ok(item.explanation.trim().length > 0);
 				assert.ok(item.errors && item.errors.length === item.options.length);
 				assert.ok(item.errors.every((entry) => entry.trim().length > 0));
+				assert.ok(item.errorPatterns && item.errorPatterns.length === item.options.length);
+				assert.equal(item.errorPatterns[item.answer], "");
+				assert.ok(item.errorPatterns.every((entry) => entry.length <= 60 && !/\p{C}/u.test(entry)));
 				assert.equal(item.answer >= 0 && item.answer < item.options.length, true);
 				assert.equal("citation" in item, false);
 				assert.equal(new Set(item.options).size, item.options.length);
 			}
 		}
+	});
+
+	it("内置错因标签跨题一致，并纠正链式法则干扰项文案", () => {
+		const chain = calculusCourse.topics.find((topic) => topic.title === "链式法则")!.questions;
+		assert.deepEqual(chain.map((item) => item.answer), [1, 0, 1]);
+		assert.deepEqual(chain[0]!.options, ["5(3x+1)^4", "15(3x+1)^4", "15x(3x+1)^4", "3(3x+1)^4"]);
+		assert.deepEqual(chain[1]!.options, ["2x cos(x^2)", "cos(x^2)", "2x sin(x^2)", "cos(2x)"]);
+		assert.deepEqual(chain[2]!.options, ["1/(1+x^2)", "2x/(1+x^2)", "2x/(1+x^2)^2", "2x/(1+x)^2"]);
+		assert.equal(chain[0]!.errorPatterns?.[0], "漏乘内层导数");
+		assert.equal(chain[1]!.errorPatterns?.[1], "漏乘内层导数");
+		assert.equal(chain[2]!.errorPatterns?.[0], "漏乘内层导数");
+		assert.match(chain[0]!.errors![2]!, /把内层 3x\+1 的导数误写为 3x/);
+		assert.doesNotMatch(chain[0]!.errors![2]!, /内层函数本身/);
+
+		const implicit = calculusCourse.topics.find((topic) => topic.title === "隐函数求导")!.questions;
+		assert.equal(implicit[0]!.errorPatterns?.[0], "漏掉负号");
+		assert.equal(implicit[1]!.errorPatterns?.[2], "漏掉负号");
+		assert.equal(implicit[2]!.errorPatterns?.[2], "漏掉负号");
+		assert.equal(implicit[0]!.errorPatterns?.[2], "颠倒 x 与 y");
+		assert.equal(implicit[1]!.errorPatterns?.[1], "颠倒 x 与 y");
 	});
 
 	it("关键题目的正确选项与独立计算一致", () => {
@@ -305,6 +343,37 @@ describe("parseCoursePack 拒绝结构、大小与索引问题", () => {
 		expectChineseError(
 			pack({ topics: [{ title: "基础", questions: [question({ errors: ["", "错误"] })] }] }),
 			/错误选项必须给出具体误区/,
+		);
+	});
+
+	it("拒绝错因标签数量、类型、正确项非空、超长、控制符与非中文", () => {
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["只有一项"] })] }] }),
+			/数量必须与选项数量一致/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: [1 as never, ""] })] }] }),
+			/必须是字符串/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["", "正确项不能有"] })] }] }),
+			/正确选项/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["错".repeat(61), ""] })] }] }),
+			/长度/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["漏乘\n内层", ""] })] }] }),
+			/控制字符/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["\u200b错误", ""] })] }] }),
+			/控制字符/,
+		);
+		expectChineseError(
+			pack({ topics: [{ title: "基础", questions: [question({ errorPatterns: ["missing inner", ""] })] }] }),
+			/中文/,
 		);
 	});
 

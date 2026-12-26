@@ -118,13 +118,17 @@ export function buildAttempt(topic: LearningTopic, session: StoredSession, quest
 		throw new LearningError("请选择这道题中的一个选项。");
 	}
 	const correct = input.choice === question.answer;
+	const errorPattern = !correct ? question.errorPatterns?.[input.choice]?.trim() : undefined;
 	return {
 		id: session.id, topicId: topic.id, questionId: question.id, at,
 		choice: input.choice, answer: question.answer, correct,
 		assistance: session.assistance, kind,
 		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
 		explanation: question.explanation,
-		...(!correct ? { error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。" } : {}),
+		...(!correct ? {
+			error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。",
+			...(errorPattern ? { errorPattern } : {}),
+		} : {}),
 	};
 }
 

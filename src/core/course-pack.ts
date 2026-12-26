@@ -14,6 +14,8 @@ export interface PackQuestion {
 	hint?: string;
 	/** 与 options 一一对应；错误选项必须给出具体误区，正确选项可为空。 */
 	errors?: string[];
+	/** 与 options 一一对应；正确选项只能为空串，没把握的错项也可留空，非空为简短中文错因标签。 */
+	errorPatterns?: string[];
 	citation?: string;
 }
 
@@ -43,6 +45,7 @@ const MAX_OPTIONS = 8;
 const MAX_EXPLANATION = 6000;
 const MAX_HINT = 1000;
 const MAX_ERROR = 1000;
+const MAX_ERROR_PATTERN = 60;
 const MAX_CITATION = 500;
 
 function fail(path: string, message: string): never {
@@ -134,6 +137,7 @@ export function parseQuestion(value: unknown, path: string): PackQuestion {
 		"explanation",
 		"hint",
 		"errors",
+		"errorPatterns",
 		"citation",
 	]);
 
@@ -186,9 +190,33 @@ export function parseQuestion(value: unknown, path: string): PackQuestion {
 		});
 	}
 
+	let errorPatterns: string[] | undefined;
+	if (hasKey(record, "errorPatterns")) {
+		const rawPatterns = readArray(record.errorPatterns, `${path}.errorPatterns`);
+		if (rawPatterns.length !== options.length) {
+			fail(`${path}.errorPatterns`, `数量必须与选项数量一致（${options.length} 项）`);
+		}
+		errorPatterns = rawPatterns.map((entry, index) => {
+			const entryPath = `${path}.errorPatterns[${index}]`;
+			if (typeof entry !== "string") fail(entryPath, "必须是字符串");
+			if (/\p{C}/u.test(entry)) fail(entryPath, "不能包含控制字符");
+			const trimmed = entry.trim();
+			// 正确选项没有错因，只接受空字符串；错项没把握时也允许留空。
+			if (index === answer) {
+				if (trimmed) fail(entryPath, "正确选项的错因标签必须为空字符串");
+				return "";
+			}
+			if (!trimmed) return "";
+			if (trimmed.length > MAX_ERROR_PATTERN) fail(entryPath, `长度不能超过 ${MAX_ERROR_PATTERN} 个字符`);
+			if (!/\p{Script=Han}/u.test(trimmed)) fail(entryPath, "必须是简短中文错因标签");
+			return trimmed;
+		});
+	}
+
 	const question: PackQuestion = { prompt, options, answer, explanation };
 	if (hint !== undefined) question.hint = hint;
 	if (errors !== undefined) question.errors = errors;
+	if (errorPatterns !== undefined) question.errorPatterns = errorPatterns;
 	if (citation !== undefined) question.citation = citation;
 	return question;
 }
@@ -346,6 +374,7 @@ export const calculusCourse: CoursePack = {
 						"误把时间间隔当作 3 秒（把两个端点都数进去），用 18÷3 得到 6。",
 						"把两个时刻的位移取算术平均 (28+10)÷2=19，而不是先求位移差再除以时间差。",
 					],
+					errorPatterns: ["", "漏除以时间变化量", "时间间隔算错", "把两端位移取平均"],
 				},
 				{
 					prompt: "物体自由下落时位移满足 s(t)=5t^2（单位：米），t 的单位为秒。求 t=1 到 t=3 之间的平均速度。",
@@ -359,6 +388,7 @@ export const calculusCourse: CoursePack = {
 						"只算出位移变化量 Δs=40 米，忘记除以时间差 Δt=2 秒。",
 						"把两端位移取算术平均 (45+5)÷2=25，误当成平均速度。",
 					],
+					errorPatterns: ["混淆平均速度与瞬时速度", "", "漏除以时间变化量", "把两端位移取平均"],
 				},
 				{
 					prompt: "一质点沿直线运动，位移 s(t)=t^2+1（单位：米），t 的单位为秒。求 t=3 时的瞬时速度。",
@@ -372,6 +402,7 @@ export const calculusCourse: CoursePack = {
 						"这是正确选项：s'(t)=2t，代入 t=3 得到 6 米/秒。",
 						"把 t=3 时的位移 s(3)=3^2+1=10 当作瞬时速度，混淆了位置与速度。",
 					],
+					errorPatterns: ["未求导", "漏求导", "", "混淆位置与速度"],
 				},
 			],
 		},
@@ -391,6 +422,7 @@ export const calculusCourse: CoursePack = {
 						"由 f'(x)=2x 计算时误把 x=2 代成 x=4，得到 8。",
 						"只看到 h=0 时分子 f(2+h)-f(2) 为 0，就误以为导数为 0，忽略了先除以 h 再取极限的过程。",
 					],
+					errorPatterns: ["差商计算错误", "", "代入错误", "忽略极限过程"],
 				},
 				{
 					prompt: "用导数定义求 f(x)=1/x 在 x=1 处的导数 f'(1)。",
@@ -404,6 +436,7 @@ export const calculusCourse: CoursePack = {
 						"误以为约分后仍含 h，从而取极限得 0；实际约分后为 -1/(1+h)，极限是 -1。",
 						"认为 x=1 处不可导；但 f(x)=1/x 在 x=1 的邻域内有定义，且差商极限唯一存在，因此可导。",
 					],
+					errorPatterns: ["混淆函数值与导数", "", "约分错误", "误判可导性"],
 				},
 				{
 					prompt: "函数 f(x)=|x| 在 x=0 处是否可导？",
@@ -422,6 +455,7 @@ export const calculusCourse: CoursePack = {
 						"只考虑了 x<0 一侧的差商极限为 -1，忽略了 x>0 一侧的极限是 1。",
 						"这是正确选项：左极限为 -1、右极限为 1，差商极限不存在，因此不可导。",
 					],
+					errorPatterns: ["只考虑单侧差商", "连续误当可导", "只考虑单侧差商", ""],
 				},
 			],
 		},
@@ -443,9 +477,10 @@ export const calculusCourse: CoursePack = {
 					errors: [
 						"只对外层 u^5 求导得到 5u^4，忘记乘以内层 3x+1 的导数 3。",
 						"这是正确选项：外层导数 5u^4 乘以内层导数 3，得到 15(3x+1)^4。",
-						"在乘以内层导数 3 时误写成乘以内层函数本身 3x+1，多带了 x 因子。",
+						"把内层 3x+1 的导数误写为 3x（应为 3），多乘了 x 因子。",
 						"只保留了内层导数 3 而丢掉外层导数 5u^4，漏掉了 5 次幂的求导系数。",
 					],
+					errorPatterns: ["漏乘内层导数", "", "内层导数写错", "漏掉外层系数"],
 				},
 				{
 					prompt: "求函数 y=sin(x^2) 的导数 dy/dx。",
@@ -464,6 +499,7 @@ export const calculusCourse: CoursePack = {
 						"把外层函数 sin 的导数误记成 sin 本身，正确的外层导数是 cos(x^2)。",
 						"把 sin(x^2) 与 sin(2x) 混淆，既错用了倍角形式，也没有乘内层导数 2x。",
 					],
+					errorPatterns: ["", "漏乘内层导数", "外层导数记错", "混淆函数形式"],
 				},
 				{
 					prompt: "求函数 y=ln(1+x^2) 的导数 dy/dx。",
@@ -482,6 +518,7 @@ export const calculusCourse: CoursePack = {
 						"对 ln u 求导时误把分母也平方，得到 1/(1+x^2)^2 后再乘 2x；ln u 的导数是 1/u，分母不平方。",
 						"把内层 1+x^2 误写成 (1+x)^2，漏掉了平方只作用在 x 上这一结构。",
 					],
+					errorPatterns: ["漏乘内层导数", "", "对数求导分母平方", "内层结构写错"],
 				},
 			],
 		},
@@ -501,6 +538,7 @@ export const calculusCourse: CoursePack = {
 						"把 y'=-x/y 中的 x 与 y 写反，误得 -y/x=-4/3。",
 						"既漏掉负号又把 x 与 y 写反，得到 y/x=4/3；正确结果是 -3/4。",
 					],
+					errorPatterns: ["漏掉负号", "", "颠倒 x 与 y", "漏掉负号并颠倒 x 与 y"],
 				},
 				{
 					prompt: "已知 xy=1 确定了隐函数 y=y(x)，求在点 (2, 1/2) 处的导数 dy/dx。",
@@ -514,6 +552,7 @@ export const calculusCourse: CoursePack = {
 						"漏掉了隐函数求导时产生的负号，把 y'=-y/x 写成了 y/x=1/4。",
 						"把 y'=-y/x 误算成 -xy，代入 (2, 1/2) 得到 -1。",
 					],
+					errorPatterns: ["", "颠倒 x 与 y", "漏掉负号", "误用乘积关系"],
 				},
 				{
 					prompt: "已知 x^2+xy+y^2=7 确定了隐函数 y=y(x)，求在点 (1,2) 处的导数 dy/dx。",
@@ -527,6 +566,7 @@ export const calculusCourse: CoursePack = {
 						"解出 y' 时漏掉负号，把 -4/5 写成 4/5。",
 						"对 xy 求导时漏掉了乘积法则中的 y 项，只用 2x+xy'+2y·y'=0 解得 -2x/(x+2y)=-2/5。",
 					],
+					errorPatterns: ["颠倒分子分母系数", "", "漏掉负号", "漏掉乘积法则 y 项"],
 				},
 			],
 		},

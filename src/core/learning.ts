@@ -97,6 +97,8 @@ export interface GradedAttempt {
 	reasoning?: string;
 	explanation: string;
 	error?: string;
+	/** 仅答错且所选错误选项带结构化错因标签时记录，供后续定向变式参考。 */
+	errorPattern?: string;
 }
 
 export interface LearningMistake {

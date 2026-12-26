@@ -133,6 +133,7 @@ test("同名自建与改动内容的普通导入不被误认，且不会扫描�
 	const tampered = structuredClone(calculusCourse);
 	const changedQuestion = tampered.topics[0]!.questions[0]!;
 	changedQuestion.answer = (changedQuestion.answer + 1) % changedQuestion.options.length;
+	changedQuestion.errorPatterns = changedQuestion.options.map(() => "");
 	const tamperedId = run({ action: "import", pack: tampered }, T0 + 1).courseId!;
 	assert.equal(store.course(tamperedId)!.builtinPack, undefined);
 
@@ -189,6 +190,39 @@ test("无身份字段的旧内置课靠完整内容证据识别，改名和已�
 	run({ action: "archive", courseId: legacy.id, archived: false }, T0 + 6);
 	assert.deepEqual(run({ action: "continue-course", pack: "calculus" }, T0 + 7), { courseId: legacy.id, courseState: "active" });
 	assert.equal(store.courses().length, 1);
+});
+
+test("缺标签且保留旧错因文案的旧内置课仍能接续，未知文案改动仍不误认", t => {
+	const { store, run } = bench(t);
+	const legacyPack = structuredClone(calculusCourse);
+	for (const topic of legacyPack.topics) {
+		for (const item of topic.questions) delete item.errorPatterns;
+	}
+	const chainQuestion = legacyPack.topics.find(topic => topic.title === "链式法则")!.questions[0]!;
+	chainQuestion.errors![2] = "在乘以内层导数 3 时误写成乘以内层函数本身 3x+1，多带了 x 因子。";
+	const legacy = store.transaction(() => createLearningCourse(store, {
+		title: "无标签旧版导数课",
+		goal: calculusCourse.goal,
+		topics: calculusCourse.topics.map(topic => topic.title),
+	}, T0, legacyPack));
+	assert.equal(legacy.builtinPack, undefined);
+	assert.equal(store.questions(legacy.id).every(item => !("errorPatterns" in item)), true);
+	assert.deepEqual(run({ action: "continue-course", pack: "calculus" }, T0 + 1), {
+		courseId: legacy.id,
+		courseState: "active",
+	});
+
+	const changedPack = structuredClone(legacyPack);
+	changedPack.topics[0]!.questions[0]!.errors![0] = "改写后不再吻合的错因文案";
+	const changed = store.transaction(() => createLearningCourse(store, {
+		title: "文案被改动的导数课",
+		goal: calculusCourse.goal,
+		topics: calculusCourse.topics.map(topic => topic.title),
+	}, T0 + 2, changedPack));
+	assert.equal(changed.builtinPack, undefined);
+	const continued = run({ action: "continue-course", pack: "calculus" }, T0 + 3);
+	assert.deepEqual(continued, { courseId: legacy.id, courseState: "active" });
+	assert.notEqual(continued.courseId, changed.id);
 });
 
 test("HTTP 严格校验 continue-course、拒绝公开站直调、完全不访问网络且不写入示范作答", async () => {

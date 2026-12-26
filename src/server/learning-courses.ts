@@ -178,6 +178,13 @@ export function importCourse(store: LearningLedger, raw: unknown, now: number): 
 	return createLearningCourse(store, { title: pack.title, goal: pack.goal, topics: pack.topics.map(t => t.title) }, now, pack, builtinPack);
 }
 
+// 后加的结构化错因标签不属于旧课内容证据；同时兼容本条已修正的旧版错因文案。
+const LEGACY_CALCULUS_ERRORS: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+	"求函数 y=(3x+1)^5 的导数 dy/dx。": {
+		2: "在乘以内层导数 3 时误写成乘以内层函数本身 3x+1，多带了 x 因子。",
+	},
+};
+
 /** 旧版内置课没有身份字段：只有四个知识点的标题/前置关系及原有 12 题的内容、来源、选项与答案全部吻合才算匹配。 */
 function builtinCalculusTopics(store: LearningLedger, course: LearningCourse): LearningTopic[] | undefined {
 	const topics = store.topics(course.id);
@@ -217,7 +224,9 @@ function sameBuiltinQuestion(stored: StoredQuestion, expected: PackQuestion): bo
 		|| stored.materialRef !== undefined) return false;
 	const expectedErrors = expected.errors;
 	if (stored.errors?.length !== expectedErrors?.length) return false;
-	if (expectedErrors && stored.errors?.some((entry, index) => entry !== expectedErrors[index])) return false;
+	const legacyErrors = LEGACY_CALCULUS_ERRORS[expected.prompt];
+	if (expectedErrors && stored.errors?.some((entry, index) =>
+		entry !== expectedErrors[index] && entry !== legacyErrors?.[index])) return false;
 	return true;
 }
 
@@ -274,6 +283,7 @@ export function exportCourse(store: LearningLedger, courseId: string): CoursePac
 		questions: (byTopic.get(topic.id) ?? []).map(q => ({
 			prompt: q.prompt, options: q.options, answer: q.answer, explanation: q.explanation,
 			...(q.hint && { hint: q.hint }), ...(q.errors && { errors: q.errors }),
+			...(q.errorPatterns && { errorPatterns: q.errorPatterns }),
 			...(q.citation && !q.materialRef && { citation: q.citation }),
 		})),
 	})) };

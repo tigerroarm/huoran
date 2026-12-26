@@ -116,6 +116,21 @@ function acquireGenerationLock(topicId: string): (() => void) | undefined {
 	};
 }
 
+/** 找出该题最近记录且尚未独立订正的结构化错因标签；提示、看答案或 24 小时内重做都不算订正。 */
+function uncorrectedErrorPattern(store: LearningLedger, question: StoredQuestion): string | undefined {
+	let pattern: string | undefined;
+	for (const attempt of store.attempts(question.topicId)) {
+		if (attempt.questionId !== question.id) continue;
+		if (!attempt.correct) {
+			const label = attempt.errorPattern?.trim();
+			if (label) pattern = label;
+		} else if (attempt.assistance === "none") {
+			pattern = undefined;
+		}
+	}
+	return pattern;
+}
+
 /** 仅折叠等价空白与全半角，保留换行和词间空格，避免混同代码缩进或数学相邻符号。 */
 function questionPromptKey(prompt: string): string {
 	return prompt
@@ -131,7 +146,7 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 	const release = acquireGenerationLock(input.topicId);
 	if (!release) throw new LearningError("这个知识点正在生成新题，请稍候再试。", 409);
 	try {
-		const { course, topic, original } = withLedger(store => {
+		const { course, topic, original, errorPattern } = withLedger(store => {
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
 			const course = required(store.course(topic.courseId), "找不到这门课程。");
 			if (course.archivedAt !== undefined) throw new LearningError("课程已归档，无法生成新题。", 409);
@@ -141,9 +156,13 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 				: courseQuestions.find(q => q.topicId === topic.id && q.source !== "generated")
 					?? courseQuestions.find(q => q.topicId === topic.id);
 			if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
-			return { course, topic, original };
+			// 仅学生显式指定原题生成变式时携带该题尚未订正的错因标签，不发送任何作答明细。
+			const errorPattern = input.variantOf && original
+				? uncorrectedErrorPattern(store, original)
+				: undefined;
+			return { course, topic, original, errorPattern };
 		});
-		const question = await generatePracticeQuestion(course, topic, original?.prompt, signal);
+		const question = await generatePracticeQuestion(course, topic, original?.prompt, signal, errorPattern);
 		return withLedger(store => {
 			const currentCourse = store.course(course.id);
 			if (!currentCourse) throw new LearningError("课程已失效，无法保存新题。", 409);
