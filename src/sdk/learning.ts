@@ -1,0 +1,343 @@
+/**
+ * 本地学习 SDK：只访问同源或显式本机开发服务上的既有学习接口。
+ *
+ * 契约严格复用 LearningCommand、LearningSnapshot、HomeLearningSnapshot、
+ * LearningResult 与 CoursePack，不增加密钥、认证头或服务端业务逻辑。
+ */
+import { parseCoursePack, type CoursePack } from "../core/course-pack.ts";
+import type {
+	HomeLearningSnapshot,
+	LearningCommand,
+	LearningResult,
+	LearningSnapshot,
+	StudyTask,
+} from "../core/learning.ts";
+
+/**
+ * LearningSnapshot 只有 topics/mistakes 等投影，不包含完整 attempts，
+ * 无法无损还原 planLearning 的输入。因此直接导出 planLearning 与真实
+ * PlanLearningInput 契约，由调用方传入完整作答历史与自定义策略。
+ */
+export { planLearning } from "../core/learning-strategy.ts";
+export type { LearningPolicy, PlanLearningInput } from "../core/learning-strategy.ts";
+export { parseLearningPolicy } from "../core/learning-policy.ts";
+
+export const LEARNING_API_PATH = "/api/huoran/learning";
+export const LEARNING_PACK_API_PATH = "/api/huoran/learning/pack";
+
+export class LearningClientError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status = 500) {
+		super(message);
+		this.name = "LearningClientError";
+		this.status = status;
+	}
+}
+
+export interface LearningRequestOptions {
+	signal?: AbortSignal;
+	/** 仅本次请求覆盖客户端 fetch，便于测试或运行时适配。 */
+	fetch?: typeof fetch;
+}
+
+export interface LearningSnapshotQuery extends LearningRequestOptions {
+	timeZone?: string;
+	minutes?: number;
+	courseId?: string;
+}
+
+export interface LearningAnswerOptions extends LearningRequestOptions {
+	reasoning?: string;
+}
+
+export interface LearningGenerateOptions extends LearningRequestOptions {
+	variantOf?: string;
+}
+
+export interface LearningExamAnswerInput {
+	examId: string;
+	questionId: string;
+	choice: number;
+	reasoning?: string;
+}
+
+export interface LearningClientOptions extends LearningRequestOptions {
+	/**
+	 * 省略时使用同源相对路径；显式地址只允许 localhost/127.0.0.1/[::1]
+	 * 或浏览器当前同源，避免把请求与凭据带往无关站点。
+	 */
+	baseUrl?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isLearningSnapshot(value: unknown): boolean {
+	return isRecord(value)
+		&& Array.isArray(value.courses)
+		&& Array.isArray(value.topics)
+		&& Array.isArray(value.questions)
+		&& Array.isArray(value.mistakes)
+		&& Array.isArray(value.plan)
+		&& typeof value.minutes === "number"
+		&& typeof value.date === "string"
+		&& isRecord(value.stats);
+}
+
+function isHomeLearningSnapshot(value: unknown): boolean {
+	return isRecord(value)
+		&& Array.isArray(value.courses)
+		&& Array.isArray(value.topics)
+		&& Array.isArray(value.plan)
+		&& typeof value.minutes === "number"
+		&& typeof value.date === "string"
+		&& isRecord(value.stats)
+		&& isRecord(value.openErrorsByCourse);
+}
+
+function extractErrorMessage(payload: unknown): string | undefined {
+	if (!isRecord(payload)) return undefined;
+	const error = payload.error;
+	if (typeof error === "string" && error.trim().length > 0) return error.trim();
+	return undefined;
+}
+
+function resolveBaseUrl(baseUrl: string | undefined): string {
+	if (baseUrl === undefined) return "";
+	const trimmed = baseUrl.trim();
+	if (trimmed.length === 0) return "";
+
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		throw new LearningClientError("baseUrl 必须是有效的本机 HTTP 地址。", 400);
+	}
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw new LearningClientError("baseUrl 只支持 http 或 https 协议。", 400);
+	}
+	if (url.username || url.password) {
+		throw new LearningClientError("baseUrl 不能包含用户名或密码。", 400);
+	}
+	if (url.pathname !== "/" || url.search || url.hash) {
+		throw new LearningClientError("baseUrl 必须是不带路径、查询或片段的站点地址。", 400);
+	}
+
+	const hostname = url.hostname.toLowerCase();
+	const loopback = hostname === "localhost"
+		|| hostname === "127.0.0.1"
+		|| hostname === "::1"
+		|| hostname === "[::1]";
+	const currentOrigin = typeof location === "undefined" ? undefined : location.origin;
+	if (!loopback && url.origin !== currentOrigin) {
+		throw new LearningClientError("baseUrl 只允许同源或本机开发服务地址。", 400);
+	}
+	return url.origin;
+}
+
+export class LearningClient {
+	private readonly baseUrl: string;
+	private readonly fetchImpl?: typeof fetch;
+	private readonly defaultSignal?: AbortSignal;
+
+	constructor(options: LearningClientOptions = {}) {
+		this.baseUrl = resolveBaseUrl(options.baseUrl);
+		this.fetchImpl = options.fetch;
+		this.defaultSignal = options.signal;
+	}
+
+	private snapshotUrl(query: LearningSnapshotQuery, home: boolean): string {
+		const params = new URLSearchParams();
+		if (home) params.set("view", "home");
+		if (query.timeZone !== undefined && query.timeZone.trim().length > 0) {
+			params.set("timeZone", query.timeZone.trim());
+		}
+		if (query.minutes !== undefined) {
+			if (!Number.isFinite(query.minutes)) {
+				throw new LearningClientError("minutes 必须是有效数字。", 400);
+			}
+			params.set("minutes", String(query.minutes));
+		}
+		if (query.courseId !== undefined && query.courseId.trim().length > 0) {
+			params.set("courseId", query.courseId.trim());
+		}
+		const search = params.toString();
+		return `${this.baseUrl}${LEARNING_API_PATH}${search ? `?${search}` : ""}`;
+	}
+
+	private async requestJson(
+		url: string,
+		init: RequestInit,
+		options: LearningRequestOptions | undefined,
+		fallbackMessage: string,
+		validate: (value: Record<string, unknown>) => boolean,
+	): Promise<Record<string, unknown>> {
+		const signal = options?.signal ?? this.defaultSignal;
+		const requestInit: RequestInit = {
+			...init,
+			...(signal !== undefined && { signal }),
+		};
+		const providedFetch = options?.fetch ?? this.fetchImpl;
+		if (!providedFetch && typeof globalThis.fetch !== "function") {
+			throw new LearningClientError("当前环境没有可用的 fetch，请传入自定义 fetch。", 500);
+		}
+		const fetchImpl: typeof fetch = providedFetch
+			?? ((input, requestInitArg) => globalThis.fetch(input, requestInitArg));
+
+		const response = await fetchImpl(url, requestInit);
+		const text = await response.text();
+		let payload: unknown;
+		let parsed = false;
+		if (text.trim().length > 0) {
+			try {
+				payload = JSON.parse(text);
+				parsed = true;
+			} catch {
+				parsed = false;
+			}
+		}
+
+		if (!response.ok) {
+			const message = parsed ? extractErrorMessage(payload) : undefined;
+			throw new LearningClientError(message || fallbackMessage, response.status);
+		}
+
+		const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+		if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
+			throw new LearningClientError("学习服务返回了 HTML 页面，请确认本地服务与接口地址正确。", 502);
+		}
+		if (!parsed) {
+			throw new LearningClientError("学习服务返回了无法解析的 JSON 响应。", 502);
+		}
+		if (!isRecord(payload) || !validate(payload)) {
+			throw new LearningClientError("学习服务返回的数据格式不符合预期。", 502);
+		}
+		return payload;
+	}
+
+	/** 读取完整学习档案（含题目与错题历史），对应 GET /api/huoran/learning。 */
+	async getSnapshot(query: LearningSnapshotQuery = {}): Promise<LearningSnapshot> {
+		const payload = await this.requestJson(
+			this.snapshotUrl(query, false),
+			{ method: "GET", cache: "no-store" },
+			query,
+			"未能读取学习进展。",
+			isLearningSnapshot,
+		);
+		return payload as unknown as LearningSnapshot;
+	}
+
+	/** 读取首页精简进展（view=home），不下载题干、作答与完整错题历史。 */
+	async getHomeSnapshot(query: LearningSnapshotQuery = {}): Promise<HomeLearningSnapshot> {
+		const payload = await this.requestJson(
+			this.snapshotUrl(query, true),
+			{ method: "GET", cache: "no-store" },
+			query,
+			"未能读取学习进展。",
+			isHomeLearningSnapshot,
+		);
+		return payload as unknown as HomeLearningSnapshot;
+	}
+
+	/** 读取服务端按当前策略生成的今日计划。 */
+	async getPlan(query: LearningSnapshotQuery = {}): Promise<StudyTask[]> {
+		const snapshot = await this.getHomeSnapshot(query);
+		return snapshot.plan;
+	}
+
+	/** 提交任意 LearningCommand；所有交互与考试动作都走同一 POST 契约。 */
+	async send(command: LearningCommand, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		const payload = await this.requestJson(
+			`${this.baseUrl}${LEARNING_API_PATH}`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(command),
+			},
+			options,
+			"学习操作未能完成。",
+			() => true,
+		);
+		return payload as unknown as LearningResult;
+	}
+
+	startPractice(questionId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "start", questionId }, options);
+	}
+
+	hint(sessionId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "hint", sessionId }, options);
+	}
+
+	solution(sessionId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "solution", sessionId }, options);
+	}
+
+	answer(sessionId: string, choice: number, options: LearningAnswerOptions = {}): Promise<LearningResult> {
+		return this.send({
+			action: "answer",
+			sessionId,
+			choice,
+			...(options.reasoning !== undefined && { reasoning: options.reasoning }),
+		}, options);
+	}
+
+	understood(topicId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "understood", topicId }, options);
+	}
+
+	generateQuestion(topicId: string, options: LearningGenerateOptions = {}): Promise<LearningResult> {
+		return this.send({
+			action: "generate",
+			topicId,
+			...(options.variantOf !== undefined && { variantOf: options.variantOf }),
+		}, options);
+	}
+
+	startExam(courseId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "exam-start", courseId }, options);
+	}
+
+	saveExamAnswer(input: LearningExamAnswerInput, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({
+			action: "exam-save",
+			examId: input.examId,
+			questionId: input.questionId,
+			choice: input.choice,
+			...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+		}, options);
+	}
+
+	submitExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "exam-submit", examId }, options);
+	}
+
+	getExam(examId: string, options: LearningRequestOptions = {}): Promise<LearningResult> {
+		return this.send({ action: "exam-get", examId }, options);
+	}
+
+	/** 导出可分享课程包，对应 GET /api/huoran/learning/pack?courseId=...。 */
+	async exportCoursePack(courseId: string, options: LearningRequestOptions = {}): Promise<CoursePack> {
+		const params = new URLSearchParams();
+		params.set("courseId", courseId);
+		const payload = await this.requestJson(
+			`${this.baseUrl}${LEARNING_PACK_API_PATH}?${params.toString()}`,
+			{ method: "GET", cache: "no-store" },
+			options,
+			"未能导出课程包。",
+			() => true,
+		);
+		try {
+			return parseCoursePack(payload);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : "格式无效";
+			throw new LearningClientError(`课程包响应格式无效：${reason}`, 502);
+		}
+	}
+}
+
+export function createLearningClient(options: LearningClientOptions = {}): LearningClient {
+	return new LearningClient(options);
+}
