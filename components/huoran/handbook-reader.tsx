@@ -34,6 +34,7 @@ import {
 } from "@/components/huoran/quiz-evidence";
 import { Button } from "@/components/ui/button";
 import {
+	LEARNING_STAGE_LABEL,
 	MEMORY_KIND_LABEL,
 	type HandbookBlock,
 	type HandbookChapter,
@@ -97,8 +98,9 @@ function rankMemoryEntries(entries: LearnerMemoryEntry[], topicText: string): {
 	items: Array<{ entry: LearnerMemoryEntry; related: boolean }>;
 	stuckCount: number;
 } {
+	// 已被结构化练习推翻的旧结论只作此前记录展示，不参与当前卡点与记忆排序。
 	const topicTokens = tokenizeText(topicText);
-	const scored = entries.map((entry) => {
+	const scored = entries.filter((entry) => !entry.supersededByPractice).map((entry) => {
 		const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
 		const haystack = `${entry.title} ${entry.detail} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
 		let overlap = 0;
@@ -158,6 +160,12 @@ export function HandbookReader({
 	const rankedMemory = useMemo(
 		() => rankMemoryEntries(memory?.entries ?? [], `${record.topic} ${record.title}`),
 		[memory?.entries, record.topic, record.title],
+	);
+	const previousMemory = useMemo(
+		() => (memory?.entries ?? [])
+			.filter((entry) => Boolean(entry.supersededByPractice))
+			.sort((a, b) => (b.supersededByPractice?.at ?? 0) - (a.supersededByPractice?.at ?? 0)),
+		[memory?.entries],
 	);
 
 	const generate = async () => {
@@ -547,8 +555,9 @@ export function HandbookReader({
 						<h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
 							学习记忆与卡点
 						</h2>
-						<p className="lh-tabular mt-0.5 font-mono text-[12px] text-[var(--text-muted)]">
-							{rankedMemory.stuckCount} 个卡点 · {rankedMemory.items.length} 条记忆
+						<p className="lh-tabular mt-0.5 font-mono text-xs text-[var(--text-muted)]">
+							{rankedMemory.stuckCount} 个当前卡点 · {rankedMemory.items.length} 条当前记忆
+							{previousMemory.length > 0 ? ` · ${previousMemory.length} 条此前记录` : ""}
 						</p>
 					</div>
 					<Link
@@ -560,27 +569,29 @@ export function HandbookReader({
 				</div>
 
 				{rankedMemory.items.length === 0 ? (
-					<div className="rounded-[12px] bg-[var(--bg-canvas)] px-4 py-6 text-center">
-						<p className="text-[13.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
-						<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">
-							阅读时遇到模糊概念，可回到工作台追问，或前往学习记忆手动记录。
-						</p>
-						<Link
-							href="/memory"
-							className="mt-3 inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-						>
-							打开学习记忆 <ArrowRightIcon className="size-3.5" />
-						</Link>
-					</div>
+					previousMemory.length === 0 ? (
+						<div className="rounded-[12px] bg-[var(--bg-canvas)] px-4 py-6 text-center">
+							<p className="text-[13.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
+							<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">
+								阅读时遇到模糊概念，可回到工作台追问，或前往学习记忆手动记录。
+							</p>
+							<Link
+								href="/memory"
+								className="mt-3 inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+							>
+								打开学习记忆 <ArrowRightIcon className="size-3.5" />
+							</Link>
+						</div>
+					) : null
 				) : (
 					<div className="space-y-3">
 						{rankedMemory.items.map(({ entry, related }) => {
 							const tone = KIND_ACCENT[entry.kind];
-							const pct = Math.max(0, Math.min(100, Math.round(entry.confidence * 100)));
 							const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
 							return (
 								<article
 									key={entry.id}
+									data-testid="handbook-memory-card"
 									className="overflow-hidden rounded-[12px] bg-[var(--bg-canvas)] transition-colors hover:bg-[var(--bg-hover)]"
 								>
 									<div className="p-4">
@@ -604,18 +615,34 @@ export function HandbookReader({
 											{entry.detail}
 										</p>
 
-										<div className="mt-3">
-											<div className="flex items-center justify-between text-[13px] text-[var(--text-muted)]">
-												<span>{entry.kind === "strength" ? "把握程度" : "记录置信度"}</span>
-												<span className="lh-tabular font-mono">{pct}%</span>
+										<dl className="mt-3 space-y-1 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
+											<div className="flex items-start justify-between gap-2">
+												<dt className="shrink-0 text-[var(--text-muted)]">来源</dt>
+												<dd className="min-w-0 text-right font-medium text-[var(--text-primary)]">
+													{memorySourceLabel(entry)}
+													{entry.sourceChatId && (
+														<Link
+															href={`/chat/${entry.sourceChatId}`}
+															className="ml-1.5 font-normal text-[var(--accent-primary)] hover:underline"
+														>
+															来自学习会话
+														</Link>
+													)}
+												</dd>
 											</div>
-											<div className="mt-1 h-[2px] w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
-												<div
-													className="h-full"
-													style={{ width: `${pct}%`, backgroundColor: tone.bar }}
-												/>
+											<div className="flex items-start justify-between gap-2">
+												<dt className="shrink-0 text-[var(--text-muted)]">我的确认</dt>
+												<dd className="text-right font-medium text-[var(--text-primary)]">
+													{isLearnerConfirmed(entry) ? "已确认" : "还没确认"}
+												</dd>
 											</div>
-										</div>
+											<div className="flex items-start justify-between gap-2">
+												<dt className="shrink-0 text-[var(--text-muted)]">练习表现</dt>
+												<dd className="text-right font-medium text-[var(--text-primary)]">
+													{practiceSummary(entry)}
+												</dd>
+											</div>
+										</dl>
 
 										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[13px]">
 											<Link
@@ -636,6 +663,71 @@ export function HandbookReader({
 							);
 						})}
 					</div>
+				)}
+
+				{previousMemory.length > 0 && (
+					<section
+						data-testid="handbook-previous-section"
+						className="mt-4 space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
+					>
+						<div>
+							<h3 className="text-sm font-semibold text-[var(--text-primary)]">此前记录</h3>
+							<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+								已被最新练习推翻，不再作为当前记忆，也不会用于讲义；仍可在学习记忆查看、修改或删除。
+							</p>
+						</div>
+						{previousMemory.map((entry) => {
+							const practice = entry.supersededByPractice;
+							return (
+								<article
+									key={entry.id}
+									data-testid="handbook-previous-record"
+									className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<span
+											className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+											style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+										>
+											<span className="size-1.5 rounded-full" style={{ backgroundColor: "var(--border-strong)" }} />
+											此前记录 · {MEMORY_KIND_LABEL[entry.kind]}
+										</span>
+										{entry.history && entry.history.length > 0 && (
+											<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+												更早 {entry.history.length} 条
+											</span>
+										)}
+									</div>
+									<h4 className="mt-2 text-sm font-medium leading-5 text-[var(--text-primary)]">
+										{entry.title}
+									</h4>
+									<p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">
+										{entry.detail}
+									</p>
+									{practice && (
+										<p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">
+											最新练习：<span className="font-medium text-[var(--text-primary)]">{LEARNING_STAGE_LABEL[practice.stage]}</span>
+											{" · "}
+											<span className="lh-tabular font-mono text-[var(--text-muted)]">
+												{formatTimestamp(practice.at)}
+											</span>
+										</p>
+									)}
+									{practice?.reason && (
+										<p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{practice.reason}</p>
+									)}
+									<div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+										<span className="text-xs text-[var(--text-muted)]">
+											来源：{memorySourceLabel(entry)} · 我的确认：{isLearnerConfirmed(entry) ? "此前确认过" : "还没确认"}
+										</span>
+										<Link href="/memory" className="text-xs font-medium text-[var(--accent-primary)] hover:underline">
+											修改或删除
+										</Link>
+									</div>
+								</article>
+							);
+						})}
+					</section>
 				)}
 			</aside>
 		</div>
@@ -1188,4 +1280,47 @@ function Block({
 			)}
 		</section>
 	);
+}
+
+function isLearnerConfirmed(entry: LearnerMemoryEntry): boolean {
+	return entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
+}
+
+function memorySourceLabel(entry: LearnerMemoryEntry): string {
+	if (entry.source === "answer" || entry.evidence?.source === "answer") return "练习作答";
+	if (isLearnerConfirmed(entry)) return "你记下的";
+	return "模型观察";
+}
+
+function practiceSummary(entry: LearnerMemoryEntry): string {
+	const practice = entry.supersededByPractice;
+	if (practice) {
+		return `最新练习：${LEARNING_STAGE_LABEL[practice.stage]} · ${formatTimestamp(practice.at)}`;
+	}
+	const evidence = entry.evidence;
+	if (evidence) {
+		const outcome = evidence.outcome === "correct" ? "答对" : evidence.outcome === "incorrect" ? "答错" : "有练习记录";
+		const at = evidence.at ? formatTimestamp(Date.parse(evidence.at)) : "";
+		return at ? `${outcome} · ${at}` : outcome;
+	}
+	if (entry.source === "answer") return "有练习记录";
+	return "还没有练习记录";
+}
+
+function formatTimestamp(ms: number): string {
+	if (!Number.isFinite(ms)) return "";
+	const date = new Date(ms);
+	if (Number.isNaN(date.getTime())) return "";
+	try {
+		return new Intl.DateTimeFormat("zh-CN", {
+			year: "numeric",
+			month: "numeric",
+			day: "numeric",
+			hour: "2-digit",
+			minute: "2-digit",
+			hour12: false,
+		}).format(date);
+	} catch {
+		return date.toISOString().slice(0, 16).replace("T", " ");
+	}
 }

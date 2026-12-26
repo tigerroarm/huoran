@@ -5,6 +5,7 @@ import { CheckIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import {
 	LEARNER_MEMORY_KINDS,
+	LEARNING_STAGE_LABEL,
 	MEMORY_KIND_LABEL,
 	type LearnerMemory,
 	type LearnerMemoryEntry,
@@ -82,20 +83,30 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 	const [editDraft, setEditDraft] = useState({ kind: "weakness" as LearnerMemoryKind, title: "", detail: "" });
 	const [actionError, setActionError] = useState<string | null>(null);
 
+	// 服务端只读视图用 supersededByPractice 标记已被练习推翻的旧结论；它们与当前记忆分开展示与计数。
+	const activeEntries = useMemo(
+		() => memory.entries.filter((entry) => !entry.supersededByPractice),
+		[memory.entries],
+	);
+	const previousEntries = useMemo(
+		() => memory.entries.filter((entry) => Boolean(entry.supersededByPractice)),
+		[memory.entries],
+	);
+
 	const counts = useMemo(() => {
-		const stuck = memory.entries.filter((e) => e.kind === "weakness" || e.kind === "misconception").length;
-		const goalPref = memory.entries.filter((e) => e.kind === "goal" || e.kind === "preference").length;
-		const strength = memory.entries.filter((e) => e.kind === "strength").length;
-		const episode = memory.entries.filter((e) => e.kind === "episode").length;
-		return { all: memory.entries.length, stuck, goal_pref: goalPref, strength, episode };
-	}, [memory.entries]);
+		const stuck = activeEntries.filter((e) => e.kind === "weakness" || e.kind === "misconception").length;
+		const goalPref = activeEntries.filter((e) => e.kind === "goal" || e.kind === "preference").length;
+		const strength = activeEntries.filter((e) => e.kind === "strength").length;
+		const episode = activeEntries.filter((e) => e.kind === "episode").length;
+		return { all: activeEntries.length, stuck, goal_pref: goalPref, strength, episode };
+	}, [activeEntries]);
 
 	const filteredEntries = useMemo(() => {
 		const activeFilter = FILTERS.find((item) => item.key === filter);
-		if (!activeFilter?.kinds) return memory.entries;
+		if (!activeFilter?.kinds) return activeEntries;
 		const allowed = new Set(activeFilter.kinds);
-		return memory.entries.filter((entry) => allowed.has(entry.kind));
-	}, [memory.entries, filter]);
+		return activeEntries.filter((entry) => allowed.has(entry.kind));
+	}, [activeEntries, filter]);
 
 	const grouped = useMemo(() => {
 		return KIND_ORDER
@@ -137,6 +148,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 		if (!title || !detail) return;
 		setSaving(true);
 		setActionError(null);
+		// 更新时带回全部条目（含此前记录及其旧版本历史），避免局部视图漏存旧结论。
 		const next = await save({
 			entries: memory.entries.map((item) =>
 				item.id === entry.id
@@ -158,6 +170,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 		const detail = draft.detail.trim();
 		if (!title || !detail) return;
 		setSaving(true);
+		// 新增也必须保留全部既有条目，不能把被练习推翻的旧结论丢掉。
 		const next = await save({
 			entries: [
 				...memory.entries,
@@ -188,6 +201,179 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 			return;
 		}
 		setActionError("记忆没有清空。");
+	};
+
+	const renderCard = (entry: LearnerMemoryEntry, previous = false) => {
+		const tone = KIND_TONE[entry.kind];
+		const practice = entry.supersededByPractice;
+		const confirmed = isLearnerConfirmed(entry);
+		return (
+			<article
+				key={entry.id}
+				data-testid={previous ? "memory-previous-record" : "memory-entry"}
+				className={
+					previous
+						? "flex flex-col rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5"
+						: "flex flex-col rounded-[14px] bg-[var(--bg-elevated)] p-5 transition-colors hover:bg-[var(--bg-hover)]"
+				}
+			>
+				{editingId === entry.id ? (
+					<div>
+						<div className="flex flex-wrap gap-1.5">
+							{LEARNER_MEMORY_KINDS.map((kind) => (
+								<button
+									key={kind}
+									type="button"
+									onClick={() => setEditDraft({ ...editDraft, kind })}
+									className={`rounded-full px-2.5 py-1 text-[12px] font-medium ${
+										editDraft.kind === kind
+											? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+											: "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+									}`}
+								>
+									{MEMORY_KIND_LABEL[kind]}
+								</button>
+							))}
+						</div>
+						<input
+							type="text"
+							value={editDraft.title}
+							onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })}
+							className="mt-3 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+						/>
+						<textarea
+							value={editDraft.detail}
+							onChange={(event) => setEditDraft({ ...editDraft, detail: event.target.value })}
+							rows={3}
+							className="mt-2 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] leading-6 text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+						/>
+						<div className="mt-3 flex justify-end gap-2">
+							<button
+								type="button"
+								onClick={() => setEditingId(null)}
+								className="rounded-full px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)]"
+							>
+								取消
+							</button>
+							<button
+								type="button"
+								disabled={saving || !editDraft.title.trim() || !editDraft.detail.trim()}
+								onClick={() => void saveEdit(entry)}
+								className="rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] disabled:opacity-40"
+							>
+								保存
+							</button>
+						</div>
+					</div>
+				) : (
+					<>
+						<div className="flex items-center justify-between gap-2">
+							<span
+								className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+								style={
+									previous
+										? { backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }
+										: { backgroundColor: tone.bg, color: tone.text }
+								}
+							>
+								<span
+									className="size-1.5 rounded-full"
+									style={{ backgroundColor: previous ? "var(--border-strong)" : tone.accent }}
+								/>
+								{previous ? `此前记录 · ${MEMORY_KIND_LABEL[entry.kind]}` : MEMORY_KIND_LABEL[entry.kind]}
+							</span>
+							<span className="lh-tabular font-mono text-[12px] text-[var(--text-muted)]">
+								{formatDate(entry.updatedAt)}
+							</span>
+						</div>
+
+						<h4 className="mt-3 text-[15.5px] font-semibold leading-[1.45] text-[var(--text-primary)]">
+							{entry.title}
+						</h4>
+						<p className="mt-2 flex-1 text-[14px] leading-[1.68] text-[var(--text-secondary)]">
+							{entry.detail}
+						</p>
+
+						<dl className="mt-4 grid gap-x-4 gap-y-2 border-t border-[var(--border-hairline)] pt-3 text-xs sm:grid-cols-3">
+							<div className="min-w-0">
+								<dt className="text-[var(--text-muted)]">来源</dt>
+								<dd className="mt-0.5 font-medium text-[var(--text-primary)]">
+									{memorySourceLabel(entry)}
+									{entry.sourceChatId && (
+										<a
+											href={`/chat/${entry.sourceChatId}`}
+											className="ml-1.5 inline-block font-normal text-[var(--accent-primary)] hover:underline"
+										>
+											来自学习会话
+										</a>
+									)}
+								</dd>
+							</div>
+							<div className="min-w-0">
+								<dt className="text-[var(--text-muted)]">我的确认</dt>
+								<dd className="mt-0.5 font-medium text-[var(--text-primary)]">
+									{previous ? (confirmed ? "此前确认过" : "还没确认") : confirmed ? "已确认" : "还没确认"}
+								</dd>
+							</div>
+							<div className="min-w-0">
+								<dt className="text-[var(--text-muted)]">练习表现</dt>
+								<dd className="mt-0.5 font-medium text-[var(--text-primary)]">
+									{practiceSummary(entry)}
+								</dd>
+							</div>
+						</dl>
+
+						{previous && practice?.reason && (
+							<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
+								练习记录：{practice.reason}
+							</p>
+						)}
+
+						{entry.history && entry.history.length > 0 && (
+							<details className="mt-3 text-xs text-[var(--text-secondary)]">
+								<summary className="cursor-pointer select-none py-1 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
+									更早记录（{entry.history.length}）
+								</summary>
+								<ul className="mt-1.5 space-y-2 border-l border-[var(--border-hairline)] pl-3">
+									{entry.history.map((revision, index) => (
+										<li key={`${revision.id ?? "rev"}-${revision.updatedAt}-${index}`}>
+											<p className="leading-5 text-[var(--text-secondary)]">
+												<span className="font-medium text-[var(--text-primary)]">{revision.title}</span>
+												<span className="lh-tabular ml-1.5 font-mono text-[var(--text-muted)]">
+													{MEMORY_KIND_LABEL[revision.kind]} · {formatDate(revision.updatedAt)}
+												</span>
+											</p>
+											<p className="mt-0.5 leading-5 text-[var(--text-muted)]">{revision.detail}</p>
+										</li>
+									))}
+								</ul>
+							</details>
+						)}
+
+						<div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-hairline)] pt-3">
+							<button
+								type="button"
+								aria-label={`修改：${entry.title}`}
+								onClick={() => {
+									setEditingId(entry.id);
+									setEditDraft({ kind: entry.kind, title: entry.title, detail: entry.detail });
+								}}
+								className="rounded-full px-3 py-1 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+							>
+								修改
+							</button>
+							<ConfirmInline
+								trigger={<Trash2Icon className="size-3.5" />}
+								ariaLabel={`删除：${entry.title}`}
+								confirmLabel="确认删除"
+								triggerClassName="rounded-full p-1.5 text-[var(--text-muted)] transition-colors hover:text-[var(--semantic-stuck)]"
+								onConfirm={() => remove(entry)}
+							/>
+						</div>
+					</>
+				)}
+			</article>
+		);
 	};
 
 	return (
@@ -246,7 +432,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 
 				<section className="px-1">
 					<p className="text-[13px] leading-6 text-[var(--text-secondary)]">
-						记忆会跟着你走，但不会替你做判断。每条都能改、能删；模型每轮只读到压缩后的画像。
+						记忆会跟着你走，但不会替你做判断。每条都能改、能删；模型和讲义只读当前有效记忆。
 						{actionError && (
 							<span className="mt-2 block text-[var(--semantic-stuck)]">{actionError}</span>
 						)}
@@ -260,7 +446,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 									</span>
 								}
 								ariaLabel="清空全部记忆"
-								prompt="清空后无法恢复？"
+								prompt="连同此前记录一起清空，无法恢复？"
 								confirmLabel="确认清空"
 								triggerClassName="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:text-[var(--semantic-stuck)]"
 								onConfirm={clearAll}
@@ -281,10 +467,23 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 							{filteredEntries.length > 0 ? (
 								<>
 									当前显示 <span className="lh-tabular font-mono">{filteredEntries.length}</span> /{" "}
-									<span className="lh-tabular font-mono">{memory.entries.length}</span> 条，按语义分组排列。
+									<span className="lh-tabular font-mono">{activeEntries.length}</span> 条当前记忆
+									{previousEntries.length > 0 && (
+										<>
+											，另有 <span className="lh-tabular font-mono">{previousEntries.length}</span> 条此前记录
+										</>
+									)}
+									。
+								</>
+							) : activeEntries.length > 0 ? (
+								"当前筛选下没有记录。"
+							) : previousEntries.length > 0 ? (
+								<>
+									当前没有进行中的记忆，下方保留{" "}
+									<span className="lh-tabular font-mono">{previousEntries.length}</span> 条此前记录。
 								</>
 							) : (
-								"当前筛选下没有记录。"
+								"还没有记忆。"
 							)}
 						</p>
 					</div>
@@ -316,6 +515,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 							))}
 						</div>
 						<input
+							type="text"
 							value={draft.title}
 							onChange={(event) => setDraft({ ...draft, title: event.target.value })}
 							placeholder="一句话说清，比如：分不清平均速度和瞬时速度"
@@ -349,16 +549,27 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 				)}
 
 				{grouped.length === 0 ? (
-					<div className="mt-8 rounded-[14px] bg-[var(--bg-elevated)] px-6 py-16 text-center">
-						<p className="font-title text-[19px] font-semibold text-[var(--text-primary)]">
-							{memory.entries.length === 0 ? "还没有记忆" : "这一分类下暂时为空"}
-						</p>
-						<p className="mx-auto mt-2.5 max-w-[380px] text-[14px] leading-6 text-[var(--text-secondary)]">
-							{memory.entries.length === 0
-								? "去工作台问一道真正卡住你的题。说过一次“这里没懂”，下次它就会先补这里。"
-								: "切换左侧筛选条件，或手动添加一条新的学习记忆。"}
-						</p>
-					</div>
+					activeEntries.length === 0 ? (
+						previousEntries.length === 0 ? (
+							<div className="mt-8 rounded-xl bg-[var(--bg-elevated)] px-6 py-16 text-center">
+								<p className="font-title text-xl font-semibold text-[var(--text-primary)]">
+									还没有记忆
+								</p>
+								<p className="mx-auto mt-2.5 max-w-[380px] text-base leading-6 text-[var(--text-secondary)]">
+									去工作台问一道真正卡住你的题。说过一次“这里没懂”，下次它就会先补这里。
+								</p>
+							</div>
+						) : null
+					) : (
+						<div className="mt-8 rounded-xl bg-[var(--bg-elevated)] px-6 py-16 text-center">
+							<p className="font-title text-xl font-semibold text-[var(--text-primary)]">
+								这一分类下暂时为空
+							</p>
+							<p className="mx-auto mt-2.5 max-w-[380px] text-base leading-6 text-[var(--text-secondary)]">
+								切换左侧筛选条件，或手动添加一条新的学习记忆。
+							</p>
+						</div>
+					)
 				) : (
 					<div className="mt-8 space-y-9">
 						{grouped.map((group) => {
@@ -375,140 +586,36 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 										</span>
 									</div>
 									<div className="grid gap-4 md:grid-cols-2">
-										{group.entries.map((entry) => {
-											const tone = KIND_TONE[entry.kind];
-											const pct = Math.max(0, Math.min(100, Math.round(entry.confidence * 100)));
-											return (
-												<article
-													key={entry.id}
-													className="flex flex-col rounded-[14px] bg-[var(--bg-elevated)] p-5 transition-colors hover:bg-[var(--bg-hover)]"
-												>
-													{editingId === entry.id ? (
-														<div>
-															<div className="flex flex-wrap gap-1.5">
-																{LEARNER_MEMORY_KINDS.map((kind) => (
-																	<button
-																		key={kind}
-																		type="button"
-																		onClick={() => setEditDraft({ ...editDraft, kind })}
-																		className={`rounded-full px-2.5 py-1 text-[12px] font-medium ${
-																			editDraft.kind === kind
-																				? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
-																				: "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-																		}`}
-																	>
-																		{MEMORY_KIND_LABEL[kind]}
-																	</button>
-																))}
-															</div>
-															<input
-																value={editDraft.title}
-																onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })}
-																className="mt-3 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-															/>
-															<textarea
-																value={editDraft.detail}
-																onChange={(event) => setEditDraft({ ...editDraft, detail: event.target.value })}
-																rows={3}
-																className="mt-2 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] leading-6 text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-															/>
-															<div className="mt-3 flex justify-end gap-2">
-																<button
-																	type="button"
-																	onClick={() => setEditingId(null)}
-																	className="rounded-full px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)]"
-																>
-																	取消
-																</button>
-																<button
-																	type="button"
-																	disabled={saving || !editDraft.title.trim() || !editDraft.detail.trim()}
-																	onClick={() => void saveEdit(entry)}
-																	className="rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] disabled:opacity-40"
-																>
-																	保存
-																</button>
-															</div>
-														</div>
-													) : (
-														<>
-															<div className="flex items-center justify-between gap-2">
-																<span
-																	className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
-																	style={{ backgroundColor: tone.bg, color: tone.text }}
-																>
-																	<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.accent }} />
-																	{MEMORY_KIND_LABEL[entry.kind]}
-																</span>
-																<span className="lh-tabular font-mono text-[12px] text-[var(--text-muted)]">
-																	{formatDate(entry.updatedAt)}
-																</span>
-															</div>
-
-															<h4 className="mt-3 text-[15.5px] font-semibold leading-[1.45] text-[var(--text-primary)]">
-																{entry.title}
-															</h4>
-															<p className="mt-2 flex-1 text-[14px] leading-[1.68] text-[var(--text-secondary)]">
-																{entry.detail}
-															</p>
-
-															<div className="mt-4">
-																<div className="flex items-center justify-between text-[12px] text-[var(--text-muted)]">
-																	<span>{entry.kind === "strength" ? "把握程度" : "记录置信度"}</span>
-																	<span className="lh-tabular font-mono">{pct}%</span>
-																</div>
-																<div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
-																	<div
-																		className="h-full rounded-full"
-																		style={{ width: `${pct}%`, backgroundColor: tone.accent }}
-																	/>
-																</div>
-															</div>
-
-															<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
-																<div className="min-w-0">
-																	{entry.sourceChatId ? (
-																		<a
-																			href={`/chat/${entry.sourceChatId}`}
-																			className="text-[12.5px] font-medium text-[var(--accent-primary)] hover:underline"
-																		>
-																			来自学习会话
-																		</a>
-																	) : (
-																		<span className="text-[12px] text-[var(--text-muted)]">手动/自动记录</span>
-																	)}
-																</div>
-																<div className="flex shrink-0 items-center gap-1">
-																	<button
-																		type="button"
-																		aria-label={`修改：${entry.title}`}
-																		onClick={() => {
-																			setEditingId(entry.id);
-																			setEditDraft({ kind: entry.kind, title: entry.title, detail: entry.detail });
-																		}}
-																		className="rounded-full px-3 py-1 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
-																	>
-																		修改
-																	</button>
-																	<ConfirmInline
-																		trigger={<Trash2Icon className="size-3.5" />}
-																		ariaLabel={`删除：${entry.title}`}
-																		confirmLabel="确认删除"
-																		triggerClassName="rounded-full p-1.5 text-[var(--text-muted)] transition-colors hover:text-[var(--semantic-stuck)]"
-																		onConfirm={() => remove(entry)}
-																	/>
-																</div>
-															</div>
-														</>
-													)}
-												</article>
-											);
-										})}
+										{group.entries.map((entry) => renderCard(entry))}
 									</div>
 								</div>
 							);
 						})}
 					</div>
+				)}
+
+				{previousEntries.length > 0 && (
+					<section
+						data-testid="memory-previous-section"
+						className="mt-10 border-t border-[var(--border-hairline)] pt-6"
+					>
+						<div className="flex flex-wrap items-end justify-between gap-2">
+							<div>
+								<h3 className="font-title text-lg font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+									此前记录
+								</h3>
+								<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+									已被最新练习推翻，不再作为当前记忆，也不会用于讲义或回答；仍可查看、修改或删除。
+								</p>
+							</div>
+							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+								{previousEntries.length} 条
+							</span>
+						</div>
+						<div className="mt-4 grid gap-4 md:grid-cols-2">
+							{previousEntries.map((entry) => renderCard(entry, true))}
+						</div>
+					</section>
 				)}
 			</section>
 		</div>
@@ -532,6 +639,7 @@ function ProfileField({
 				{label}
 			</span>
 			<input
+				type="text"
 				value={value ?? ""}
 				placeholder={placeholder}
 				onChange={(event) => onChange(event.target.value)}
@@ -541,8 +649,51 @@ function ProfileField({
 	);
 }
 
+function isLearnerConfirmed(entry: LearnerMemoryEntry): boolean {
+	return entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
+}
+
+function memorySourceLabel(entry: LearnerMemoryEntry): string {
+	if (entry.source === "answer" || entry.evidence?.source === "answer") return "练习作答";
+	if (isLearnerConfirmed(entry)) return "你记下的";
+	return "模型观察";
+}
+
+function practiceSummary(entry: LearnerMemoryEntry): string {
+	const practice = entry.supersededByPractice;
+	if (practice) {
+		return `最新练习：${LEARNING_STAGE_LABEL[practice.stage]} · ${formatTimestamp(practice.at)}`;
+	}
+	const evidence = entry.evidence;
+	if (evidence) {
+		const outcome = evidence.outcome === "correct" ? "答对" : evidence.outcome === "incorrect" ? "答错" : "有练习记录";
+		const at = evidence.at ? formatDate(evidence.at) : "";
+		return at ? `${outcome} · ${at}` : outcome;
+	}
+	if (entry.source === "answer") return "有练习记录";
+	return "还没有练习记录";
+}
+
 function formatDate(value: string): string {
 	const date = new Date(value);
 	if (Number.isNaN(date.getTime())) return "";
 	return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(date);
+}
+
+function formatTimestamp(ms: number): string {
+	if (!Number.isFinite(ms)) return "";
+	const date = new Date(ms);
+	if (Number.isNaN(date.getTime())) return "";
+	try {
+		return new Intl.DateTimeFormat("zh-CN", {
+			year: "numeric",
+			month: "numeric",
+			day: "numeric",
+			hour: "2-digit",
+			minute: "2-digit",
+			hour12: false,
+		}).format(date);
+	} catch {
+		return date.toISOString().slice(0, 16).replace("T", " ");
+	}
 }

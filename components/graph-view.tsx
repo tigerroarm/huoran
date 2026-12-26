@@ -1224,7 +1224,10 @@ export function GraphView({
 			.then((data) => {
 				if (cancelled || !data?.memory) return;
 				setStuckEntries(
-					data.memory.entries.filter((e) => e.kind === "weakness" || e.kind === "misconception"),
+					// 已被练习推翻的此前记录不计入当前卡点。
+					data.memory.entries.filter(
+						(e) => !e.supersededByPractice && (e.kind === "weakness" || e.kind === "misconception"),
+					),
 				);
 			})
 			.catch(() => {});

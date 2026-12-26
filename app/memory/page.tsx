@@ -14,7 +14,10 @@ export default function MemoryPage() {
 	// 公开示范模式下先于读取个人学习记忆重定向到 /demo。
 	redirectIfPublicDemo();
 	const memory = readLearnerMemory();
-	const weak = memory.entries.filter((entry) => entry.kind === "weakness" || entry.kind === "misconception").length;
+	// 此前记录不参与当前薄弱卡点计数。
+	const weak = memory.entries.filter(
+		(entry) => !entry.supersededByPractice && (entry.kind === "weakness" || entry.kind === "misconception"),
+	).length;
 	return (
 		<HuoranPageShell active="/memory">
 			<HuoranPageHeader

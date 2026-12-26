@@ -188,10 +188,12 @@ export function CommandPalette() {
 		}
 	}, [openSettings]);
 
-	const stuckEntries = (data.memory?.entries ?? [])
+	// 只读视图里的此前记录已被练习推翻，不进入当前卡点计数或命令搜索。
+	const activeMemoryEntries = (data.memory?.entries ?? []).filter((e) => !e.supersededByPractice);
+	const stuckEntries = activeMemoryEntries
 		.filter((e) => e.kind === "misconception" || e.kind === "weakness")
 		.sort((a, b) => b.confidence - a.confidence || b.updatedAt.localeCompare(a.updatedAt));
-	const otherMemoryEntries = (data.memory?.entries ?? []).filter(
+	const otherMemoryEntries = activeMemoryEntries.filter(
 		(e) => e.kind !== "misconception" && e.kind !== "weakness",
 	);
 
