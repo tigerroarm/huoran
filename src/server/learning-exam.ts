@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { GradedAttempt, LearningCommand, LearningExam, LearningResult } from "../core/learning.ts";
 import type { LearningLedger, StoredExam } from "../store/learning.ts";
-import { inheritedAssistance, LearningError, required, submitPractice } from "./learning-session.ts";
+import { attemptFor, inheritedAssistance, LearningError, replayTopic, required } from "./learning-session.ts";
 
 type ExamSaveInput = Extract<LearningCommand, { action: "exam-save" }>;
 
@@ -82,23 +82,35 @@ export function submitExam(store: LearningLedger, examId: string, now: number): 
 		throw new LearningError("请至少作答一道题后再交卷。");
 	}
 	const attempts: GradedAttempt[] = [];
+	const affectedTopics = new Set<string>();
 	const lockedAt = (id: string) => answers.get(id)?.lockedAt ?? exam.startedAt;
 	for (const questionId of [...exam.questionIds].sort((a, b) => lockedAt(a) - lockedAt(b))) {
 		const answer = answers.get(questionId);
 		if (!answer) continue;
 		const question = required(store.question(questionId), "这场模拟考试的题目缺失，暂时无法批改。");
+		const topic = required(store.topic(question.topicId), "知识点不存在。");
 		const at = lockedAt(questionId);
 		const session = {
 			id: randomUUID(), questionId, started: at,
 			assistance: answer.assistance ?? inheritedAssistance(store, question, at),
+			batch: exam.id,
 		};
 		// 使用独立已关闭会话，既复用原判题/调度机制，也不占用普通练习的未交卷会话槽位。
 		store.saveClosedSession(session);
-		attempts.push(submitPractice(store, session, question, answer, at));
+		const history = store.attempts(topic.id);
+		const late = history.length > 0 && history.at(-1)!.at > at;
+		const attempt = attemptFor(topic, history, session, question, answer, at);
+		// 交卷内的中间态不直接落掌握标记；全部批改完再按最终时序统一重算。
+		store.submit(attempt, false);
+		affectedTopics.add(topic.id);
+		if (late) replayTopic(store, topic.id, { deferBatch: exam.id });
+		attempts.push(attempt);
 	}
+	for (const topicId of affectedTopics) replayTopic(store, topicId);
 	const order = new Map(exam.questionIds.map((id, index) => [id, index]));
-	attempts.sort((a, b) => order.get(a.questionId)! - order.get(b.questionId)!);
-	const submitted: LearningExam = { ...exam, submittedAt: now, attempts };
+	const graded = attempts.map(attempt => store.attempt(attempt.id) ?? attempt)
+		.sort((a, b) => order.get(a.questionId)! - order.get(b.questionId)!);
+	const submitted: LearningExam = { ...exam, submittedAt: now, attempts: graded };
 	store.saveExam(submitted);
 	return examResult(submitted);
 }

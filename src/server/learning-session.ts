@@ -71,7 +71,7 @@ export function getHelp(store: LearningLedger, session: StoredSession, question:
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
 }
 
-function classify(history: GradedAttempt[], question: StoredQuestion, now: number, topic: LearningTopic): GradedAttempt["kind"] {
+function classify(history: GradedAttempt[], questionId: string, now: number, topic: LearningTopic): GradedAttempt["kind"] {
 	const last = history.findLast(a => a.assistance === "none" && a.correct);
 	if (!last) return "practice";
 	if (topic.stage === "transfer" && now - (topic.transferAt ?? last.at) >= delayedMs) return "review";
@@ -79,45 +79,112 @@ function classify(history: GradedAttempt[], question: StoredQuestion, now: numbe
 	// 不能把同一道题的重试算成迁移，也不能在最近一次失误后沿用失误前的证据。
 	const sinceError = history.slice(history.findLastIndex(a => !a.correct) + 1);
 	const independent = sinceError.filter(a => a.correct && a.assistance === "none");
-	if (independent.length && !independent.some(a => a.questionId === question.id)) return "variant";
+	if (independent.length && !independent.some(a => a.questionId === questionId)) return "variant";
 	return "practice";
+}
+
+/** 只按作答时间此前已有的证据判定类别，不读取任何更晚的作答。 */
+export function attemptFor(topic: LearningTopic, history: GradedAttempt[], session: StoredSession, question: StoredQuestion,
+	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number): GradedAttempt {
+	if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= question.options.length) {
+		throw new LearningError("请选择这道题中的一个选项。");
+	}
+	const before = history.filter(attempt => attempt.at <= at);
+	const atAnswer = assessLearning(topic, before);
+	const correct = input.choice === question.answer;
+	return {
+		id: session.id, topicId: topic.id, questionId: question.id, at,
+		choice: input.choice, answer: question.answer, correct,
+		assistance: session.assistance, kind: classify(before, question.id, at, atAnswer),
+		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
+		explanation: question.explanation,
+		...(!correct ? { error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。" } : {}),
+	};
+}
+
+/**
+ * 按作答时序重建单个知识点的派生状态：迟交插入会改变后续题的类别、证据、掌握标记和 FSRS 排期。
+ * 只重写发生变化的类别与掌握标记；每次作答的选择、答案、时间、辅助强度和解析保持原样。
+ */
+export function replayTopic(store: LearningLedger, topicId: string, options: { deferBatch?: string } = {}): LearningTopic {
+	const topic = required(store.topic(topicId), "知识点不存在。");
+	const stored = store.attempts(topicId);
+	if (stored.length === 0) return topic;
+
+	const attempts: GradedAttempt[] = [];
+	for (const original of stored) {
+		const before = assessLearning(topic, attempts);
+		const kind = classify(attempts, original.questionId, original.at, before);
+		const attempt = kind === original.kind ? original : { ...original, kind };
+		if (attempt !== original) store.updateAttempt(attempt);
+		attempts.push(attempt);
+	}
+
+	// 一次交卷的作答作为原子批次：中间先对后错不能留下临时的首次掌握标记。
+	const batches = store.attemptBatches(topicId);
+	const batchOf = (attempt: GradedAttempt) => batches.get(attempt.id) ?? `attempt:${attempt.id}`;
+	const lastByBatch = new Map<string, number>();
+	attempts.forEach((attempt, index) => lastByBatch.set(batchOf(attempt), index));
+	const candidates = new Map<string, string>();
+	const mastered = new Set<string>();
+	const prefix: GradedAttempt[] = [];
+	let state = assessLearning(topic, []);
+	attempts.forEach((attempt, index) => {
+		const batch = batchOf(attempt);
+		const before = state;
+		prefix.push(attempt);
+		state = assessLearning(topic, prefix);
+		if (state.stage === "mastered" && before.stage !== "mastered") candidates.set(batch, attempt.id);
+		if (lastByBatch.get(batch) === index) {
+			const candidate = candidates.get(batch);
+			if (candidate && state.stage === "mastered" && batch !== options.deferBatch) mastered.add(candidate);
+			candidates.delete(batch);
+		}
+	});
+	store.syncMastered(topicId, mastered);
+
+	// 按锁定/作答时间推进 FSRS，使迟交新增掌握得到面向下一次复习的到期时间。
+	let schedule = scheduler.createSchedule(attempts[0]!.at);
+	const initial: LearningTopic = { ...topic };
+	delete initial.dueAt;
+	let current = initial;
+	const replayPrefix: GradedAttempt[] = [];
+	for (const attempt of attempts) {
+		const beforeDue = current.dueAt;
+		const next = assessLearning(current, [...replayPrefix, attempt]);
+		if (!attempt.correct || attempt.assistance === "none" || beforeDue === undefined) {
+			const rating = !attempt.correct ? 1 : attempt.assistance === "none" ? 3 : 2;
+			schedule = scheduler.rate(schedule, rating, attempt.at);
+			next.dueAt = next.stage === "transfer" ? (next.transferAt ?? attempt.at) + delayedMs : schedule.due;
+		}
+		current = next;
+		replayPrefix.push(attempt);
+	}
+	store.saveSchedule(topicId, schedule);
+	store.saveTopic(current);
+	return current;
 }
 
 /** 必须在同一写事务内完成判题、状态迁移和调度，网络请求在事务外执行。 */
 export function submitPractice(store: LearningLedger, session: StoredSession, question: StoredQuestion,
 	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, now: number): GradedAttempt {
-	if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= question.options.length) {
-		throw new LearningError("请选择这道题中的一个选项。");
-	}
 	const topic = required(store.topic(question.topicId), "知识点不存在。");
 	const history = store.attempts(topic.id);
 	// 允许学生在保存试卷后继续练习。迟交的答案只按当时已有的证据判定。
 	const late = history.length > 0 && history.at(-1)!.at > now;
-	const before = late ? history.filter(a => a.at <= now) : history;
-	const atAnswer = late ? assessLearning(topic, before) : topic;
-	const correct = input.choice === question.answer;
-	const attempt: GradedAttempt = {
-		id: session.id, topicId: topic.id, questionId: question.id, at: now,
-		choice: input.choice, answer: question.answer, correct,
-		assistance: session.assistance, kind: classify(before, question, now, atAnswer),
-		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
-		explanation: question.explanation,
-		...(!correct ? { error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。" } : {}),
-	};
+	const attempt = attemptFor(topic, history, session, question, input, now);
+	if (late) {
+		store.submit(attempt, false);
+		replayTopic(store, topic.id);
+		return store.attempt(attempt.id) ?? attempt;
+	}
 	const next = assessLearning(topic, [...history, attempt]);
 	const justMastered = next.stage === "mastered" && topic.stage !== "mastered";
 	store.submit(attempt, justMastered);
-	if (late) {
-		// 已有更晚的 FSRS 评分，不能用过去的时间往回推进调度时钟。
-		if (next.stage === "transfer" && next.transferAt !== undefined) next.dueAt = next.transferAt + delayedMs;
-		else if (next.activeErrors > 0 && topic.activeErrors === 0) next.dueAt = next.lastAt;
-		store.saveTopic(next);
-		return attempt;
-	}
 	const previous = store.schedule(topic.id) ?? scheduler.createSchedule(now);
 	// 看完答案当天再做，只记录本次作答，不让重复点击推远原来的复习日期。
-	if (!correct || session.assistance === "none" || !topic.dueAt) {
-		const rating = !correct ? 1 : session.assistance === "none" ? 3 : 2;
+	if (!attempt.correct || attempt.assistance === "none" || !topic.dueAt) {
+		const rating = !attempt.correct ? 1 : attempt.assistance === "none" ? 3 : 2;
 		const schedule = scheduler.rate(previous, rating, now);
 		store.saveSchedule(topic.id, schedule);
 		next.dueAt = next.stage === "transfer" ? (next.transferAt ?? now) + delayedMs : schedule.due;

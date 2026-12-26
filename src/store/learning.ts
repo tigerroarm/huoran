@@ -8,7 +8,11 @@ import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 
 export type StoredQuestion = PracticeQuestion & PackQuestion;
-export type StoredSession = { id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number };
+export type StoredSession = {
+	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
+	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
+	batch?: string;
+};
 /** 锁定时的证据只在服务端保存，公开试卷不暴露辅助情况。 */
 export type StoredExam = Omit<LearningExam, "answers"> & {
 	answers: (LearningExam["answers"][number] & { lockedAt?: number; assistance?: GradedAttempt["assistance"] })[];
@@ -166,6 +170,15 @@ export class LearningLedger {
 			.run(session.id, session.questionId, JSON.stringify(session));
 	}
 	attempt(id: string) { return this.#read<GradedAttempt>("SELECT body FROM attempts WHERE id=?", id)[0]; }
+	updateAttempt(attempt: GradedAttempt) {
+		this.#db.prepare("UPDATE attempts SET body=? WHERE id=?").run(JSON.stringify(attempt), attempt.id);
+	}
+	attemptBatches(topicId: string) {
+		return new Map(this.#db.prepare(`SELECT a.id AS id, json_extract(s.body,'$.batch') AS batch
+			FROM attempts a JOIN sessions s ON s.id=a.id
+			WHERE a.topic_id=? AND json_extract(s.body,'$.batch') IS NOT NULL`)
+			.all(topicId).map(row => [String(row.id), String(row.batch)]));
+	}
 	attempts(topicId?: string) {
 		return topicId === undefined ? this.#read<GradedAttempt>("SELECT body FROM attempts ORDER BY at, rowid")
 			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
@@ -196,6 +209,14 @@ export class LearningLedger {
 		this.#db.prepare("UPDATE sessions SET closed=1 WHERE id=?").run(attempt.id);
 		this.#db.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)")
 			.run(attempt.id, attempt.topicId, attempt.questionId, attempt.at, Number(newlyMastered), JSON.stringify(attempt));
+	}
+	/** 只更新与最终时序结论不一致的掌握标记，避免无谓改写历史作答。 */
+	syncMastered(topicId: string, masteredIds: ReadonlySet<string>) {
+		const current = new Set(this.#db.prepare("SELECT id FROM attempts WHERE topic_id=? AND mastered=1").all(topicId)
+			.map(row => String(row.id)));
+		const update = this.#db.prepare("UPDATE attempts SET mastered=? WHERE id=?");
+		for (const id of current) if (!masteredIds.has(id)) update.run(0, id);
+		for (const id of masteredIds) if (!current.has(id)) update.run(1, id);
 	}
 	firstMasteries() {
 		return this.#db.prepare("SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1 GROUP BY topic_id").all()
