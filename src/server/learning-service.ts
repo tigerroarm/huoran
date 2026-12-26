@@ -88,7 +88,7 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		case "exam-get": return getExam(store, input.examId);
 		case "reference": {
 			const existing = store.attempt(input.sessionId);
-			if (existing) throw new LearningError("这次作答已提交，请重新开始练习。", 409);
+			if (existing) throw new LearningError("这次作答已提交，请重新开始练习。", 409, "session_closed");
 			const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 			const question = required(store.question(session.questionId), "练习题不存在。");
 			return recordReference(store, session, resolveQuestionReference(question), now);

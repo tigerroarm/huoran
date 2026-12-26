@@ -46,7 +46,7 @@ const headers = { "Cache-Control": "private, no-store" };
 
 function failure(error: unknown, storageRead = false) {
 	if (error instanceof CustomBodyLimitError) return Response.json({ error: "内容太大，请拆分后重试。" }, { status: 413, headers });
-	if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status, headers });
+	if (error instanceof LearningError) return Response.json({ error: error.message, code: error.code }, { status: error.status, headers });
 	// GET 不解析请求体；读到损坏的 JSON 是档案故障，不能误报成提交内容有误。
 	if (error instanceof z.ZodError || (!storageRead && error instanceof SyntaxError)) {
 		return Response.json({ error: "请核对课程、日期或作答内容后再提交。" }, { status: 400, headers });
@@ -109,6 +109,7 @@ export async function learningQuizPost(request: Request) {
 
 export function learningPackGet(request: Request) {
 	try {
+		if (isPublicDemo()) throw new LearningError("公开示范课不连接个人工作区。", 403);
 		const courseId = id.parse(new URL(request.url).searchParams.get("courseId"));
 		const pack = withLedger(store => exportCourse(store, courseId));
 		return Response.json(pack, { headers: { ...headers, "Content-Disposition": "attachment; filename=huoran-course.json" } });

@@ -587,7 +587,22 @@ test("查看原文只记提示并保持重复、跨页、模拟考与更强辅�
 	const attemptsAfterAnswer = attemptsForQuestion(question.id);
 	const duplicate = await postLearningJson({ action: "reference", sessionId });
 	assert.equal(duplicate.status, 409);
+	assert.equal(duplicate.body.code, "session_closed");
 	assert.match(duplicate.body.error ?? "", /已提交/);
+	for (const command of [
+		{ action: "answer", sessionId, choice: question.answer, reasoning: "另一台设备上的思路" },
+		{ action: "answer", sessionId, choice: (question.answer + 1) % question.options.length },
+		{ action: "hint", sessionId },
+		{ action: "solution", sessionId },
+	]) {
+		const conflict = await postLearningJson(command);
+		assert.equal(conflict.status, 409);
+		assert.equal(conflict.body.code, "session_closed");
+		assert.deepEqual(Object.keys(conflict.body).sort(), ["code", "error"]);
+	}
+	const retry = await postLearningJson({ action: "answer", sessionId, choice: question.answer });
+	assert.equal(retry.status, 200);
+	assert.deepEqual(retry.body.attempt, JSON.parse(JSON.stringify(answered.attempt)));
 	assert.equal(attemptsForQuestion(question.id), attemptsAfterAnswer);
 
 	// 已经看了解答的会话再点原文不能降级为轻提示。
@@ -630,6 +645,7 @@ test("查看原文拒绝无定位、材料缺失、未核对与版本或行失�
 	fs.writeFileSync(path.join(materialsDir, material.id, "text.md"), "# 失效原文\n\n## 定理\n更新后的正文。\n");
 	const stale = await postLearningJson({ action: "reference", sessionId });
 	assert.equal(stale.status, 409);
+	assert.equal(stale.body.code, undefined, "资料过期仍可保留当前作答会话");
 	assert.match(stale.body.error ?? "", /过期/);
 	assert.deepEqual(sessionEvidence(sessionId), before);
 	assert.equal(attemptsForQuestion(question.id), 0);

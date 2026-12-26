@@ -6,7 +6,7 @@ import { DAY_MS } from "../core/study-stats.ts";
 import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
 
 export class LearningError extends Error {
-	constructor(message: string, readonly status = 400) { super(message); }
+	constructor(message: string, readonly status = 400, readonly code?: "session_closed") { super(message); }
 }
 
 export function required<T>(item: T | undefined, message: string): T {
@@ -233,8 +233,10 @@ export function actOnSession(store: LearningLedger,
 	input: Extract<LearningCommand, { action: "answer" | "hint" | "solution"; sessionId: string }>, now: number): LearningResult {
 	const existing = store.attempt(input.sessionId);
 	if (existing) {
-		if (input.action === "answer" && existing.choice === input.choice) return { attempt: existing };
-		throw new LearningError("这次作答已提交，请重新开始练习。", 409);
+		// 旧客户端重试只带选项。明确提交另一份思路时，不能把旧作答当作新思路的回执。
+		if (input.action === "answer" && existing.choice === input.choice
+			&& (input.reasoning === undefined || (existing.reasoning ?? "") === input.reasoning.trim())) return { attempt: existing };
+		throw new LearningError("这次作答已提交，请重新开始练习。", 409, "session_closed");
 	}
 	const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 	const question = required(store.question(session.questionId), "练习题不存在。");

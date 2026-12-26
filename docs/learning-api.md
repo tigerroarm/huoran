@@ -56,6 +56,10 @@ await app.setPolicy({
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
 
+学习进度发生变化时，个人服务通过已有的 `GET /api/events` 连接发送 `learning-changed`。数据只含空对象。收到通知或重新连接时，按当前课程和时间重新读取计划，保留正在作答的题目与草稿。
+
+同一会话已在另一窗口提交时，修改选择、提交不同思路或请求帮助会返回 HTTP 409 和 `code: "session_closed"`。保留学生的草稿，等本人确认后重新 `start`。原文版本过期也会返回 409，但不会携带这个错误码。
+
 ## 教材定位
 
 从 `GET /api/huoran/materials?id=…` 的响应顶层读取 `sourceRevision`。用 `POST /api/huoran/materials/outline` 取得大纲后，创建课程时可提交 `course.sourceId`、该次大纲返回的 `course.sourceRevision` 和 `course.topicAnchors`。每项包含标题 `title` 和从 1 开始的原文行号 `line`。版本已变化时返回 409，重新取得大纲后再提交。
