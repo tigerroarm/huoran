@@ -34,6 +34,7 @@ after(() => {
 });
 
 const { DAY_MS } = await import("../src/core/study-stats.ts");
+const { planExamAgenda } = await import("../src/core/exam-agenda.ts");
 const { subscribe } = await import("../src/core/events.ts");
 const { LearningLedger, learningFile } = await import("../src/store/learning.ts");
 const { runLocalCommand, runLearningCommand, recordEmbeddedQuiz } = await import("../src/server/learning-service.ts");
@@ -124,6 +125,32 @@ test("暂停/恢复命令幂等保留首次时间、只通知真实变化且未�
 		(error: unknown) => error instanceof LearningError && error.status === 404,
 	);
 	assert.ok(events.every((type) => type === "learning-changed"));
+});
+
+test("全部暂停的知识点不占今日或考前预算，部分暂停和从未出题的知识点仍能安排", t => {
+	const { store, run } = withStore(t);
+	const pack = coursePack("可用时间", [
+		{ title: "暂缓核对", prompts: ["需核对的题"] },
+		{ title: "有可用题", prompts: ["需核对的另一题", "能练的题"] },
+		{ title: "还没出题", prompts: [] },
+	]);
+	const courseId = run({ action: "import", pack }, T0).courseId!;
+	const [first, second, available] = store.questions(courseId);
+	for (const q of [first!, second!]) run({ action: "pause-question", questionId: q.id, paused: true }, T0);
+	const options = { courseId, minutes: 10, timeZone: "UTC", now: T0 };
+	const home = homeLearningSnapshot(store, options);
+	assert.deepEqual(home.plan.map(task => [task.questionId, task.minutes]), [[available!.id, 10]]);
+	assert.deepEqual(reviewLearningSnapshot(store, options).plan, home.plan);
+	assert.deepEqual(learningSnapshot(store, options).plan, home.plan);
+	assert.deepEqual(homeLearningSnapshot(store, { ...options, courseId: undefined }).plan, home.plan);
+	const agenda = planExamAgenda({ ...options, course: { ...store.course(courseId)!, examDate: "2026-12-29" },
+		topics: store.topics(courseId), questions: store.questionIndex(courseId), attempts: [],
+		fullyPausedTopicIds: store.fullyPausedTopicIds(courseId) });
+	assert.deepEqual(agenda.days.flatMap(day => day.items.map(item => item.title)), ["有可用题", "还没出题"]);
+	assert.deepEqual(agenda.unplaced.map(item => item.topicId), [first!.topicId]);
+	assert.match(agenda.unplaced[0]!.reason, /暂停/);
+	run({ action: "pause-question", questionId: first!.id, paused: false }, T0 + 1);
+	assert.deepEqual(homeLearningSnapshot(store, options).plan.map(task => task.questionId), [first!.id]);
 });
 
 test("八天旧错题暂停后退出排课/错题/统计与 FSRS，恢复按真实原时间重放且不新增证据", t => {

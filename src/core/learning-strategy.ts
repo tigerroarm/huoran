@@ -389,6 +389,8 @@ export interface PlanLearningInput {
 	attempts: PlanningAttempt[];
 	/** 错题本和已交卷报告的查看时间，与实际作答分开传入。 */
 	questionViews?: ReadonlyMap<string, { at: number }>;
+	/** 所有题都被学生暂停的知识点不占预算，仍保留其前置关系。 */
+	fullyPausedTopicIds?: ReadonlySet<string>;
 	minutes: number;
 	now: number;
 	date: string;
@@ -494,6 +496,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 	const candidates: PlanCandidate[] = [];
 	input.topics.forEach((topic, topicIndex) => {
+		if (input.fullyPausedTopicIds?.has(topic.id)) return;
 		const courseEntry = courseById.get(topic.courseId);
 		if (!courseEntry) return;
 		const prerequisitesMet = topic.prerequisites.every((id) => {

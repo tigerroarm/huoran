@@ -53,6 +53,7 @@ export function learningAgendaGet(request: Request): Response {
 				questions: store.questionIndex(courseId),
 				attempts: store.attemptIndex(courseId),
 				questionViews: store.recentQuestionViews(now, DAY_MS),
+				fullyPausedTopicIds: store.fullyPausedTopicIds(courseId),
 				now,
 				timeZone,
 				minutes,

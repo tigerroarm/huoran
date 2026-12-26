@@ -54,6 +54,7 @@ export interface ExamAgendaInput {
 	questions: PlanningQuestion[];
 	attempts: PlanningAttempt[];
 	questionViews?: PlanLearningInput["questionViews"];
+	fullyPausedTopicIds?: PlanLearningInput["fullyPausedTopicIds"];
 	now: number;
 	timeZone?: string;
 	/** 只缩短今天的临时预算；未来日期仍按课程日常时长。 */
@@ -207,12 +208,13 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 	const stages = new Set<LearningTopic["stage"]>(policy.prerequisiteStages ?? DEFAULT_PREREQUISITE_STAGES);
 
 	const todayPlan = status === "active"
-		? input.todayPlan ?? planLearning({
+		? input.todayPlan?.filter(task => !input.fullyPausedTopicIds?.has(task.topicId)) ?? planLearning({
 			courses: [course],
 			topics,
 			questions,
 			attempts,
 			questionViews: input.questionViews,
+			fullyPausedTopicIds: input.fullyPausedTopicIds,
 			minutes: todayMinutes,
 			now: input.now,
 			date: today,
@@ -269,7 +271,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 
 		for (const topic of topics) {
 			const step = pending.get(topic.id);
-			if (!step) continue;
+			if (!step || input.fullyPausedTopicIds?.has(topic.id)) continue;
 			if (step.kind === "review" && !step.overdue) {
 				if (step.dueDay === undefined) continue;
 				// 真实到期日之前绝不提前排复习；错过当天后可在后续日期按已到期补排。
@@ -313,7 +315,9 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 		unplaced.push({
 			topicId: topic.id,
 			title: topic.title,
-			reason: unplacedReason(topic, step, through, topicById, stages, placedDayByTopic),
+			reason: input.fullyPausedTopicIds?.has(topic.id)
+				? "这个知识点的题目已全部暂停。可在课程里恢复或补充新题。"
+				: unplacedReason(topic, step, through, topicById, stages, placedDayByTopic),
 		});
 	}
 

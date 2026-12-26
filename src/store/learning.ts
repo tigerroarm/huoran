@@ -331,6 +331,15 @@ export class LearningLedger {
 		return topicId === undefined ? this.#read<GradedAttempt>("SELECT body FROM attempts ORDER BY at, rowid")
 			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
 	}
+	/** 只检查有暂停记录的知识点，区分「全部暂停」与原本就没有题目的课程大纲。 */
+	fullyPausedTopicIds(courseId?: string): Set<string> {
+		const scope = courseId === undefined ? "" : "WHERE q.topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		const rows = this.#db.prepare(`SELECT q.topic_id FROM paused_questions p JOIN questions q ON q.id=p.question_id
+			${scope} GROUP BY q.topic_id
+			HAVING count(*) = (SELECT count(*) FROM questions all_q WHERE all_q.topic_id=q.topic_id)`)
+			.all(...(courseId === undefined ? [] : [courseId]));
+		return new Set(rows.map(row => String(row.topic_id)));
+	}
 	questionIndex(courseId?: string): PlanningQuestion[] {
 		const scope = courseId === undefined ? "" : "topic_id IN (SELECT id FROM topics WHERE course_id=?) AND ";
 		return this.#db.prepare(`SELECT id, topic_id FROM questions INDEXED BY summary_questions

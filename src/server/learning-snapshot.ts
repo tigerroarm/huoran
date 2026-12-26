@@ -115,6 +115,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
 		attempts: attempts.filter(attempt => activeTopicIds.has(attempt.topicId)),
 		questionViews: store.recentQuestionViews(now, DAY_MS),
+		fullyPausedTopicIds: store.fullyPausedTopicIds(options.courseId),
 		minutes, now, date: options.planningDate ?? date,
 	}, store.policy());
 	return {
