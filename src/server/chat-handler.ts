@@ -80,6 +80,8 @@ import type {CallUsage} from "../core/contracts.ts";
 import { latestLearnerQuestion, learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
 import { searchKnowledge } from "./huoran-knowledge.ts";
 import { normalizeBrowserTimeZone, studyPlan } from "./study-plan.ts";
+import { createGuardedRememberLearner } from "../agent/tools/remember.ts";
+import { createPlanMemoryTurnState, markStudyPlanPort } from "../agent/tools/study-plan.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -500,8 +502,18 @@ export async function handleChatInput(
 
 	// 浏览器时区只用于当次聊天的 study_plan 日期估算，不写入会话或全局状态。
 	const requestBrowserTimeZone = normalizeBrowserTimeZone(browserTimeZone);
-	const queryStudyPlan = (query: Parameters<typeof studyPlan>[0]) =>
-		studyPlan(query, requestBrowserTimeZone ? { browserTimeZone: requestBrowserTimeZone } : undefined);
+	// 每轮新建一次计划边界：进入 study_plan 后，本轮默认拒绝把临时预算/相对日期/档案状态写成长期目标、经历或偏好；下一轮自然恢复。
+	const planMemoryTurnState = createPlanMemoryTurnState();
+	const queryStudyPlan = markStudyPlanPort(
+		(query: Parameters<typeof studyPlan>[0]) =>
+			studyPlan(query, requestBrowserTimeZone ? { browserTimeZone: requestBrowserTimeZone } : undefined),
+		planMemoryTurnState,
+	);
+	const rememberLearner = createGuardedRememberLearner((input) => {
+		// scope 只用于本轮工具边界判断，不写入学习记忆条目。
+		const { scope: _scope, ...fact } = input;
+		return rememberLearnerFact({ ...fact, sourceChatId: chatId });
+	}, planMemoryTurnState);
 
 	// The input's native appends (pure; the honest 400 for an answer with no
 	// pending question call). Computed BEFORE beginTurn so a refused input
@@ -754,6 +766,7 @@ export async function handleChatInput(
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
 		extraSystemContext: learningMemoryPrompt(latestLearnerQuestion(agentMessages)),
+		planMemoryTurnState,
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -783,7 +796,7 @@ export async function handleChatInput(
 							searchAvailable,
 						},
 						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
 					},
 					agentOpts,
@@ -798,7 +811,7 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
 						studyPlan: queryStudyPlan,
 					},
@@ -815,7 +828,7 @@ export async function handleChatInput(
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
 						// 直接答疑读取真实学习档案排计划；普通 probe 不注入。
 						...(agentOpts.direct ? { studyPlan: queryStudyPlan } : {}),
