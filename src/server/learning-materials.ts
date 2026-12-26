@@ -86,7 +86,6 @@ const OWNED_FILES = [META_FILE, TEXT_FILE, ORIGINAL_FILE, PROOFREADING_FILE] as 
 const KINDS: readonly LearningMaterialKind[] = ["pdf", "markdown", "text", "srt", "vtt", "html", "docx", "pptx", "image", "video"];
 const REVIEW_NOTICES = new Set([OCR_REVIEW_NOTICE, TRANSCRIPT_REVIEW_NOTICE]);
 const LOCK_PREFIX = ".tmp-lock-";
-const LOCK_WAIT_MS = 2000;
 const LOCK_STALE_MS = 30_000;
 
 export function isValidLearningMaterialId(id: string): boolean {
@@ -426,14 +425,9 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 	} : undefined);
 }
 
-function sleepSync(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 /** 同一进程与多 worker 共用目录内独占锁文件；锁文件放在资料目录外，不污染删除白名单。 */
 function withMaterialLock<T>(id: string, work: () => T): T {
 	const lockPath = path.join(DIR, `${LOCK_PREFIX}${id}`);
-	const deadline = Date.now() + LOCK_WAIT_MS;
 	for (;;) {
 		try {
 			const fd = fs.openSync(lockPath, "wx", 0o600);
@@ -459,10 +453,8 @@ function withMaterialLock<T>(id: string, work: () => T): T {
 				if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
 				throw statError;
 			}
-			if (Date.now() >= deadline) {
-				throw new LearningMaterialError("资料正在被修改，请稍后重试。", 409);
-			}
-			sleepSync(10);
+			// 让客户端保留草稿并重试，避免同步等待锁时阻塞同一进程里的其他学习请求。
+			throw new LearningMaterialError("资料正在被修改，请稍后重试。", 409);
 		}
 	}
 	try {

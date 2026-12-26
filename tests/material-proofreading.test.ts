@@ -585,6 +585,23 @@ main().catch((error) => { console.error(error); process.exitCode = 1; });
 	assert.ok(finalDetail.body.text === "多进程 A" || finalDetail.body.text === "多进程 B");
 });
 
+it("其他进程正在校对时立即返回冲突，保留原稿并允许过期锁恢复", async () => {
+	const { id, revision } = seedMedia({ kind: "image", text: "未校对原文" });
+	const lock = path.join(materialsDir, ".tmp-lock-" + id);
+	fs.writeFileSync(lock, "another worker");
+	const start = performance.now();
+	const input = { id, revision, text: "核对后的文字" };
+	assert.equal((await callPatch(input)).response.status, 409);
+	assert.ok(performance.now() - start < 1000, "不能阻塞 Node 事件循环等待文件锁");
+	assert.equal(readLearningMaterial(id)?.text, "未校对原文");
+	assert.equal(fs.readFileSync(lock, "utf8"), "another worker");
+	const stale = new Date(Date.now() - 60_000);
+	fs.utimesSync(lock, stale, stale);
+	assert.equal((await callPatch(input)).response.status, 200);
+	assert.equal(readLearningMaterial(id)?.text, input.text);
+	assert.ok(!fs.existsSync(lock));
+});
+
 it("整个校对测试过程未发起任何网络请求", () => {
 	assert.equal(networkCalls, 0);
 });

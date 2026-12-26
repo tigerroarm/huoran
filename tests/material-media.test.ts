@@ -393,6 +393,7 @@ it("PNG/JPG/WEBP 板书照片用本机 Tesseract 识别，结果标为待核对�
 			assert.equal(last.stdinHead, bytes.subarray(0, 8).toString("hex"));
 			assert.deepEqual((last.args as string[]).slice(0, 5), ["stdin", "stdout", "-l", "chi_sim+eng", "--tessdata-dir"]);
 			assert.equal((last.args as string[])[5], tessdataDir);
+			assert.deepEqual((last.args as string[]).slice(6), ["--psm", "6"]);
 			assert.equal(last.cwdMode, 0o700);
 			assert.equal(last.homeMode, 0o700);
 			const env = last.env as Record<string, string>;

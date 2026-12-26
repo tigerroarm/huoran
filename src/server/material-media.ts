@@ -443,6 +443,8 @@ export async function recognizeMaterialImage(
 		try {
 			const args = ["stdin", "stdout", "-l", config.lang];
 			if (config.tessdataDir) args.push("--tessdata-dir", config.tessdataDir);
+			// 默认按一块板书排版，避免自动分栏把相邻中文行拆开、误判语种。
+			args.push("--psm", "6");
 			let result: { stdout: Buffer; stderr: string };
 			try {
 				result = await runProcess({
