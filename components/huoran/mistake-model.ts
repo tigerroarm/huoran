@@ -7,6 +7,9 @@ import {
 	type LearningTopic,
 } from "@/src/core";
 
+/** 新后端在错选对应干扰项有结构化短标签时返回；当前分支先用局部交叉类型兼容。 */
+export type GradedAttemptWithErrorPattern = GradedAttempt & { errorPattern?: string };
+
 export type MistakeStatus = "pending" | "reviewing" | "resolved";
 export type MistakeStatusFilter = "all" | "open" | "reviewing" | "resolved";
 
@@ -28,6 +31,16 @@ export interface MistakeViewItem {
 	resolved: boolean;
 	/** 同一错因（与最近一次答错原因一致）在历史中出现的次数。 */
 	repeatedErrorCount: number;
+	/** 最近一次选择的结构化错因短标签；旧快照无此字段或最新一次答对时缺省。 */
+	errorPattern?: string;
+	/**
+	 * 同课程同知识点内按 errorPattern 完全一致聚合出至少 2 道不同的待独立订正原题时，
+	 * 仅该组最近一题携带，用于跨题卡点提醒。
+	 */
+	sharedErrorPattern?: {
+		pattern: string;
+		questionCount: number;
+	};
 	/** 复习历史按时间倒序排列，最近一次在最前。 */
 	orderedHistory: GradedAttempt[];
 }
@@ -62,13 +75,39 @@ export function parseMistakeQuery(
 	};
 }
 
-/** 统计与最近一次答错原因相同的历史答错次数；原因为空时返回 0。 */
+/** 后端或界面在缺少具体误区时写入的通用占位，不能当作“同一错因”统计或聚合。 */
+const GENERIC_ERROR_REASONS = new Set([
+	"所选答案与题目给出的解法不符。",
+	"与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。",
+]);
+
+/** 读取结构化错因短标签：只接受字符串并去除首尾空白，不接受通用占位文本。 */
+export function readErrorPattern(attempt: GradedAttempt | undefined): string | undefined {
+	if (!attempt || attempt.correct) return undefined;
+	const raw = (attempt as GradedAttemptWithErrorPattern).errorPattern;
+	if (typeof raw !== "string") return undefined;
+	const pattern = raw.trim();
+	if (!pattern || GENERIC_ERROR_REASONS.has(pattern)) return undefined;
+	return pattern;
+}
+
+/** 每题只看最新一次选择（含看提示/解法后的作答）；最新一次答对则没有错误类型。 */
+function latestAttemptOf(mistake: LearningMistake): GradedAttempt {
+	let latest = mistake.attempt;
+	for (const entry of mistake.history) {
+		// 同一时间戳以 history 中靠后的记录为准，保持稳定且不回退到旧错因。
+		if (entry.at >= latest.at) latest = entry;
+	}
+	return latest;
+}
+
+/** 统计与最近一次答错原因相同的历史答错次数；原因为空或通用占位时返回 0。 */
 export function countRepeatedErrorReason(
 	history: readonly GradedAttempt[],
 	latestError: string | undefined,
 ): number {
 	const reason = latestError?.trim();
-	if (!reason) return 0;
+	if (!reason || GENERIC_ERROR_REASONS.has(reason)) return 0;
 	return history.filter((entry) => !entry.correct && entry.error?.trim() === reason).length;
 }
 
@@ -96,17 +135,64 @@ const STATUS_ORDER: Record<MistakeStatus, number> = {
 	resolved: 2,
 };
 
+/** 同课程同知识点下，按去外部空白的 errorPattern 完全一致聚出跨题提醒，仅标记最近一题。 */
+function attachSharedErrorPatterns(items: MistakeViewItem[]): void {
+	const groups = new Map<string, {
+		pattern: string;
+		byQuestion: Map<string, { item: MistakeViewItem; at: number }>;
+	}>();
+	for (const item of items) {
+		// 只统计当前仍待独立订正的原题，已订正待复习与已解决不参与。
+		if (item.status !== "pending" || !item.errorPattern) continue;
+		// 组键同时绑定课程与知识点，避免跨课、跨知识点或相似描述被混算。
+		const key = JSON.stringify([item.course?.id ?? "", item.mistake.question.topicId, item.errorPattern]);
+		let group = groups.get(key);
+		if (!group) {
+			group = { pattern: item.errorPattern, byQuestion: new Map() };
+			groups.set(key, group);
+		}
+		const questionId = item.mistake.question.id;
+		const at = item.mistake.attempt.at;
+		const existing = group.byQuestion.get(questionId);
+		// 同题重复记录只算一道；保留最近一条用于确定代表题。
+		if (!existing || at >= existing.at) {
+			group.byQuestion.set(questionId, { item, at });
+		}
+	}
+
+	for (const group of groups.values()) {
+		if (group.byQuestion.size < 2) continue;
+		let representative: { item: MistakeViewItem; at: number } | undefined;
+		for (const entry of group.byQuestion.values()) {
+			if (
+				!representative
+				|| entry.at > representative.at
+				|| (entry.at === representative.at
+					&& entry.item.mistake.question.id < representative.item.mistake.question.id)
+			) {
+				representative = entry;
+			}
+		}
+		if (!representative) continue;
+		representative.item.sharedErrorPattern = {
+			pattern: group.pattern,
+			questionCount: group.byQuestion.size,
+		};
+	}
+}
+
 /** 将后端 LearningMistake 列表与课程/知识点索引组装为视图模型，待订正、待复习排在前。 */
 export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewItem[] {
 	const topicMap = new Map<string, LearningTopic>(snapshot.topics.map((t) => [t.id, t]));
 	const courseMap = new Map<string, LearningCourse>(snapshot.courses.map((c) => [c.id, c]));
 
-	return snapshot.mistakes
+	const items = snapshot.mistakes
 		.map((mistake) => {
 			const topic = topicMap.get(mistake.question.topicId);
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
 			const orderedHistory = [...mistake.history].sort((a, b) => b.at - a.at);
 			const status = deriveMistakeStatus(mistake);
+			const errorPattern = readErrorPattern(latestAttemptOf(mistake));
 			return {
 				mistake,
 				topic,
@@ -117,8 +203,9 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 				status,
 				resolved: status === "resolved",
 				repeatedErrorCount: countRepeatedErrorReason(mistake.history, mistake.attempt.error),
+				...(errorPattern ? { errorPattern } : {}),
 				orderedHistory,
-			};
+			} satisfies MistakeViewItem;
 		})
 		.sort((left, right) => {
 			if (left.status !== right.status) {
@@ -126,6 +213,8 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 			}
 			return right.mistake.attempt.at - left.mistake.attempt.at;
 		});
+	attachSharedErrorPatterns(items);
+	return items;
 }
 
 /** 按解决状态、课程、知识点与关键字过滤错题列表。 */
@@ -147,6 +236,7 @@ export function filterMistakeItems(
 				item.courseTitle ?? "",
 				item.mistake.attempt.error ?? "",
 				item.mistake.attempt.reasoning ?? "",
+				item.errorPattern ?? "",
 			]
 				.join("\n")
 				.toLowerCase();

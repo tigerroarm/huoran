@@ -13,6 +13,7 @@ import {
 	deriveMistakeStatus,
 	filterMistakeItems,
 	parseMistakeQuery,
+	type GradedAttemptWithErrorPattern,
 } from "../components/huoran/mistake-model.ts";
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
@@ -809,6 +810,431 @@ describe("错题三态与重复错因契约", () => {
 				"pending",
 			);
 		}
+	});
+});
+
+describe("错题本同知识点跨题错因标签", () => {
+	const chainCourse = { id: "course-calc", title: "高等数学", goal: "", minutes: 10, createdAt: 1 };
+
+	function makeTopic(id = "topic-chain", courseId = "course-calc", title = "链式法则") {
+		return {
+			id,
+			courseId,
+			title,
+			stage: "guided" as const,
+			attempts: 1,
+			independentCorrect: 0,
+			activeErrors: 1,
+			reason: "",
+			prerequisites: [],
+		};
+	}
+
+	function makeQuestion(id: string, topicId = "topic-chain"): PracticeQuestion {
+		return {
+			id,
+			topicId,
+			prompt: `求复合函数的导数（题目 ${id}）`,
+			options: ["正确选项", "第一干扰项", "第二干扰项", "第三干扰项"],
+			source: "course",
+			hasHint: false,
+		};
+	}
+
+	function makeAttempt(input: {
+		id: string;
+		questionId: string;
+		topicId?: string;
+		at: number;
+		choice?: number;
+		error?: string;
+		errorPattern?: string;
+		correct?: boolean;
+		assistance?: GradedAttempt["assistance"];
+	}): GradedAttemptWithErrorPattern {
+		return {
+			id: input.id,
+			at: input.at,
+			questionId: input.questionId,
+			topicId: input.topicId ?? "topic-chain",
+			choice: input.choice ?? 1,
+			answer: 0,
+			correct: input.correct ?? false,
+			assistance: input.assistance ?? "none",
+			kind: "practice",
+			...(input.error !== undefined ? { error: input.error } : {}),
+			...(input.errorPattern !== undefined ? { errorPattern: input.errorPattern } : {}),
+			explanation: `解析_${input.id}`,
+		};
+	}
+
+	function makePatternSnapshot(options: {
+		mistakes: Array<{
+			question: PracticeQuestion;
+			attempt: GradedAttemptWithErrorPattern;
+			history: GradedAttemptWithErrorPattern[];
+			resolvedAt?: number;
+		}>;
+		topics?: ReturnType<typeof makeTopic>[];
+		courses?: Array<typeof chainCourse>;
+		questions?: PracticeQuestion[];
+	}): LearningSnapshot {
+		return {
+			courses: options.courses ?? [chainCourse],
+			topics: options.topics ?? [makeTopic()],
+			questions: options.questions ?? options.mistakes.map((entry) => entry.question),
+			mistakes: options.mistakes,
+			plan: [],
+			minutes: 10,
+			date: "2026-12-27",
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 0,
+				correctedToday: 0,
+				due: 0,
+				openErrors: 0,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		};
+	}
+
+	it("实测：3 道不同待订正原题同标签只在最近一题提示，去外部空白完全等值且不猜相似描述", () => {
+		const q1 = makeQuestion("chain-1");
+		const q2 = makeQuestion("chain-2");
+		const q3 = makeQuestion("chain-3");
+		const q4 = makeQuestion("chain-4");
+		const oldQ1 = makeAttempt({ id: "att-chain-1-old", questionId: q1.id, at: 400, errorPattern: "符号错误" });
+		const w1 = makeAttempt({ id: "att-chain-1", questionId: q1.id, at: 1000, errorPattern: "漏乘内层导数" });
+		const oldQ2 = makeAttempt({ id: "att-chain-2-old", questionId: q2.id, at: 500, errorPattern: "漏乘内层导" });
+		const w2 = makeAttempt({ id: "att-chain-2", questionId: q2.id, at: 2000, errorPattern: "  漏乘内层导数 \n" });
+		const w3 = makeAttempt({ id: "att-chain-3", questionId: q3.id, at: 3000, errorPattern: "漏乘内层导数" });
+		const w4 = makeAttempt({ id: "att-chain-4", questionId: q4.id, at: 4000, errorPattern: "漏乘内层导数。" });
+		const snapshot = makePatternSnapshot({
+			mistakes: [
+				{ question: q1, attempt: w1, history: [oldQ1, w1] },
+				{ question: q2, attempt: w2, history: [oldQ2, w2] },
+				{ question: q3, attempt: w3, history: [w3] },
+				{ question: q4, attempt: w4, history: [w4] },
+			],
+		});
+
+		const items = buildMistakeViewItems(snapshot);
+		const byId = new Map(items.map((item) => [item.mistake.question.id, item]));
+		assert.deepEqual(
+			byId.get("chain-3")?.sharedErrorPattern,
+			{ pattern: "漏乘内层导数", questionCount: 3 },
+			"3 道不同题完全等值时仅在最近一题给出数量提示",
+		);
+		assert.equal(byId.get("chain-1")?.sharedErrorPattern, undefined);
+		assert.equal(byId.get("chain-2")?.sharedErrorPattern, undefined);
+		assert.equal(
+			byId.get("chain-4")?.sharedErrorPattern,
+			undefined,
+			"多一个句号也必须是不同标签，绝不能按相似描述猜测",
+		);
+		assert.equal(byId.get("chain-2")?.errorPattern, "漏乘内层导数", "只去外部空白");
+		assert.equal(
+			byId.get("chain-1")?.errorPattern,
+			"漏乘内层导数",
+			"每题只看最新一次选择，不沿用更早的旧错因",
+		);
+	});
+
+	it("过滤：只统计仍待独立订正的原题，排除已订正待复习/已解决/跨课/其它知识点/同题重复，且按标签可检索", () => {
+		const q1 = makeQuestion("filter-1", "topic-chain");
+		const q2 = makeQuestion("filter-2", "topic-chain");
+		const q3 = makeQuestion("filter-3", "topic-chain");
+		const q4 = makeQuestion("filter-4", "topic-chain");
+		const q5 = makeQuestion("filter-5", "topic-other");
+		const q6 = makeQuestion("filter-6", "topic-chain-c2");
+		const w1 = makeAttempt({ id: "att-f1", questionId: q1.id, at: 1000, errorPattern: "漏乘内层导数" });
+		const w2 = makeAttempt({ id: "att-f2", questionId: q2.id, at: 2000, errorPattern: "漏乘内层导数" });
+		const w3 = makeAttempt({ id: "att-f3", questionId: q3.id, at: 3000, errorPattern: "漏乘内层导数" });
+		const ok3 = makeAttempt({
+			id: "att-f3-ok",
+			questionId: q3.id,
+			at: 3500,
+			choice: 0,
+			correct: true,
+		});
+		const w4 = makeAttempt({ id: "att-f4", questionId: q4.id, at: 4000, errorPattern: "漏乘内层导数" });
+		const w5 = makeAttempt({ id: "att-f5", questionId: q5.id, topicId: "topic-other", at: 5000, errorPattern: "漏乘内层导数" });
+		const w6 = makeAttempt({ id: "att-f6", questionId: q6.id, topicId: "topic-chain-c2", at: 6000, errorPattern: "漏乘内层导数" });
+		const q7 = makeQuestion("filter-7", "topic-chain");
+		const w7 = makeAttempt({ id: "att-f7", questionId: q7.id, at: 3700, errorPattern: "漏乘内层导数" });
+		const hintCorrect7 = makeAttempt({
+			id: "att-f7-hint",
+			questionId: q7.id,
+			at: 3800,
+			choice: 0,
+			correct: true,
+			assistance: "hint",
+		});
+		const snapshot = makePatternSnapshot({
+			topics: [
+				makeTopic("topic-chain", "course-calc", "链式法则"),
+				makeTopic("topic-other", "course-calc", "乘积法则"),
+				makeTopic("topic-chain-c2", "course-algebra", "链式法则"),
+			],
+			courses: [
+				chainCourse,
+				{ id: "course-algebra", title: "线性代数", goal: "", minutes: 10, createdAt: 2 },
+			],
+			mistakes: [
+				{ question: q1, attempt: w1, history: [w1] },
+				{ question: q2, attempt: w2, history: [w2] },
+				{ question: q3, attempt: w3, history: [w3, ok3] },
+				{ question: q4, attempt: w4, history: [w4], resolvedAt: 4500 },
+				{ question: q5, attempt: w5, history: [w5] },
+				{ question: q6, attempt: w6, history: [w6] },
+				{ question: q7, attempt: w7, history: [w7, hintCorrect7] },
+			],
+		});
+
+		const items = buildMistakeViewItems(snapshot);
+		const byId = new Map(items.map((item) => [item.mistake.question.id, item]));
+		assert.equal(byId.get("filter-3")?.status, "reviewing");
+		assert.equal(byId.get("filter-4")?.status, "resolved");
+		assert.equal(byId.get("filter-7")?.status, "pending");
+		assert.equal(
+			byId.get("filter-7")?.errorPattern,
+			undefined,
+			"最新一次选择是看提示后答对时没有错误类型，不沿用更早的错因标签",
+		);
+		assert.deepEqual(
+			byId.get("filter-2")?.sharedErrorPattern,
+			{ pattern: "漏乘内层导数", questionCount: 2 },
+			"只有 2 道仍待独立订正的同课同知识点原题参与计数",
+		);
+		for (const excluded of ["filter-1", "filter-3", "filter-4", "filter-5", "filter-6", "filter-7"]) {
+			assert.equal(
+				byId.get(excluded)?.sharedErrorPattern,
+				undefined,
+				`${excluded} 不得成为跨题提醒代表或混入其它分组`,
+			);
+		}
+
+		const filtered = filterMistakeItems(items, {
+			status: "open",
+			courseId: "",
+			topicId: "",
+			query: "漏乘内层导数",
+		});
+		assert.deepEqual(
+			filtered.map((item) => item.mistake.question.id).sort(),
+			["filter-1", "filter-2", "filter-5", "filter-6"],
+			"按标签可检索到所有待订正同标签原题",
+		);
+		const scoped = filterMistakeItems(items, {
+			status: "open",
+			courseId: "course-calc",
+			topicId: "topic-chain",
+			query: "漏乘内层导数",
+		});
+		assert.deepEqual(
+			scoped.map((item) => item.mistake.question.id),
+			["filter-2", "filter-1"],
+			"课程与知识点筛选仍按原契约收窄",
+		);
+
+		const duplicateAttempt = makeAttempt({
+			id: "att-f1-dup",
+			questionId: q1.id,
+			at: 1500,
+			errorPattern: "漏乘内层导数",
+		});
+		const duplicateSnapshot = makePatternSnapshot({
+			mistakes: [
+				{ question: q1, attempt: w1, history: [w1] },
+				{ question: q1, attempt: duplicateAttempt, history: [w1, duplicateAttempt] },
+				{ question: q2, attempt: w2, history: [w2] },
+			],
+		});
+		const duplicateItems = buildMistakeViewItems(duplicateSnapshot);
+		const duplicateRepresentative = duplicateItems.find((item) => item.mistake.question.id === "filter-2");
+		assert.equal(
+			duplicateRepresentative?.sharedErrorPattern?.questionCount,
+			2,
+			"同题重复记录只算一道原题",
+		);
+	});
+
+	it("隐私：未主动展开错因与解法前 DOM 不出现具体标签，展开后可见、收起后消失", async () => {
+		const q1 = makeQuestion("private-1");
+		const q2 = makeQuestion("private-2");
+		const w1 = makeAttempt({
+			id: "att-p1",
+			questionId: q1.id,
+			at: 1000,
+			errorPattern: "漏乘内层导数",
+			error: "答错但未写具体标签",
+		});
+		const w2 = makeAttempt({
+			id: "att-p2",
+			questionId: q2.id,
+			at: 2000,
+			errorPattern: "漏乘内层导数",
+			error: "答错但未写具体标签",
+		});
+		const snapshot = makePatternSnapshot({
+			mistakes: [
+				{ question: q1, attempt: w1, history: [w1] },
+				{ question: q2, attempt: w2, history: [w2] },
+			],
+		});
+		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+
+		const reminder = document.querySelector<HTMLElement>('[data-testid="mistake-shared-pattern-private-2"]');
+		assert.ok(reminder, "最近一题展示跨题卡点提醒");
+		assert.match(reminder.textContent ?? "", /有 2 道题可能卡在同一步/);
+		assert.match(reminder.textContent ?? "", /展开“查看错因与解法”可看标签/);
+		assert.equal(document.querySelector('[data-testid="mistake-shared-pattern-private-1"]'), null);
+		assert.ok(
+			!document.body.innerHTML.includes("漏乘内层导数"),
+			"未主动展开前 DOM 文本与属性均不得出现具体标签",
+		);
+		assert.equal(document.querySelector('[data-testid="mistake-error-pattern-private-2"]'), null);
+
+		await click('[data-testid="mistake-toggle-history-private-2"]');
+		assert.ok(
+			!document.body.innerHTML.includes("漏乘内层导数"),
+			"只展开复习历史不得提前泄露结构化标签",
+		);
+
+		await click('[data-testid="mistake-toggle-solution-private-2"]');
+		assert.match(
+			document.querySelector('[data-testid="mistake-error-pattern-private-2"]')?.textContent ?? "",
+			/错因标签：漏乘内层导数/,
+		);
+		assert.match(
+			document.querySelector('[data-testid="mistake-shared-pattern-private-2"]')?.textContent ?? "",
+			/可点“练一道变式”直接练这一处/,
+		);
+
+		await click('[data-testid="mistake-toggle-solution-private-2"]');
+		assert.ok(
+			!document.body.innerHTML.includes("漏乘内层导数"),
+			"收起错因与解法后标签必须再次从 DOM 消失",
+		);
+	});
+
+	it("动作：复用已有“练一道变式”直接练代表题这一处，不新增按钮或请求类型", async () => {
+		const q1 = makeQuestion("action-1");
+		const q2 = makeQuestion("action-2");
+		const q3 = makeQuestion("action-3");
+		const variant: PracticeQuestion = {
+			id: "action-variant",
+			topicId: "topic-chain",
+			prompt: "变式：链式法则专项",
+			options: ["正确选项", "干扰项"],
+			source: "generated",
+			hasHint: true,
+		};
+		const w1 = makeAttempt({ id: "att-a1", questionId: q1.id, at: 1000, errorPattern: "漏乘内层导数" });
+		const w2 = makeAttempt({ id: "att-a2", questionId: q2.id, at: 2000, errorPattern: "漏乘内层导数" });
+		const w3 = makeAttempt({ id: "att-a3", questionId: q3.id, at: 3000, errorPattern: "漏乘内层导数" });
+		const makeSnapshot = (withVariant: boolean) => makePatternSnapshot({
+			mistakes: [
+				{ question: q1, attempt: w1, history: [w1] },
+				{ question: q2, attempt: w2, history: [w2] },
+				{ question: q3, attempt: w3, history: [w3] },
+			],
+			questions: withVariant ? [q1, q2, q3, variant] : [q1, q2, q3],
+		});
+
+		let created = false;
+		const commands: LearningCommand[] = [];
+		const requests: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+			requests.push(`${init?.method ?? "GET"} ${url}`);
+			if (!init?.method || init.method === "GET") {
+				return Response.json(makeSnapshot(created));
+			}
+			const cmd = JSON.parse(String(init.body)) as LearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "generate") {
+				assert.equal(cmd.topicId, "topic-chain");
+				assert.equal(cmd.variantOf, "action-3", "变式围绕最近代表题直接练这一处");
+				created = true;
+				return Response.json({ questionId: variant.id });
+			}
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		const reminder = document.querySelector<HTMLElement>('[data-testid="mistake-shared-pattern-action-3"]');
+		assert.ok(reminder);
+		assert.equal(reminder.querySelector("button, a"), null, "提醒内不重复堆叠动作按钮");
+		assert.equal(
+			document.querySelectorAll('[data-testid="mistake-variant-btn-action-3"]').length,
+			1,
+			"复用卡片已有“练一道变式”按钮",
+		);
+
+		await click('[data-testid="mistake-variant-btn-action-3"]');
+		assert.match(
+			document.querySelector('[data-testid="mistake-inline-practice-action-3"]')?.textContent ?? "",
+			/变式：链式法则专项/,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["generate", "start"]);
+		assert.equal(requests.filter((line) => line.startsWith("POST")).length, 2);
+		assert.ok(
+			requests.every((line) => line.includes("/api/huoran/learning")),
+			"只复用既有 learning 接口，不新增模型或其它请求",
+		);
+	});
+
+	it("回退：旧后端缺 errorPattern 不猜跨题提醒，通用占位错因不谎报同一错因且空/非字符串标签忽略", async () => {
+		const q1 = makeQuestion("fallback-1");
+		const q2 = makeQuestion("fallback-2");
+		const q3 = makeQuestion("fallback-3");
+		const genericError = "所选答案与题目给出的解法不符。";
+		const specificError = "漏乘内层导数";
+		const genericOld = makeAttempt({ id: "att-fb1-old", questionId: q1.id, at: 500, error: genericError });
+		const genericLatest = makeAttempt({ id: "att-fb1", questionId: q1.id, at: 1000, error: genericError });
+		const specificOld = makeAttempt({ id: "att-fb2-old", questionId: q2.id, at: 600, error: specificError });
+		const specificLatest = makeAttempt({ id: "att-fb2", questionId: q2.id, at: 2000, error: specificError });
+		const blankPattern = makeAttempt({ id: "att-fb3", questionId: q3.id, at: 3000, error: specificError, errorPattern: "   " });
+		const malformedPattern = {
+			...makeAttempt({ id: "att-fb4", questionId: "fallback-4", at: 4000, error: specificError }),
+			errorPattern: 42 as unknown as string,
+		};
+		const q4 = makeQuestion("fallback-4");
+		const snapshot = makePatternSnapshot({
+			mistakes: [
+				{ question: q1, attempt: genericLatest, history: [genericOld, genericLatest] },
+				{ question: q2, attempt: specificLatest, history: [specificOld, specificLatest] },
+				{ question: q3, attempt: blankPattern, history: [blankPattern] },
+				{ question: q4, attempt: malformedPattern, history: [malformedPattern] },
+			],
+		});
+
+		const items = buildMistakeViewItems(snapshot);
+		const byId = new Map(items.map((item) => [item.mistake.question.id, item]));
+		assert.equal(byId.get("fallback-1")?.repeatedErrorCount, 0, "通用占位错因不得统计为同一错因");
+		assert.equal(byId.get("fallback-2")?.repeatedErrorCount, 2, "原有具体错因单题统计必须保留");
+		for (const id of ["fallback-1", "fallback-2", "fallback-3", "fallback-4"]) {
+			assert.equal(byId.get(id)?.sharedErrorPattern, undefined, "缺省、空白或非字符串标签都不得臆造跨题提醒");
+		}
+		assert.equal(byId.get("fallback-3")?.errorPattern, undefined);
+		assert.equal(byId.get("fallback-4")?.errorPattern, undefined);
+
+		const fetchMock: typeof fetch = async () => Response.json(snapshot);
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		assert.equal(document.querySelector('[data-testid^="mistake-shared-pattern-"]'), null);
+		assert.equal(document.querySelector('[data-testid="mistake-repeat-error-fallback-1"]'), null);
+		assert.match(
+			document.querySelector('[data-testid="mistake-repeat-error-fallback-2"]')?.textContent ?? "",
+			/同一错因已出现 2 次/,
+		);
+		assert.ok(
+			!document.body.textContent!.includes("有 2 道题可能卡在同一步"),
+			"旧接口缺少结构化标签时绝不能按自由文本猜同一错因",
+		);
 	});
 });
 

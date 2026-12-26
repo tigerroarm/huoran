@@ -14,6 +14,7 @@ import {
 	PlayIcon,
 	Repeat2Icon,
 	SparklesIcon,
+	WaypointsIcon,
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -54,7 +55,18 @@ export function MistakeCard({
 	onPinnedChange,
 	fetchImpl,
 }: MistakeCardProps) {
-	const { mistake, topicTitle, courseTitle, stageLabel, status, resolved, repeatedErrorCount, orderedHistory } = item;
+	const {
+		mistake,
+		topicTitle,
+		courseTitle,
+		stageLabel,
+		status,
+		resolved,
+		repeatedErrorCount,
+		errorPattern,
+		sharedErrorPattern,
+		orderedHistory,
+	} = item;
 	const { question, attempt } = mistake;
 
 	// 防泄题：默认不展开正确解法、错因与复习历史
@@ -239,6 +251,29 @@ export function MistakeCard({
 				</p>
 			)}
 
+			{/* 同知识点跨题提醒：展开前只给数量与查看提示，绝不在 DOM 中提前泄露具体标签 */}
+			{sharedErrorPattern && (
+				<div
+					data-testid={`mistake-shared-pattern-${question.id}`}
+					className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+				>
+					<WaypointsIcon
+						className="mt-0.5 size-3.5 shrink-0 text-[var(--semantic-stuck)]"
+						aria-hidden="true"
+					/>
+					<p className="min-w-0 flex-1 leading-relaxed">
+						<span className="font-medium text-[var(--text-primary)]">
+							同知识点有 {sharedErrorPattern.questionCount} 道题可能卡在同一步
+						</span>
+						<span className="text-[var(--text-muted)]">
+							{detailsOpen
+								? " · 可点“练一道变式”直接练这一处"
+								: " · 展开“查看错因与解法”可看标签"}
+						</span>
+					</p>
+				</div>
+			)}
+
 			{/* 操作栏：立即重练、变式、展开错因与解法、复习历史 */}
 			<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-4">
 				<div className="flex flex-wrap items-center gap-2">
@@ -342,6 +377,15 @@ export function MistakeCard({
 						<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
 							{attempt.error || "与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。"}
 						</p>
+						{errorPattern && (
+							<p
+								data-testid={`mistake-error-pattern-${question.id}`}
+								className="mt-1.5 text-xs text-[var(--text-secondary)]"
+							>
+								错因标签：
+								<span className="font-medium text-[var(--text-primary)]">{errorPattern}</span>
+							</p>
+						)}
 					</div>
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
