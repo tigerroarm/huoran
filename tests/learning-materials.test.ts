@@ -22,6 +22,7 @@ const { GET, POST, DELETE } = await import("../app/api/huoran/materials/route.ts
 const {
 	MAX_MATERIAL_BODY_BYTES,
 	MAX_MATERIAL_FILE_BYTES,
+	materialRevision,
 	readLearningMaterial,
 } = await import("../src/server/learning-materials.ts");
 
@@ -155,7 +156,7 @@ it("Markdown 导入、目录行号、列表、阅读、原件下载与删除形�
 	assert.deepEqual(listed.materials.find((item) => item.id === material.id), material);
 	const detail = await get(`?id=${material.id}`);
 	assert.equal(detail.status, 200);
-	assert.deepEqual(await detail.json(), { material, text: markdown });
+	assert.deepEqual(await detail.json(), { material, text: markdown, sourceRevision: materialRevision(material, markdown) });
 	assert.deepEqual(readLearningMaterial(material.id), { material, text: markdown });
 
 	const original = await get(`?id=${material.id}&original=1`);

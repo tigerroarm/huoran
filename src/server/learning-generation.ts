@@ -166,7 +166,7 @@ function bm25Source(
 	};
 }
 
-function validMaterialReference(
+export function validMaterialReference(
 	ref: MaterialReference,
 	materialId: string,
 	revision: string,
@@ -208,11 +208,8 @@ export function assertGeneratedMaterialCurrent(sourceId: string, ref: MaterialRe
 	if (record.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
 	if (!ref) return;
 	const revision = materialRevision(record.material, record.text);
-	if (ref.id !== record.material.id || ref.revision !== revision) {
-		throw new LearningError(MATERIAL_UPDATED, 409);
-	}
 	const lines = splitMaterialLines(record.text);
-	if (!Number.isSafeInteger(ref.line) || ref.line < 1 || ref.line > lines.length) {
+	if (!validMaterialReference(ref, record.material.id, revision, lines, materialLinePages(lines))) {
 		throw new LearningError(MATERIAL_UPDATED, 409);
 	}
 }

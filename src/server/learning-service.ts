@@ -5,8 +5,8 @@ import { learningGuidance } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse,
-	isMaterialAnchorLine, materialLinePages, splitMaterialLines } from "./learning-courses.ts";
-import { assertGeneratedMaterialCurrent, generatePracticeQuestion } from "./learning-generation.ts";
+	materialLinePages, splitMaterialLines } from "./learning-courses.ts";
+import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
 import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { actOnSession, getHelp, LearningError, recordReference, required, startPractice, submitPractice } from "./learning-session.ts";
@@ -42,13 +42,7 @@ function resolveQuestionReference(question: StoredQuestion): MaterialReference {
 	if (record.material.needsReview) throw new LearningError("这份资料尚未核对识别文字，暂时无法查看原文。", 409);
 	const revision = materialRevision(record.material, record.text);
 	const lines = splitMaterialLines(record.text);
-	const pages = materialLinePages(lines);
-	const page = ref.line >= 1 && ref.line <= lines.length ? pages[ref.line - 1] : undefined;
-	const raw = ref.line >= 1 && ref.line <= lines.length ? lines[ref.line - 1] : undefined;
-	if (ref.id !== record.material.id || ref.revision !== revision
-		|| !Number.isSafeInteger(ref.line) || ref.line < 1 || ref.line > lines.length
-		|| raw === undefined || !isMaterialAnchorLine(raw)
-		|| (ref.page !== undefined && ref.page !== page)) {
+	if (!validMaterialReference(ref, record.material.id, revision, lines, materialLinePages(lines))) {
 		throw new LearningError("资料已更新，这道题的原文定位已过期，请重新开始练习。", 409);
 	}
 	return { id: ref.id, line: ref.line, ...(ref.page !== undefined ? { page: ref.page } : {}), revision: ref.revision };
