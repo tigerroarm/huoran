@@ -1,0 +1,113 @@
+/**
+ * /api/huoran/materials — 本地学习资料的导入、阅读、原件下载与删除。
+ * multipart 只收一个 `file` 字段，请求体先按真实字节数做硬上限；
+ * 导入全程零模型、零外发；原件只以安全 attachment 返回。
+ */
+
+import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
+import {
+	LearningMaterialError,
+	MAX_MATERIAL_BODY_BYTES,
+	MAX_MATERIAL_FILE_BYTES,
+	deleteLearningMaterial,
+	importLearningMaterial,
+	isValidLearningMaterialId,
+	listLearningMaterials,
+	readLearningMaterial,
+	readLearningMaterialOriginal,
+} from "@/src/server";
+
+export const dynamic = "force-dynamic";
+
+function errorJson(error: string, status = 400): Response {
+	return Response.json({ error }, { status });
+}
+
+function downloadHeader(fileName: string): string {
+	const cleaned = fileName
+		.replace(/[\u0000-\u001f\u007f]/g, "")
+		.replace(/[\\/:*?"<>|]/g, "_")
+		.trim()
+		.slice(0, 200) || "material";
+	const extension = /\.[A-Za-z0-9]{1,10}$/.exec(cleaned)?.[0] ?? "";
+	const stem = extension ? cleaned.slice(0, -extension.length) : cleaned;
+	const asciiStem = stem.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_").trim().slice(0, 100) || "material";
+	const ascii = `${asciiStem}${extension.replace(/[^A-Za-z0-9.]/g, "")}`;
+	const encoded = encodeURIComponent(cleaned).replace(/['()*]/g, (char) =>
+		`%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
+	return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function unavailableId(id: string, missingMessage = "没有找到这份资料。"): Response | null {
+	if (!id) return errorJson("资料 id 无效。");
+	if (/[\\/\u0000-\u001f\u007f]/.test(id) || id === "." || id === ".." || id.includes("..")) {
+		return errorJson("资料 id 无效。");
+	}
+	if (!isValidLearningMaterialId(id)) return errorJson(missingMessage, 404);
+	return null;
+}
+
+export async function GET(request: Request) {
+	const params = new URL(request.url).searchParams;
+	if (!params.has("id")) {
+		return Response.json({ materials: listLearningMaterials() });
+	}
+	const id = params.get("id") ?? "";
+	const invalid = unavailableId(id);
+	if (invalid) return invalid;
+	const original = params.get("original");
+	if (original === "1" || original === "true") {
+		const file = readLearningMaterialOriginal(id);
+		if (!file) return errorJson("没有找到这份资料。", 404);
+		return new Response(new Uint8Array(file.bytes), {
+			status: 200,
+			headers: {
+				"content-type": "application/octet-stream",
+				"content-disposition": downloadHeader(file.fileName),
+				"x-content-type-options": "nosniff",
+				"cache-control": "no-store",
+			},
+		});
+	}
+	const record = readLearningMaterial(id);
+	if (!record) return errorJson("没有找到这份资料。", 404);
+	return Response.json(record);
+}
+
+export async function POST(request: Request) {
+	let form: FormData;
+	try {
+		form = await readBoundedFormData(request, MAX_MATERIAL_BODY_BYTES);
+	} catch (error) {
+		if (error instanceof FormBodyLimitError) return errorJson("上传内容过大，最大 25 MiB。", 413);
+		return errorJson("无法读取上传内容，请重新选择文件。");
+	}
+	const files = form.getAll("file");
+	if (files.length !== 1 || !(files[0] instanceof File)) {
+		return errorJson("请通过 file 字段上传一个文件。");
+	}
+	const file = files[0]!;
+	if (file.size > MAX_MATERIAL_FILE_BYTES) return errorJson("文件过大，最大 25 MiB。", 413);
+	try {
+		const material = await importLearningMaterial(file);
+		return Response.json({ material });
+	} catch (error) {
+		if (error instanceof LearningMaterialError) return errorJson(error.message, error.status);
+		return errorJson("导入资料失败。", 500);
+	}
+}
+
+export async function DELETE(request: Request) {
+	const id = new URL(request.url).searchParams.get("id") ?? "";
+	if (!id) return errorJson("缺少资料 id。");
+	const invalid = unavailableId(id);
+	if (invalid) return invalid;
+	try {
+		if (!deleteLearningMaterial(id)) return errorJson("没有找到这份资料。", 404);
+		return Response.json({ deleted: true });
+	} catch (error) {
+		if (error instanceof LearningMaterialError) return errorJson(error.message, error.status);
+		return errorJson("删除资料失败。", 500);
+	}
+}
