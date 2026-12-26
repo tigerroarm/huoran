@@ -2,20 +2,27 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import {
+	AlertTriangleIcon,
 	ArrowDownIcon,
 	ArrowUpIcon,
+	CheckCircle2Icon,
 	CheckSquareIcon,
 	GraduationCapIcon,
+	ListTreeIcon,
 	Loader2Icon,
+	MapPinIcon,
 	PlusIcon,
+	ScanTextIcon,
 	SquareIcon,
 	Trash2Icon,
+	Undo2Icon,
 	XIcon,
 } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+	buildMaterialUrl,
 	deriveInitialCourseTopics,
 	type MaterialCourseCreateRequest,
 	type MaterialCourseCreateResponse,
@@ -28,10 +35,60 @@ interface EditableTopic {
 	selected: boolean;
 }
 
+type OutlineMode = "local" | "model";
+
+interface OutlineTopic {
+	title: string;
+	line: number;
+	page?: number;
+}
+
+interface OutlineResult {
+	title: string;
+	topics: OutlineTopic[];
+	mode: OutlineMode;
+	partial: boolean;
+}
+
+interface OutlineRequest {
+	sourceId: string;
+	mode: OutlineMode;
+	goal?: string;
+}
+
 let topicSeq = 0;
 function makeTopic(title: string, selected = true): EditableTopic {
 	topicSeq += 1;
 	return { key: `topic-${topicSeq}`, title, selected };
+}
+
+/** 严格校验大纲响应；缺字段或非法锚点视为失败，避免把残缺结果误显示为全书覆盖。 */
+function parseOutlineResult(raw: unknown): OutlineResult | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const data = raw as Record<string, unknown>;
+	if (typeof data.title !== "string" || !data.title.trim()) return null;
+	if (data.mode !== "local" && data.mode !== "model") return null;
+	if (typeof data.partial !== "boolean") return null;
+	if (!Array.isArray(data.topics)) return null;
+	const topics: OutlineTopic[] = [];
+	for (const entry of data.topics) {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+		const topic = entry as Record<string, unknown>;
+		if (typeof topic.title !== "string" || !topic.title.trim()) return null;
+		if (typeof topic.line !== "number" || !Number.isSafeInteger(topic.line) || topic.line < 1) return null;
+		if (
+			topic.page !== undefined
+			&& (typeof topic.page !== "number" || !Number.isSafeInteger(topic.page) || topic.page < 1)
+		) {
+			return null;
+		}
+		topics.push({
+			title: topic.title.trim(),
+			line: topic.line,
+			...(topic.page !== undefined ? { page: topic.page } : {}),
+		});
+	}
+	return { title: data.title.trim(), topics, mode: data.mode, partial: data.partial };
 }
 
 /**
@@ -58,12 +115,30 @@ export function MaterialCourseDialog({
 	const [newTopic, setNewTopic] = useState("");
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [outlineBusy, setOutlineBusy] = useState<OutlineMode | null>(null);
+	const [outlineResult, setOutlineResult] = useState<OutlineResult | null>(null);
+	const [outlineError, setOutlineError] = useState<string | null>(null);
+	const [outlineNotice, setOutlineNotice] = useState<string | null>(null);
+	const [outlineRestore, setOutlineRestore] = useState<EditableTopic[] | null>(null);
+	const outlineSeqRef = useRef(0);
+	const outlineAbortRef = useRef<AbortController | null>(null);
+	const outlineHintId = useId();
 
 	// 仅在弹窗新打开或切换目标资料 ID 时初始化草稿，避免列表后台刷新冲掉用户正在编辑的内容。
 	const materialRef = useRef<MaterialItem | null>(material);
 	materialRef.current = material;
 	const materialId = material?.id ?? null;
 	useEffect(() => {
+		// 打开/关闭/切换资料时作废旧大纲请求，防止晚到响应覆盖新资料或学生已编辑的章节。
+		outlineSeqRef.current += 1;
+		outlineAbortRef.current?.abort();
+		outlineAbortRef.current = null;
+		setOutlineBusy(null);
+		setOutlineResult(null);
+		setOutlineError(null);
+		setOutlineNotice(null);
+		setOutlineRestore(null);
+
 		const current = materialRef.current;
 		if (!open || !current) return;
 		setTitle(current.title);
@@ -76,12 +151,109 @@ export function MaterialCourseDialog({
 		setSubmitting(false);
 	}, [open, materialId]);
 
+	useEffect(() => () => {
+		outlineSeqRef.current += 1;
+		outlineAbortRef.current?.abort();
+	}, []);
+
 	if (!material) return null;
 
 	const selectedTopics = topics
 		.filter((item) => item.selected)
 		.map((item) => item.title.trim())
 		.filter((item) => item.length > 0);
+
+	const handleClose = () => {
+		if (submitting) return;
+		outlineSeqRef.current += 1;
+		outlineAbortRef.current?.abort();
+		outlineAbortRef.current = null;
+		setOutlineBusy(null);
+		onClose();
+	};
+
+	const requestOutline = async (mode: OutlineMode) => {
+		if (outlineAbortRef.current || submitting) return;
+		const cleanGoal = goal.trim();
+		if (mode === "model" && !cleanGoal) {
+			setOutlineError("请先填写学习目标，再按目标提取知识点。");
+			setOutlineNotice(null);
+			return;
+		}
+
+		const sourceId = material.id;
+		const payload: OutlineRequest = mode === "local"
+			? { sourceId, mode: "local" }
+			: { sourceId, mode: "model", goal: cleanGoal };
+		const reqId = outlineSeqRef.current + 1;
+		outlineSeqRef.current = reqId;
+		const controller = new AbortController();
+		outlineAbortRef.current = controller;
+		setOutlineBusy(mode);
+		setOutlineError(null);
+		setOutlineNotice(null);
+
+		const isCurrent = () => outlineSeqRef.current === reqId && materialRef.current?.id === sourceId;
+
+		try {
+			const response = await fetch("/api/huoran/materials/outline", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(payload),
+				signal: controller.signal,
+			});
+			if (!isCurrent()) return;
+			const raw: unknown = await response.json().catch(() => null);
+			if (!isCurrent()) return;
+			if (!response.ok) {
+				const message = raw && typeof raw === "object" && !Array.isArray(raw)
+					&& typeof (raw as { error?: unknown }).error === "string"
+					? (raw as { error: string }).error.trim()
+					: "";
+				setOutlineError(message || "整书大纲整理失败，当前章节与草稿已保留。");
+				return;
+			}
+			const parsed = parseOutlineResult(raw);
+			if (!parsed) {
+				setOutlineError("大纲结果格式异常，当前章节与草稿已保留。");
+				return;
+			}
+			setOutlineResult(parsed);
+		} catch {
+			if (!isCurrent() || controller.signal.aborted) return;
+			setOutlineError("网络异常，整书大纲没有整理成功，当前章节与草稿已保留。");
+		} finally {
+			if (outlineSeqRef.current === reqId) {
+				outlineAbortRef.current = null;
+				setOutlineBusy(null);
+			}
+		}
+	};
+
+	const cancelOutline = () => {
+		outlineSeqRef.current += 1;
+		outlineAbortRef.current?.abort();
+		outlineAbortRef.current = null;
+		setOutlineBusy(null);
+		setOutlineError(null);
+		setOutlineNotice("已取消整理，当前章节与草稿保持不变。");
+	};
+
+	const applyOutline = () => {
+		if (!outlineResult || outlineResult.topics.length === 0 || submitting || outlineBusy) return;
+		setOutlineRestore(topics.map((item) => ({ ...item })));
+		setTopics(outlineResult.topics.map((item) => makeTopic(item.title, true)));
+		setOutlineError(null);
+		setOutlineNotice("已应用大纲章节，原有章节可随时恢复。");
+	};
+
+	const restoreOutlineTopics = () => {
+		if (!outlineRestore || submitting) return;
+		setTopics(outlineRestore.map((item) => ({ ...item })));
+		setOutlineRestore(null);
+		setOutlineError(null);
+		setOutlineNotice("已恢复应用前的章节。");
+	};
 
 	const addTopic = () => {
 		const trimmed = newTopic.trim();
@@ -164,9 +336,7 @@ export function MaterialCourseDialog({
 	return (
 		<HostDialog
 			open={open}
-			onClose={() => {
-				if (!submitting) onClose();
-			}}
+			onClose={handleClose}
 			aria-labelledby={headingId}
 			backdropProps={{
 				"data-testid": "material-course-backdrop",
@@ -195,7 +365,7 @@ export function MaterialCourseDialog({
 					size="icon"
 					aria-label="关闭生成课程弹窗"
 					disabled={submitting}
-					onClick={onClose}
+					onClick={handleClose}
 					className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9"
 				>
 					<XIcon className="size-4" />
@@ -267,6 +437,191 @@ export function MaterialCourseDialog({
 						<span className="lh-tabular font-mono text-xs text-[var(--text-secondary)]">
 							已选 {selectedTopics.length} / {topics.length}
 						</span>
+					</div>
+
+					<div
+						data-testid="course-outline-panel"
+						className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5"
+					>
+						<div className="flex flex-wrap items-start justify-between gap-2">
+							<div className="min-w-0">
+								<div className="flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
+									<ListTreeIcon className="size-4 text-[var(--accent-primary)]" />
+									整书大纲
+								</div>
+								<p id={outlineHintId} className="mt-0.5 text-xs text-[var(--text-muted)]">
+									本地整理不发送给模型；按目标提取会调用模型并发送这份资料的选段，点选后才执行。
+								</p>
+							</div>
+							<div className="flex flex-wrap items-center gap-1.5">
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									data-testid="course-outline-local-btn"
+									disabled={outlineBusy !== null || submitting}
+									onClick={() => void requestOutline("local")}
+									className="min-h-11 sm:min-h-8"
+								>
+									{outlineBusy === "local" ? (
+										<Loader2Icon className="size-4 animate-spin" />
+									) : (
+										<ListTreeIcon className="size-4" />
+									)}
+									本地整理
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									data-testid="course-outline-model-btn"
+									aria-describedby={outlineHintId}
+									disabled={outlineBusy !== null || submitting}
+									onClick={() => void requestOutline("model")}
+									className="min-h-11 sm:min-h-8"
+								>
+									{outlineBusy === "model" ? (
+										<Loader2Icon className="size-4 animate-spin" />
+									) : (
+										<ScanTextIcon className="size-4" />
+									)}
+									按目标提取
+								</Button>
+								{outlineBusy && (
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										data-testid="course-outline-cancel-btn"
+										onClick={cancelOutline}
+										className="min-h-11 sm:min-h-8"
+									>
+										取消整理
+									</Button>
+								)}
+							</div>
+						</div>
+
+						{outlineBusy && (
+							<p role="status" data-testid="course-outline-loading" className="mt-2 text-xs text-[var(--text-muted)]">
+								{outlineBusy === "local" ? "正在本地整理整书大纲…" : "正在按目标提取知识点…"}
+							</p>
+						)}
+
+						{outlineError && (
+							<p
+								role="alert"
+								data-testid="course-outline-error"
+								className="mt-2 rounded-md border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-2.5 py-2 text-xs text-[var(--semantic-stuck)]"
+							>
+								{outlineError}
+							</p>
+						)}
+
+						{outlineNotice && (
+							<p role="status" data-testid="course-outline-notice" className="mt-2 text-xs text-[var(--text-muted)]">
+								{outlineNotice}
+							</p>
+						)}
+
+						{outlineResult && (
+							<div
+								data-testid="course-outline-result"
+								className="mt-2.5 space-y-2 border-t border-[var(--border-hairline)] pt-2.5"
+							>
+								<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+									<span className="min-w-0 truncate text-sm font-medium text-[var(--text-primary)]">
+										{outlineResult.title}
+									</span>
+									<span className="rounded-full border border-[var(--border-hairline)] px-2 py-0.5 text-xs text-[var(--text-secondary)]">
+										{outlineResult.mode === "local" ? "本地整理" : "按目标提取"}
+									</span>
+									{outlineResult.partial ? (
+										<span
+											data-testid="course-outline-partial"
+											className="inline-flex items-center gap-1 text-xs font-medium text-[var(--semantic-stuck)]"
+										>
+											<AlertTriangleIcon className="size-3.5" />
+											部分覆盖（非全书）
+										</span>
+									) : (
+										<span
+											data-testid="course-outline-complete"
+											className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]"
+										>
+											<CheckCircle2Icon className="size-3.5" />
+											全书覆盖
+										</span>
+									)}
+									<span className="lh-tabular ml-auto font-mono text-xs text-[var(--text-muted)]">
+										{outlineResult.topics.length} 个知识点
+									</span>
+								</div>
+
+								{outlineResult.topics.length > 0 ? (
+									<ol className="max-h-40 space-y-1 overflow-y-auto pr-1" data-testid="course-outline-topics">
+										{outlineResult.topics.map((topic, index) => (
+											<li key={`${topic.line}-${topic.title}-${index}`}>
+												<a
+													href={buildMaterialUrl({
+														id: material.id,
+														line: topic.line,
+														...(topic.page !== undefined ? { page: topic.page } : {}),
+													})}
+													data-testid={`course-outline-anchor-${index}`}
+													aria-label={`定位原页：${topic.title}，${topic.page !== undefined ? `第 ${topic.page} 页，` : ""}第 ${topic.line} 行`}
+													className="flex min-h-11 items-start justify-between gap-2 rounded-md px-1 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:min-h-7"
+												>
+													<span className="min-w-0 flex-1 break-words">
+														<span className="lh-tabular mr-1.5 font-mono text-[var(--text-muted)]">
+															{String(index + 1).padStart(2, "0")}
+														</span>
+														{topic.title}
+													</span>
+													<span className="lh-tabular inline-flex shrink-0 items-center gap-1 font-mono text-[var(--text-muted)]">
+														<MapPinIcon className="size-3.5" />
+														{topic.page !== undefined ? `第 ${topic.page} 页 · ` : ""}L{topic.line}
+													</span>
+												</a>
+											</li>
+										))}
+									</ol>
+								) : (
+									<p className="text-xs text-[var(--text-muted)]">当前资料没有整理出可用的章节。</p>
+								)}
+
+								<div className="flex flex-wrap items-center gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										data-testid="course-outline-apply-btn"
+										disabled={outlineResult.topics.length === 0 || submitting || outlineBusy !== null}
+										onClick={applyOutline}
+										className="min-h-11 sm:min-h-8"
+									>
+										替换当前章节
+									</Button>
+									{outlineRestore && (
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											data-testid="course-outline-restore-btn"
+											disabled={submitting}
+											onClick={restoreOutlineTopics}
+											className="min-h-11 sm:min-h-8"
+										>
+											<Undo2Icon className="size-4" />
+											恢复原有章节
+										</Button>
+									)}
+									<span className="text-xs text-[var(--text-muted)]">
+										只替换章节，保留课程名称、目标、日期与时长。
+									</span>
+								</div>
+							</div>
+						)}
 					</div>
 
 					<ul className="space-y-2" data-testid="course-topics-list">
@@ -394,7 +749,7 @@ export function MaterialCourseDialog({
 						type="button"
 						variant="outline"
 						disabled={submitting}
-						onClick={onClose}
+						onClick={handleClose}
 						className="min-h-11 sm:min-h-9"
 					>
 						取消
