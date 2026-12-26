@@ -76,7 +76,7 @@ await app.setPolicy({
 
 学生明确同意后，调用 `await app.reviewReasoning(attemptId)`，或向 `POST /api/huoran/learning/reasoning` 发送 `{ "attemptId": "…" }`。只接受已批改且留有思路的作答编号。首次检查时会将本题、选项、学生的选择、思路、参考答案和解析发给当前文字模型。课程目标、其他作答和学习档案不参与这次请求。
 
-返回值的 `review` 包含 `judgment`、`feedback` 和 `nextStep`。判定值 `sound`、`concept`、`calculation` 和 `insufficient` 分别表示思路成立、概念或方法有误、计算或执行疏漏、需要更多信息或核查参考解法。题库判分保持原样，评语不会替代作答证据。
+返回值的 `review` 包含 `judgment`、`feedback` 和 `nextStep`。判定值 `sound`、`concept` 和 `calculation` 分别表示思路成立、概念或方法有误、计算或执行时出现疏漏。`insufficient` 表示还需要学生补充理由。`reference` 表示题目或参考解法需要核对。题库判分保持原样，评语不会替代作答证据。
 
 已有评语保存在该次作答的 `reasoningReview` 字段。再次请求会返回 `cached: true`，不重复调用模型。没有可用模型且无缓存时返回 503。不要在预取或后台刷新时调用检查接口。
 

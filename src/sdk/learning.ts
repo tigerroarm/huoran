@@ -135,7 +135,7 @@ function isReasoningReview(value: unknown): value is ReasoningReview {
 		return false;
 	}
 	return (value.judgment === "sound" || value.judgment === "concept"
-			|| value.judgment === "calculation" || value.judgment === "insufficient")
+			|| value.judgment === "calculation" || value.judgment === "insufficient" || value.judgment === "reference")
 		&& typeof value.feedback === "string" && value.feedback.trim().length > 0 && value.feedback.length <= 240
 		&& typeof value.nextStep === "string" && value.nextStep.trim().length > 0 && value.nextStep.length <= 120;
 }

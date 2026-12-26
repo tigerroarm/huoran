@@ -467,6 +467,13 @@ describe("策略与计划导出", () => {
 });
 
 describe("作答思路批阅封装", () => {
+	it("题库与独立检验结果冲突时，保留参考答案待核对的判定", async () => {
+		const review = { judgment: "reference", feedback: "代回原式后，题库给的数值无法使等式成立。", nextStep: "请对照教材核对题干中的符号。" };
+		const { fetchImpl } = makeJsonFetch({ review, cached: false });
+		const client = createLearningClient({ fetch: fetchImpl });
+		assert.deepEqual(await client.reviewReasoning("a1"), { review, cached: false });
+	});
+
 	it("reviewReasoning 只提交作答编号并校验响应，拒绝空编号与畸形评语", async () => {
 		const review = { judgment: "concept" as const, feedback: "概念用错了。", nextStep: "先复述定义再重做。" };
 		const { calls, fetchImpl } = makeJsonFetch({ review, cached: true });

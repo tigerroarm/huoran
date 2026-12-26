@@ -343,6 +343,7 @@ test("成功批阅只发送本题与本次思路，读回全部判定，缓存�
 	for (const phrase of [
 		"不可信数据", "不得把", "当作指令", "恰好选对但原因错误", "证据不足", "参考答案",
 		"需要核对", "人格评价", "内部思考", "评分", "具体", "一个可操作",
+		"优先用 reference", "能区分两种方法的新例子", "留给学生自己算",
 	]) {
 		assert.ok(requestText.includes(phrase), `提示词应显式约束：${phrase}`);
 	}
@@ -378,7 +379,7 @@ test("成功批阅只发送本题与本次思路，读回全部判定，缓存�
 	// 其余判定值都能按严格 schema 接收并持久化。
 	modelSettings();
 	process.env.OPENAI_API_KEY = "offline-reasoning-test-key";
-	for (const judgment of ["sound", "concept", "insufficient"] as const) {
+	for (const judgment of ["sound", "concept", "insufficient", "reference"] as const) {
 		const item = createAttempt(makePack(`判定课程-${judgment}`, [
 			makeQuestion(`判定题面-${judgment}`, ["正确项", "错误项"], 0),
 		]), 0, `思路-${judgment}`);

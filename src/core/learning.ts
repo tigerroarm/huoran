@@ -83,7 +83,7 @@ export interface PracticeQuestion {
 	materialRef?: MaterialReference;
 }
 
-export type ReasoningJudgment = "sound" | "concept" | "calculation" | "insufficient";
+export type ReasoningJudgment = "sound" | "concept" | "calculation" | "insufficient" | "reference";
 
 /** 学生主动请求的思路批阅；只作反馈，不改成绩、掌握、排期或原思路。 */
 export interface ReasoningReview {
