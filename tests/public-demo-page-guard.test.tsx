@@ -283,6 +283,7 @@ describe("public demo mode redirects all private pages before reading private da
 			const chatParams = createGuardedPromise({ id: SAMPLE_CHAT_ID });
 			const chatSearch = createGuardedPromise({ prompt: "secret prompt" });
 			const pluginParams = createGuardedPromise({ pluginId: "flashcards", viewId: "deck" });
+			const atlasSearch = createGuardedPromise({ course: "course-secret" });
 			const coursesSearch = createGuardedPromise({ id: "course-secret" });
 			const reviewSearch = createGuardedPromise({ mode: "exam", course: "course-secret" });
 			const mistakesSearch = createGuardedPromise({ status: "open", course: "course-secret" });
@@ -290,7 +291,11 @@ describe("public demo mode redirects all private pages before reading private da
 
 			const cases: Array<{ name: string; run: () => Promise<unknown> | unknown; guarded?: Array<() => boolean> }> = [
 				{ name: "app/page.tsx", run: () => homePageMod.default() },
-				{ name: "app/atlas/page.tsx", run: () => atlasPageMod.default() },
+				{
+					name: "app/atlas/page.tsx",
+					run: () => atlasPageMod.default({ searchParams: atlasSearch.promise }),
+					guarded: [atlasSearch.wasAwaited],
+				},
 				{ name: "app/handbooks/page.tsx", run: () => handbooksPageMod.default() },
 				{
 					name: "app/handbooks/[id]/page.tsx#generateMetadata",
@@ -398,11 +403,19 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			assert.equal(homeComponentEl.props.initialConfigured, true);
 			assert.equal(homeComponentEl.props.profileName, "测试学习者");
 
-			// 2. 知识地图
-			const atlasEl = atlasPageMod.default() as React.ReactElement<{ initialConfigured: boolean; rendering: unknown }>;
+			// 2. 知识地图：无 course 参数保留全局图谱；带 course 参数加载独立课程地图组件
+			const atlasEl = (await atlasPageMod.default({
+				searchParams: Promise.resolve({}),
+			})) as React.ReactElement<{ initialConfigured: boolean; rendering: unknown }>;
 			assert.ok(React.isValidElement(atlasEl));
 			assert.equal(atlasEl.props.initialConfigured, true);
 			assert.ok(atlasEl.props.rendering);
+			const courseAtlasEl = (await atlasPageMod.default({
+				searchParams: Promise.resolve({ course: "course-guard" }),
+			})) as React.ReactElement<{ active: string; children: React.ReactElement<{ courseId: string }> }>;
+			assert.ok(React.isValidElement(courseAtlasEl));
+			assert.equal(courseAtlasEl.props.active, "/courses");
+			assert.equal(courseAtlasEl.props.children.props.courseId, "course-guard");
 
 			// 3. 智能讲义列表
 			const handbooksEl = handbooksPageMod.default();

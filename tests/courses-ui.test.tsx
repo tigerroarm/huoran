@@ -493,6 +493,7 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.ok(!document.body.textContent!.includes("知识点与前置关系"));
 		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
 		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+		assert.equal(byTestId("course-link-atlas").getAttribute("href"), "/atlas?course=course-b");
 		assert.equal(byTestId("course-detail-progress").textContent, "1 / 3 个知识点");
 		assert.equal(byTestId("course-detail-minutes").textContent, "25 分钟 / 天");
 		assert.match(byTestId("course-detail-exam-date").textContent ?? "", /2027-01-03（还有 7 天）/);
@@ -525,6 +526,7 @@ describe("CourseWorkspace UI interactions", () => {
 		// 切换到另一门课程时写入历史并同步地址栏 ?id=。
 		await click("course-item-course-a");
 		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(byTestId("course-link-atlas").getAttribute("href"), "/atlas?course=course-a");
 		assert.equal(pushedUrls.at(-1), "/courses?id=course-a");
 		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
 	});

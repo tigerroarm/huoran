@@ -58,6 +58,7 @@ import {
 	type CourseEditDraft,
 } from "./course-forms";
 import { CourseTopicList } from "./course-topic-list";
+import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
 
@@ -636,12 +637,12 @@ export function CourseWorkspace({
 				</div>
 			</header>
 
-			{/* 同权关联学习入口：资料、讲义、地图、记忆 */}
+			{/* 同权关联学习入口：资料、讲义、地图、记忆；选中课程后地图带入课程 id */}
 			<nav aria-label="关联学习工作区" className="flex flex-wrap items-center gap-2">
 				{COURSE_RELATED_LINKS.map((item) => (
 					<Link
 						key={item.key}
-						href={item.href}
+						href={item.key === "atlas" ? courseAtlasHref(selectedCourse?.id) : item.href}
 						data-testid={`course-link-${item.key}`}
 						className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-9"
 					>
