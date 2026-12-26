@@ -6,7 +6,13 @@ import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import type { GradedAttempt, LearningCommand, LearningExam, LearningSnapshot, PracticeQuestion } from "../src/core/index.ts";
 import { ASSISTANCE_LABEL, buildExamQueue, buildReviewQueue, parseReviewQuery } from "../components/huoran/review-model.ts";
-import { buildExamRecords } from "../components/huoran/review-exam-model.ts";
+import {
+	buildExamHistoryUrl,
+	buildExamRecords,
+	buildExamReviewUrl,
+	buildReviewUrl,
+	parseExamHistoryPage,
+} from "../components/huoran/review-exam-model.ts";
 import { ReviewWorkspace } from "../components/huoran/review-workspace.tsx";
 
 type TestLearningCommand =
@@ -19,6 +25,39 @@ type TestLearningCommand =
 const dom = parseHTML("<!doctype html><html><body></body></html>");
 // linkedom 默认不在 document 上声明 oninput；在首次加载 react-dom/client 前补齐，使受控 textarea/input 走标准 input 事件。
 Object.assign(dom.document, { oninput: null });
+
+let currentHref = "http://localhost:3000/review";
+const replacedUrls: string[] = [];
+function setWindowUrl(nextHref: string) {
+	currentHref = new URL(nextHref, "http://localhost:3000/review").toString();
+}
+const mockLocation = {
+	get href() {
+		return currentHref;
+	},
+	get protocol() {
+		return new URL(currentHref).protocol;
+	},
+	get pathname() {
+		return new URL(currentHref).pathname;
+	},
+	get search() {
+		return new URL(currentHref).search;
+	},
+	get hash() {
+		return new URL(currentHref).hash;
+	},
+};
+const mockHistory = {
+	replaceState(_data: unknown, _unused: string, url?: string | URL | null) {
+		if (url == null) return;
+		const resolved = new URL(String(url), currentHref);
+		currentHref = resolved.toString();
+		replacedUrls.push(`${resolved.pathname}${resolved.search}${resolved.hash}`);
+	},
+};
+Object.defineProperty(dom.window, "location", { configurable: true, value: mockLocation });
+Object.defineProperty(dom.window, "history", { configurable: true, value: mockHistory });
 Object.assign(globalThis, {
 	window: dom.window,
 	self: dom.window,
@@ -97,6 +136,8 @@ afterEach(async () => {
 	host?.remove();
 	root = undefined;
 	host = undefined;
+	setWindowUrl("/review");
+	replacedUrls.length = 0;
 });
 
 function makeEmptySnapshot(): LearningSnapshot {
@@ -258,6 +299,54 @@ describe("review-model 纯逻辑契约", () => {
 			course: "c1",
 			minutes: 5,
 		});
+	});
+
+	it("解析 exam 参数并构造报告/历史地址，未带 exam 时保持旧查询形状", () => {
+		assert.deepEqual(parseReviewQuery({ mode: "exam", course: "c1", exam: " exam-1 " }), {
+			topic: undefined,
+			question: undefined,
+			mode: "exam",
+			course: "c1",
+			minutes: undefined,
+			exam: "exam-1",
+		});
+		const withoutExam = parseReviewQuery({ mode: "exam", course: "c1" });
+		assert.equal("exam" in withoutExam, false);
+		assert.equal(buildExamReviewUrl("c1", "exam-1"), "/review?mode=exam&course=c1&exam=exam-1");
+		assert.equal(buildExamReviewUrl("c1"), "/review?mode=exam&course=c1");
+		assert.equal(buildReviewUrl("c1"), "/review?course=c1");
+		assert.equal(buildReviewUrl(), "/review");
+		assert.equal(
+			buildExamHistoryUrl("c 1", 10, 10),
+			"/api/huoran/learning/exams?courseId=c%201&offset=10&limit=10",
+		);
+		assert.deepEqual(
+			parseExamHistoryPage({
+				exams: [{
+					id: "h1",
+					courseId: "c1",
+					startedAt: 1,
+					submittedAt: 2,
+					total: 2,
+					answered: 2,
+					correct: 1,
+				}],
+				nextOffset: null,
+			}),
+			{
+				exams: [{
+					id: "h1",
+					courseId: "c1",
+					startedAt: 1,
+					submittedAt: 2,
+					total: 2,
+					answered: 2,
+					correct: 1,
+				}],
+				nextOffset: null,
+			},
+		);
+		assert.throws(() => parseExamHistoryPage({ exams: [], nextOffset: -1 }), /格式异常/);
 	});
 
 	it("模拟考试队列严格限定在本课程题库，绝不混入其他课程题目", () => {
@@ -1696,6 +1785,716 @@ describe("模拟考试迟到响应不串卷", () => {
 		);
 		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
 		assert.ok(!document.body.textContent!.includes("迟到交卷的保密解析"));
+	});
+});
+
+describe("模拟考试报告恢复与历次成绩", () => {
+	it("URL 指向已交卷报告时仅用 exam-get 恢复，刷新分享链接保持报告且不请求历史", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const historyRequests: string[] = [];
+		const submittedExam = makeExam({
+			id: "exam-shared",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001000000,
+			attempts: [{
+				id: "att-shared",
+				at: 1700001000000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "共享报告解析",
+			}],
+		});
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-shared");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					historyRequests.push(url);
+					return Response.json({ exams: [], nextOffset: null });
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") {
+				assert.equal(cmd.examId, "exam-shared");
+				return Response.json({ exam: submittedExam });
+			}
+			throw new Error(`不应调用 ${cmd.action}`);
+		};
+
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-shared" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
+		assert.equal(historyRequests.length, 0, "未点击历次成绩不得请求历史列表");
+		const report = document.querySelector('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		assert.match(report.textContent ?? "", /共享报告解析/);
+		assert.match(report.textContent ?? "", /共 1 题 · 已答 1 题 · 答对 1 题 · 正确率 100%/);
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1&exam=exam-shared");
+	});
+
+	it("交卷成功后地址保留本卷，刷新恢复同一报告且不重复交卷", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		let exam = makeExam({ id: "exam-new", courseId: "c1", questionIds: ["q1"] });
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					return Response.json({ exams: [], nextOffset: null });
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam });
+			if (cmd.action === "exam-save") {
+				exam = {
+					...exam,
+					answers: [{ questionId: cmd.questionId, choice: cmd.choice, ...(cmd.reasoning ? { reasoning: cmd.reasoning } : {}) }],
+				};
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-submit") {
+				exam = {
+					...exam,
+					submittedAt: 1700001100000,
+					attempts: [{
+						id: "att-new",
+						at: 1700001100000,
+						questionId: "q1",
+						topicId: "t1",
+						choice: 0,
+						answer: 0,
+						correct: true,
+						assistance: "none",
+						kind: "review",
+						explanation: "刷新后仍可读的报告解析",
+					}],
+				};
+				return Response.json({ exam });
+			}
+			if (cmd.action === "exam-get") {
+				assert.equal(cmd.examId, "exam-new");
+				assert.ok(exam.submittedAt, "刷新恢复只读取已交卷报告");
+				return Response.json({ exam });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+
+		setWindowUrl("/review?mode=exam&course=c1");
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="exam-finish-btn"]');
+		assert.ok(document.querySelector('[data-testid="exam-report-panel"]'));
+		assert.equal(replacedUrls.at(-1), "/review?mode=exam&course=c1&exam=exam-new");
+		const submittedUrl = currentHref;
+
+		await act(async () => {
+			root?.unmount();
+		});
+		host?.remove();
+		host = undefined;
+		root = undefined;
+		commands.length = 0;
+		setWindowUrl(submittedUrl);
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-new" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
+		assert.match(
+			document.querySelector('[data-testid="exam-report-panel"]')?.textContent ?? "",
+			/刷新后仍可读的报告解析/,
+		);
+	});
+
+	it("历次成绩仅在点击展开后请求，支持翻页并用 exam-get 打开历史报告", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const historyRequests: string[] = [];
+		const activeExam = makeExam({ id: "exam-active", courseId: "c1", questionIds: ["q2"] });
+		const hist1 = {
+			id: "hist-1",
+			courseId: "c1",
+			startedAt: 1700001000000,
+			submittedAt: 1700001005000,
+			total: 2,
+			answered: 2,
+			correct: 1,
+		};
+		const hist2 = {
+			id: "hist-2",
+			courseId: "c1",
+			startedAt: 1700000900000,
+			submittedAt: 1700000905000,
+			total: 1,
+			answered: 1,
+			correct: 1,
+		};
+		const reportExam = makeExam({
+			id: "hist-1",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001005000,
+			attempts: [{
+				id: "att-hist-1",
+				at: 1700001005000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 1,
+				answer: 0,
+				correct: false,
+				assistance: "none",
+				kind: "review",
+				explanation: "历史报告解析一",
+			}],
+		});
+		setWindowUrl("/review?mode=exam&course=c1");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					historyRequests.push(url);
+					const offset = new URL(url, "http://localhost:3000").searchParams.get("offset");
+					return Response.json(
+						offset === "0"
+							? { exams: [hist1], nextOffset: 10 }
+							: { exams: [hist2], nextOffset: null },
+					);
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam: activeExam });
+			if (cmd.action === "exam-get") {
+				assert.equal(cmd.examId, "hist-1");
+				return Response.json({ exam: reportExam });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		assert.equal(historyRequests.length, 0, "进入考试不得自动请求历次成绩");
+		assert.equal(document.querySelector('[data-testid="exam-history-panel"]'), null);
+		const toggle = document.querySelector<HTMLButtonElement>('[data-testid="exam-history-toggle"]');
+		assert.ok(toggle);
+		assert.equal(toggle.getAttribute("aria-expanded"), "false");
+		await click('[data-testid="exam-history-toggle"]');
+		assert.equal(historyRequests.length, 1);
+		assert.equal(historyRequests[0], "/api/huoran/learning/exams?courseId=c1&offset=0&limit=10");
+		assert.equal(toggle.getAttribute("aria-expanded"), "true");
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-1"]'));
+		assert.ok(document.querySelector('[data-testid="exam-history-more-btn"]'));
+
+		await click('[data-testid="exam-history-more-btn"]');
+		assert.equal(historyRequests[1], "/api/huoran/learning/exams?courseId=c1&offset=10&limit=10");
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-2"]'));
+		assert.equal(document.querySelector('[data-testid="exam-history-more-btn"]'), null);
+
+		await click('[data-testid="exam-history-item-hist-1"]');
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-start", "exam-get"]);
+		assert.match(
+			document.querySelector('[data-testid="exam-report-panel"]')?.textContent ?? "",
+			/历史报告解析一/,
+		);
+		assert.equal(replacedUrls.at(-1), "/review?mode=exam&course=c1&exam=hist-1");
+		assert.equal(
+			document.querySelector('[data-testid="exam-history-item-hist-1"]')?.getAttribute("aria-current"),
+			"true",
+		);
+	});
+
+	it("历次成绩空列表给出空态且折叠重开不重复请求", async () => {
+		const snapshot = makeRichSnapshot();
+		const historyRequests: string[] = [];
+		const activeExam = makeExam({ id: "exam-active", courseId: "c1", questionIds: ["q1"] });
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					historyRequests.push(url);
+					return Response.json({ exams: [], nextOffset: null });
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "exam-start") return Response.json({ exam: activeExam });
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.equal(historyRequests.length, 1);
+		assert.match(
+			document.querySelector('[data-testid="exam-history-empty"]')?.textContent ?? "",
+			/还没有已交卷/,
+		);
+		assert.ok(document.querySelector('[data-testid="review-practice-card"]'), "空历史不影响当前考试");
+		await click('[data-testid="exam-history-toggle"]');
+		assert.equal(document.querySelector('[data-testid="exam-history-panel"]'), null);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.equal(historyRequests.length, 1, "已加载成功的历史不因折叠重开重复请求");
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-1"]') === null);
+	});
+
+	it("历次成绩失败可重试且不阻塞作答，重试成功后恢复列表", async () => {
+		const snapshot = makeRichSnapshot();
+		const historyRequests: string[] = [];
+		const commands: TestLearningCommand[] = [];
+		let activeExam = makeExam({ id: "exam-active", courseId: "c1", questionIds: ["q1"] });
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					historyRequests.push(url);
+					if (historyRequests.length === 1) {
+						return Response.json({ error: "历次成绩暂时不可用" }, { status: 503 });
+					}
+					return Response.json({
+						exams: [{
+							id: "hist-retry",
+							courseId: "c1",
+							startedAt: 1700001000000,
+							submittedAt: 1700001005000,
+							total: 1,
+							answered: 1,
+							correct: 1,
+						}],
+						nextOffset: null,
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") return Response.json({ exam: activeExam });
+			if (cmd.action === "exam-save") {
+				activeExam = {
+					...activeExam,
+					answers: [{ questionId: cmd.questionId, choice: cmd.choice }],
+				};
+				return Response.json({ exam: activeExam });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.match(
+			document.querySelector('[data-testid="exam-history-error"]')?.textContent ?? "",
+			/历次成绩暂时不可用/,
+		);
+		assert.ok(document.querySelector('[data-testid="review-practice-card"]'), "历史失败不得阻塞当前考试");
+
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+			"历史错误展示期间仍可正常作答保存",
+		);
+		assert.ok(document.querySelector('[data-testid="exam-history-error"]'));
+
+		await click('[data-testid="exam-history-retry-btn"]');
+		assert.equal(historyRequests.length, 2);
+		assert.equal(document.querySelector('[data-testid="exam-history-error"]'), null);
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-retry"]'));
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-start").length, 1);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-save").length, 1);
+	});
+
+	it("跨课历史链接明确报错且不自动开考，显式返回本课考试才恢复未交进度", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const c2Report = makeExam({
+			id: "exam-c2",
+			courseId: "c2",
+			questionIds: ["q3"],
+			submittedAt: 1700001010000,
+			attempts: [{
+				id: "att-c2",
+				at: 1700001010000,
+				questionId: "q3",
+				topicId: "t3",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "跨课报告解析",
+			}],
+		});
+		const activeC1 = makeExam({
+			id: "exam-active",
+			courseId: "c1",
+			questionIds: ["q1", "q2"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: "旧思路" }],
+		});
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-c2");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: c2Report });
+			if (cmd.action === "exam-start") {
+				assert.equal(cmd.courseId, "c1");
+				return Response.json({ exam: activeC1 });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-c2" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		const error = document.querySelector('[data-testid="exam-load-error"]');
+		assert.ok(error);
+		assert.match(error.textContent ?? "", /无法打开指定考试/);
+		assert.match(error.textContent ?? "", /不属于当前课程/);
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1&exam=exam-c2");
+
+		await click('[data-testid="exam-retry-btn"]');
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get", "exam-get"]);
+		assert.equal(document.querySelector('[data-testid="review-practice-card"]'), null);
+
+		await click('[data-testid="exam-return-current-btn"]');
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get", "exam-get", "exam-start"]);
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c1");
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 1\/2/);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+	});
+
+	it("失效历史链接明确报错，重试仍只读 exam-get 且不误创建考试", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-missing");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") {
+				return Response.json({ error: "找不到这场模拟考试。" }, { status: 404 });
+			}
+			throw new Error(`不应调用 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-missing" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
+		assert.match(
+			document.querySelector('[data-testid="exam-load-error"]')?.textContent ?? "",
+			/找不到这场模拟考试/,
+		);
+		await click('[data-testid="exam-retry-btn"]');
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get", "exam-get"]);
+		assert.equal(commands.some((cmd) => cmd.action === "exam-start"), false);
+	});
+
+	it("查看历史报告后重新开考时恢复同课未交进度并清除 exam 参数", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const oldReport = makeExam({
+			id: "exam-old",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001020000,
+			attempts: [{
+				id: "att-old",
+				at: 1700001020000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "旧报告解析",
+			}],
+		});
+		const active = makeExam({
+			id: "exam-active",
+			courseId: "c1",
+			questionIds: ["q1", "q2"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: "旧思路" }],
+		});
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-old");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: oldReport });
+			if (cmd.action === "exam-start") {
+				assert.equal(cmd.courseId, "c1");
+				return Response.json({ exam: active });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-old" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.match(
+			document.querySelector('[data-testid="exam-report-panel"]')?.textContent ?? "",
+			/旧报告解析/,
+		);
+		await click('[data-testid="exam-retake-btn"]');
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get", "exam-start"]);
+		assert.equal(commands.some((cmd) => cmd.action === "exam-submit"), false);
+		assert.equal(replacedUrls.at(-1), "/review?mode=exam&course=c1");
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 1\/2/);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+		await click('[data-testid="queue-item-0"]');
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"旧思路",
+		);
+	});
+
+	it("URL 指向未交卷考试时通过 exam-get 恢复旧进度并清除地址中的 exam", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const active = makeExam({
+			id: "exam-active",
+			courseId: "c1",
+			questionIds: ["q1", "q2"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: "未交卷思路" }],
+		});
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-active");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: active });
+			throw new Error(`不应调用 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-active" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.deepEqual(commands.map((cmd) => cmd.action), ["exam-get"]);
+		assert.equal(replacedUrls.at(-1), "/review?mode=exam&course=c1");
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /已答 1\/2/);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /链式法则/);
+	});
+
+	it("切换课程时关闭旧历史、更新地址并加载目标课程试卷", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const oldReport = makeExam({
+			id: "exam-old",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001030000,
+			attempts: [{
+				id: "att-old",
+				at: 1700001030000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "旧课报告解析",
+			}],
+		});
+		const c2Exam = makeExam({ id: "exam-c2", courseId: "c2", questionIds: ["q3"] });
+		setWindowUrl("/review?mode=exam&course=c1&exam=exam-old");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					const courseId = new URL(url, "http://localhost:3000").searchParams.get("courseId");
+					return Response.json({
+						exams: courseId === "c2"
+							? [{
+								id: "hist-c2",
+								courseId: "c2",
+								startedAt: 1700001040000,
+								submittedAt: 1700001045000,
+								total: 1,
+								answered: 1,
+								correct: 1,
+							}]
+							: [],
+						nextOffset: null,
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: oldReport });
+			if (cmd.action === "exam-start") {
+				assert.equal(cmd.courseId, "c2");
+				return Response.json({ exam: c2Exam });
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", exam: "exam-old" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.ok(document.querySelector('[data-testid="exam-history-empty"]'));
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c2");
+		assert.equal(document.querySelector('[data-testid="exam-history-panel"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.match(document.querySelector('[data-testid="exam-scope-banner"]')?.textContent ?? "", /线性代数/);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-c2"]'));
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-start").length, 1);
+		assert.equal(commands.some((cmd) => cmd.action === "exam-submit"), false);
+	});
+
+	it("课程切换后迟到的历史详情与列表响应不得覆盖当前课程试卷", async () => {
+		const snapshot = makeRichSnapshot();
+		const commands: TestLearningCommand[] = [];
+		const historyRequests: string[] = [];
+		let releaseList: ((response: Response) => void) | undefined;
+		let releaseDetail: ((response: Response) => void) | undefined;
+		const c1Exam = makeExam({ id: "exam-c1", courseId: "c1", questionIds: ["q1"] });
+		const c2Exam = makeExam({ id: "exam-c2", courseId: "c2", questionIds: ["q3"] });
+		const lateReport = makeExam({
+			id: "hist-late",
+			courseId: "c1",
+			questionIds: ["q1"],
+			submittedAt: 1700001050000,
+			attempts: [{
+				id: "att-late-history",
+				at: 1700001050000,
+				questionId: "q1",
+				topicId: "t1",
+				choice: 0,
+				answer: 0,
+				correct: true,
+				assistance: "none",
+				kind: "review",
+				explanation: "迟到历史解析",
+			}],
+		});
+		setWindowUrl("/review?mode=exam&course=c1");
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/learning/exams")) {
+					historyRequests.push(url);
+					const courseId = new URL(url, "http://localhost:3000").searchParams.get("courseId");
+					if (courseId === "c1") {
+						return await new Promise<Response>((resolve) => {
+							releaseList = resolve;
+						});
+					}
+					return Response.json({
+						exams: [{
+							id: "hist-c2",
+							courseId: "c2",
+							startedAt: 1700001060000,
+							submittedAt: 1700001065000,
+							total: 1,
+							answered: 1,
+							correct: 1,
+						}],
+						nextOffset: null,
+					});
+				}
+				return Response.json(snapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-start") {
+				return Response.json({ exam: cmd.courseId === "c1" ? c1Exam : c2Exam });
+			}
+			if (cmd.action === "exam-get") {
+				return await new Promise<Response>((resolve) => {
+					releaseDetail = resolve;
+				});
+			}
+			throw new Error(`意外命令 ${cmd.action}`);
+		};
+		await mount(<ReviewWorkspace initialQuery={{ mode: "exam", course: "c1" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="exam-history-toggle"]');
+		assert.ok(releaseList, "c1 历史列表请求应在途");
+
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /线性无关/);
+		assert.equal(currentHref, "http://localhost:3000/review?mode=exam&course=c2");
+		await act(async () => {
+			releaseList?.(Response.json({
+				exams: [{
+					id: "hist-late",
+					courseId: "c1",
+					startedAt: 1700001050000,
+					submittedAt: 1700001055000,
+					total: 1,
+					answered: 1,
+					correct: 1,
+				}],
+				nextOffset: null,
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.equal(document.querySelector('[data-testid="exam-history-panel"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-history-item-hist-late"]'), null);
+
+		await click('[data-testid="exam-history-toggle"]');
+		assert.ok(document.querySelector('[data-testid="exam-history-item-hist-c2"]'));
+		await click('[data-testid="exam-history-item-hist-c2"]');
+		assert.ok(releaseDetail, "c2 历史详情请求应在途");
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		await act(async () => {
+			releaseDetail?.(Response.json({ exam: lateReport }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.ok(!document.body.textContent!.includes("迟到历史解析"));
+		assert.equal(commands.some((cmd) => cmd.action === "exam-submit"), false);
+		assert.ok(historyRequests.some((url) => url.includes("courseId=c2")));
 	});
 });
 

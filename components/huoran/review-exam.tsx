@@ -7,7 +7,10 @@ import {
 	ArrowRightIcon,
 	BookOpenIcon,
 	CheckCircle2Icon,
+	ChevronDownIcon,
+	ChevronUpIcon,
 	FileCheck2Icon,
+	HistoryIcon,
 	Loader2Icon,
 	LockIcon,
 	RefreshCwIcon,
@@ -32,6 +35,7 @@ import {
 	TASK_KIND_LABEL,
 	buildExamQueue,
 	formatOptionLetter,
+	formatTimestamp,
 	resolveExamCourseId,
 	summarizeCompletedRecords,
 	type CompletedRecord,
@@ -39,17 +43,25 @@ import {
 } from "./review-model";
 import {
 	buildExamRecords,
+	buildExamReviewUrl,
+	fetchLearningExamHistory,
 	firstUnansweredExamIndex,
 	hasMissingExamQuestions,
 	mergeSavedExamAnswer,
 	nextUnansweredExamIndex,
+	replaceReviewUrl,
 	type LearningExamAnswer,
+	type LearningExamHistoryItem,
 } from "./review-exam-model";
 
 export interface ReviewExamProps {
 	snapshot: LearningSnapshot;
 	initialCourseId?: string;
+	/** URL 指定的考试编号（已交卷报告或待恢复进度）；只走 exam-get，不重复开考。 */
+	initialExamId?: string;
 	fetchImpl?: typeof fetch;
+	/** 同步地址栏与父级保留的考试定位：进行中 examId 为 null，查看报告时带 examId。 */
+	onExamLocationChange?: (location: { courseId: string; examId: string | null }) => void;
 	/** 回到今日复习；考试未交卷的进度保留在服务端，下次进入会恢复。 */
 	onExitToReview: () => void;
 	/** 切换考试课程：父级更新筛选并拉取对应课程快照。 */
@@ -71,6 +83,10 @@ interface ExamDraft {
 
 type ExamPhase = "loading" | "ready" | "error";
 
+type ExamLoadRequest =
+	| { kind: "start"; courseId: string; nonce: number }
+	| { kind: "restore"; courseId: string; examId: string; nonce: number };
+
 const EMPTY_DRAFT: ExamDraft = { choice: null, reasoning: "" };
 
 /**
@@ -84,7 +100,9 @@ const EMPTY_DRAFT: ExamDraft = { choice: null, reasoning: "" };
 export function ReviewExam({
 	snapshot,
 	initialCourseId,
+	initialExamId,
 	fetchImpl,
+	onExamLocationChange,
 	onExitToReview,
 	onSelectCourse,
 	onEnsureSnapshot,
@@ -93,15 +111,19 @@ export function ReviewExam({
 	generatingQuestion = false,
 	generateError = null,
 }: ReviewExamProps) {
-	const [selectedCourseId, setSelectedCourseId] = useState<string>(
-		() => resolveExamCourseId(snapshot, initialCourseId ?? "") ?? "",
+	const rawInitialCourseId = initialCourseId?.trim() || "";
+	const restoredExamId = initialExamId?.trim() || undefined;
+	const [selectedCourseId, setSelectedCourseId] = useState<string>(() =>
+		restoredExamId ? rawInitialCourseId : (resolveExamCourseId(snapshot, rawInitialCourseId) ?? ""),
 	);
-	const [courseRequest, setCourseRequest] = useState<{ courseId: string; nonce: number }>(() => ({
-		courseId: resolveExamCourseId(snapshot, initialCourseId ?? "") ?? "",
-		nonce: 0,
-	}));
+	const [examRequest, setExamRequest] = useState<ExamLoadRequest>(() =>
+		restoredExamId
+			? { kind: "restore", courseId: rawInitialCourseId, examId: restoredExamId, nonce: 0 }
+			: { kind: "start", courseId: resolveExamCourseId(snapshot, rawInitialCourseId) ?? "", nonce: 0 },
+	);
 	const [phase, setPhase] = useState<ExamPhase>("loading");
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const [loadErrorKind, setLoadErrorKind] = useState<"start" | "restore" | null>(null);
 	const [exam, setExamState] = useState<LearningExam | null>(null);
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [drafts, setDrafts] = useState<Record<string, ExamDraft>>({});
@@ -112,6 +134,13 @@ export function ReviewExam({
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [retaking, setRetaking] = useState(false);
 	const [retakeError, setRetakeError] = useState<string | null>(null);
+	const [historyOpen, setHistoryOpen] = useState(false);
+	const [historyEntries, setHistoryEntries] = useState<LearningExamHistoryItem[]>([]);
+	const [historyNextOffset, setHistoryNextOffset] = useState<number | null>(null);
+	const [historyLoaded, setHistoryLoaded] = useState(false);
+	const [historyLoading, setHistoryLoading] = useState(false);
+	const [historyError, setHistoryError] = useState<string | null>(null);
+	const [openingHistoryId, setOpeningHistoryId] = useState<string | null>(null);
 
 	const examRef = useRef<LearningExam | null>(null);
 	const examSeqRef = useRef(0);
@@ -121,9 +150,80 @@ export function ReviewExam({
 	const savingRef = useRef(false);
 	const submittingRef = useRef(false);
 	const retakingRef = useRef(false);
+	const selectedCourseIdRef = useRef(selectedCourseId);
+	selectedCourseIdRef.current = selectedCourseId;
+	const historySeqRef = useRef(0);
+	const historyLoadingRef = useRef(false);
+	const historyLastRequestRef = useRef<{ offset: number; replace: boolean } | null>(null);
+	const onExamLocationChangeRef = useRef(onExamLocationChange);
+	onExamLocationChangeRef.current = onExamLocationChange;
 	const onEnsureSnapshotRef = useRef(onEnsureSnapshot);
 	onEnsureSnapshotRef.current = onEnsureSnapshot;
 	const ensuredSnapshotExamRef = useRef<string | null>(null);
+
+	const syncExamLocation = useCallback((courseId: string, examId: string | null) => {
+		const location = { courseId, examId };
+		if (onExamLocationChangeRef.current) onExamLocationChangeRef.current(location);
+		else replaceReviewUrl(buildExamReviewUrl(courseId, examId));
+	}, []);
+
+	const resetHistory = useCallback(() => {
+		historySeqRef.current += 1;
+		historyLoadingRef.current = false;
+		historyLastRequestRef.current = null;
+		setHistoryOpen(false);
+		setHistoryEntries([]);
+		setHistoryNextOffset(null);
+		setHistoryLoaded(false);
+		setHistoryLoading(false);
+		setHistoryError(null);
+		setOpeningHistoryId(null);
+	}, []);
+
+	const loadHistoryPage = useCallback(
+		async (offset: number, replace: boolean) => {
+			const targetCourseId = examRef.current?.courseId ?? selectedCourseIdRef.current;
+			if (!targetCourseId) {
+				setHistoryError("请先选择课程后再查看历次成绩。");
+				historyLastRequestRef.current = null;
+				return;
+			}
+			const seq = ++historySeqRef.current;
+			historyLoadingRef.current = true;
+			historyLastRequestRef.current = { offset, replace };
+			setHistoryLoading(true);
+			setHistoryError(null);
+			try {
+				const page = await fetchLearningExamHistory({
+					courseId: targetCourseId,
+					offset,
+					fetchImpl,
+				});
+				if (seq !== historySeqRef.current) return;
+				const currentCourseId = examRef.current?.courseId ?? selectedCourseIdRef.current;
+				if (currentCourseId !== targetCourseId) return;
+				setHistoryEntries((previous) => {
+					if (replace) return page.exams;
+					const seen = new Set(previous.map((item) => item.id));
+					return [...previous, ...page.exams.filter((item) => !seen.has(item.id))];
+				});
+				setHistoryNextOffset(page.nextOffset);
+				setHistoryLoaded(true);
+			} catch (error) {
+				if (seq !== historySeqRef.current) return;
+				const message = error instanceof Error && error.message.trim().length > 0
+					? error.message
+					: "暂时无法读取历次成绩，请稍后重试。";
+				setHistoryError(message);
+			} finally {
+				if (seq === historySeqRef.current) {
+					historyLoadingRef.current = false;
+					setHistoryLoading(false);
+				}
+			}
+		},
+		[fetchImpl],
+	);
 
 	const startExam = useCallback(
 		async (courseId: string, mode: "load" | "retake") => {
@@ -142,6 +242,7 @@ export function ReviewExam({
 			if (mode === "load") {
 				setPhase("loading");
 				setLoadError(null);
+				setLoadErrorKind(null);
 				setExamState(null);
 				examRef.current = null;
 				setActiveIndex(0);
@@ -176,16 +277,19 @@ export function ReviewExam({
 						answers: Array.isArray(detailed.exam.answers) ? detailed.exam.answers : nextExam.answers,
 					};
 				}
+				const nextCourseId = nextExam.courseId || courseId;
 				examRef.current = nextExam;
 				setExamState(nextExam);
-				setSelectedCourseId(nextExam.courseId || courseId);
+				setSelectedCourseId(nextCourseId);
 				setPhase("ready");
 				setLoadError(null);
+				setLoadErrorKind(null);
 				setSaveError(null);
 				setSubmitError(null);
 				setConfirmOpen(false);
 				setDrafts({});
 				setActiveIndex(firstUnansweredExamIndex(nextExam));
+				syncExamLocation(nextCourseId, nextExam.submittedAt !== undefined ? nextExam.id : null);
 			} catch (error) {
 				if (seq !== examSeqRef.current) return;
 				const message = error instanceof Error ? error.message : "载入模拟考试失败，请重试。";
@@ -194,6 +298,7 @@ export function ReviewExam({
 				} else {
 					setPhase("error");
 					setLoadError(message);
+					setLoadErrorKind("start");
 				}
 			} finally {
 				if (seq === examSeqRef.current && mode === "retake") {
@@ -202,20 +307,99 @@ export function ReviewExam({
 				}
 			}
 		},
-		[fetchImpl],
+		[fetchImpl, syncExamLocation],
+	);
+
+	const restoreExam = useCallback(
+		async (examId: string, expectedCourseId?: string) => {
+			const seq = ++examSeqRef.current;
+			epochRef.current += 1;
+			saveSeqRef.current += 1;
+			submitSeqRef.current += 1;
+			savingRef.current = false;
+			submittingRef.current = false;
+			retakingRef.current = false;
+			setSavingQuestionId(null);
+			setSaveError(null);
+			setSubmitError(null);
+			setConfirmOpen(false);
+			setDrafts({});
+			setPhase("loading");
+			setLoadError(null);
+			setLoadErrorKind(null);
+			setExamState(null);
+			examRef.current = null;
+			setActiveIndex(0);
+			setRetaking(false);
+			setRetakeError(null);
+			try {
+				const result = await fetchLearningExam(examId, fetchImpl);
+				if (seq !== examSeqRef.current) return;
+				const restored = result.exam;
+				if (!restored || restored.id !== examId || !Array.isArray(restored.questionIds)) {
+					throw new Error("找不到这场模拟考试，链接可能已失效。");
+				}
+				if (expectedCourseId && restored.courseId !== expectedCourseId) {
+					throw new Error("这场模拟考试不属于当前课程，请切换课程或返回本课考试。");
+				}
+				if (!restored.courseId) throw new Error("这场模拟考试缺少课程信息，无法打开。");
+				if (restored.submittedAt !== undefined && !Array.isArray(restored.attempts)) {
+					throw new Error("未能读取这场模拟考试的完整成绩单，请稍后重试。");
+				}
+				const normalized: LearningExam = {
+					id: restored.id,
+					courseId: restored.courseId,
+					startedAt: restored.startedAt,
+					questionIds: [...restored.questionIds],
+					answers: Array.isArray(restored.answers) ? restored.answers : [],
+					...(restored.submittedAt !== undefined
+						? { submittedAt: restored.submittedAt, attempts: restored.attempts ?? [] }
+						: {}),
+				};
+				examRef.current = normalized;
+				setExamState(normalized);
+				setSelectedCourseId(normalized.courseId);
+				setPhase("ready");
+				setLoadError(null);
+				setLoadErrorKind(null);
+				setActiveIndex(firstUnansweredExamIndex(normalized));
+				syncExamLocation(
+					normalized.courseId,
+					normalized.submittedAt !== undefined ? normalized.id : null,
+				);
+			} catch (error) {
+				if (seq !== examSeqRef.current) return;
+				setPhase("error");
+				setLoadErrorKind("restore");
+				setLoadError(
+					error instanceof Error && error.message.trim().length > 0
+						? error.message
+						: "无法打开指定考试，请稍后重试。",
+				);
+			} finally {
+				if (seq === examSeqRef.current) setOpeningHistoryId(null);
+			}
+		},
+		[fetchImpl, syncExamLocation],
 	);
 
 	useEffect(() => {
-		void startExam(courseRequest.courseId, "load");
-	}, [courseRequest, startExam]);
+		if (examRequest.kind === "restore") {
+			void restoreExam(examRequest.examId, examRequest.courseId || undefined);
+		} else {
+			void startExam(examRequest.courseId, "load");
+		}
+	}, [examRequest, restoreExam, startExam]);
 
 	useEffect(
 		() => () => {
-			// 卸载时作废全部在途响应，避免旧试卷结果污染下一次进入。
+			// 卸载时作废全部在途响应，避免旧试卷或历史请求污染下一次进入。
 			examSeqRef.current += 1;
 			epochRef.current += 1;
 			saveSeqRef.current += 1;
 			submitSeqRef.current += 1;
+			historySeqRef.current += 1;
+			historyLoadingRef.current = false;
 		},
 		[],
 	);
@@ -428,6 +612,8 @@ export function ReviewExam({
 			setConfirmOpen(false);
 			setSaveError(null);
 			setDrafts({});
+			resetHistory();
+			syncExamLocation(reportExam.courseId, reportExam.id);
 		} catch (error) {
 			if (epoch !== epochRef.current || seq !== submitSeqRef.current) return;
 			if (examRef.current?.id !== activeExam.id) return;
@@ -492,14 +678,66 @@ export function ReviewExam({
 	const handleChangeCourse = (nextCourseId: string) => {
 		if (!nextCourseId) return;
 		if (nextCourseId === (exam?.courseId ?? selectedCourseId)) return;
+		resetHistory();
 		setSelectedCourseId(nextCourseId);
+		syncExamLocation(nextCourseId, null);
 		onSelectCourse(nextCourseId);
-		setCourseRequest((previous) => ({ courseId: nextCourseId, nonce: previous.nonce + 1 }));
+		setExamRequest((previous) => ({ kind: "start", courseId: nextCourseId, nonce: previous.nonce + 1 }));
 	};
 
 	const handleRetryLoad = () => {
-		setCourseRequest((previous) => ({
-			courseId: previous.courseId || selectedCourseId,
+		setOpeningHistoryId(null);
+		setExamRequest((previous) => ({
+			...previous,
+			courseId: previous.courseId || selectedCourseIdRef.current,
+			nonce: previous.nonce + 1,
+		}));
+	};
+
+	const handleReturnToCurrentExam = () => {
+		const fallbackCourseId =
+			resolveExamCourseId(stableSnapshot, selectedCourseIdRef.current) ?? selectedCourseIdRef.current;
+		setOpeningHistoryId(null);
+		setLoadError(null);
+		setLoadErrorKind(null);
+		syncExamLocation(fallbackCourseId, null);
+		setExamRequest((previous) => ({
+			kind: "start",
+			courseId: fallbackCourseId,
+			nonce: previous.nonce + 1,
+		}));
+	};
+
+	const handleToggleHistory = () => {
+		if (historyOpen) {
+			setHistoryOpen(false);
+			return;
+		}
+		setHistoryOpen(true);
+		if (!historyLoaded && !historyLoadingRef.current) void loadHistoryPage(0, true);
+	};
+
+	const handleRetryHistory = () => {
+		const last = historyLastRequestRef.current;
+		void loadHistoryPage(last?.offset ?? 0, last?.replace ?? true);
+	};
+
+	const handleLoadMoreHistory = () => {
+		if (historyNextOffset === null || historyLoadingRef.current) return;
+		void loadHistoryPage(historyNextOffset, false);
+	};
+
+	const handleOpenHistoryEntry = (entry: LearningExamHistoryItem) => {
+		if (entry.courseId !== (exam?.courseId ?? selectedCourseId)) {
+			setHistoryError("这条成绩记录不属于当前课程，请重新打开历次成绩。");
+			return;
+		}
+		setOpeningHistoryId(entry.id);
+		syncExamLocation(entry.courseId, entry.id);
+		setExamRequest((previous) => ({
+			kind: "restore",
+			courseId: entry.courseId,
+			examId: entry.id,
 			nonce: previous.nonce + 1,
 		}));
 	};
@@ -539,6 +777,23 @@ export function ReviewExam({
 							<FileCheck2Icon className="size-3.5" /> 本课模拟考试
 						</Button>
 					</div>
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						data-testid="exam-history-toggle"
+						aria-expanded={historyOpen}
+						aria-controls="exam-history-panel"
+						className="min-h-11 sm:min-h-9"
+						onClick={handleToggleHistory}
+					>
+						<HistoryIcon className="size-3.5" /> 历次成绩
+						{historyOpen ? (
+							<ChevronUpIcon className="size-3.5 text-[var(--text-muted)]" />
+						) : (
+							<ChevronDownIcon className="size-3.5 text-[var(--text-muted)]" />
+						)}
+					</Button>
 				</div>
 
 				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -572,6 +827,116 @@ export function ReviewExam({
 				</div>
 			</section>
 
+			{historyOpen && (
+				<section
+					id="exam-history-panel"
+					data-testid="exam-history-panel"
+					aria-label="历次模拟考试成绩"
+					className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4"
+				>
+					<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+						<p className="text-xs font-medium text-[var(--text-secondary)]">
+							{displayCourseTitle} · 历次成绩
+						</p>
+						<span className="text-xs text-[var(--text-muted)]">仅显示已交卷记录</span>
+					</div>
+
+					{historyLoading && historyEntries.length === 0 ? (
+						<div
+							role="status"
+							data-testid="exam-history-loading"
+							className="flex items-center gap-2 py-3 text-xs text-[var(--text-secondary)]"
+						>
+							<Loader2Icon className="size-3.5 animate-spin text-[var(--text-muted)]" />
+							正在读取历次成绩…
+						</div>
+					) : null}
+
+					{historyError && (
+						<div
+							role="alert"
+							data-testid="exam-history-error"
+							className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3 py-2 text-xs text-[var(--semantic-stuck)]"
+						>
+							<span>{historyError}</span>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="exam-history-retry-btn"
+								className="min-h-11 sm:min-h-8"
+								disabled={historyLoading}
+								onClick={handleRetryHistory}
+							>
+								<RefreshCwIcon className="size-3.5" /> 重试
+							</Button>
+						</div>
+					)}
+
+					{historyLoaded && !historyLoading && historyEntries.length === 0 && !historyError && (
+						<p data-testid="exam-history-empty" className="py-3 text-xs text-[var(--text-muted)]">
+							本课还没有已交卷的模拟考试成绩。
+						</p>
+					)}
+
+					{historyEntries.length > 0 && (
+						<ol
+							data-testid="exam-history-list"
+							className="mt-2 max-h-72 divide-y divide-[var(--border-hairline)] overflow-y-auto"
+						>
+							{historyEntries.map((entry) => {
+								const current = examSubmitted && exam?.id === entry.id;
+								const accuracy = entry.answered > 0
+									? Math.round((entry.correct / entry.answered) * 100)
+									: 0;
+								const opening = openingHistoryId === entry.id;
+								return (
+									<li key={entry.id}>
+										<button
+											type="button"
+											data-testid={`exam-history-item-${entry.id}`}
+											aria-current={current ? "true" : undefined}
+											disabled={opening}
+											onClick={() => handleOpenHistoryEntry(entry)}
+											className={cn(
+												"flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-60",
+												current && "bg-[var(--bg-elevated)]",
+											)}
+										>
+											<span className="flex min-w-0 items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+												{opening && <Loader2Icon className="size-3.5 shrink-0 animate-spin text-[var(--text-muted)]" />}
+												<span className="lh-tabular">{formatTimestamp(entry.submittedAt)}</span>
+												{current && <StatusBadge text="当前" color="var(--accent-primary)" />}
+											</span>
+											<span className="lh-tabular font-mono text-xs text-[var(--text-secondary)]">
+												已答 {entry.answered}/{entry.total} · 答对 {entry.correct} · 正确率 {accuracy}%
+											</span>
+										</button>
+									</li>
+								);
+							})}
+						</ol>
+					)}
+
+					{historyEntries.length > 0 && historyNextOffset !== null && (
+						<div className="mt-3 flex justify-center">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid="exam-history-more-btn"
+								className="min-h-11 sm:min-h-9"
+								disabled={historyLoading}
+								onClick={handleLoadMoreHistory}
+							>
+								{historyLoading && <Loader2Icon className="size-3.5 animate-spin" />}
+								{historyLoading ? "正在加载…" : "加载更多成绩"}
+							</Button>
+						</div>
+					)}
+				</section>
+			)}
+
 			{generateError && (
 				<div
 					role="alert"
@@ -604,17 +969,30 @@ export function ReviewExam({
 						<div role="alert" data-testid="exam-load-error" className="max-w-xl py-6">
 							<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
 								<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
-								无法载入模拟考试
+								{loadErrorKind === "restore" ? "无法打开指定考试" : "无法载入模拟考试"}
 							</h2>
 							<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
-							<Button
-								type="button"
-								data-testid="exam-retry-btn"
-								className="mt-4 min-h-11 sm:min-h-9"
-								onClick={handleRetryLoad}
-							>
-								<RefreshCwIcon className="size-4" /> 重新加载
-							</Button>
+							<div className="mt-4 flex flex-wrap items-center gap-2">
+								<Button
+									type="button"
+									data-testid="exam-retry-btn"
+									className="min-h-11 sm:min-h-9"
+									onClick={handleRetryLoad}
+								>
+									<RefreshCwIcon className="size-4" /> 重新加载
+								</Button>
+								{loadErrorKind === "restore" && (
+									<Button
+										type="button"
+										variant="outline"
+										data-testid="exam-return-current-btn"
+										className="min-h-11 sm:min-h-9"
+										onClick={handleReturnToCurrentExam}
+									>
+										返回本课考试
+									</Button>
+								)}
+							</div>
 						</div>
 					) : examSubmitted && exam ? (
 						<ExamReportPanel

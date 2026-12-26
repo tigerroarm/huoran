@@ -16,6 +16,8 @@ export interface ReviewQuery {
 	question?: string;
 	mode?: ReviewMode;
 	course?: string;
+	/** 指定已交卷（或待恢复）的模拟考试编号，配合 mode=exam 恢复报告。 */
+	exam?: string;
 	minutes?: number;
 }
 
@@ -82,12 +84,15 @@ export function parseReviewQuery(raw: Record<string, string | string[] | undefin
 	const rawMinutes = first("minutes");
 	const parsedMinutes = rawMinutes ? Number.parseInt(rawMinutes, 10) : NaN;
 	const mode = first("mode") === "exam" ? "exam" : "review";
+	const exam = first("exam");
 	return {
 		topic: first("topic"),
 		question: first("question"),
 		mode,
 		course: first("course"),
 		minutes: Number.isFinite(parsedMinutes) && parsedMinutes > 0 ? parsedMinutes : undefined,
+		// 仅在显式出现时返回，保持未带 exam 的既有路由对象形状不变。
+		...(exam ? { exam } : {}),
 	};
 }
 

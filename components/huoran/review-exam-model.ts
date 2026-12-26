@@ -3,6 +3,146 @@ import type { CompletedRecord, ReviewQueueItem } from "./review-model";
 
 export type LearningExamAnswer = LearningExam["answers"][number];
 
+export interface LearningExamHistoryItem {
+	id: string;
+	courseId: string;
+	startedAt: number;
+	submittedAt: number;
+	total: number;
+	answered: number;
+	correct: number;
+}
+
+export interface LearningExamHistoryPage {
+	exams: LearningExamHistoryItem[];
+	nextOffset: number | null;
+}
+
+export const EXAM_HISTORY_PATH = "/api/huoran/learning/exams";
+export const EXAM_HISTORY_PAGE_SIZE = 10;
+
+/** 构造课程历次已交卷成绩分页地址，严格按后端约定的 courseId/offset/limit 参数顺序。 */
+export function buildExamHistoryUrl(
+	courseId: string,
+	offset = 0,
+	limit = EXAM_HISTORY_PAGE_SIZE,
+): string {
+	const safeOffset = Math.max(0, Math.trunc(offset));
+	const safeLimit = Math.max(1, Math.trunc(limit));
+	return `${EXAM_HISTORY_PATH}?courseId=${encodeURIComponent(courseId)}&offset=${safeOffset}&limit=${safeLimit}`;
+}
+
+/** 模拟考试可分享地址：进行中的考试不带 exam，已交卷恢复报告时带 exam。 */
+export function buildExamReviewUrl(courseId: string, examId?: string | null): string {
+	const parts = ["mode=exam"];
+	if (courseId && courseId.trim().length > 0) parts.push(`course=${encodeURIComponent(courseId.trim())}`);
+	if (examId && examId.trim().length > 0) parts.push(`exam=${encodeURIComponent(examId.trim())}`);
+	return `/review?${parts.join("&")}`;
+}
+
+/** 离开考试回今日复习时清除 mode=exam 与 exam，仅保留当前课程筛选。 */
+export function buildReviewUrl(courseId?: string | null): string {
+	const trimmed = courseId?.trim();
+	return trimmed ? `/review?course=${encodeURIComponent(trimmed)}` : "/review";
+}
+
+/** 只替换地址栏，不触发服务端导航或重新挂载当前作答界面。 */
+export function replaceReviewUrl(next: string): void {
+	if (typeof window === "undefined" || !window.location || !window.history?.replaceState) return;
+	try {
+		const current = new URL(window.location.href);
+		if (current.protocol !== "http:" && current.protocol !== "https:") return;
+		if (`${current.pathname}${current.search}` === next) return;
+		window.history.replaceState(null, "", next);
+	} catch {
+		// 受限或非标准地址环境下跳过同步，不影响考试本身。
+	}
+}
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function isExamHistoryItem(value: unknown): value is LearningExamHistoryItem {
+	if (!value || typeof value !== "object") return false;
+	const item = value as Record<string, unknown>;
+	return (
+		typeof item.id === "string"
+		&& item.id.trim().length > 0
+		&& typeof item.courseId === "string"
+		&& item.courseId.trim().length > 0
+		&& isFiniteNumber(item.startedAt)
+		&& isFiniteNumber(item.submittedAt)
+		&& isFiniteNumber(item.total)
+		&& isFiniteNumber(item.answered)
+		&& isFiniteNumber(item.correct)
+	);
+}
+
+export function parseExamHistoryPage(raw: unknown): LearningExamHistoryPage {
+	if (!raw || typeof raw !== "object") throw new Error("历次成绩返回格式异常，请稍后重试。");
+	const body = raw as { exams?: unknown; nextOffset?: unknown };
+	if (!Array.isArray(body.exams) || !body.exams.every(isExamHistoryItem)) {
+		throw new Error("历次成绩返回格式异常，请稍后重试。");
+	}
+	if (
+		body.nextOffset !== null
+		&& (!isFiniteNumber(body.nextOffset) || !Number.isInteger(body.nextOffset) || body.nextOffset < 0)
+	) {
+		throw new Error("历次成绩返回格式异常，请稍后重试。");
+	}
+	return {
+		exams: body.exams.map((item) => ({
+			id: item.id,
+			courseId: item.courseId,
+			startedAt: item.startedAt,
+			submittedAt: item.submittedAt,
+			total: item.total,
+			answered: item.answered,
+			correct: item.correct,
+		})),
+		nextOffset: body.nextOffset as number | null,
+	};
+}
+
+export async function fetchLearningExamHistory(input: {
+	courseId: string;
+	offset?: number;
+	limit?: number;
+	fetchImpl?: typeof fetch;
+}): Promise<LearningExamHistoryPage> {
+	const fetcher = input.fetchImpl ?? fetch;
+	let response: Response;
+	try {
+		response = await fetcher(buildExamHistoryUrl(input.courseId, input.offset, input.limit), {
+			method: "GET",
+			cache: "no-store",
+		});
+	} catch (error) {
+		if (error instanceof Error && error.message.trim().length > 0) throw error;
+		throw new Error("网络连接失败，暂时无法读取历次成绩。");
+	}
+	if (!response.ok) {
+		let message = "暂时无法读取历次成绩，请稍后重试。";
+		try {
+			const body = (await response.json()) as { error?: unknown };
+			if (typeof body?.error === "string" && body.error.trim().length > 0) {
+				message = body.error.trim();
+			}
+		} catch {
+			// 非 JSON 错误体保留默认提示。
+		}
+		throw new Error(message);
+	}
+	let payload: unknown;
+	try {
+		payload = await response.json();
+	} catch {
+		throw new Error("历次成绩返回格式异常，请稍后重试。");
+	}
+	return parseExamHistoryPage(payload);
+}
+
 /** 从服务端试卷读取某题已保存的选择与思路；未保存返回 undefined。 */
 export function findExamAnswer(
 	exam: LearningExam | null | undefined,

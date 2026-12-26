@@ -37,6 +37,7 @@ import {
 	type ReviewQueueItem,
 } from "./review-model";
 import { ReviewExam } from "./review-exam";
+import { buildExamReviewUrl, buildReviewUrl, replaceReviewUrl } from "./review-exam-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 
 export interface ReviewWorkspaceProps {
@@ -93,6 +94,9 @@ export function ReviewWorkspace({
 	const [minutes, setMinutes] = useState<number>(initialMinutes);
 	const [mode, setMode] = useState<ReviewMode>(initialMode);
 	const [courseId, setCourseId] = useState<string>(initialCourseId);
+	const [examId, setExamId] = useState<string | undefined>(() =>
+		initialMode === "exam" ? initialQuery.exam : undefined,
+	);
 	const [focusedTopicId, setFocusedTopicId] = useState<string | undefined>(initialTopicId);
 	const [focusedQuestionId, setFocusedQuestionId] = useState<string | undefined>(initialQuestionId);
 
@@ -323,13 +327,22 @@ export function ReviewWorkspace({
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		if (nextMode === "exam") {
+			let targetCourseId = courseId;
 			const currentSnapshot = snapshotRef.current;
 			if (currentSnapshot) {
-				const targetCourseId = resolveExamCourseId(currentSnapshot, courseId);
-				if (targetCourseId) setCourseId(targetCourseId);
+				const resolved = resolveExamCourseId(currentSnapshot, courseId);
+				if (resolved) {
+					targetCourseId = resolved;
+					setCourseId(resolved);
+				}
 			}
+			// 进入模拟考试默认恢复/开始当前进度，不沿用旧的报告 exam 参数。
+			setExamId(undefined);
+			replaceReviewUrl(buildExamReviewUrl(targetCourseId));
 			return;
 		}
+		setExamId(undefined);
+		replaceReviewUrl(buildReviewUrl(courseId));
 		const current = snapshotRef.current;
 		if (current) {
 			const built = buildQueueForContext(current, {
@@ -479,8 +492,10 @@ export function ReviewWorkspace({
 		cancelPendingGenerate();
 		contextVersionRef.current += 1;
 		setMode("review");
+		setExamId(undefined);
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
+		replaceReviewUrl(buildReviewUrl(courseId));
 		applyRound({ queue: nextRedo, isRedo: true });
 	};
 
@@ -505,12 +520,22 @@ export function ReviewWorkspace({
 
 	const handleExamSelectCourse = (nextCourseId: string) => {
 		setCourseId(nextCourseId);
+		setExamId(undefined);
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		void fetchAndApplySnapshot(
 			{ minutes, courseId: nextCourseId || undefined },
 			{ silentError: true },
 		);
+	};
+
+	const handleExamLocationChange = (location: { courseId: string; examId: string | null }) => {
+		const normalizedCourseId = location.courseId.trim();
+		if (normalizedCourseId) {
+			setCourseId((previous) => (previous === normalizedCourseId ? previous : normalizedCourseId));
+		}
+		setExamId(location.examId ?? undefined);
+		replaceReviewUrl(buildExamReviewUrl(normalizedCourseId, location.examId));
 	};
 
 	const handleEnsureSnapshot = async (): Promise<LearningSnapshot | null> => {
@@ -583,8 +608,10 @@ export function ReviewWorkspace({
 		return (
 			<ReviewExam
 				snapshot={snapshot}
-				initialCourseId={resolveExamCourseId(snapshot, courseId)}
+				initialCourseId={courseId || undefined}
+				initialExamId={examId}
 				fetchImpl={fetchImpl}
+				onExamLocationChange={handleExamLocationChange}
 				onExitToReview={() => handleSwitchMode("review")}
 				onSelectCourse={handleExamSelectCourse}
 				onEnsureSnapshot={handleEnsureSnapshot}
