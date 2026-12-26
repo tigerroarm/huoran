@@ -12,7 +12,8 @@ process.env.LH_AUTH_FILE = join(dir, "auth.json");
 after(() => rmSync(dir, { recursive: true, force: true }));
 const { chatStore } = await import("../src/store/chats.ts");
 const { jobStore } = await import("../src/store/jobs.ts");
-const { createProberAgent } = await import("../src/agent/teacher-agent.ts");
+const { createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
+const { askUserQuestionTool } = await import("../src/agent/tools.ts");
 
 function agent(direct = false, research = true) {
 	const api = createFauxCore({ provider: "classroom", models: [{ id: "test" }] });
@@ -39,7 +40,9 @@ test("直接答疑保留图解，诊断与课程切换仅在系统课提供", ()
 	const courseNames = new Set(full.tools?.map(t => t.name));
 	assert.ok(questionNames.has("study_ui"));
 	assert.ok(questionNames.has("research"));
+	assert.ok(questionNames.has("calculate"));
 	assert.ok(agent(true, false).state.tools?.every(tool => tool.name !== "research"));
+	assert.ok(agent(true, false).state.tools?.some(tool => tool.name === "calculate"));
 	for (const tool of ["probe", "probe_done", "ask_user_question", "ls", "find", "read"]) {
 		assert.equal(questionNames.has(tool), false, tool);
 		assert.ok(courseNames.has(tool), tool);
@@ -47,4 +50,25 @@ test("直接答疑保留图解，诊断与课程切换仅在系统课提供", ()
 	assert.match(quick.systemPrompt, /直接答疑/);
 	assert.doesNotMatch(quick.systemPrompt, /probe_done|measure, then plan/);
 	assert.match(full.systemPrompt, /probe_done/);
+});
+
+test("calculate 只在直接答疑与系统课教师可用，不污染 probe 或显式自定义工具通路", () => {
+	const api = createFauxCore({ provider: "classroom", models: [{ id: "test" }] });
+	const engine = { model: api.getModel(), streamFn: api.streamSimple };
+	const prober = agent(false).state;
+	assert.equal(prober.tools?.some(tool => tool.name === "calculate"), false, "probe 注册表保持原样");
+
+	const chat = chatStore.createChat("系统课 calculate");
+	const teacher = createTeacherAgent(
+		{ chatId: chat.id, chatStore, jobStore, spawn: () => {} },
+		{ engine },
+	);
+	const teacherNames = new Set(teacher.state.tools.map(tool => tool.name));
+	assert.ok(teacherNames.has("calculate"), "系统课教师可用 calculate");
+	for (const tool of ["quiz", "ask_user_question", "plan_init", "research", "pdf", "read"]) {
+		assert.ok(teacherNames.has(tool), tool);
+	}
+
+	const custom = createTeacherAgent(undefined, { engine, tools: { ask: askUserQuestionTool } });
+	assert.deepEqual(custom.state.tools.map(tool => tool.name), ["ask_user_question"], "显式工具注册表不自动追加 calculate");
 });

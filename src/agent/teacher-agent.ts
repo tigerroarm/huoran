@@ -16,6 +16,8 @@ import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
 import {
 	askUserQuestionTool,
+	calculateTool,
+	CALCULATE_TOOL,
 	createProberTools,
 	createTeacherTools,
 	type ProbeDoneContext,
@@ -67,7 +69,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 /** Reserve conversation builtins even when role/mechanics/settings gates hide them.
  * New builtin names must join this catalog; actual turn tools are reserved too. */
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
-	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
+	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep", CALCULATE_TOOL,
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", "study_ui", "remember_learner", "search_knowledge", sendToUserTool.name,
 ] as const);
 
@@ -473,8 +475,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 export function createProberAgent(ctx: ProberToolContext, opts: AgentBuildOptions = {}) {
 	const tools = createProberTools(ctx, opts.toolToggles);
 	// 问答只查用户导入的资料，避免单题被切换到诊断流程或扩大到本机文件搜索。
+	// calculate 仅在这里和教师注册表中追加，不进入 createProberTools，避免污染 probe 注册表与显式自定义工具测试通路。
 	const available = opts.direct
-		? [tools.study_ui, tools.remember_learner, tools.search_knowledge, tools.research].filter(tool => tool !== undefined)
+		? [tools.study_ui, tools.remember_learner, tools.search_knowledge, tools.research, withArgumentHeal(calculateTool)].filter(tool => tool !== undefined)
 		: Object.values(tools);
 	return baseAgentOptions("prober", opts, available);
 }

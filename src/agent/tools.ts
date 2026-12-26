@@ -25,12 +25,14 @@ import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
 import { studyUiTool } from "./tools/study-ui.ts";
+import { calculateTool, CALCULATE_TOOL } from "./tools/calculate.ts";
 import { rememberLearnerTool, type RememberLearner } from "./tools/remember.ts";
 import { searchKnowledgeTool, type SearchKnowledge } from "./tools/knowledge.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import type { GraphStore } from "../core/ports.ts";
 
 export { jobTools };
+export { calculateTool, CALCULATE_TOOL };
 export type { ProbeDoneContext } from "./tools/probe.ts";
 
 /**
@@ -462,6 +464,8 @@ export function createTeacherTools(
 			{
 			...quizzing,
 			ask_user_question: askUserQuestionTool,
+			// 系统课教师注册 calculate；probe 与练习不自动获得该工具。
+			calculate: calculateTool,
 			study_ui: studyUiTool,
 			...(ctx.rememberLearner ? { remember_learner: rememberLearnerTool(ctx.rememberLearner) } : {}),
 			...(ctx.searchKnowledge ? { search_knowledge: searchKnowledgeTool(ctx.searchKnowledge) } : {}),
