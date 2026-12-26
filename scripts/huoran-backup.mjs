@@ -29,7 +29,7 @@ const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const ALLOWED_ENTRY_KINDS = new Set([
 	"chat", "graph-format", "graph-json", "graph-jsonl", "settings", "memory", "handbook",
 	"material-meta", "material-text", "material-original", "note-text", "wiki", "job",
-	"prompt", "theme", "plugin", "json", "jsonl", "text", "binary", "sqlite",
+	"prompt", "theme", "plugin", "coaching", "json", "jsonl", "text", "binary", "sqlite",
 ]);
 const MANIFEST_KEYS = new Set([
 	"format", "version", "createdAt", "producer", "source", "schemaVersions", "exclusions", "entries",
@@ -318,6 +318,9 @@ function classify(rel, header) {
 	}
 	if (rel === "settings.json") return { kind: "settings", format: "json" };
 	if (rel === "huoran/memory.json") return { kind: "memory", format: "json" };
+	if (parts[0] === "huoran" && parts[1] === "coaching" && parts.length === 3 && ext === ".json") {
+		return { kind: "coaching", format: "json" };
+	}
 	if (parts[0] === "chats" && parts.length === 2 && ext === ".json") return { kind: "chat", format: "json" };
 	if (parts[0] === "graph" && parts.length === 2) {
 		if (base === "format.json") return { kind: "graph-format", format: "json" };
@@ -481,7 +484,7 @@ async function inspectPayloadFile(abs, rel, kind, format) {
 		}
 		const objectKinds = [
 			"chat", "graph-format", "graph-json", "settings", "memory", "handbook",
-			"material-meta", "job", "theme", "wiki",
+			"material-meta", "job", "theme", "wiki", "coaching",
 		];
 		if (objectKinds.includes(kind)) {
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -489,7 +492,7 @@ async function inspectPayloadFile(abs, rel, kind, format) {
 			}
 		}
 		// 只把应用 schema 记录的 version 当版本号；插件 manifest/package 的 semver 字符串是普通数据。
-		const schemaVersionKinds = ["chat", "graph-format", "settings", "memory", "handbook", "material-meta", "wiki"];
+		const schemaVersionKinds = ["chat", "graph-format", "settings", "memory", "handbook", "material-meta", "wiki", "coaching"];
 		let version = null;
 		if (schemaVersionKinds.includes(kind)) {
 			if (Object.hasOwn(parsed, "version")) {
@@ -595,6 +598,7 @@ function summarizeVersions(entries) {
 			case "handbook": add("handbook", entry.schemaVersion); break;
 			case "material-meta": add("material", entry.schemaVersion); break;
 			case "wiki": add("wiki", entry.schemaVersion); break;
+			case "coaching": add("coaching", entry.schemaVersion); break;
 			case "sqlite": add("sqlite", entry.schemaVersion); break;
 			default: break;
 		}

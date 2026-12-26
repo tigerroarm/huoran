@@ -151,6 +151,10 @@ function createSyntheticData(root: string): void {
 	write(root, "huoran/note-text/src_demo.txt", "导入笔记的原文正文。\n");
 	write(root, "huoran/wiki/index.md", "# Wiki 首页\n");
 	write(root, "huoran/wiki/manifest.json", JSON.stringify({ version: 1, sources: [], concepts: [] }, null, "\t"));
+	write(root, `huoran/coaching/${"c".repeat(64)}.json`, JSON.stringify({
+		kind: "huoran.feedback", version: 1, courseRef: "a".repeat(64), createdAt: 1767225600000,
+		comments: [{ topicRef: "b".repeat(64), text: "先复习方差定义。" }],
+	}, null, "\t"));
 	write(root, "settings.json", JSON.stringify({
 		version: 1,
 		appearance: { theme: "system" },
@@ -234,6 +238,7 @@ describe("huoran-backup CLI", () => {
 			assert.deepEqual(manifest.schemaVersions.chat, [1, 2]);
 			assert.deepEqual(manifest.schemaVersions.graph, [1]);
 			assert.deepEqual(manifest.schemaVersions.sqlite, [1]);
+			assert.deepEqual(manifest.schemaVersions.coaching, [1]);
 			const byPath = new Map(manifest.entries.map((entry) => [entry.path, entry]));
 			for (const required of [
 				"chats/chat_legacy.json",
@@ -243,6 +248,7 @@ describe("huoran-backup CLI", () => {
 				"huoran/materials/mat_0123456789abcdef01234567/original",
 				"huoran/materials/mat_0123456789abcdef01234567/proofreading.json",
 				"settings.json",
+				`huoran/coaching/${"c".repeat(64)}.json`,
 				"huoran/learning.sqlite",
 			]) {
 				assert.equal(byPath.has(required), true, `missing backup entry ${required}`);
@@ -250,6 +256,8 @@ describe("huoran-backup CLI", () => {
 			assert.equal(byPath.get("chats/chat_legacy.json")?.schemaVersion, 1);
 			assert.equal(byPath.get("chats/chat_stamped.json")?.schemaVersion, 2);
 			assert.equal(byPath.get("huoran/learning.sqlite")?.encoding, "sqlite-snapshot");
+			assert.equal(byPath.get(`huoran/coaching/${"c".repeat(64)}.json`)?.kind, "coaching");
+			assert.equal(byPath.get(`huoran/coaching/${"c".repeat(64)}.json`)?.schemaVersion, 1);
 			for (const entry of manifest.entries) {
 				assert.match(entry.sha256, /^[0-9a-f]{64}$/);
 				assert.equal(entry.path.includes("tmp-"), false);
