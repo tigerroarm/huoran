@@ -118,6 +118,25 @@ test("未建档：无需模型、不创建空文件或目录，只建议真实�
 	assert.equal(existsSync(join(dataDir, "huoran")), false, "未建档时不能创建空目录");
 });
 
+test("有教材、无题的任务直达对应章节，查询结果不带私有材料定位", async () => {
+	let topicId = "";
+	let courseId = "";
+	seed((store, run) => {
+		courseId = run({ action: "import", pack: coursePack("线性代数", [{ title: "矩阵乘法" }]) }).courseId!;
+		const topic = store.topics(courseId)[0]!;
+		topicId = topic.id;
+		store.saveTopic({ ...topic, materialRef: { id: "mat_private", revision: "rev_private", line: 3 } });
+	});
+	for (const args of [{ minutes: 13 }, { minutes: 13, course: "线性代数" }]) {
+		const result = await executeJson(args);
+		assert.equal(result.status, "ok");
+		assert.equal(result.tasks.length, 1);
+		assert.equal(result.tasks[0]!.link, `/review?topic=${topicId}&minutes=13&course=${courseId}`);
+		assert.doesNotMatch(JSON.stringify(result), /mat_private|rev_private/);
+		assert.match(result.note, /禁止添加协议或域名/);
+	}
+});
+
 test("study_plan 仅在系统教学与直接答疑注入，不污染 probe、practice、显式工具或无上下文路径", () => {
 	const port = (input: Parameters<typeof studyPlan>[0]) => studyPlan(input);
 	const proberCtx: ProberToolContext = {
