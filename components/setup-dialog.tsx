@@ -37,7 +37,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronRightIcon, ChevronDownIcon, SearchIcon } from "lucide-react";
+import { ChevronRightIcon, ChevronDownIcon, SearchIcon, XIcon } from "lucide-react";
 import { ProviderIcon } from "@/components/settings/provider-icon";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
@@ -208,13 +208,22 @@ export function SetupKeysBody({
 				</p>
 			</div>
 			<ol aria-label="三步开始使用" className="grid grid-cols-3 gap-3 border-y border-border py-3 text-xs text-muted-foreground">
-				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">1</span><span>连接一个模型服务</span></li>
-				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">2</span><span>自动选好模型</span></li>
-				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">3</span><span>回首页写下不会的问题</span></li>
+				<li className="flex min-w-0 items-center gap-2">
+					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">1</span>
+					<span>连接一个模型服务</span>
+				</li>
+				<li className="flex min-w-0 items-center gap-2">
+					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">2</span>
+					<span>自动选好模型</span>
+				</li>
+				<li className="flex min-w-0 items-center gap-2">
+					<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-foreground">3</span>
+					<span>回首页写下不会的问题</span>
+				</li>
 			</ol>
 			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 				{quickPicks.map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
-					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40">
 					<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
 					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerQuickLabel(p)}</span>
 					<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />
@@ -228,7 +237,7 @@ export function SetupKeysBody({
 						data-testid="setup-key-provider"
 						aria-expanded={menuOpen}
 						onClick={onToggleMenu}
-						className="flex min-h-10 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						className="flex min-h-10 w-full items-center gap-2 rounded-lg border border-border bg-background px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-accent/40"
 					>
 						<SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
 						<span className="min-w-0 flex-1 truncate text-left">查看全部服务商</span>
@@ -259,7 +268,7 @@ export function SetupKeysBody({
 									data-testid="setup-provider-docs"
 									className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
 								>
-									去 {providerLabel} 获取 Key ↗
+									去 {providerLabel} 获取密钥 ↗
 								</a>
 							)}
 						</div>
@@ -561,16 +570,16 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			onClick={(e) => e.stopPropagation()} />}>
 				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-7">
 					<h2 className="font-ui text-2xl font-semibold tracking-normal">{stage === "keys" ? "连接模型服务" : "确认模型"}</h2>
-					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "可随时调整" : "只需 1 个 Key"}</span>
+					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "可随时调整" : "只需 1 个密钥"}</span>
 					<Hint label="关闭" binding="escape" side="left">
 <button
 						type="button"
 						aria-label="关闭设置"
 						data-testid="setup-close"
 						onClick={onClose}
-						className="ml-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						✕
+							<XIcon className="size-4" aria-hidden="true" />
 					</button>
 </Hint>
 				</header>
@@ -606,7 +615,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 								? available?.filter((m) => m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id)
 								: available;
 							return (
-								<div key={slot} data-testid={`setup-slot-${slot}`} className="flex flex-col gap-2 rounded-xl border border-border bg-background p-3.5">
+								<div key={slot} data-testid={`setup-slot-${slot}`} className="flex flex-col gap-2 rounded-xl border border-border bg-background p-4">
 									<span className="flex items-center gap-1.5">
 										<span className="font-ui text-sm text-foreground">{SLOT_META[slot].label}</span>
 										{!catalog?.slots?.[slot]?.model && !picked[slot] && (
@@ -631,7 +640,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
 												className="flex h-10 min-w-40 w-full items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 											>
-												<span className="min-w-0 flex-1 truncate">{entry ? metadata?.name ?? prettyModel(entry.id) : "选择模型…"}</span>
+												<span className="min-w-0 flex-1 truncate text-left">{entry ? metadata?.name ?? prettyModel(entry.id) : "选择模型…"}</span>
 												<span aria-hidden className="text-muted-foreground">
 													▾
 												</span>
