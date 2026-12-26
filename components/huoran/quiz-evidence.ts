@@ -7,8 +7,13 @@ import { resolveQuizAnswerIndex, type GradedAttempt, type HandbookChapter } from
 export const QUIZ_EVIDENCE_ENDPOINT = "/api/huoran/learning/quiz";
 /** 提交后引导继续刷题的既有路由。 */
 export const PRACTICE_ENTRY_HREF = "/chat/new?mode=practice";
-/** 提交后查看错题与薄弱点记忆的既有路由。 */
-export const MISTAKES_ENTRY_HREF = "/memory";
+/** 提交后查看错题本的既有路由。 */
+export const MISTAKES_ENTRY_HREF = "/mistakes";
+
+/** 原题重练走复习工作台的单题队列，沿用 24 小时内 repeat 与提示/看解法的主规则。 */
+export function buildReviewQuestionHref(questionId: string): string {
+	return `/review?question=${encodeURIComponent(questionId)}`;
+}
 
 export interface HandbookQuizTarget {
 	source: "handbook";
@@ -33,6 +38,7 @@ export type QuizEvidenceRequest =
 export type QuizEvidenceOutcome =
 	| { status: "graded"; attempt: GradedAttempt }
 	| { status: "viewed" }
+	| { status: "conflict"; error: string; questionId: string }
 	| { status: "ungraded" }
 	| { status: "error"; error: string }
 	| { status: "aborted" };
@@ -175,6 +181,7 @@ export function isGradedAttempt(value: unknown): value is GradedAttempt {
 		&& typeof item.at === "number"
 		&& Number.isFinite(item.at)
 		&& typeof item.questionId === "string"
+		&& item.questionId.length > 0
 		&& typeof item.topicId === "string"
 		&& typeof item.choice === "number"
 		&& Number.isInteger(item.choice)
@@ -223,6 +230,21 @@ export async function submitQuizEvidence(
 	}
 
 	const serverError = typeof data?.error === "string" && data.error.trim() ? data.error.trim() : null;
+	if (response.status === 409) {
+		// 同题已提交后改选：服务端返回 409 + {error, questionId}，附带原题重练定位，绝不冒充新判分。
+		const questionId = typeof data?.questionId === "string" ? data.questionId.trim() : "";
+		if (questionId) {
+			return {
+				status: "conflict",
+				error: serverError ?? "这道题此前已提交过，请到复习页重做原题。",
+				questionId,
+			};
+		}
+		return {
+			status: "error",
+			error: serverError ?? "提交失败，本次作答未记入学习证据，请稍后重试。",
+		};
+	}
 	if (!response.ok) {
 		return {
 			status: "error",
@@ -232,11 +254,18 @@ export async function submitQuizEvidence(
 	if (serverError) {
 		return { status: "error", error: serverError };
 	}
+	if (payload.choice === null) {
+		// 查看解析只认 viewed/ungraded；旧成绩 attempt 不能当作本次查看解析的结果展示。
+		if (data?.viewed === true) {
+			return { status: "viewed" };
+		}
+		if (data?.ungraded === true) {
+			return { status: "ungraded" };
+		}
+		return { status: "error", error: "服务端返回格式异常，本次查看解析未记入学习证据。" };
+	}
 	if (isGradedAttempt(data?.attempt)) {
 		return { status: "graded", attempt: data.attempt };
-	}
-	if (payload.choice === null && data?.viewed === true) {
-		return { status: "viewed" };
 	}
 	if (data?.ungraded === true) {
 		return { status: "ungraded" };
@@ -317,6 +346,8 @@ export interface QuizEvidenceController {
 	busy: boolean;
 	attempt: GradedAttempt | null;
 	attemptFeedback: AttemptFeedback | null;
+	/** 服务端确认本题已有提交记录（409 或返回错配旧记录）时的原题 ID，用于复习页重练。 */
+	conflictQuestionId: string | null;
 	viewedSolution: boolean;
 	viewedRecorded: boolean;
 	ungraded: boolean;
@@ -351,6 +382,7 @@ export function useQuizEvidenceController(params: {
 	const [viewedSolution, setViewedSolution] = useState(false);
 	const [viewedRecorded, setViewedRecorded] = useState(false);
 	const [ungraded, setUngraded] = useState(false);
+	const [conflictQuestionId, setConflictQuestionId] = useState<string | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [explanationOpen, setExplanationOpen] = useState(false);
 
@@ -378,6 +410,7 @@ export function useQuizEvidenceController(params: {
 			setViewedSolution(false);
 			setViewedRecorded(false);
 			setUngraded(false);
+			setConflictQuestionId(null);
 			setSubmitError(null);
 			setExplanationOpen(false);
 		}
@@ -426,23 +459,42 @@ export function useQuizEvidenceController(params: {
 		const controller = new AbortController();
 		abortRef.current = controller;
 		const hadViewedBefore = viewedSolutionRef.current;
+		const submittedChoice = selectedIndex;
 		setSubmitting(true);
 		setSubmitError(null);
 
 		try {
-			const payload = buildQuizEvidencePayload(target, selectedIndex, reasoning);
+			const payload = buildQuizEvidencePayload(target, submittedChoice, reasoning);
 			const outcome = await submitQuizEvidence(payload, { signal: controller.signal });
 			if (seq !== requestSeqRef.current) return;
 
 			if (outcome.status === "aborted") return;
 			if (outcome.status === "graded") {
+				// 返回记录与本次选择不一致时，绝不把旧成绩展示成新结果；转为原题重练提示。
+				if (outcome.attempt.choice !== submittedChoice) {
+					setAttempt(null);
+					setAttemptViewedBeforeSubmit(false);
+					setUngraded(false);
+					setConflictQuestionId(outcome.attempt.questionId);
+					setSubmitError("这道题此前已按其他选项提交过，请到复习页重做原题。");
+					return;
+				}
 				viewedSolutionRef.current = true;
 				setViewedSolution(true);
 				setAttempt(outcome.attempt);
 				setAttemptViewedBeforeSubmit(hadViewedBefore);
 				setUngraded(false);
+				setConflictQuestionId(null);
 				setSubmitError(null);
 				setExplanationOpen(true);
+				return;
+			}
+			if (outcome.status === "conflict") {
+				setAttempt(null);
+				setAttemptViewedBeforeSubmit(false);
+				setUngraded(false);
+				setConflictQuestionId(outcome.questionId);
+				setSubmitError(outcome.error);
 				return;
 			}
 			if (outcome.status === "ungraded") {
@@ -512,11 +564,15 @@ export function useQuizEvidenceController(params: {
 				setExplanationOpen(true);
 				return;
 			}
+			if (outcome.status === "conflict") {
+				setConflictQuestionId(outcome.questionId);
+				setSubmitError(outcome.error);
+				setExplanationOpen(true);
+				return;
+			}
 			if (outcome.status === "graded") {
-				setAttempt(outcome.attempt);
-				setAttemptViewedBeforeSubmit(true);
-				setUngraded(false);
-				setSubmitError(null);
+				// choice:null 的响应不能拿来展示旧判分。
+				setSubmitError("服务端返回了已有判分记录，本次查看解析未记入学习证据。");
 				setExplanationOpen(true);
 				return;
 			}
@@ -554,6 +610,7 @@ export function useQuizEvidenceController(params: {
 		busy: submitting || viewingRequest,
 		attempt,
 		attemptFeedback,
+		conflictQuestionId,
 		viewedSolution,
 		viewedRecorded,
 		ungraded,

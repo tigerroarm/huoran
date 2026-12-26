@@ -28,6 +28,7 @@ import {
 	MISTAKES_ENTRY_HREF,
 	PRACTICE_ENTRY_HREF,
 	buildHandbookQuizTarget,
+	buildReviewQuestionHref,
 	formatOptionLabel,
 	resolveOfflineOptionIndex,
 	useQuizEvidenceController,
@@ -949,7 +950,31 @@ function HandbookQuizBlock({
 								? "查看解析"
 								: "先看解析"}
 				</Button>
-				{(quiz.selectedIndex !== null || quiz.attempt !== null || quiz.ungraded) && (
+				{quiz.attempt ? (
+					<Button
+						asChild
+						variant="ghost"
+						size="sm"
+						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+					>
+						<Link href={buildReviewQuestionHref(quiz.attempt.questionId)}>
+							<RotateCcwIcon className="size-4" aria-hidden="true" />
+							重做本题
+						</Link>
+					</Button>
+				) : quiz.conflictQuestionId ? (
+					<Button
+						asChild
+						variant="ghost"
+						size="sm"
+						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+					>
+						<Link href={buildReviewQuestionHref(quiz.conflictQuestionId)}>
+							<RotateCcwIcon className="size-4" aria-hidden="true" />
+							重做本题
+						</Link>
+					</Button>
+				) : (quiz.selectedIndex !== null || quiz.ungraded) ? (
 					<Button
 						type="button"
 						variant="ghost"
@@ -961,7 +986,7 @@ function HandbookQuizBlock({
 						<RotateCcwIcon className="size-4" aria-hidden="true" />
 						重做本题
 					</Button>
-				)}
+				) : null}
 			</div>
 
 			{quiz.submitError && (
@@ -970,7 +995,18 @@ function HandbookQuizBlock({
 					className="mt-3 flex items-start gap-2 rounded-md border border-[var(--lh-error)] bg-[var(--semantic-stuck-bg)] px-3 py-2.5 text-sm text-[var(--text-primary)]"
 				>
 					<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
-					<p>{quiz.submitError}</p>
+					<div className="min-w-0 space-y-2">
+						<p>{quiz.submitError}</p>
+						{quiz.conflictQuestionId && (
+							<Link
+								href={buildReviewQuestionHref(quiz.conflictQuestionId)}
+								className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] sm:min-h-8"
+							>
+								<RotateCcwIcon className="size-3.5" aria-hidden="true" />
+								去复习页重做原题
+							</Link>
+						)}
+					</div>
 				</div>
 			)}
 
@@ -996,7 +1032,7 @@ function HandbookQuizBlock({
 								href={MISTAKES_ENTRY_HREF}
 								className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:min-h-8"
 							>
-								查看错题与记忆
+								查看错题本
 								<ArrowRightIcon className="size-3.5" aria-hidden="true" />
 							</Link>
 						</div>
@@ -1030,7 +1066,7 @@ function HandbookQuizBlock({
 								href={MISTAKES_ENTRY_HREF}
 								className="inline-flex min-h-11 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:min-h-8"
 							>
-								查看错题与记忆
+								查看错题本
 							</Link>
 						</div>
 					</div>

@@ -14,6 +14,7 @@ import {
 	buildChatQuizTarget,
 	buildHandbookQuizTarget,
 	buildQuizEvidencePayload,
+	buildReviewQuestionHref,
 	classifyAttemptFeedback,
 	extractChatIdFromPathname,
 	isGradedAttempt,
@@ -90,6 +91,13 @@ function findButton(root: ParentNode, pattern: RegExp): HTMLButtonElement {
 	const found = buttons.find((btn) => pattern.test(btn.textContent ?? ""));
 	assert.ok(found, `未找到匹配 ${pattern} 的按钮，现有按钮：${buttons.map((b) => b.textContent?.trim()).join(" | ")}`);
 	return found as HTMLButtonElement;
+}
+
+function findLink(root: ParentNode, pattern: RegExp): HTMLAnchorElement {
+	const links = [...root.querySelectorAll("a")];
+	const found = links.find((link) => pattern.test(link.textContent ?? ""));
+	assert.ok(found, `未找到匹配 ${pattern} 的链接，现有链接：${links.map((l) => `${l.textContent?.trim()}=${l.getAttribute("href")}`).join(" | ")}`);
+	return found as HTMLAnchorElement;
 }
 
 async function click(el: HTMLElement): Promise<void> {
@@ -203,6 +211,13 @@ describe("quiz-evidence pure helpers", () => {
 		assert.equal(resolveRealChatId("  ", "/handbooks/hb_1"), null);
 		assert.equal(resolveRealChatId("../escape", "/"), null);
 		assert.equal(extractChatIdFromPathname("/chat/.."), null);
+	});
+
+	it("keeps review/mistakes/practice destinations distinct and encodes question ids", () => {
+		assert.equal(MISTAKES_ENTRY_HREF, "/mistakes");
+		assert.equal(PRACTICE_ENTRY_HREF, "/chat/new?mode=practice");
+		assert.equal(buildReviewQuestionHref("q_1"), "/review?question=q_1");
+		assert.equal(buildReviewQuestionHref("q/1 题"), "/review?question=q%2F1%20%E9%A2%98");
 	});
 
 	it("validates handbook and chat targets and strips answer fields from payloads", () => {
@@ -325,6 +340,26 @@ describe("quiz-evidence pure helpers", () => {
 			fetchImpl: async () => Response.json({ error: "题目不存在" }, { status: 404 }),
 		});
 		assert.deepEqual(serverError, { status: "error", error: "题目不存在" });
+
+		// 真实改选契约：409 + {error, questionId} 转为 conflict，供界面给原题重练链接。
+		const conflict = await submitQuizEvidence(buildQuizEvidencePayload(target, 1), {
+			fetchImpl: async () => Response.json({ error: "这道题此前已提交过，请到复习页重做原题。", questionId: "q_real_1" }, { status: 409 }),
+		});
+		assert.deepEqual(conflict, {
+			status: "conflict",
+			error: "这道题此前已提交过，请到复习页重做原题。",
+			questionId: "q_real_1",
+		});
+
+		// 反例：409 缺少 questionId 或查看解析响应当了旧判分，都不能冒充新结果。
+		const conflictWithoutId = await submitQuizEvidence(buildQuizEvidencePayload(target, 1), {
+			fetchImpl: async () => Response.json({ error: "已提交", questionId: "  " }, { status: 409 }),
+		});
+		assert.deepEqual(conflictWithoutId, { status: "error", error: "已提交" });
+		const staleAttemptOnView = await submitQuizEvidence(buildQuizEvidencePayload(target, null), {
+			fetchImpl: async () => Response.json({ attempt: makeAttempt({ choice: 0 }) }),
+		});
+		assert.equal(staleAttemptOnView.status, "error");
 	});
 });
 
@@ -365,6 +400,12 @@ describe("HandbookReader quiz evidence integration", () => {
 			const links = [...dom.rootEl.querySelectorAll('[data-testid="quiz-evidence-status"] a')].map((a) => a.getAttribute("href"));
 			assert.ok(links.includes(PRACTICE_ENTRY_HREF));
 			assert.ok(links.includes(MISTAKES_ENTRY_HREF));
+			assert.equal(MISTAKES_ENTRY_HREF, "/mistakes");
+			assert.ok(!links.includes("/memory"));
+			assert.match(dom.rootEl.querySelector('[data-testid="quiz-evidence-status"]')?.textContent ?? "", /查看错题本/);
+			const retryLink = findLink(dom.rootEl, /重做本题/);
+			assert.equal(retryLink.getAttribute("href"), buildReviewQuestionHref("q_1"));
+			assert.match(retryLink.className, /\bmin-h-11\b/);
 		} finally {
 			await dom.cleanup();
 		}
@@ -433,6 +474,58 @@ describe("HandbookReader quiz evidence integration", () => {
 			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
 			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-offline-badge"]'), null);
 			assert.doesNotMatch(text, /已作为独立作答记入|选对了/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("handles the real 409 contract without showing the old score and still allows viewing the explanation", async () => {
+		const calls: Array<Record<string, unknown>> = [];
+		const oldAttempt = makeAttempt({
+			id: "att_old",
+			questionId: "q/hb 1",
+			choice: 1,
+			answer: 2,
+			correct: false,
+			explanation: "旧成绩解析不应冒充新结果",
+		});
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				calls.push(body);
+				if (body.choice === null) return Response.json({ viewed: true });
+				if (body.choice === oldAttempt.choice) return Response.json({ attempt: oldAttempt });
+				return Response.json({ error: "这道题此前已提交过，请到复习页重做原题。", questionId: oldAttempt.questionId }, { status: 409 });
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={makeHandbook()} />);
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.match(dom.rootEl.textContent ?? "", /旧成绩解析不应冒充新结果/);
+			const encodedHref = buildReviewQuestionHref(oldAttempt.questionId);
+			assert.equal(encodedHref, "/review?question=q%2Fhb%201");
+			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), encodedHref);
+
+			// 收起解析后改选另一项走真实 409：不展示旧判分，并给出原题重练链接。
+			await click(findButton(dom.rootEl, /收起解析/));
+			await click(findButton(dom.rootEl, /函数极值/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(calls.at(-1)?.choice, 2);
+			const alert = dom.rootEl.querySelector('[role="alert"]');
+			assert.match(alert?.textContent ?? "", /此前已提交过/);
+			assert.ok(alert?.querySelector(`a[href="${encodedHref}"]`));
+			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
+			assert.doesNotMatch(dom.rootEl.textContent ?? "", /旧成绩解析不应冒充新结果|回答有误|已作为独立作答/);
+			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), encodedHref);
+
+			// 409 之后第一次查看解析：choice:null 仅回 viewed:true，错误消失且不卡死。
+			await click(findButton(dom.rootEl, /查看解析/));
+			assert.equal(calls.at(-1)?.choice, null);
+			assert.equal(dom.rootEl.querySelector('[role="alert"]'), null);
+			assert.match(dom.rootEl.querySelector('[data-testid="quiz-viewed-notice"]')?.textContent ?? "", /已记录查看解析/);
+			assert.ok(dom.rootEl.querySelector('[data-testid="quiz-explanation-panel"]'));
+			assert.equal(dom.rootEl.querySelector('[data-testid="quiz-feedback-badge"]'), null);
 		} finally {
 			await dom.cleanup();
 		}
@@ -563,6 +656,8 @@ describe("StudyUiCard quiz evidence integration", () => {
 			const links = [...dom.rootEl.querySelectorAll('[data-testid="study-ui-quiz-evidence-status"] a')].map((a) => a.getAttribute("href"));
 			assert.ok(links.includes(PRACTICE_ENTRY_HREF));
 			assert.ok(links.includes(MISTAKES_ENTRY_HREF));
+			assert.ok(!links.includes("/memory"));
+			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), buildReviewQuestionHref("q_1"));
 		} finally {
 			await dom.cleanup();
 		}
@@ -588,6 +683,8 @@ describe("StudyUiCard quiz evidence integration", () => {
 				blockIndex: 1,
 				choice: null,
 			});
+			assert.match(domOnRealChat.rootEl.querySelector('[data-testid="study-ui-quiz-viewed-notice"]')?.textContent ?? "", /已记录查看解析/);
+			assert.equal(domOnRealChat.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
 		} finally {
 			await domOnRealChat.cleanup();
 		}
@@ -609,6 +706,15 @@ describe("StudyUiCard quiz evidence integration", () => {
 			const text = domOnDraft.rootEl.textContent ?? "";
 			assert.match(text, /未记入学习证据/);
 			assert.match(text, /本地解析：割线逼近切线/);
+
+			// 未入档的本地题仍可在原位重做自检，不伪造网络请求。
+			await click(findButton(domOnDraft.rootEl, /重做本题/));
+			assert.equal(findButton(domOnDraft.rootEl, /切线斜率/).getAttribute("aria-pressed"), "false");
+			assert.equal(domOnDraft.rootEl.querySelector('[data-testid="study-ui-quiz-offline-notice"]'), null);
+			await click(findButton(domOnDraft.rootEl, /切线斜率/));
+			await click(findButton(domOnDraft.rootEl, /提交作答/));
+			assert.equal(draftCalls, 0);
+			assert.match(domOnDraft.rootEl.textContent ?? "", /本地解析：割线逼近切线/);
 		} finally {
 			await domOnDraft.cleanup();
 		}
@@ -652,6 +758,59 @@ describe("StudyUiCard quiz evidence integration", () => {
 			await click(findButton(dom.rootEl, /提交作答/));
 			const badge = dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "";
 			assert.match(badge, /看过解析后答对/);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
+	it("deduplicates same-choice submission and never displays a mismatched old attempt as the new result", async () => {
+		const oldAttempt = makeAttempt({ id: "att_chat_old", questionId: "q_chat_1", choice: 0, answer: 1, correct: false, explanation: "旧成绩解析不应显示" });
+		let mode: "contract" | "mismatch" = "contract";
+		const calls: Array<Record<string, unknown>> = [];
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const body = JSON.parse(String(init?.body ?? "{}"));
+				calls.push(body);
+				if (mode === "mismatch") return Response.json({ attempt: oldAttempt });
+				if (body.choice === oldAttempt.choice) return Response.json({ attempt: oldAttempt });
+				return Response.json({ error: "这道题此前已提交过，请到复习页重做原题。", questionId: oldAttempt.questionId }, { status: 409 });
+			},
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider
+					value={{ chatId: "chat_contract_1", syncFromServer: async () => {}, sendText: () => {}, openSetup: () => {} }}
+				>
+					<StudyUiCard part={makeStudyUiPart()} />
+				</ChatActionsContext.Provider>,
+			);
+			await click(findButton(dom.rootEl, /面积/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.match(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "", /回答有误/);
+			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), "/review?question=q_chat_1");
+
+			// 同一选择重复提交：服务端回之前的 attempt，不报错。
+			await click(findButton(dom.rootEl, /重新提交/));
+			assert.equal(calls.length, 2);
+			assert.equal(calls[1]?.choice, 0);
+			assert.equal(dom.rootEl.querySelector('[role="alert"]'), null);
+			assert.ok(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'));
+
+			// 改选另一项：真实 409 不展示旧成绩，保留原题重练链接。
+			await click(findButton(dom.rootEl, /切线斜率/));
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.equal(calls.at(-1)?.choice, 1);
+			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已提交过/);
+			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+			assert.equal(findLink(dom.rootEl, /重做本题/).getAttribute("href"), "/review?question=q_chat_1");
+
+			// 旧后端/异常响应返回错配旧记录时，也绝不把旧成绩当成新结果展示。
+			mode = "mismatch";
+			await click(findButton(dom.rootEl, /提交作答/));
+			assert.match(dom.rootEl.querySelector('[role="alert"]')?.textContent ?? "", /此前已按其他选项提交过/);
+			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+			assert.doesNotMatch(dom.rootEl.textContent ?? "", /旧成绩解析不应显示|回答有误|已作为独立作答/);
+			assert.ok(dom.rootEl.querySelector('a[href="/review?question=q_chat_1"]'));
 		} finally {
 			await dom.cleanup();
 		}
@@ -710,18 +869,9 @@ describe("StudyUiCard quiz evidence integration", () => {
 		}
 	});
 
-	it("forbids marking retry as independent after a wrong graded attempt and never guesses on answerless ungraded chat quizzes", async () => {
-		let step = 0;
+	it("links graded redo to the review question and keeps in-place retry only for ungraded local quizzes", async () => {
 		const dom = await mountInDom({
-			fetchImpl: async (_input, init) => {
-				step += 1;
-				const body = JSON.parse(String(init?.body ?? "{}"));
-				if (step === 1) {
-					return Response.json({ attempt: makeAttempt({ choice: 0, answer: 1, correct: false, assistance: "none" }) });
-				}
-				// 第二次重试时故意返回 assistance:"none" 检验本地防线仍拒绝标独立。
-				return Response.json({ attempt: makeAttempt({ choice: Number(body.choice), answer: 1, correct: true, assistance: "none" }) });
-			},
+			fetchImpl: async () => Response.json({ attempt: makeAttempt({ choice: 0, answer: 1, correct: false, assistance: "none" }) }),
 		});
 		try {
 			await dom.render(
@@ -735,19 +885,21 @@ describe("StudyUiCard quiz evidence integration", () => {
 			await click(findButton(dom.rootEl, /提交作答/));
 			assert.match(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "", /回答有误/);
 
-			await click(findButton(dom.rootEl, /重做本题/));
-			await click(findButton(dom.rootEl, /切线斜率/));
-			await click(findButton(dom.rootEl, /提交作答/));
-			const badge = dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]')?.textContent ?? "";
-			assert.match(badge, /看过解析后答对/);
-			assert.doesNotMatch(badge, /^独立答对$/);
+			// 已有判分后不再原位重记：改为去复习页沿用 24h repeat 规则重做原题。
+			const retryLink = findLink(dom.rootEl, /重做本题/);
+			assert.equal(retryLink.getAttribute("href"), "/review?question=q_1");
+			assert.equal([...dom.rootEl.querySelectorAll("button")].some((btn) => /重做本题/.test(btn.textContent ?? "")), false);
 		} finally {
 			await dom.cleanup();
 		}
 
-		// 反例：无答案题服务端返回 {ungraded:true}，绝不猜答案也不宣称已记入学习证据。
+		// 反例：无答案题服务端返回 {ungraded:true}，绝不猜答案也不宣称已记入学习证据，且保留原位重做。
+		let ungradedCalls = 0;
 		const domAnswerless = await mountInDom({
-			fetchImpl: async () => Response.json({ ungraded: true }),
+			fetchImpl: async () => {
+				ungradedCalls += 1;
+				return Response.json({ ungraded: true });
+			},
 		});
 		try {
 			await domAnswerless.render(
@@ -774,6 +926,14 @@ describe("StudyUiCard quiz evidence integration", () => {
 			assert.match(text, /未附参考答案或解析/);
 			assert.equal(domAnswerless.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
 			assert.equal(domAnswerless.rootEl.querySelector('[data-testid="study-ui-quiz-offline-badge"]'), null);
+
+			const localRetry = findButton(domAnswerless.rootEl, /重做本题/);
+			await click(localRetry);
+			assert.equal(domAnswerless.rootEl.querySelector('[data-testid="study-ui-quiz-offline-badge"]'), null);
+			assert.equal(findButton(domAnswerless.rootEl, /选项甲/).getAttribute("aria-pressed"), "false");
+			await click(findButton(domAnswerless.rootEl, /选项乙/));
+			await click(findButton(domAnswerless.rootEl, /提交作答/));
+			assert.equal(ungradedCalls, 2);
 		} finally {
 			await domAnswerless.cleanup();
 		}
