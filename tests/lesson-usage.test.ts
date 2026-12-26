@@ -228,6 +228,7 @@ test("模型 ID 允许真实 pi-ai 形态，拒绝 URL、凭据、密钥与敏�
 		"users/alice/.ssh/id_rsa",
 		"home/alice/.aws/credentials",
 		"owner/sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX",
+		"gateway/" + "oc_sk_" + "x".repeat(24),
 		"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
 		"sk-proj-abcdefghijklmnopqrstuvwxyz012345",
 		"ghp_abcdefghijklmnopqrstuvwxyz1234567890",

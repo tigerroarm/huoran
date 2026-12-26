@@ -42,7 +42,7 @@ const URL_LIKE_PATTERNS = [
 const SENSITIVE_PATH_PATTERN = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.env|\.npmrc|\.netrc|\.git-credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|credentials)(?:\/|$)/i;
 // 整段或是路径片段的常见密钥格式；按前缀与最小长度识别，避免误杀普通模型名。
 const SECRET_TOKEN_PATTERNS = [
-	/(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/i,
+	/(?:^|[^A-Za-z0-9])(?:sk-|oc_sk_)[A-Za-z0-9_-]{8,}/i,
 	/(?:^|[^A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/i,
 	/(?:^|[^A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{12,}/,
 	/(?:^|[^A-Za-z0-9])github_pat_[A-Za-z0-9_]{12,}/,

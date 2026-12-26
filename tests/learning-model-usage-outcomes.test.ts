@@ -349,6 +349,21 @@ describe("独立模型调用日志：定价缺失、坏行与安全读取", () =
 		assert.equal(weekly.usage.duplicatesSkipped, 2);
 	});
 
+	it("末块未读满且最后一行没有换行符时，不拼接上一块残留内容", () => {
+		const data = tempDir();
+		const record = JSON.stringify(usageLine({ id: "last-record" }));
+		// 第一块在末行长度之后刻意留下一个非空行，模拟复用读取缓冲区。
+		const padding = " ".repeat(900) + JSON.stringify(usageLine({ id: "older", at: OUTSIDE })) + "\n";
+		assert.ok(Buffer.byteLength(record) < 900);
+		const first = padding + "\n".repeat(64 * 1024 - Buffer.byteLength(padding));
+		writeLog(data, first + record);
+		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(report.sources.modelUsage.status, "ok");
+		assert.equal(report.sources.modelUsage.validCalls, 2);
+		assert.equal(report.sources.modelUsage.invalidLines, 0);
+		assert.equal(report.metrics.weeklyModelCost.amount, 1);
+	});
+
 	it("超大单行按块跳过不缓存，后续坏行与有效行仍可恢复", () => {
 		const data = tempDir();
 		const file = writeLog(data, "");

@@ -1121,9 +1121,11 @@ function readModelUsageSource(dataRoot, context) {
 				addIssueCode(source, "model_usage_file_too_large");
 				return source;
 			}
+			// 最后一块可能只写入了缓冲区的前几个字节。旧内容不能参与末行解析。
+			const filled = chunk.subarray(0, bytesRead);
 			let start = 0;
 			while (start < bytesRead) {
-				const newline = chunk.indexOf(0x0a, start);
+				const newline = filled.indexOf(0x0a, start);
 				const end = newline === -1 ? bytesRead : newline;
 				const segmentLength = end - start;
 				if (!lineTooLong) {
@@ -1131,7 +1133,7 @@ function readModelUsageSource(dataRoot, context) {
 						lineTooLong = true;
 						lineLength = 0;
 					} else if (segmentLength > 0) {
-						chunk.copy(lineBuffer, lineLength, start, end);
+						filled.copy(lineBuffer, lineLength, start, end);
 						lineLength += segmentLength;
 					}
 				}
