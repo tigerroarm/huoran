@@ -119,6 +119,10 @@ function createSyntheticData(root: string): void {
 	write(root, "graph/positions.json", JSON.stringify({ n_demo: { x: 1, y: 2 } }, null, "\t"));
 	write(root, "graph/render-settings.json", JSON.stringify({ version: 1, theme: "light" }, null, "\t"));
 	write(root, "graph/source-organization.json", JSON.stringify({ version: 1, sources: {} }, null, "\t"));
+	write(root, "huoran/model-usage.jsonl", JSON.stringify({
+		id: "624d10d4-aed0-42ad-8dd9-031a69f72669", at: 1767225600000, operation: "practice_question",
+		model: "example:test", usage: { inputTokens: 80, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0 },
+	}) + "\n");
 	write(root, "huoran/memory.json", JSON.stringify({
 		version: 1,
 		profile: { goal: "期末复习" },
@@ -244,6 +248,7 @@ describe("huoran-backup CLI", () => {
 				"chats/chat_legacy.json",
 				"graph/nodes.jsonl",
 				"huoran/memory.json",
+				"huoran/model-usage.jsonl",
 				"huoran/handbooks/hb_1234abcd.json",
 				"huoran/materials/mat_0123456789abcdef01234567/original",
 				"huoran/materials/mat_0123456789abcdef01234567/proofreading.json",
@@ -311,6 +316,9 @@ describe("huoran-backup CLI", () => {
 			assert.deepEqual(exportedByPath.get("chats/chat_legacy.json")?.content, JSON.parse(fs.readFileSync(path.join(data, "chats", "chat_legacy.json"), "utf8")));
 			assert.deepEqual(exportedByPath.get("huoran/memory.json")?.content, JSON.parse(fs.readFileSync(path.join(data, "huoran", "memory.json"), "utf8")));
 			assert.equal(exportedByPath.get("graph/nodes.jsonl")?.contentType, "jsonl");
+			assert.equal(exportedByPath.get("huoran/model-usage.jsonl")?.contentType, "jsonl");
+			assert.deepEqual(exportedByPath.get("huoran/model-usage.jsonl")?.content,
+				[JSON.parse(fs.readFileSync(path.join(target, "huoran", "model-usage.jsonl"), "utf8"))]);
 			assert.equal((exportedByPath.get("graph/nodes.jsonl")?.content as unknown[]).length, 1);
 			const original = exportedByPath.get("huoran/materials/mat_0123456789abcdef01234567/original");
 			assert.equal(original?.contentType, "base64");
