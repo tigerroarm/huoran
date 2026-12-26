@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DemoCarTrack } from "./demo-car-track";
 import { DemoQuestionCard } from "./demo-question-card";
+import { FirstLessonRecordPanel, useFirstLessonTracker } from "./first-lesson-record-panel";
 import {
 	DEMO_EXPLORER_BLOCK,
 	DEMO_INITIAL_DT,
@@ -141,7 +142,13 @@ export function DemoLesson({
 
 	useEffect(() => {
 		const storage = getBrowserStorage();
-		const hasExisting = Boolean(storage?.getItem(storageKey));
+		let hasExisting = false;
+		try {
+			hasExisting = Boolean(storage?.getItem(storageKey));
+		} catch {
+			// 本机存储被限时保持空白首帧，不阻断示范课阅读。
+			hasExisting = false;
+		}
 		const restored = readLocalDemoState(storage, initialStep, storageKey);
 		skipNextPersistRef.current = !hasExisting;
 		setState(restored);
@@ -212,6 +219,14 @@ export function DemoLesson({
 		[explorerInitialDt],
 	);
 	const summary = useMemo(() => computeDemoSummary(state), [state]);
+	// 仅私人模式（使用内置页眉与返回首页）启用本机首课计时；公开模式传 null 且关闭页眉，不启用、不展示入口。
+	const firstLessonEnabled = showHeader && homeHref !== null;
+	const firstLesson = useFirstLessonTracker({
+		enabled: firstLessonEnabled,
+		hydrated,
+		submittedCount: summary.submittedCount,
+		totalQuestions: summary.totalQuestions,
+	});
 	const selectedPrediction = useMemo(
 		() => DEMO_PREDICTION_OPTIONS.find((o) => o.id === state.predictionId) ?? null,
 		[state.predictionId],
@@ -240,6 +255,8 @@ export function DemoLesson({
 	const handleConfirmClearLocal = () => {
 		skipNextPersistRef.current = true;
 		clearLocalDemoState(getBrowserStorage(), storageKey);
+		// 清空本机示范记录时同步清除首课计时，并阻止本次挂载在重置后立即重建记录。
+		firstLesson.clear();
 		setConfirmClearOpen(false);
 		setExplorerInitialDt(DEMO_INITIAL_DT);
 		setExplorerResetKey((prev) => prev + 1);
@@ -743,6 +760,7 @@ export function DemoLesson({
 								</Button>
 							)}
 						</div>
+						{firstLessonEnabled && <FirstLessonRecordPanel snapshot={firstLesson.snapshot} />}
 					</section>
 				)}
 				</div>

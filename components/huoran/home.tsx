@@ -68,6 +68,7 @@ import {
 } from "./home-state";
 import { cn } from "@/lib/utils";
 import { DEMO_LESSON_TITLE } from "./demo-lesson-data";
+import { useFirstLessonOpened } from "./first-lesson-record-panel";
 import {
 	HOME_MATERIAL_MAX_FILE_BYTES,
 	HOME_MATERIAL_ACCEPT_ATTR,
@@ -112,6 +113,8 @@ export function HuoranHome({
 	const { open: sidebarOpen, overlay: sidebarOverlay } = useSidebar();
 	const showCompactThemeToggle = !sidebarOpen || sidebarOverlay;
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
+	// 私人版首页首次真实可见挂载即记本浏览器首次打开时间（仅本机 localStorage，无网络请求）。
+	useFirstLessonOpened();
 
 	const [dashboard, setDashboard] = useState<HomeDashboardData>(initialDashboard);
 	const [profileName, setProfileName] = useState<string | undefined>(initialProfileName);
