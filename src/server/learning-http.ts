@@ -32,6 +32,7 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("understood"), topicId: id }),
 	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional() }),
 	z.strictObject({ action: z.literal("import"), pack: z.unknown() }),
+	z.strictObject({ action: z.literal("continue-course"), pack: z.literal("calculus") }),
 	z.strictObject({ action: z.literal("exam-start"), courseId: id }),
 	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning }),
 	z.strictObject({ action: z.literal("exam-submit"), examId: id }),
@@ -86,6 +87,7 @@ export function learningGet(request: Request) {
 
 export async function learningPost(request: Request) {
 	try {
+		if (isPublicDemo()) throw new LearningError("公开示范课不连接个人工作区。", 403);
 		const input = command.parse(await readBoundedJson(request, 4 * 1024 * 1024));
 		return Response.json(await runLearningCommand(input, request.signal), { headers });
 	} catch (error) { return failure(error); }

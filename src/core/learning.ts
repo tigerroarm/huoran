@@ -5,6 +5,12 @@ export const LEARNING_STAGE_LABEL: Record<LearningStage, string> = {
 	transfer: "变式答对", mastered: "稳定掌握",
 };
 
+/** 可继续学习的内置课程包身份；只保存在课程记录里，不随课程包导出。 */
+export type LearningBuiltinPack = "calculus";
+
+/** 继续内置课程的结果：archived 只报告已有归档，不会擅自恢复。 */
+export type CourseContinueState = "created" | "active" | "archived";
+
 export interface LearningExam {
 	id: string;
 	courseId: string;
@@ -23,6 +29,8 @@ export interface LearningCourse {
 	minutes: number;
 	createdAt: number;
 	sourceId?: string;
+	/** 内置课程包身份；改名后仍可继续同一门课。 */
+	builtinPack?: LearningBuiltinPack;
 	/** 归档只从首页、练习和提醒隐藏课程，不删除课程包或学习证据。 */
 	archivedAt?: number;
 }
@@ -165,6 +173,7 @@ export type LearningCommand =
 	| { action: "understood"; topicId: string }
 	| { action: "generate"; topicId: string; variantOf?: string }
 	| { action: "import"; pack: unknown }
+	| { action: "continue-course"; pack: LearningBuiltinPack }
 	| { action: "exam-start"; courseId: string }
 	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string }
 	| { action: "exam-submit"; examId: string }
@@ -180,4 +189,6 @@ export interface LearningResult {
 	materialRef?: MaterialReference;
 	attempt?: GradedAttempt;
 	exam?: LearningExam;
+	/** 继续内置课程只返回课程编号与当前状态，不回传课程内容或作答记录。 */
+	courseState?: CourseContinueState;
 }

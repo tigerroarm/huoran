@@ -4,7 +4,7 @@ import type { LearningCommand, LearningResult, LearningTopic, MaterialReference 
 import { learningGuidance } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
-import { addPracticeQuestion, createLearningCourse, emptyTopic, importCourse,
+import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, emptyTopic, importCourse,
 	materialLinePages, splitMaterialLines } from "./learning-courses.ts";
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
 import { getExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
@@ -72,6 +72,7 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 			return { courseId: course.id };
 		}
 		case "import": return { courseId: importCourse(store, input.pack, now).id };
+		case "continue-course": return continueBuiltinCourse(store, input.pack, now);
 		case "understood": {
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
 			if (topic.stage === "new") store.saveTopic({ ...topic, stage: "exploring", lastAt: now, reason: "已看懂讲解，下一步请独立试一道题。" });

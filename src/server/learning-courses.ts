@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { calculusCourse, parseCoursePack, type CoursePack, type PackQuestion } from "../core/course-pack.ts";
 import { createKbIndex, searchKbIndex } from "../core/kb-search.ts";
-import type { LearningCourse, LearningCourseInput, LearningTopic, MaterialReference, PracticeQuestion } from "../core/learning.ts";
+import type { LearningBuiltinPack, LearningCourse, LearningCourseInput, LearningResult, LearningTopic, MaterialReference, PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
 import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
 import { LearningError, required } from "./learning-session.ts";
@@ -139,7 +139,8 @@ export function addPracticeQuestion(store: LearningLedger, topicId: string,
 	return stored;
 }
 
-export function createLearningCourse(store: LearningLedger, input: LearningCourseInput, now: number, pack?: CoursePack): LearningCourse {
+export function createLearningCourse(store: LearningLedger, input: LearningCourseInput, now: number,
+	pack?: CoursePack, builtinPack?: LearningBuiltinPack): LearningCourse {
 	let references: Array<MaterialReference | undefined> = [];
 	if (input.sourceRevision && !input.sourceId) throw new LearningError("请指定这份提纲对应的资料。");
 	if (input.sourceId) {
@@ -148,7 +149,8 @@ export function createLearningCourse(store: LearningLedger, input: LearningCours
 		references = topicMaterialReferences(input, record);
 	}
 	const course: LearningCourse = { id: randomUUID(), title: input.title, goal: input.goal ?? "", minutes: input.minutes ?? 25,
-		createdAt: now, ...(input.examDate && { examDate: input.examDate }), ...(input.sourceId && { sourceId: input.sourceId }) };
+		createdAt: now, ...(input.examDate && { examDate: input.examDate }), ...(input.sourceId && { sourceId: input.sourceId }),
+		...(builtinPack !== undefined && { builtinPack }) };
 	const ids = new Map<string, string>();
 	store.saveCourse(course);
 	for (const [index, title] of input.topics.entries()) {
@@ -167,12 +169,98 @@ export function createLearningCourse(store: LearningLedger, input: LearningCours
 
 export function importCourse(store: LearningLedger, raw: unknown, now: number): LearningCourse {
 	let pack: CoursePack;
+	const builtinPack: LearningBuiltinPack | undefined = raw === "calculus" ? "calculus" : undefined;
 	try { pack = parseCoursePack(raw === "calculus" ? calculusCourse : raw); }
 	catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
-	return createLearningCourse(store, { title: pack.title, goal: pack.goal, topics: pack.topics.map(t => t.title) }, now, pack);
+	return createLearningCourse(store, { title: pack.title, goal: pack.goal, topics: pack.topics.map(t => t.title) }, now, pack, builtinPack);
 }
 
-/** 课程包只包含教学内容。避免用展开运算符把个人来源 ID 或未来增加的私有字段带进导出。 */
+/** 旧版内置课没有身份字段：只有四个知识点的标题/前置关系及原有 12 题的内容、来源、选项与答案全部吻合才算匹配。 */
+function builtinCalculusTopics(store: LearningLedger, course: LearningCourse): LearningTopic[] | undefined {
+	const topics = store.topics(course.id);
+	if (course.builtinPack !== undefined) return course.builtinPack === "calculus" ? topics : undefined;
+	if (topics.length !== calculusCourse.topics.length) return undefined;
+	const titleById = new Map(topics.map(topic => [topic.id, topic.title]));
+	for (const [index, expected] of calculusCourse.topics.entries()) {
+		const topic = topics[index];
+		if (!topic || topic.title !== expected.title) return undefined;
+		const expectedPrerequisites = expected.prerequisites ?? [];
+		if (topic.prerequisites.length !== expectedPrerequisites.length) return undefined;
+		for (let prerequisiteIndex = 0; prerequisiteIndex < expectedPrerequisites.length; prerequisiteIndex++) {
+			if (titleById.get(topic.prerequisites[prerequisiteIndex]!) !== expectedPrerequisites[prerequisiteIndex]) return undefined;
+		}
+	}
+	// 知识点结构吻合后才读取这门课的题目，避免为识别旧课扫描整个题库。
+	const questions = store.questions(course.id);
+	if (questions.some(question => question.source !== "course" && question.source !== "generated")) return undefined;
+	const questionsByTopic = Map.groupBy(questions, question => question.topicId);
+	for (const [index, topic] of topics.entries()) {
+		const expectedQuestions = calculusCourse.topics[index]!.questions;
+		const originals = (questionsByTopic.get(topic.id) ?? []).filter(question => question.source === "course");
+		if (originals.length !== expectedQuestions.length) return undefined;
+		for (let questionIndex = 0; questionIndex < expectedQuestions.length; questionIndex++) {
+			if (!sameBuiltinQuestion(originals[questionIndex]!, expectedQuestions[questionIndex]!)) return undefined;
+		}
+	}
+	return topics;
+}
+
+function sameBuiltinQuestion(stored: StoredQuestion, expected: PackQuestion): boolean {
+	if (stored.source !== "course" || stored.prompt !== expected.prompt || stored.answer !== expected.answer) return false;
+	if (stored.options.length !== expected.options.length
+		|| stored.options.some((option, index) => option !== expected.options[index])) return false;
+	if (stored.explanation !== expected.explanation || stored.hint !== expected.hint
+		|| stored.hasHint !== Boolean(expected.hint) || stored.citation !== expected.citation
+		|| stored.materialRef !== undefined) return false;
+	const expectedErrors = expected.errors;
+	if (stored.errors?.length !== expectedErrors?.length) return false;
+	if (expectedErrors && stored.errors?.some((entry, index) => entry !== expectedErrors[index])) return false;
+	return true;
+}
+
+function latestStudyAt(topics: readonly LearningTopic[]): number | undefined {
+	let latest: number | undefined;
+	for (const topic of topics) {
+		if (topic.lastAt === undefined || !Number.isFinite(topic.lastAt)) continue;
+		if (latest === undefined || topic.lastAt > latest) latest = topic.lastAt;
+	}
+	return latest;
+}
+
+interface ContinueCourseCandidate {
+	course: LearningCourse;
+	lastStudyAt: number | undefined;
+	order: number;
+}
+
+/** 多个副本先看是否在学，再看最近学习时间；都没学过时按创建时间与插入顺序稳定取最新一份。 */
+function recentCourseFirst(a: ContinueCourseCandidate, b: ContinueCourseCandidate): number {
+	const aAt = a.lastStudyAt, bAt = b.lastStudyAt;
+	if (aAt !== bAt) {
+		if (aAt === undefined) return 1;
+		if (bAt === undefined) return -1;
+		return bAt - aAt;
+	}
+	if (a.course.createdAt !== b.course.createdAt) return b.course.createdAt - a.course.createdAt;
+	return a.order - b.order;
+}
+
+/** 继续内置课程：优先接续在学副本，仅剩归档副本时报告 archived 而不擅自恢复，否则新建。 */
+export function continueBuiltinCourse(store: LearningLedger, pack: string, now: number): LearningResult {
+	if (pack !== "calculus") throw new LearningError("找不到这个内置课程包。", 400);
+	const candidates: ContinueCourseCandidate[] = [];
+	for (const [order, course] of store.courses().entries()) {
+		const topics = builtinCalculusTopics(store, course);
+		if (topics) candidates.push({ course, lastStudyAt: latestStudyAt(topics), order });
+	}
+	const active = candidates.filter(candidate => candidate.course.archivedAt === undefined).sort(recentCourseFirst)[0];
+	if (active) return { courseId: active.course.id, courseState: "active" };
+	const archived = candidates.filter(candidate => candidate.course.archivedAt !== undefined).sort(recentCourseFirst)[0];
+	if (archived) return { courseId: archived.course.id, courseState: "archived" };
+	return { courseId: importCourse(store, "calculus", now).id, courseState: "created" };
+}
+
+/** 课程包只包含教学内容。避免用展开运算符把个人来源 ID、内置身份或未来增加的私有字段带进导出。 */
 export function exportCourse(store: LearningLedger, courseId: string): CoursePack {
 	const course = required(store.course(courseId), "找不到这门课程。");
 	const topics = store.topics(courseId);
