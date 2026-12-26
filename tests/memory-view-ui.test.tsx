@@ -262,18 +262,48 @@ describe("MemoryBoard 只读视图：当前记忆与此前记录分开", () => {
 		assert.match(previousText, /此前确认过|还没确认/);
 	});
 
-	it("编辑和新增都带回全部条目，不丢此前记录与更早历史", async () => {
-		const calls: Array<{ url: string; method: string; body?: { entries?: LearnerMemoryEntry[] } }> = [];
-		const memory = sampleMemory();
+	it("编辑仅提交单条最小字段与原始 updatedAt，新增走 POST 并保留此前记录与更早历史", async () => {
+		const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+		const initial = sampleMemory();
+		const editedEntry: LearnerMemoryEntry = {
+			...initial.entries[0]!,
+			title: "更新后的当前瓶颈",
+			detail: "更新后的说明",
+			updatedAt: "2026-12-27T05:00:00.000Z",
+			source: "learner",
+			confirmedByLearner: true,
+		};
+		const afterEdit: LearnerMemory = {
+			...initial,
+			updatedAt: "2026-12-27T05:00:00.000Z",
+			entries: [editedEntry, ...initial.entries.slice(1)],
+		};
+		const createdEntry = makeEntry({
+			id: "mem_manual_added",
+			kind: "weakness",
+			title: "手动记下的新卡点",
+			detail: "复习时总是忘记符号",
+			source: "learner",
+			confirmedByLearner: true,
+			updatedAt: "2026-12-27T05:05:00.000Z",
+		});
+		const afterAdd: LearnerMemory = {
+			...afterEdit,
+			updatedAt: "2026-12-27T05:05:00.000Z",
+			entries: [createdEntry, ...afterEdit.entries],
+		};
+
 		const dom = await mountInDom({
 			fetchImpl: async (input, init) => {
 				const method = init?.method ?? "GET";
-				const body = init?.body ? JSON.parse(String(init.body)) as { entries?: LearnerMemoryEntry[] } : undefined;
+				const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
 				calls.push({ url: String(input), method, body });
-				return Response.json({ memory });
+				if (method === "PUT") return Response.json({ memory: afterEdit });
+				if (method === "POST") return Response.json({ entry: createdEntry, memory: afterAdd }, { status: 201 });
+				return Response.json({ memory: initial });
 			},
 		});
-		await dom.render(<MemoryBoard initial={memory} />);
+		await dom.render(<MemoryBoard initial={initial} />);
 
 		const currentCard = [...dom.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
 			.find((node) => node.textContent?.includes("当前瓶颈"));
@@ -288,13 +318,20 @@ describe("MemoryBoard 只读视图：当前记忆与此前记录分开", () => {
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0]!.method, "PUT");
 		assert.equal(calls[0]!.url, "/api/huoran/memory");
-		const editedEntries = calls[0]!.body?.entries ?? [];
-		assert.equal(editedEntries.length, memory.entries.length, "编辑不能漏掉此前记录");
-		assert.equal(editedEntries.find((entry) => entry.id === "mem_active_weak")?.title, "更新后的当前瓶颈");
-		assert.equal(editedEntries.find((entry) => entry.id === "mem_active_weak")?.detail, "更新后的说明");
-		const keptPrevious = editedEntries.find((entry) => entry.id === "mem_prev_strong");
-		assert.ok(keptPrevious, "此前记录必须随保存带回");
-		assert.equal(keptPrevious.history?.[0]?.detail, "更早之前的说法", "旧版本历史必须保留");
+		// 反例约束：编辑不得整包提交其它条目、profile、history 或伪造客户端 updatedAt。
+		assert.deepEqual(Object.keys(calls[0]!.body ?? {}), ["entries"]);
+		const editedEntries = (calls[0]!.body?.entries ?? []) as Array<Record<string, unknown>>;
+		assert.equal(editedEntries.length, 1, "单条编辑只允许提交当前这一条，不得附带其它条目");
+		assert.deepEqual(Object.keys(editedEntries[0]!).sort(), ["detail", "id", "kind", "title", "updatedAt"]);
+		assert.deepEqual(editedEntries[0], {
+			id: "mem_active_weak",
+			updatedAt: "2026-12-26T08:00:00.000Z",
+			kind: "weakness",
+			title: "更新后的当前瓶颈",
+			detail: "更新后的说明",
+		});
+		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-previous-record"]').length, 2);
+		assert.match(dom.rootEl.textContent ?? "", /更早的旧版本/);
 
 		await click(findButton(dom.rootEl, /^手动添加$/));
 		const addTitle = dom.rootEl.querySelector('input[placeholder^="一句话说清"]') as HTMLInputElement;
@@ -304,16 +341,30 @@ describe("MemoryBoard 只读视图：当前记忆与此前记录分开", () => {
 		await click(findButton(dom.rootEl, /^记下来$/));
 
 		assert.equal(calls.length, 2);
-		const addedEntries = calls[1]!.body?.entries ?? [];
-		assert.equal(addedEntries.length, memory.entries.length + 1);
-		assert.ok(addedEntries.some((entry) => entry.id === "mem_prev_weak"), "新增不能漏掉此前记录");
-		assert.ok(addedEntries.some((entry) => entry.id === "mem_prev_strong" && entry.history?.length === 1));
-		assert.ok(addedEntries.some((entry) => entry.title === "手动记下的新卡点" && entry.detail === "复习时总是忘记符号"));
+		assert.equal(calls[1]!.method, "POST", "手动新增必须走 POST，不得用整包 PUT");
+		assert.equal(calls[1]!.url, "/api/huoran/memory");
+		assert.deepEqual(calls[1]!.body, {
+			kind: "weakness",
+			title: "手动记下的新卡点",
+			detail: "复习时总是忘记符号",
+			confidence: 0.8,
+		});
+		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-entry"]').length, 3);
+		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-previous-record"]').length, 2);
+		assert.match(dom.rootEl.textContent ?? "", /手动记下的新卡点/);
+		assert.match(dom.rootEl.textContent ?? "", /更早的旧版本/);
 	});
 
-	it("此前记录仍可删除，且仅删除对应条目", async () => {
+	it("此前记录仍可删除，且仅删除对应条目并带编码后的 id 与 updatedAt", async () => {
 		const calls: string[] = [];
-		const memory = sampleMemory();
+		const base = sampleMemory();
+		const targetUpdatedAt = "2026-12-26T08:00:00+08:00";
+		const memory: LearnerMemory = {
+			...base,
+			entries: base.entries.map((entry) =>
+				entry.id === "mem_prev_strong" ? { ...entry, updatedAt: targetUpdatedAt } : entry,
+			),
+		};
 		const dom = await mountInDom({
 			fetchImpl: async (input, init) => {
 				calls.push(`${init?.method ?? "GET"} ${String(input)}`);
@@ -330,7 +381,10 @@ describe("MemoryBoard 只读视图：当前记忆与此前记录分开", () => {
 		await click(findButton(dom.rootEl, /^确认删除$/));
 
 		assert.equal(calls.length, 1);
-		assert.match(calls[0]!, /^DELETE \/api\/huoran\/memory\?id=mem_prev_strong$/);
+		assert.equal(
+			calls[0],
+			`DELETE /api/huoran/memory?id=${encodeURIComponent("mem_prev_strong")}&updatedAt=${encodeURIComponent(targetUpdatedAt)}`,
+		);
 		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-previous-record"]').length, 1);
 		assert.ok(!dom.rootEl.textContent?.includes("此前掌握结论"));
 	});
@@ -343,6 +397,515 @@ describe("MemoryBoard 只读视图：当前记忆与此前记录分开", () => {
 		assert.equal(dom.rootEl.querySelectorAll('[data-testid="memory-previous-record"]').length, 1);
 		assert.match(dom.rootEl.textContent ?? "", /当前没有进行中的记忆/);
 		assert.doesNotMatch(dom.rootEl.textContent ?? "", /还没有记忆/);
+	});
+});
+
+function findProfileInput(root: ParentNode, labelText: string): HTMLInputElement {
+	const labels = [...root.querySelectorAll("label")];
+	const label = labels.find((item) => item.textContent?.includes(labelText));
+	assert.ok(label, `未找到档案字段 ${labelText}`);
+	const input = label.querySelector("input");
+	assert.ok(input, `档案字段 ${labelText} 缺少输入框`);
+	return input as HTMLInputElement;
+}
+
+describe("MemoryBoard 并发防误覆盖、删除冲突与断网重试", () => {
+	it("编辑条目遇 409（他处已更新）时保留草稿、展示最新值，并支持采用最新版或核对后再提交", async () => {
+		const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+		const initial = sampleMemory();
+		const serverUpdatedEntry: LearnerMemoryEntry = {
+			...initial.entries[0]!,
+			title: "别处刚改过的瓶颈",
+			detail: "别处刚补充的详细说明",
+			updatedAt: "2026-12-27T05:10:00.000Z",
+		};
+		const siblingUpdatedEntry = makeEntry({
+			id: "mem_goal_a",
+			kind: "goal",
+			title: "A 标签改好的学习目标",
+			detail: "冲刺期末高数 90 分",
+			updatedAt: "2026-12-27T05:09:00.000Z",
+		});
+		const conflictMemory: LearnerMemory = {
+			...initial,
+			updatedAt: "2026-12-27T05:10:00.000Z",
+			entries: [serverUpdatedEntry, siblingUpdatedEntry, ...initial.entries.slice(1)],
+		};
+		const finalEntry: LearnerMemoryEntry = {
+			...serverUpdatedEntry,
+			title: "核对后合并的新瓶颈",
+			detail: "我写的新草稿内容",
+			updatedAt: "2026-12-27T05:12:00.000Z",
+		};
+		const finalMemory: LearnerMemory = {
+			...conflictMemory,
+			updatedAt: "2026-12-27T05:12:00.000Z",
+			entries: [finalEntry, siblingUpdatedEntry, ...initial.entries.slice(1)],
+		};
+
+		let step = 0;
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				step += 1;
+				const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+				calls.push({ method: init?.method ?? "GET", body });
+				if (step === 1) {
+					return Response.json({ error: "这条记忆刚被更新", memory: conflictMemory }, { status: 409 });
+				}
+				return Response.json({ memory: finalMemory });
+			},
+		});
+		await dom.render(<MemoryBoard initial={initial} />);
+
+		const card = [...dom.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
+			.find((node) => node.textContent?.includes("当前瓶颈"));
+		assert.ok(card);
+		await click(card.querySelector('button[aria-label="修改：当前瓶颈"]'));
+		await setValue(card.querySelector("input") as HTMLInputElement, "我写的新标题");
+		await setValue(card.querySelector("textarea") as HTMLTextAreaElement, "我写的新草稿内容");
+		await click(findButton(card, /^保存$/));
+
+		// 第一次提交必须带开始编辑时的原始 updatedAt，返回 409 后草稿不丢失且展示最新值。
+		assert.equal(calls.length, 1);
+		assert.equal((calls[0]!.body.entries as Array<Record<string, unknown>>)[0]!.updatedAt, "2026-12-26T08:00:00.000Z");
+		const conflictBox = dom.rootEl.querySelector('[data-testid="memory-entry-conflict"]');
+		assert.ok(conflictBox, "应展示条目的并发冲突提示");
+		assert.match(conflictBox.textContent ?? "", /别处刚改过的瓶颈/);
+		assert.match(conflictBox.textContent ?? "", /别处刚补充的详细说明/);
+		assert.match(dom.rootEl.textContent ?? "", /A 标签改好的学习目标/, "并发同步时应展示其它条目的最新变更");
+
+		const activeCard = conflictBox.closest("article");
+		assert.ok(activeCard);
+		const titleInput = activeCard.querySelector("input") as HTMLInputElement;
+		const detailInput = activeCard.querySelector("textarea") as HTMLTextAreaElement;
+		assert.equal(titleInput.value, "我写的新标题", "409 后必须保留学生草稿标题");
+		assert.equal(detailInput.value, "我写的新草稿内容", "409 后必须保留学生草稿详情");
+
+		// 核对后微调标题再提交：必须以最新 updatedAt 作为乐观锁，不静默覆盖旧基准。
+		await setValue(titleInput, "核对后合并的新瓶颈");
+		await click(findButton(activeCard, /^核对后继续保存$/));
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[1]!.body, {
+			entries: [
+				{
+					id: "mem_active_weak",
+					updatedAt: "2026-12-27T05:10:00.000Z",
+					kind: "weakness",
+					title: "核对后合并的新瓶颈",
+					detail: "我写的新草稿内容",
+				},
+			],
+		});
+		assert.equal(dom.rootEl.querySelector('[data-testid="memory-entry-conflict"]'), null);
+		assert.match(dom.rootEl.textContent ?? "", /核对后合并的新瓶颈/);
+
+		// 验证“采用最新版”分支：不发额外 PUT，直接切回展示最新服务端内容。
+		const domAdopt = await mountInDom({
+			fetchImpl: async () => Response.json({ error: "冲突", memory: conflictMemory }, { status: 409 }),
+		});
+		await domAdopt.render(<MemoryBoard initial={initial} />);
+		const card2 = [...domAdopt.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
+			.find((node) => node.textContent?.includes("当前瓶颈"));
+		assert.ok(card2);
+		await click(card2.querySelector('button[aria-label="修改：当前瓶颈"]'));
+		await setValue(card2.querySelector("input") as HTMLInputElement, "草稿会被主动放弃");
+		await click(findButton(card2, /^保存$/));
+		assert.ok(domAdopt.rootEl.querySelector('[data-testid="memory-entry-conflict"]'));
+		await click(findButton(domAdopt.rootEl, /^采用最新版$/));
+		assert.equal(domAdopt.rootEl.querySelector('[data-testid="memory-entry-conflict"]'), null);
+		assert.match(domAdopt.rootEl.textContent ?? "", /别处刚改过的瓶颈/);
+		assert.doesNotMatch(domAdopt.rootEl.textContent ?? "", /草稿会被主动放弃/);
+	});
+
+	it("编辑条目遇 409（他处已删除）时不静默复活、保留草稿，允许接受已删除或按新记忆 POST 添加", async () => {
+		const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+		const initial = sampleMemory();
+		const deletedMemory: LearnerMemory = {
+			...initial,
+			updatedAt: "2026-12-27T05:15:00.000Z",
+			entries: initial.entries.filter((entry) => entry.id !== "mem_active_weak"),
+		};
+		const recreatedEntry = makeEntry({
+			id: "mem_recreated_new",
+			kind: "weakness",
+			title: "被删条目的保留草稿",
+			detail: "这是学生辛苦写下的复盘",
+			source: "learner",
+			confirmedByLearner: true,
+			updatedAt: "2026-12-27T05:16:00.000Z",
+		});
+		const afterRecreate: LearnerMemory = {
+			...deletedMemory,
+			updatedAt: "2026-12-27T05:16:00.000Z",
+			entries: [recreatedEntry, ...deletedMemory.entries],
+		};
+
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const method = init?.method ?? "GET";
+				const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+				calls.push({ method, body });
+				if (method === "PUT") {
+					return Response.json({ error: "该记忆已被删除", memory: deletedMemory }, { status: 409 });
+				}
+				return Response.json({ entry: recreatedEntry, memory: afterRecreate }, { status: 201 });
+			},
+		});
+		await dom.render(<MemoryBoard initial={initial} />);
+
+		const card = [...dom.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
+			.find((node) => node.textContent?.includes("当前瓶颈"));
+		assert.ok(card);
+		await click(card.querySelector('button[aria-label="修改：当前瓶颈"]'));
+		await setValue(card.querySelector("input") as HTMLInputElement, "被删条目的保留草稿");
+		await setValue(card.querySelector("textarea") as HTMLTextAreaElement, "这是学生辛苦写下的复盘");
+		await click(findButton(card, /^保存$/));
+
+		assert.equal(calls.length, 1, "遇删除冲突后绝不能自动再次 PUT 复活条目");
+		const deletedPanel = dom.rootEl.querySelector('[data-testid="memory-deleted-draft-conflict"]');
+		assert.ok(deletedPanel, "条目在别处删除后，草稿和明确提示仍必须保留在屏幕上");
+		assert.match(deletedPanel.textContent ?? "", /已在别处删除/);
+		const draftTitle = deletedPanel.querySelector('input[aria-label="已删除记忆的草稿标题"]') as HTMLInputElement;
+		const draftDetail = deletedPanel.querySelector('textarea[aria-label="已删除记忆的草稿内容"]') as HTMLTextAreaElement;
+		assert.equal(draftTitle.value, "被删条目的保留草稿");
+		// React 挂载受控 textarea 时通过 defaultValue 赋初值；linkedom 不会将 defaultValue 同步到 value，因此兼容读取两者。
+		assert.equal(draftDetail.value || draftDetail.defaultValue, "这是学生辛苦写下的复盘");
+
+		// 主动选择“按新记忆重新添加”时走 POST，且不带旧 id。
+		await click(findButton(deletedPanel, /^按新记忆重新添加$/));
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1]!.method, "POST");
+		assert.deepEqual(calls[1]!.body, {
+			kind: "weakness",
+			title: "被删条目的保留草稿",
+			detail: "这是学生辛苦写下的复盘",
+			confidence: 0.8,
+		});
+		assert.equal(dom.rootEl.querySelector('[data-testid="memory-deleted-draft-conflict"]'), null);
+		assert.match(dom.rootEl.textContent ?? "", /被删条目的保留草稿/);
+
+		// 另一场景：主动“接受已删除”不发任何请求，保持删除状态。
+		let acceptCalls = 0;
+		const domAccept = await mountInDom({
+			fetchImpl: async () => {
+				acceptCalls += 1;
+				return Response.json({ error: "已删除", memory: deletedMemory }, { status: 409 });
+			},
+		});
+		await domAccept.render(<MemoryBoard initial={initial} />);
+		const cardAccept = [...domAccept.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
+			.find((node) => node.textContent?.includes("当前瓶颈"));
+		assert.ok(cardAccept);
+		await click(cardAccept.querySelector('button[aria-label="修改：当前瓶颈"]'));
+		await setValue(cardAccept.querySelector("input") as HTMLInputElement, "接受删除的草稿");
+		await click(findButton(cardAccept, /^保存$/));
+		assert.ok(domAccept.rootEl.querySelector('[data-testid="memory-deleted-draft-conflict"]'));
+		await click(findButton(domAccept.rootEl, /^接受已删除$/));
+		assert.equal(acceptCalls, 1);
+		assert.equal(domAccept.rootEl.querySelector('[data-testid="memory-deleted-draft-conflict"]'), null);
+		assert.doesNotMatch(domAccept.rootEl.textContent ?? "", /当前瓶颈/);
+	});
+
+	it("删除条目遇 409 时分别处理“他处已更新”与“他处已删除”，防止误删最新内容", async () => {
+		const calls: string[] = [];
+		const initial = sampleMemory();
+		const updatedAtT2 = "2026-12-27T05:20:00.000Z";
+		const updatedMemory: LearnerMemory = {
+			...initial,
+			updatedAt: updatedAtT2,
+			entries: initial.entries.map((entry) =>
+				entry.id === "mem_active_weak"
+					? { ...entry, title: "别处刚更新过的卡点", updatedAt: updatedAtT2 }
+					: entry,
+			),
+		};
+		const afterForceDelete: LearnerMemory = {
+			...updatedMemory,
+			entries: updatedMemory.entries.filter((entry) => entry.id !== "mem_active_weak"),
+		};
+		const afterAlreadyDeleted: LearnerMemory = {
+			...afterForceDelete,
+			entries: afterForceDelete.entries.filter((entry) => entry.id !== "mem_active_strong"),
+		};
+
+		let step = 0;
+		const dom = await mountInDom({
+			fetchImpl: async (input, init) => {
+				step += 1;
+				calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+				if (step === 1) {
+					return Response.json({ error: "版本已变化", memory: updatedMemory }, { status: 409 });
+				}
+				if (step === 2) {
+					return Response.json({ memory: afterForceDelete });
+				}
+				return Response.json({ error: "已不存在", memory: afterAlreadyDeleted }, { status: 409 });
+			},
+		});
+		await dom.render(<MemoryBoard initial={initial} />);
+
+		// 第一次删除遇 409（他处已更新）：不移除卡片，展示最新标题并要求核对后仍删除。
+		await click(dom.rootEl.querySelector('button[aria-label="删除：当前瓶颈"]'));
+		await click(findButton(dom.rootEl, /^确认删除$/));
+		assert.equal(
+			calls[0],
+			`DELETE /api/huoran/memory?id=mem_active_weak&updatedAt=${encodeURIComponent("2026-12-26T08:00:00.000Z")}`,
+		);
+		assert.match(dom.rootEl.textContent ?? "", /别处刚更新过的卡点/);
+		const deleteConflictBox = dom.rootEl.querySelector('[data-testid="memory-delete-conflict"]');
+		assert.ok(deleteConflictBox);
+
+		await click(findButton(deleteConflictBox, /^核对后仍删除$/));
+		assert.equal(
+			calls[1],
+			`DELETE /api/huoran/memory?id=mem_active_weak&updatedAt=${encodeURIComponent(updatedAtT2)}`,
+		);
+		assert.doesNotMatch(dom.rootEl.textContent ?? "", /别处刚更新过的卡点/);
+
+		// 删除另一条时遇 409（他处已删除）：同步列表并给出简短提示。
+		await click(dom.rootEl.querySelector('button[aria-label="删除：导数定义"]'));
+		await click(findButton(dom.rootEl, /^确认删除$/));
+		assert.doesNotMatch(dom.rootEl.textContent ?? "", /导数定义/);
+		const notice = dom.rootEl.querySelector('[data-testid="memory-action-notice"]');
+		assert.ok(notice);
+		assert.match(notice.textContent ?? "", /已在别处删除/);
+	});
+
+	it("未保存的学习档案草稿不会被其它接口返回的 memory 覆盖或错误推进 expectedProfile，并支持档案 409 冲突处理", async () => {
+		const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+		const initial = sampleMemory(); // profile: { name: "小林", stage: "高二" }
+		const remoteProfile = { name: "小林", stage: "高三", region: "上海高考" };
+		const createdEntry = makeEntry({
+			id: "mem_pref_new",
+			kind: "preference",
+			title: "偏好先看几何直觉",
+			detail: "先画图再推公式",
+			source: "learner",
+			confirmedByLearner: true,
+			updatedAt: "2026-12-27T05:30:00.000Z",
+		});
+		const memoryWithRemoteProfile: LearnerMemory = {
+			...initial,
+			updatedAt: "2026-12-27T05:30:00.000Z",
+			profile: remoteProfile,
+			entries: [createdEntry, ...initial.entries],
+		};
+		const savedProfileMemory: LearnerMemory = {
+			...memoryWithRemoteProfile,
+			updatedAt: "2026-12-27T05:32:00.000Z",
+			profile: { name: "小林", stage: "高二", examGoal: "期中数学 135" },
+		};
+
+		let putStep = 0;
+		const dom = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				const method = init?.method ?? "GET";
+				const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+				calls.push({ method, body });
+				if (method === "POST") {
+					return Response.json({ entry: createdEntry, memory: memoryWithRemoteProfile }, { status: 201 });
+				}
+				putStep += 1;
+				if (putStep === 1) {
+					return Response.json({ error: "档案已更新", memory: memoryWithRemoteProfile }, { status: 409 });
+				}
+				return Response.json({ memory: savedProfileMemory });
+			},
+		});
+		await dom.render(<MemoryBoard initial={initial} />);
+
+		// 先修改学习档案草稿但不保存。
+		const stageInput = findProfileInput(dom.rootEl, "现在在学什么");
+		const goalInput = findProfileInput(dom.rootEl, "最近的目标");
+		await setValue(goalInput, "期中数学 135");
+
+		// 随后执行一次无关的“手动添加”条目，服务端返回了已被别处改过的 profile（高三 / 上海高考）。
+		await click(findButton(dom.rootEl, /^手动添加$/));
+		await setValue(dom.rootEl.querySelector('input[placeholder^="一句话说清"]') as HTMLInputElement, "偏好先看几何直觉");
+		await setValue(dom.rootEl.querySelector('textarea[placeholder^="展开一点"]') as HTMLTextAreaElement, "先画图再推公式");
+		await click(findButton(dom.rootEl, /^记下来$/));
+
+		// 反例约束：未保存的档案草稿不得被覆盖。
+		assert.equal(stageInput.value, "高二", "未保存档案草稿的 stage 不得被 POST 返回的 memory 覆盖");
+		assert.equal(goalInput.value, "期中数学 135", "未保存档案草稿的 examGoal 不得丢失");
+
+		// 现在点击“保存档案”：expectedProfile 必须是开始编辑时的原始基准 { name: "小林", stage: "高二" }，不得被误推成高三！
+		await click(findButton(dom.rootEl, /^保存档案$/));
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1]!.method, "PUT");
+		assert.deepEqual(calls[1]!.body.expectedProfile, { name: "小林", stage: "高二" });
+		assert.deepEqual(calls[1]!.body.profile, { name: "小林", stage: "高二", examGoal: "期中数学 135" });
+
+		// 收到档案 409：展示最新档案，保留用户草稿，主按钮禁用避免误覆盖。
+		const conflictBox = dom.rootEl.querySelector('[data-testid="memory-profile-conflict"]');
+		assert.ok(conflictBox, "应展示档案冲突提示");
+		assert.match(conflictBox.textContent ?? "", /高三/);
+		assert.match(conflictBox.textContent ?? "", /上海高考/);
+		assert.equal(stageInput.value, "高二");
+		assert.equal(goalInput.value, "期中数学 135");
+		assert.equal(findButton(dom.rootEl, /请先处理上方冲突/).disabled, true);
+
+		// 主动点击“核对后按我的保存”：使用刚展示的最新版作为 expectedProfile。
+		await click(findButton(conflictBox, /^核对后按我的保存$/));
+		assert.equal(calls.length, 3);
+		assert.deepEqual(calls[2]!.body.expectedProfile, remoteProfile);
+		assert.equal(dom.rootEl.querySelector('[data-testid="memory-profile-conflict"]'), null);
+
+		// 验证档案 409 时点击“采用最新版”：直接把输入框和基准同步为服务端最新档案，不发额外 PUT。
+		let adoptPutCount = 0;
+		const domAdoptProfile = await mountInDom({
+			fetchImpl: async () => {
+				adoptPutCount += 1;
+				return Response.json({ error: "档案已更新", memory: memoryWithRemoteProfile }, { status: 409 });
+			},
+		});
+		await domAdoptProfile.render(<MemoryBoard initial={initial} />);
+		await setValue(findProfileInput(domAdoptProfile.rootEl, "最近的目标"), "临时档案草稿");
+		await click(findButton(domAdoptProfile.rootEl, /^保存档案$/));
+		const adoptConflictBox = domAdoptProfile.rootEl.querySelector('[data-testid="memory-profile-conflict"]');
+		assert.ok(adoptConflictBox);
+		await click(findButton(adoptConflictBox, /^采用最新版$/));
+		assert.equal(adoptPutCount, 1);
+		assert.equal(domAdoptProfile.rootEl.querySelector('[data-testid="memory-profile-conflict"]'), null);
+		assert.equal(findProfileInput(domAdoptProfile.rootEl, "现在在学什么").value, "高三");
+		assert.equal(findProfileInput(domAdoptProfile.rootEl, "教材或考区").value, "上海高考");
+		assert.equal(findProfileInput(domAdoptProfile.rootEl, "最近的目标").value, "");
+
+		// 验证无未保存草稿时，其它接口返回的最新 profile 会正常同步到表单与基准。
+		const domClean = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				if (init?.method === "POST") {
+					return Response.json({ entry: createdEntry, memory: memoryWithRemoteProfile }, { status: 201 });
+				}
+				return Response.json({ memory: memoryWithRemoteProfile });
+			},
+		});
+		await domClean.render(<MemoryBoard initial={initial} />);
+		await click(findButton(domClean.rootEl, /^手动添加$/));
+		await setValue(domClean.rootEl.querySelector('input[placeholder^="一句话说清"]') as HTMLInputElement, "偏好先看几何直觉");
+		await setValue(domClean.rootEl.querySelector('textarea[placeholder^="展开一点"]') as HTMLTextAreaElement, "先画图再推公式");
+		await click(findButton(domClean.rootEl, /^记下来$/));
+		assert.equal(findProfileInput(domClean.rootEl, "现在在学什么").value, "高三");
+		assert.equal(findProfileInput(domClean.rootEl, "教材或考区").value, "上海高考");
+	});
+
+	it("断网、超时、异常 JSON 均正常收尾并保留草稿可重试，保存中防连点不发重复请求", async () => {
+		const initial = sampleMemory();
+		const createdEntry = makeEntry({
+			id: "mem_retry_ok",
+			kind: "weakness",
+			title: "断网后重试成功",
+			detail: "草稿完好无损",
+			source: "learner",
+			confirmedByLearner: true,
+			updatedAt: "2026-12-27T05:40:00.000Z",
+		});
+		const afterAdd: LearnerMemory = {
+			...initial,
+			entries: [createdEntry, ...initial.entries],
+		};
+
+		// 1) 断网后草稿保留且可直接重试成功
+		let addAttempts = 0;
+		const domOffline = await mountInDom({
+			fetchImpl: async () => {
+				addAttempts += 1;
+				if (addAttempts === 1) throw new TypeError("Failed to fetch");
+				return Response.json({ entry: createdEntry, memory: afterAdd }, { status: 201 });
+			},
+		});
+		await domOffline.render(<MemoryBoard initial={initial} />);
+		await click(findButton(domOffline.rootEl, /^手动添加$/));
+		const addTitle = domOffline.rootEl.querySelector('input[placeholder^="一句话说清"]') as HTMLInputElement;
+		const addDetail = domOffline.rootEl.querySelector('textarea[placeholder^="展开一点"]') as HTMLTextAreaElement;
+		await setValue(addTitle, "断网后重试成功");
+		await setValue(addDetail, "草稿完好无损");
+		await click(findButton(domOffline.rootEl, /^记下来$/));
+		assert.match(domOffline.rootEl.textContent ?? "", /网络或本机服务暂时不可用/);
+		assert.equal(addTitle.value, "断网后重试成功", "断网后新增草稿必须保留");
+		assert.equal(findButton(domOffline.rootEl, /^记下来$/).disabled, false, "失败后保存态必须解锁");
+		await click(findButton(domOffline.rootEl, /^记下来$/));
+		assert.equal(addAttempts, 2);
+		assert.match(domOffline.rootEl.textContent ?? "", /断网后重试成功/);
+
+		// 2) 请求超时触发 AbortController 收尾，并可再次保存
+		let timeoutAttempts = 0;
+		const domTimeout = await mountInDom({
+			fetchImpl: async (_input, init) => {
+				timeoutAttempts += 1;
+				if (timeoutAttempts === 1) {
+					return await new Promise<Response>((_resolve, reject) => {
+						init?.signal?.addEventListener("abort", () => {
+							reject(new DOMException("Aborted", "AbortError"));
+						});
+					});
+				}
+				return Response.json({
+					memory: { ...initial, profile: { name: "小林", stage: "高二", examGoal: "超时后重试" } },
+				});
+			},
+		});
+		await domTimeout.render(<MemoryBoard initial={initial} requestTimeoutMs={30} />);
+		const goalInput = findProfileInput(domTimeout.rootEl, "最近的目标");
+		await setValue(goalInput, "超时后重试");
+		await click(findButton(domTimeout.rootEl, /^保存档案$/));
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		});
+		assert.match(domTimeout.rootEl.textContent ?? "", /请求超时/);
+		assert.equal(goalInput.value, "超时后重试");
+		const retryProfileBtn = findButton(domTimeout.rootEl, /^保存档案$/);
+		assert.equal(retryProfileBtn.disabled, false);
+		await click(retryProfileBtn);
+		assert.equal(timeoutAttempts, 2);
+		assert.match(domTimeout.rootEl.textContent ?? "", /已保存/);
+
+		// 3) 异常 JSON 收尾 + 防连点（同一编辑提交进行中连点只发一次 fetch）
+		let editCalls = 0;
+		let resolveSlowEdit: ((res: Response) => void) | null = null;
+		const domBadJsonAndGuard = await mountInDom({
+			fetchImpl: async () => {
+				editCalls += 1;
+				if (editCalls === 1) {
+					return new Response("<html>502 Bad Gateway</html>", { status: 200 });
+				}
+				return await new Promise<Response>((resolve) => {
+					resolveSlowEdit = resolve;
+				});
+			},
+		});
+		await domBadJsonAndGuard.render(<MemoryBoard initial={initial} />);
+		const card = [...domBadJsonAndGuard.rootEl.querySelectorAll('[data-testid="memory-entry"]')]
+			.find((node) => node.textContent?.includes("当前瓶颈"));
+		assert.ok(card);
+		await click(card.querySelector('button[aria-label="修改：当前瓶颈"]'));
+		await setValue(card.querySelector("input") as HTMLInputElement, "防连点测试标题");
+		await click(findButton(card, /^保存$/));
+		assert.match(card.textContent ?? "", /返回数据格式异常/);
+		assert.equal((card.querySelector("input") as HTMLInputElement).value, "防连点测试标题");
+
+		// 连续快速点击两次“保存”，只允许发出一次请求。
+		const saveBtn = findButton(card, /^保存$/);
+		await act(async () => {
+			saveBtn.click();
+			saveBtn.click();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		assert.equal(editCalls, 2, "保存进行中连点不得重复发起请求");
+		assert.equal(findButton(card, /^保存中…$/).disabled, true);
+		assert.ok(resolveSlowEdit);
+		await act(async () => {
+			resolveSlowEdit!(Response.json({
+				memory: {
+					...initial,
+					entries: initial.entries.map((entry) =>
+						entry.id === "mem_active_weak" ? { ...entry, title: "防连点测试标题" } : entry,
+					),
+				},
+			}));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		assert.match(domBadJsonAndGuard.rootEl.textContent ?? "", /防连点测试标题/);
 	});
 });
 

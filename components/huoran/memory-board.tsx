@@ -1,8 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { CheckIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangleIcon, CheckIcon, PlusIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
+import { Button } from "@/components/ui/button";
+import {
+	MEMORY_API,
+	MEMORY_REQUEST_TIMEOUT_MS,
+	buildEntryCreatePayload,
+	buildEntryDeleteUrl,
+	buildEntryEditPayload,
+	buildProfileUpdatePayload,
+	cloneProfile,
+	formatProfileSummary,
+	formatRequestError,
+	isSameProfileDraft,
+	requestMemory,
+} from "@/components/huoran/memory-board-helpers";
 import {
 	LEARNER_MEMORY_KINDS,
 	LEARNING_STAGE_LABEL,
@@ -58,30 +72,151 @@ const FILTERS: { key: FilterKey; label: string; kinds?: LearnerMemoryKind[] }[] 
 	{ key: "episode", label: "经历", kinds: ["episode"] },
 ];
 
-const API = "/api/huoran/memory";
-
-async function save(body: Record<string, unknown>): Promise<LearnerMemory | null> {
-	const response = await fetch(API, {
-		method: "PUT",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-	});
-	if (!response.ok) return null;
-	const data = await response.json() as { memory?: LearnerMemory };
-	return data.memory ?? null;
+interface EntryEditSession {
+	id: string;
+	/** 开始编辑时锁定的服务端原始 updatedAt；提交编辑必须带它，绝不用客户端时间。 */
+	baseUpdatedAt: string;
+	kind: LearnerMemoryKind;
+	title: string;
+	detail: string;
 }
 
-export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
+interface EntryEditConflict {
+	entryId: string;
+	kind: "updated" | "deleted";
+	message: string;
+	latestEntry?: LearnerMemoryEntry;
+}
+
+interface EntryDeleteConflict {
+	entryId: string;
+	message: string;
+	latestEntry: LearnerMemoryEntry;
+}
+
+interface ProfileConflictState {
+	message: string;
+	latestProfile: LearnerProfile;
+}
+
+export function MemoryBoard({
+	initial,
+	requestTimeoutMs = MEMORY_REQUEST_TIMEOUT_MS,
+}: {
+	initial: LearnerMemory;
+	requestTimeoutMs?: number;
+}) {
 	const [memory, setMemory] = useState(initial);
-	const [profile, setProfile] = useState<LearnerProfile>(initial.profile);
+	// 档案草稿与开始编辑时的服务端基准分离，避免被其它接口返回的 memory 静默覆盖或误推基准。
+	const [profile, setProfile] = useState<LearnerProfile>(() => cloneProfile(initial.profile));
+	const [profileConflict, setProfileConflict] = useState<ProfileConflictState | null>(null);
+	const [profileError, setProfileError] = useState<string | null>(null);
+
 	const [filter, setFilter] = useState<FilterKey>("all");
-	const [saving, setSaving] = useState(false);
+	const [pendingOps, setPendingOps] = useState<string[]>([]);
 	const [saved, setSaved] = useState(false);
 	const [adding, setAdding] = useState(false);
 	const [draft, setDraft] = useState({ kind: "weakness" as LearnerMemoryKind, title: "", detail: "" });
-	const [editingId, setEditingId] = useState<string | null>(null);
-	const [editDraft, setEditDraft] = useState({ kind: "weakness" as LearnerMemoryKind, title: "", detail: "" });
+	const [addError, setAddError] = useState<string | null>(null);
+
+	const [editSession, setEditSession] = useState<EntryEditSession | null>(null);
+	const [editConflict, setEditConflict] = useState<EntryEditConflict | null>(null);
+	const [editError, setEditError] = useState<string | null>(null);
+	const [deleteConflict, setDeleteConflict] = useState<EntryDeleteConflict | null>(null);
+
 	const [actionError, setActionError] = useState<string | null>(null);
+	const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+	// 同步 ref 防止同一渲染帧内双击连发，同时保证请求返回时读取到最新的草稿与基准值。
+	const pendingOpsRef = useRef<Set<string>>(new Set());
+	const profileRef = useRef<LearnerProfile>(cloneProfile(initial.profile));
+	const profileBaselineRef = useRef<LearnerProfile>(cloneProfile(initial.profile));
+	const profileDirtyRef = useRef(false);
+	const profileConflictRef = useRef<ProfileConflictState | null>(null);
+	const editSessionRef = useRef<EntryEditSession | null>(null);
+	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			if (savedTimerRef.current) {
+				clearTimeout(savedTimerRef.current);
+				savedTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	const isOpPending = (key: string) => pendingOps.includes(key);
+	const isClearing = isOpPending("clear");
+	const isProfileSaving = isOpPending("profile");
+	const isAddingSaving = isOpPending("add");
+
+	const tryBeginOp = (key: string): boolean => {
+		// 清空全部进行中时阻止其它写入，且同一操作不允许并发连点。
+		if (pendingOpsRef.current.has(key) || pendingOpsRef.current.has("clear")) return false;
+		if (key === "clear" && pendingOpsRef.current.size > 0) return false;
+		pendingOpsRef.current.add(key);
+		setPendingOps([...pendingOpsRef.current]);
+		return true;
+	};
+
+	const endOp = (key: string) => {
+		pendingOpsRef.current.delete(key);
+		if (mountedRef.current) {
+			setPendingOps([...pendingOpsRef.current]);
+		}
+	};
+
+	const updateEditSessionState = (next: EntryEditSession | null) => {
+		editSessionRef.current = next;
+		setEditSession(next);
+	};
+
+	const updateProfileConflictState = (next: ProfileConflictState | null) => {
+		profileConflictRef.current = next;
+		setProfileConflict(next);
+	};
+
+	/**
+	 * 应用服务端返回的最新 memory：
+	 * - 除非显式 syncProfile，否则只要用户有未保存档案草稿或未处理档案冲突，就绝不覆盖档案输入或推进 expectedProfile；
+	 * - 若当前正在编辑的条目在最新列表中已消失，保留草稿并切到“已删除冲突”态，不让草稿消失也不静默复活。
+	 */
+	const applyServerMemory = (
+		nextMemory: LearnerMemory,
+		options?: { syncProfile?: boolean; preserveDeletedEditDraft?: boolean },
+	) => {
+		setMemory(nextMemory);
+
+		if (options?.syncProfile) {
+			const synced = cloneProfile(nextMemory.profile);
+			profileRef.current = synced;
+			profileBaselineRef.current = synced;
+			setProfile(synced);
+			profileDirtyRef.current = false;
+			updateProfileConflictState(null);
+			setProfileError(null);
+		} else if (!profileDirtyRef.current && !profileConflictRef.current) {
+			const synced = cloneProfile(nextMemory.profile);
+			profileRef.current = synced;
+			profileBaselineRef.current = synced;
+			setProfile(synced);
+		}
+
+		const activeEdit = editSessionRef.current;
+		if (activeEdit && options?.preserveDeletedEditDraft !== false) {
+			const stillExists = nextMemory.entries.some((item) => item.id === activeEdit.id);
+			if (!stillExists) {
+				setEditConflict({
+					entryId: activeEdit.id,
+					kind: "deleted",
+					message: "这条记忆已在别处删除，未自动恢复。你的草稿已保留。",
+				});
+			}
+		}
+	};
 
 	// 服务端只读视图用 supersededByPractice 标记已被练习推翻的旧结论；它们与当前记忆分开展示与计数。
 	const activeEntries = useMemo(
@@ -114,99 +249,314 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 			.filter((group) => group.entries.length > 0);
 	}, [filteredEntries]);
 
-	const persistProfile = async () => {
-		setSaving(true);
+	const updateProfileField = <K extends keyof LearnerProfile>(key: K, value: string) => {
+		const next = { ...profileRef.current, [key]: value };
+		profileRef.current = next;
+		setProfile(next);
+		profileDirtyRef.current = !isSameProfileDraft(next, profileBaselineRef.current);
+		setSaved(false);
+		setProfileError(null);
+	};
+
+	const persistProfile = async (expectedOverride?: LearnerProfile) => {
+		if (!tryBeginOp("profile")) return;
+		setProfileError(null);
 		setActionError(null);
-		const next = await save({ profile });
-		setSaving(false);
-		if (next) {
-			setMemory(next);
-			setSaved(true);
-			window.setTimeout(() => setSaved(false), 1600);
-		} else {
-			setActionError("档案没有保存成功。刚才填的内容还在。");
+		const expected = expectedOverride ?? profileBaselineRef.current;
+		try {
+			const result = await requestMemory(
+				MEMORY_API,
+				{
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(buildProfileUpdatePayload(profileRef.current, expected)),
+				},
+				requestTimeoutMs,
+			);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory, { syncProfile: true });
+				setSaved(true);
+				if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+				savedTimerRef.current = setTimeout(() => {
+					if (mountedRef.current) setSaved(false);
+				}, 1600);
+				return;
+			}
+			if (result.kind === "conflict") {
+				// 发生档案冲突时先同步其它记忆，但绝不覆盖用户档案草稿，也不擅自推进 expectedProfile。
+				updateProfileConflictState({
+					message: "学习档案已在别处更新，你填写的草稿已保留。",
+					latestProfile: cloneProfile(result.memory.profile),
+				});
+				applyServerMemory(result.memory);
+				return;
+			}
+			setProfileError(formatRequestError(result, "档案没有保存成功。", true));
+		} finally {
+			endOp("profile");
 		}
 	};
 
-	const remove = async (entry: LearnerMemoryEntry) => {
-		const previous = memory;
-		setActionError(null);
-		setMemory((current) => ({ ...current, entries: current.entries.filter((item) => item.id !== entry.id) }));
-		const response = await fetch(`${API}?id=${encodeURIComponent(entry.id)}`, { method: "DELETE" });
-		if (response.ok) {
-			const data = await response.json() as { memory?: LearnerMemory };
-			if (data.memory) setMemory(data.memory);
-			return;
-		}
-		setMemory(previous);
-		setActionError("这条记忆没有删掉。");
+	const adoptLatestProfile = () => {
+		if (!profileConflict) return;
+		const latest = cloneProfile(profileConflict.latestProfile);
+		profileRef.current = latest;
+		profileBaselineRef.current = latest;
+		setProfile(latest);
+		profileDirtyRef.current = false;
+		updateProfileConflictState(null);
+		setProfileError(null);
+		setSaved(false);
 	};
 
-	const saveEdit = async (entry: LearnerMemoryEntry) => {
-		const title = editDraft.title.trim();
-		const detail = editDraft.detail.trim();
-		if (!title || !detail) return;
-		setSaving(true);
-		setActionError(null);
-		// 更新时带回全部条目（含此前记录及其旧版本历史），避免局部视图漏存旧结论。
-		const next = await save({
-			entries: memory.entries.map((item) =>
-				item.id === entry.id
-					? { ...item, kind: editDraft.kind, title, detail, updatedAt: new Date().toISOString() }
-					: item,
-			),
+	const startEdit = (entry: LearnerMemoryEntry) => {
+		updateEditSessionState({
+			id: entry.id,
+			baseUpdatedAt: entry.updatedAt,
+			kind: entry.kind,
+			title: entry.title,
+			detail: entry.detail,
 		});
-		setSaving(false);
-		if (!next) {
-			setActionError("这条记忆没有改成功。");
-			return;
+		setEditConflict(null);
+		setEditError(null);
+		if (deleteConflict?.entryId === entry.id) setDeleteConflict(null);
+	};
+
+	const cancelEdit = () => {
+		updateEditSessionState(null);
+		setEditConflict(null);
+		setEditError(null);
+	};
+
+	const saveEdit = async (expectedUpdatedAt?: string) => {
+		const session = editSessionRef.current;
+		if (!session) return;
+		const title = session.title.trim();
+		const detail = session.detail.trim();
+		if (!title || !detail) return;
+		const opKey = `edit:${session.id}`;
+		if (!tryBeginOp(opKey)) return;
+		setEditError(null);
+		setActionError(null);
+		// 仅提交当前单条的最小字段，updatedAt 严格采用开始编辑时（或用户明确核对后）的服务端原值。
+		const payload = buildEntryEditPayload({
+			id: session.id,
+			updatedAt: expectedUpdatedAt ?? session.baseUpdatedAt,
+			kind: session.kind,
+			title,
+			detail,
+		});
+		try {
+			const result = await requestMemory(
+				MEMORY_API,
+				{
+					method: "PUT",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(payload),
+				},
+				requestTimeoutMs,
+			);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				updateEditSessionState(null);
+				setEditConflict(null);
+				return;
+			}
+			if (result.kind === "conflict") {
+				const latestEntry = result.memory.entries.find((item) => item.id === session.id);
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				if (latestEntry) {
+					setEditConflict({
+						entryId: session.id,
+						kind: "updated",
+						message: "这条记忆已在别处更新，你的草稿已保留。请先核对最新版。",
+						latestEntry,
+					});
+				} else {
+					setEditConflict({
+						entryId: session.id,
+						kind: "deleted",
+						message: "这条记忆已在别处删除，未自动恢复。你的草稿已保留。",
+					});
+				}
+				return;
+			}
+			setEditError(formatRequestError(result, "这条记忆没有改成功。", true));
+		} finally {
+			endOp(opKey);
 		}
-		setMemory(next);
-		setEditingId(null);
+	};
+
+	/** 当正在编辑的条目已在别处删除时，只有学生明确点击“按新记忆重新添加”才通过 POST 新建，绝不借旧 id 复活。 */
+	const recreateDeletedDraft = async () => {
+		const session = editSessionRef.current;
+		if (!session) return;
+		const title = session.title.trim();
+		const detail = session.detail.trim();
+		if (!title || !detail) return;
+		const opKey = `edit:${session.id}`;
+		if (!tryBeginOp(opKey)) return;
+		setEditError(null);
+		setActionError(null);
+		try {
+			const result = await requestMemory(
+				MEMORY_API,
+				{
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(buildEntryCreatePayload({ kind: session.kind, title, detail })),
+				},
+				requestTimeoutMs,
+			);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				updateEditSessionState(null);
+				setEditConflict(null);
+				return;
+			}
+			if (result.kind === "conflict") {
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				setEditError(result.error ?? "记忆刚发生变化，你的草稿已保留，请核对后再提交。");
+				return;
+			}
+			setEditError(formatRequestError(result, "没有重新记下这条记忆。", true));
+		} finally {
+			endOp(opKey);
+		}
 	};
 
 	const add = async () => {
 		const title = draft.title.trim();
 		const detail = draft.detail.trim();
 		if (!title || !detail) return;
-		setSaving(true);
-		// 新增也必须保留全部既有条目，不能把被练习推翻的旧结论丢掉。
-		const next = await save({
-			entries: [
-				...memory.entries,
+		if (!tryBeginOp("add")) return;
+		setAddError(null);
+		setActionError(null);
+		try {
+			const result = await requestMemory(
+				MEMORY_API,
 				{
-					kind: draft.kind,
-					title,
-					detail,
-					confidence: 0.8,
-					sourceChatId: undefined,
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(buildEntryCreatePayload({ kind: draft.kind, title, detail })),
 				},
-			],
-		});
-		setSaving(false);
-		if (next) {
-			setMemory(next);
-			setDraft({ kind: draft.kind, title: "", detail: "" });
-			setAdding(false);
-		} else {
-			setActionError("这条记忆没有记下来。");
+				requestTimeoutMs,
+			);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory);
+				setDraft({ kind: draft.kind, title: "", detail: "" });
+				setAdding(false);
+				return;
+			}
+			if (result.kind === "conflict") {
+				applyServerMemory(result.memory);
+				setAddError(result.error ?? "记忆刚在别处更新，你的草稿已保留，请核对后再记下来。");
+				return;
+			}
+			setAddError(formatRequestError(result, "这条记忆没有记下来。", true));
+		} finally {
+			endOp("add");
+		}
+	};
+
+	const remove = async (entry: LearnerMemoryEntry) => {
+		const opKey = `delete:${entry.id}`;
+		if (!tryBeginOp(opKey)) return;
+		setActionError(null);
+		setActionNotice(null);
+		try {
+			// 删除必须携带原条目的 updatedAt，由服务端拦截并发更新后的误删。
+			const result = await requestMemory(
+				buildEntryDeleteUrl(entry.id, entry.updatedAt),
+				{ method: "DELETE" },
+				requestTimeoutMs,
+			);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				if (deleteConflict?.entryId === entry.id) setDeleteConflict(null);
+				if (editSessionRef.current?.id === entry.id) {
+					updateEditSessionState(null);
+					setEditConflict(null);
+					setEditError(null);
+				}
+				return;
+			}
+			if (result.kind === "conflict") {
+				const latestEntry = result.memory.entries.find((item) => item.id === entry.id);
+				applyServerMemory(result.memory);
+				if (latestEntry) {
+					setDeleteConflict({
+						entryId: entry.id,
+						latestEntry,
+						message: "这条记忆刚在别处被改过，未执行删除。请先核对最新内容。",
+					});
+				} else {
+					if (deleteConflict?.entryId === entry.id) setDeleteConflict(null);
+					setActionNotice("这条记忆已在别处删除，列表已同步为最新内容。");
+				}
+				return;
+			}
+			setActionError(formatRequestError(result, "这条记忆没有删掉。"));
+		} finally {
+			endOp(opKey);
 		}
 	};
 
 	const clearAll = async () => {
-		const response = await fetch(API, { method: "DELETE" });
-		if (response.ok) {
-			const data = await response.json() as { memory?: LearnerMemory };
-			if (data.memory) setMemory(data.memory);
-			return;
+		if (!tryBeginOp("clear")) return;
+		setActionError(null);
+		setActionNotice(null);
+		try {
+			const result = await requestMemory(MEMORY_API, { method: "DELETE" }, requestTimeoutMs);
+			if (!mountedRef.current) return;
+			if (result.ok) {
+				applyServerMemory(result.memory, { preserveDeletedEditDraft: false });
+				updateEditSessionState(null);
+				setEditConflict(null);
+				setEditError(null);
+				setDeleteConflict(null);
+				return;
+			}
+			if (result.kind === "conflict") {
+				applyServerMemory(result.memory);
+				setActionError(result.error ?? "记忆刚在别处更新，已同步为最新内容，请核对后再操作。");
+				return;
+			}
+			setActionError(formatRequestError(result, "记忆没有清空。"));
+		} finally {
+			endOp("clear");
 		}
-		setActionError("记忆没有清空。");
 	};
+
+	const showDetachedDeletedDraft =
+		editSession !== null &&
+		editConflict?.kind === "deleted" &&
+		editConflict.entryId === editSession.id &&
+		!memory.entries.some((entry) => entry.id === editSession.id);
+
+	const profileConflictSummary = useMemo(
+		() => (profileConflict ? formatProfileSummary(profileConflict.latestProfile) : []),
+		[profileConflict],
+	);
 
 	const renderCard = (entry: LearnerMemoryEntry, previous = false) => {
 		const tone = KIND_TONE[entry.kind];
 		const practice = entry.supersededByPractice;
 		const confirmed = isLearnerConfirmed(entry);
+		const isEditing = editSession?.id === entry.id;
+		const entryEditBusy = isOpPending(`edit:${entry.id}`);
+		const entryDeleteBusy = isOpPending(`delete:${entry.id}`);
+		const activeEntryEditConflict =
+			isEditing && editConflict?.entryId === entry.id && editConflict.kind === "updated"
+				? editConflict
+				: null;
+		const activeDeleteConflict = deleteConflict?.entryId === entry.id ? deleteConflict : null;
+
 		return (
 			<article
 				key={entry.id}
@@ -217,16 +567,67 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 						: "flex flex-col rounded-[14px] bg-[var(--bg-elevated)] p-5 transition-colors hover:bg-[var(--bg-hover)]"
 				}
 			>
-				{editingId === entry.id ? (
+				{isEditing && editSession ? (
 					<div>
+						{activeEntryEditConflict && activeEntryEditConflict.latestEntry && (
+							<div
+								role="alert"
+								data-testid="memory-entry-conflict"
+								className="mb-3 rounded-lg border border-[var(--semantic-stuck)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)]"
+							>
+								<div className="flex items-start gap-2">
+									<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+									<div className="min-w-0 flex-1 space-y-2">
+										<p className="font-medium leading-5 text-[var(--text-primary)]">
+											{activeEntryEditConflict.message}
+										</p>
+										<div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 text-xs">
+											<p className="font-medium text-[var(--text-secondary)]">
+												当前最新值 · {MEMORY_KIND_LABEL[activeEntryEditConflict.latestEntry.kind]}
+											</p>
+											<p className="mt-1 font-medium text-[var(--text-primary)]">
+												{activeEntryEditConflict.latestEntry.title}
+											</p>
+											<p className="mt-1 leading-5 text-[var(--text-secondary)]">
+												{activeEntryEditConflict.latestEntry.detail}
+											</p>
+										</div>
+										<div className="flex flex-wrap gap-2 pt-0.5">
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={entryEditBusy}
+												onClick={cancelEdit}
+												className="min-h-11 md:min-h-8"
+											>
+												采用最新版
+											</Button>
+											<Button
+												type="button"
+												variant="default"
+												size="sm"
+												disabled={entryEditBusy || !editSession.title.trim() || !editSession.detail.trim()}
+												onClick={() => void saveEdit(activeEntryEditConflict.latestEntry!.updatedAt)}
+												className="min-h-11 md:min-h-8"
+											>
+												{entryEditBusy ? "保存中…" : "核对后继续保存"}
+											</Button>
+										</div>
+									</div>
+								</div>
+							</div>
+						)}
+
 						<div className="flex flex-wrap gap-1.5">
 							{LEARNER_MEMORY_KINDS.map((kind) => (
 								<button
 									key={kind}
 									type="button"
-									onClick={() => setEditDraft({ ...editDraft, kind })}
+									disabled={entryEditBusy}
+									onClick={() => updateEditSessionState({ ...editSession, kind })}
 									className={`rounded-full px-2.5 py-1 text-[12px] font-medium ${
-										editDraft.kind === kind
+										editSession.kind === kind
 											? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
 											: "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
 									}`}
@@ -237,32 +638,46 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 						</div>
 						<input
 							type="text"
-							value={editDraft.title}
-							onChange={(event) => setEditDraft({ ...editDraft, title: event.target.value })}
-							className="mt-3 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+							value={editSession.title}
+							disabled={entryEditBusy}
+							onChange={(event) => updateEditSessionState({ ...editSession, title: event.target.value })}
+							className="mt-3 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
 						/>
 						<textarea
-							value={editDraft.detail}
-							onChange={(event) => setEditDraft({ ...editDraft, detail: event.target.value })}
+							value={editSession.detail}
+							disabled={entryEditBusy}
+							onChange={(event) => updateEditSessionState({ ...editSession, detail: event.target.value })}
 							rows={3}
-							className="mt-2 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] leading-6 text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+							className="mt-2 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] leading-6 text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
 						/>
-						<div className="mt-3 flex justify-end gap-2">
-							<button
+						{editError && (
+							<p role="alert" className="mt-2 text-xs leading-5 text-[var(--semantic-stuck)]">
+								{editError}
+							</p>
+						)}
+						<div className="mt-3 flex flex-wrap justify-end gap-2">
+							<Button
 								type="button"
-								onClick={() => setEditingId(null)}
-								className="rounded-full px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)]"
+								variant="ghost"
+								size="sm"
+								disabled={entryEditBusy}
+								onClick={cancelEdit}
+								className="min-h-11 rounded-full md:min-h-8"
 							>
 								取消
-							</button>
-							<button
-								type="button"
-								disabled={saving || !editDraft.title.trim() || !editDraft.detail.trim()}
-								onClick={() => void saveEdit(entry)}
-								className="rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-[13px] font-medium text-[var(--bg-canvas)] disabled:opacity-40"
-							>
-								保存
-							</button>
+							</Button>
+							{!activeEntryEditConflict && (
+								<Button
+									type="button"
+									variant="default"
+									size="sm"
+									disabled={entryEditBusy || !editSession.title.trim() || !editSession.detail.trim()}
+									onClick={() => void saveEdit()}
+									className="min-h-11 rounded-full md:min-h-8"
+								>
+									{entryEditBusy ? "保存中…" : "保存"}
+								</Button>
+							)}
 						</div>
 					</div>
 				) : (
@@ -350,15 +765,50 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 							</details>
 						)}
 
+						{activeDeleteConflict && (
+							<div
+								role="alert"
+								data-testid="memory-delete-conflict"
+								className="mt-3 rounded-lg border border-[var(--semantic-stuck)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)]"
+							>
+								<div className="flex items-start gap-2">
+									<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+									<div className="min-w-0 flex-1 space-y-2">
+										<p className="font-medium leading-5">{activeDeleteConflict.message}</p>
+										<div className="flex flex-wrap gap-2">
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={entryDeleteBusy}
+												onClick={() => setDeleteConflict(null)}
+												className="min-h-11 md:min-h-8"
+											>
+												保留最新版
+											</Button>
+											<Button
+												type="button"
+												variant="destructive"
+												size="sm"
+												disabled={entryDeleteBusy}
+												onClick={() => void remove(activeDeleteConflict.latestEntry)}
+												className="min-h-11 md:min-h-8"
+											>
+												{entryDeleteBusy ? "删除中…" : "核对后仍删除"}
+											</Button>
+										</div>
+									</div>
+								</div>
+							</div>
+						)}
+
 						<div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-hairline)] pt-3">
 							<button
 								type="button"
+								disabled={entryDeleteBusy || isClearing}
 								aria-label={`修改：${entry.title}`}
-								onClick={() => {
-									setEditingId(entry.id);
-									setEditDraft({ kind: entry.kind, title: entry.title, detail: entry.detail });
-								}}
-								className="rounded-full px-3 py-1 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								onClick={() => startEdit(entry)}
+								className="min-h-11 rounded-full px-3 py-1 text-[12.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 md:min-h-0"
 							>
 								修改
 							</button>
@@ -366,7 +816,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 								trigger={<Trash2Icon className="size-3.5" />}
 								ariaLabel={`删除：${entry.title}`}
 								confirmLabel="确认删除"
-								triggerClassName="rounded-full p-1.5 text-[var(--text-muted)] transition-colors hover:text-[var(--semantic-stuck)]"
+								triggerClassName="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full p-1.5 text-[var(--text-muted)] transition-colors hover:text-[var(--semantic-stuck)] md:min-h-0 md:min-w-0"
 								onConfirm={() => remove(entry)}
 							/>
 						</div>
@@ -414,29 +864,106 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 					</h2>
 					<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">只填必要信息，讲法会自动调整。</p>
 					<div className="mt-4 space-y-3.5">
-						<ProfileField label="怎么称呼你" value={profile.name} placeholder="可留空" onChange={(name) => setProfile({ ...profile, name })} />
-						<ProfileField label="现在在学什么" value={profile.stage} placeholder="高二 / 大一 / 考研…" onChange={(stage) => setProfile({ ...profile, stage })} />
-						<ProfileField label="教材或考区" value={profile.region} placeholder="人教版 / 上海高考…" onChange={(region) => setProfile({ ...profile, region })} />
-						<ProfileField label="最近的目标" value={profile.examGoal} placeholder="期中、四级、专业课…" onChange={(examGoal) => setProfile({ ...profile, examGoal })} />
+						<ProfileField label="怎么称呼你" value={profile.name} placeholder="可留空" onChange={(name) => updateProfileField("name", name)} />
+						<ProfileField label="现在在学什么" value={profile.stage} placeholder="高二 / 大一 / 考研…" onChange={(stage) => updateProfileField("stage", stage)} />
+						<ProfileField label="教材或考区" value={profile.region} placeholder="人教版 / 上海高考…" onChange={(region) => updateProfileField("region", region)} />
+						<ProfileField label="最近的目标" value={profile.examGoal} placeholder="期中、四级、专业课…" onChange={(examGoal) => updateProfileField("examGoal", examGoal)} />
 					</div>
-					<button
+
+					{profileConflict && (
+						<div
+							role="alert"
+							data-testid="memory-profile-conflict"
+							className="mt-4 rounded-lg border border-[var(--semantic-stuck)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)]"
+						>
+							<div className="flex items-start gap-2">
+								<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+								<div className="min-w-0 flex-1 space-y-2">
+									<p className="font-medium leading-5">{profileConflict.message}</p>
+									<div className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5">
+										<p className="font-medium text-[var(--text-secondary)]">当前最新档案</p>
+										{profileConflictSummary.length > 0 ? (
+											<dl className="mt-1.5 space-y-1">
+												{profileConflictSummary.map((item) => (
+													<div key={item.key} className="flex justify-between gap-2">
+														<dt className="shrink-0 text-[var(--text-muted)]">{item.label}</dt>
+														<dd className="min-w-0 break-words text-right text-[var(--text-primary)]">{item.value}</dd>
+													</div>
+												))}
+											</dl>
+										) : (
+											<p className="mt-1 text-[var(--text-muted)]">当前最新档案为空。</p>
+										)}
+									</div>
+									<div className="flex flex-wrap gap-2">
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={isProfileSaving}
+											onClick={adoptLatestProfile}
+											className="min-h-11 flex-1 md:min-h-8"
+										>
+											采用最新版
+										</Button>
+										<Button
+											type="button"
+											variant="default"
+											size="sm"
+											disabled={isProfileSaving}
+											onClick={() => void persistProfile(profileConflict.latestProfile)}
+											className="min-h-11 flex-1 md:min-h-8"
+										>
+											{isProfileSaving ? "保存中…" : "核对后按我的保存"}
+										</Button>
+									</div>
+								</div>
+							</div>
+						</div>
+					)}
+
+					{profileError && (
+						<p role="alert" className="mt-3 text-xs leading-5 text-[var(--semantic-stuck)]">
+							{profileError}
+						</p>
+					)}
+
+					<Button
 						type="button"
+						variant="default"
 						onClick={() => void persistProfile()}
-						disabled={saving}
-						className="mt-5 inline-flex w-full items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-ink)] px-3.5 py-2.5 text-[13.5px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
+						disabled={isProfileSaving || profileConflict !== null}
+						className="mt-5 min-h-11 w-full md:min-h-9"
 					>
 						{saved ? <CheckIcon className="size-4" /> : null}
-						{saved ? "已保存" : saving ? "保存中…" : "保存档案"}
-					</button>
+						{saved ? "已保存" : isProfileSaving ? "保存中…" : profileConflict ? "请先处理上方冲突" : "保存档案"}
+					</Button>
 				</section>
 
 				<section className="px-1">
 					<p className="text-[13px] leading-6 text-[var(--text-secondary)]">
 						记忆会跟着你走，但不会替你做判断。每条都能改、能删；模型和讲义只读当前有效记忆。
 						{actionError && (
-							<span className="mt-2 block text-[var(--semantic-stuck)]">{actionError}</span>
+							<span role="alert" className="mt-2 block text-[var(--semantic-stuck)]">{actionError}</span>
 						)}
 					</p>
+					{actionNotice && (
+						<div
+							role="status"
+							data-testid="memory-action-notice"
+							className="mt-2.5 flex items-start justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+						>
+							<span className="leading-5">{actionNotice}</span>
+							<button
+								type="button"
+								aria-label="关闭提示"
+								onClick={() => setActionNotice(null)}
+								className="shrink-0 rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+							>
+								<XIcon className="size-3.5" />
+							</button>
+						</div>
+					)}
 					{memory.entries.length > 0 && (
 						<div className="mt-3.5 border-t border-[var(--border-hairline)] pt-3.5">
 							<ConfirmInline
@@ -489,12 +1016,92 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 					</div>
 					<button
 						type="button"
-						onClick={() => setAdding((value) => !value)}
-						className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-4 py-2 text-[13.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+						onClick={() => {
+							setAdding((value) => !value);
+							setAddError(null);
+						}}
+						className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-4 py-2 text-[13.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] md:min-h-0"
 					>
 						<PlusIcon className="size-4 text-[var(--accent-primary)]" /> 手动添加
 					</button>
 				</div>
+
+				{showDetachedDeletedDraft && editSession && (
+					<div
+						role="alert"
+						data-testid="memory-deleted-draft-conflict"
+						className="mt-5 rounded-xl border border-[var(--semantic-stuck)] bg-[var(--bg-elevated)] p-4"
+					>
+						<div className="flex items-start gap-2.5">
+							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+							<div className="min-w-0 flex-1">
+								<p className="text-sm font-medium text-[var(--text-primary)]">
+									{editConflict?.message ?? "这条记忆已在别处删除，未自动恢复。你的草稿已保留。"}
+								</p>
+								<div className="mt-3 flex flex-wrap gap-1.5">
+									{LEARNER_MEMORY_KINDS.map((kind) => (
+										<button
+											key={kind}
+											type="button"
+											disabled={isOpPending(`edit:${editSession.id}`)}
+											onClick={() => updateEditSessionState({ ...editSession, kind })}
+											className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+												editSession.kind === kind
+													? "bg-[var(--accent-ink)] text-[var(--bg-canvas)]"
+													: "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+											}`}
+										>
+											{MEMORY_KIND_LABEL[kind]}
+										</button>
+									))}
+								</div>
+								<input
+									type="text"
+									aria-label="已删除记忆的草稿标题"
+									value={editSession.title}
+									disabled={isOpPending(`edit:${editSession.id}`)}
+									onChange={(event) => updateEditSessionState({ ...editSession, title: event.target.value })}
+									className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
+								/>
+								<textarea
+									aria-label="已删除记忆的草稿内容"
+									value={editSession.detail}
+									disabled={isOpPending(`edit:${editSession.id}`)}
+									onChange={(event) => updateEditSessionState({ ...editSession, detail: event.target.value })}
+									rows={3}
+									className="mt-2 w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm leading-6 text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
+								/>
+								{editError && (
+									<p role="alert" className="mt-2 text-xs leading-5 text-[var(--semantic-stuck)]">
+										{editError}
+									</p>
+								)}
+								<div className="mt-3 flex flex-wrap justify-end gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={isOpPending(`edit:${editSession.id}`)}
+										onClick={cancelEdit}
+										className="min-h-11 md:min-h-8"
+									>
+										接受已删除
+									</Button>
+									<Button
+										type="button"
+										variant="default"
+										size="sm"
+										disabled={isOpPending(`edit:${editSession.id}`) || !editSession.title.trim() || !editSession.detail.trim()}
+										onClick={() => void recreateDeletedDraft()}
+										className="min-h-11 md:min-h-8"
+									>
+										{isOpPending(`edit:${editSession.id}`) ? "保存中…" : "按新记忆重新添加"}
+									</Button>
+								</div>
+							</div>
+						</div>
+					</div>
+				)}
 
 				{adding && (
 					<div className="mt-5 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
@@ -503,6 +1110,7 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 								<button
 									key={kind}
 									type="button"
+									disabled={isAddingSaving}
 									onClick={() => setDraft({ ...draft, kind })}
 									className={`rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors ${
 										draft.kind === kind
@@ -517,33 +1125,48 @@ export function MemoryBoard({ initial }: { initial: LearnerMemory }) {
 						<input
 							type="text"
 							value={draft.title}
+							disabled={isAddingSaving}
 							onChange={(event) => setDraft({ ...draft, title: event.target.value })}
 							placeholder="一句话说清，比如：分不清平均速度和瞬时速度"
-							className="mt-3.5 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[14.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
+							className="mt-3.5 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[14.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
 						/>
 						<textarea
 							value={draft.detail}
+							disabled={isAddingSaving}
 							onChange={(event) => setDraft({ ...draft, detail: event.target.value })}
 							placeholder="展开一点：是概念没懂，还是做题步骤卡住？"
 							rows={3}
-							className="mt-2.5 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[14.5px] leading-[1.65] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
+							className="mt-2.5 w-full resize-none rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-[14.5px] leading-[1.65] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
 						/>
-						<div className="mt-3.5 flex justify-end gap-2">
-							<button
+						{addError && (
+							<p role="alert" className="mt-2.5 text-xs leading-5 text-[var(--semantic-stuck)]">
+								{addError}
+							</p>
+						)}
+						<div className="mt-3.5 flex flex-wrap justify-end gap-2">
+							<Button
 								type="button"
-								onClick={() => setAdding(false)}
-								className="rounded-full px-4 py-2 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								variant="ghost"
+								size="sm"
+								disabled={isAddingSaving}
+								onClick={() => {
+									setAdding(false);
+									setAddError(null);
+								}}
+								className="min-h-11 rounded-full md:min-h-9"
 							>
 								取消
-							</button>
-							<button
+							</Button>
+							<Button
 								type="button"
+								variant="default"
+								size="sm"
 								onClick={() => void add()}
-								disabled={saving || !draft.title.trim() || !draft.detail.trim()}
-								className="rounded-full bg-[var(--accent-ink)] px-4.5 py-2 text-[13.5px] font-medium text-[var(--bg-canvas)] disabled:opacity-40"
+								disabled={isAddingSaving || !draft.title.trim() || !draft.detail.trim()}
+								className="min-h-11 rounded-full md:min-h-9"
 							>
-								记下来
-							</button>
+								{isAddingSaving ? "保存中…" : "记下来"}
+							</Button>
 						</div>
 					</div>
 				)}
@@ -643,7 +1266,7 @@ function ProfileField({
 				value={value ?? ""}
 				placeholder={placeholder}
 				onChange={(event) => onChange(event.target.value)}
-				className="w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
+				className="w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[14px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40"
 			/>
 		</label>
 	);
