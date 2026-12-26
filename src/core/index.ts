@@ -121,5 +121,6 @@ export * from "./learner-memory.ts";
 export * from "./handbook.ts";
 export * from "./home-dashboard.ts";
 export * from "./learning.ts";
+export * from "./practice-reflection.ts";
 export * from "./kb-search.ts";
 export * from "./llm-wiki.ts";
