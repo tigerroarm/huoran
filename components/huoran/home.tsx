@@ -222,7 +222,7 @@ export function HuoranHome({
 					>
 						把不会的地方，讲到豁然开朗
 					</h1>
-					<p className="lh-tabular mt-2.5 text-[14.5px] text-[var(--text-secondary)]">
+					<p className="lh-tabular mt-3 text-base text-[var(--text-secondary)]">
 						{subtitleText}
 					</p>
 				</section>
@@ -230,8 +230,8 @@ export function HuoranHome({
 				{/* Elevated Claude/Codex AI Composer — no harsh internal wireframe dividers */}
 				<section className="mx-auto mt-6 max-w-[740px]">
 					<div className="rounded-[18px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-200 focus-within:border-[color-mix(in_srgb,var(--accent-primary)_40%,var(--border-strong))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--accent-primary)_14%,transparent),var(--shadow-composer)]">
-						{/* Centered segmented toggle */}
-						<div className="flex justify-center px-4 pt-3.5 pb-1">
+						{/* Mode toggle aligned to the writing edge, with a quiet send-key hint */}
+						<div className="flex items-center justify-between gap-3 px-5 pt-3.5 pb-1">
 							<div
 								role="radiogroup"
 								aria-label="学习方式"
@@ -258,6 +258,12 @@ export function HuoranHome({
 									);
 								})}
 							</div>
+							<span
+								aria-hidden="true"
+								className="hidden font-ui text-xs text-[var(--text-muted)] sm:inline"
+							>
+								Enter 开始 · Shift+Enter 换行
+							</span>
 						</div>
 
 						{/* Attached image previews */}
@@ -375,7 +381,7 @@ export function HuoranHome({
 									data-testid="home-composer-submit"
 									onClick={() => void start()}
 									disabled={busy || (!topic.trim() && images.length === 0)}
-									className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] bg-[var(--accent-ink)] px-4 text-[13.5px] font-medium text-[var(--bg-canvas)] transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97] disabled:cursor-default disabled:opacity-35"
+									className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-[10px] bg-[var(--accent-ink)] px-4 text-[13.5px] font-medium text-[var(--bg-canvas)] transition-[opacity,transform,background-color,color] duration-150 enabled:hover:opacity-90 enabled:active:scale-[0.97] disabled:cursor-default disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-muted)] disabled:opacity-100"
 								>
 									{busy ? (
 										<Loader2Icon className="size-4 animate-spin" />
@@ -401,14 +407,14 @@ export function HuoranHome({
 						</p>
 					)}
 
-					{/* Single row of 3 inviting prompt suggestions — soft surface, zero wireframe look */}
+					{/* Quiet hairline prompt starters — secondary to the composer surface */}
 					<div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
 						{SUGGESTIONS[mode].map((suggestion) => (
 							<button
 								key={suggestion}
 								type="button"
 								onClick={() => setTopic(suggestion)}
-								className="cursor-pointer truncate rounded-[12px] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-left text-[13.5px] text-[var(--text-secondary)] shadow-[var(--shadow-card)] transition-[transform,color,background-color,box-shadow] duration-150 hover:-translate-y-[1px] hover:text-[var(--text-primary)]"
+								className="cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-transparent px-3.5 py-2.5 text-left font-ui text-sm text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
 								title={suggestion}
 							>
 								{suggestion}
@@ -429,23 +435,27 @@ export function HuoranHome({
 										type="button"
 										data-testid="home-onboarding-setup"
 										onClick={() => setSetupOpen(true)}
-										className="cursor-pointer text-xs text-[var(--text-secondary)] underline-offset-4 transition-colors hover:text-[var(--text-primary)] hover:underline"
+										className="group inline-flex cursor-pointer items-center gap-1 text-xs text-[var(--text-secondary)] underline-offset-4 transition-colors hover:text-[var(--text-primary)] hover:underline"
 									>
-										连接模型（只需一个 Key）
+										连接模型（只需一个密钥）
+										<ArrowRightIcon
+											aria-hidden="true"
+											className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+										/>
 									</button>
 								)}
 							</div>
 							<ol className="mt-3 grid grid-cols-1 gap-3 text-xs leading-relaxed text-[var(--text-secondary)] sm:grid-cols-3">
-								<li className="flex min-w-0 gap-2">
-									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">1</span>
+								<li className="flex min-w-0 items-start gap-2">
+									<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]">1</span>
 									<span>写下问题，或上传题目图片</span>
 								</li>
-								<li className="flex min-w-0 gap-2">
-									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">2</span>
+								<li className="flex min-w-0 items-start gap-2">
+									<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]">2</span>
 									<span>回答检查题，看图、公式和例子</span>
 								</li>
-								<li className="flex min-w-0 gap-2">
-									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">3</span>
+								<li className="flex min-w-0 items-start gap-2">
+									<span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-full border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]">3</span>
 									<span>卡点、资料、讲义都在本机</span>
 								</li>
 							</ol>
@@ -459,20 +469,20 @@ export function HuoranHome({
 					className="mt-7 grid grid-cols-1 gap-4 lg:grid-cols-3"
 				>
 					{/* Col 1: 最近学习 */}
-					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
+					<div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">最近学习</h2>
+							<h2 className="text-base font-semibold text-[var(--text-primary)]">最近学习</h2>
 							<button
 								type="button"
 								onClick={openCommandPalette}
-								className="inline-flex cursor-pointer items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+								className="group inline-flex cursor-pointer items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
 							>
-								查看全部 <ArrowRightIcon className="size-3.5" />
+								查看全部 <ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
 							</button>
 						</div>
 
 						{dashboard.recentCanvases.length === 0 ? (
-							<div className="flex flex-1 flex-col items-center justify-center rounded-[12px] bg-[var(--bg-elevated)] px-4 py-8 text-center">
+							<div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-8 text-center">
 								<p className="text-[14px] text-[var(--text-secondary)]">还没有学习记录</p>
 								<p className="mt-1 text-[12.5px] text-[var(--text-muted)]">在上方输入问题后会自动记录</p>
 							</div>
@@ -500,19 +510,19 @@ export function HuoranHome({
 					</div>
 
 					{/* Col 2: 待攻克卡点 */}
-					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
+					<div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">待攻克卡点</h2>
+							<h2 className="text-base font-semibold text-[var(--text-primary)]">待攻克卡点</h2>
 							<Link
 								href="/memory"
-								className="lh-tabular inline-flex items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+								className="group lh-tabular inline-flex items-center gap-1 text-[13px] text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-primary)]"
 							>
-								去记忆库 ({dashboard.counts.stuckCount}) <ArrowRightIcon className="size-3.5" />
+								去记忆库 ({dashboard.counts.stuckCount}) <ArrowRightIcon className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
 							</Link>
 						</div>
 
 						{dashboard.stuckPoints.length === 0 ? (
-							<div className="flex flex-1 flex-col items-center justify-center rounded-[12px] bg-[var(--bg-elevated)] px-4 py-8 text-center">
+							<div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-8 text-center">
 								<p className="text-[14px] text-[var(--text-secondary)]">暂无已记录的卡点</p>
 								<p className="mt-1 text-[12.5px] text-[var(--text-muted)]">对话中的易错点与薄弱点会沉淀到这里</p>
 							</div>
@@ -551,9 +561,9 @@ export function HuoranHome({
 					</div>
 
 					{/* Col 3: 本周学习节奏 (Strictly derived from real timestamps) */}
-					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
+					<div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">本周学习节奏</h2>
+							<h2 className="text-base font-semibold text-[var(--text-primary)]">本周学习节奏</h2>
 							<span className="text-[12.5px] text-[var(--text-muted)]">
 								{dashboard.rhythm.windowLabel}
 							</span>
@@ -655,12 +665,13 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 	const max = Math.max(1, ...days.map((d) => d.count));
 	const width = 280;
 	const height = 78;
-	const padX = 16;
+	const padX = 20;
 	const padTop = 10;
 	const padBottom = 22;
 	const plotW = width - padX * 2;
 	const plotH = height - padTop - padBottom;
 	const step = days.length > 1 ? plotW / (days.length - 1) : plotW;
+	const baselineY = padTop + plotH;
 
 	const points = days.map((day, idx) => {
 		const x = padX + idx * step;
@@ -688,6 +699,15 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 				stroke="var(--border-hairline)"
 				strokeWidth="1"
 			/>
+			<line
+				x1={padX}
+				y1={padTop + plotH / 2}
+				x2={padX + plotW}
+				y2={padTop + plotH / 2}
+				stroke="var(--border-hairline)"
+				strokeWidth="1"
+				strokeDasharray="2 4"
+			/>
 			<path d={areaPath} fill="var(--accent-primary)" opacity="0.08" />
 			{points.map((pt) =>
 				pt.day.count > 0 ? (
@@ -696,7 +716,7 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 						x={pt.x - 4.5}
 						y={pt.y}
 						width="9"
-						height={Math.max(2, padTop + plotH - pt.y)}
+						height={Math.max(2, baselineY - pt.y)}
 						rx="2.5"
 						fill="var(--accent-primary)"
 						opacity="0.22"
@@ -711,7 +731,7 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 				strokeLinecap="round"
 				strokeLinejoin="round"
 			/>
-			{points.map((pt) => (
+			{points.map((pt, idx) => (
 				<g key={`pt-${pt.day.dateKey}`}>
 					{pt.day.count > 0 && (
 						<circle cx={pt.x} cy={pt.y} r="3" fill="var(--bg-canvas)" stroke="var(--accent-primary)" strokeWidth="1.75" />
@@ -720,7 +740,12 @@ function RhythmChart({ days }: { days: HomeDashboardData["rhythm"]["days"] }) {
 						x={pt.x}
 						y={height - 4}
 						textAnchor="middle"
-						className="fill-[var(--text-muted)] font-mono text-[11.5px]"
+						className={cn(
+							"font-mono text-xs",
+							idx === days.length - 1
+								? "fill-[var(--text-secondary)] font-medium"
+								: "fill-[var(--text-muted)]",
+						)}
 					>
 						{pt.day.label}
 					</text>

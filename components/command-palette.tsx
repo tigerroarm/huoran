@@ -21,7 +21,8 @@ import {
 import { HostDialog } from "@/components/host-dialog";
 import { useAppearance } from "@/components/settings/appearance";
 import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
-import { formatBinding, kbdEventForAction, MEMORY_KIND_LABEL, type ChatListItem, type HandbookSummary, type LearnerMemory } from "@/src/core";
+import { useFormatBinding } from "@/components/shortcut-label";
+import { kbdEventForAction, MEMORY_KIND_LABEL, type ChatListItem, type HandbookSummary, type LearnerMemory } from "@/src/core";
 
 export const OPEN_COMMAND_PALETTE_EVENT = "lh:open-command-palette";
 
@@ -55,6 +56,7 @@ export function CommandPalette() {
 	const router = useRouter();
 	const { delta, resolvedMode, onAppearanceChange } = useAppearance();
 	const { open: openSettings } = useSettingsDialog();
+	const formatLabel = useFormatBinding();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const [loading, setLoading] = useState(false);
@@ -213,7 +215,7 @@ export function CommandPalette() {
 							onSelect={() => run(() => router.push("/chat/new"))}
 							icon={<SparklesIcon className="size-4" />}
 							label="开始学新知识"
-							shortcut={formatBinding("mod+n")}
+							shortcut={formatLabel("mod+n")}
 						/>
 						<PaletteItem
 							value="开始刷题巩固 练习 practice quiz"
@@ -232,14 +234,14 @@ export function CommandPalette() {
 							onSelect={() => run(openModelSelector)}
 							icon={<SlidersHorizontalIcon className="size-4" />}
 							label="切换模型"
-							shortcut={formatBinding("mod+shift+m")}
+							shortcut={formatLabel("mod+shift+m")}
 						/>
 						<PaletteItem
 							value="打开设置 settings preferences keys"
 							onSelect={() => run(() => openSettings())}
 							icon={<SettingsIcon className="size-4" />}
 							label="打开设置"
-							shortcut={formatBinding("mod+,")}
+							shortcut={formatLabel("mod+,")}
 						/>
 					</Command.Group>
 
@@ -258,7 +260,7 @@ export function CommandPalette() {
 							onSelect={() => run(() => router.push("/atlas"))}
 							icon={<NetworkIcon className="size-4" />}
 							label="前往知识地图"
-							shortcut={formatBinding("mod+g")}
+							shortcut={formatLabel("mod+g")}
 						/>
 						<PaletteItem
 							value="智能讲义 讲义 handbook"

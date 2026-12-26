@@ -29,7 +29,7 @@ import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { buildSessionTree, flattenSessionTree, folderDeletionScope, formatBinding, placementOf, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
+import { buildSessionTree, flattenSessionTree, folderDeletionScope, placementOf, type FolderDeletionScope, type SessionTreeNode } from "@/src/core";
 import { useSourceDirectory } from "@/components/source-directory";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
@@ -48,6 +48,7 @@ import { StartupMessage, type StartupMessageOffer } from "@/components/startup-m
 import { HuoranBrand } from "@/components/huoran/brand";
 import { HuoranThemeToggle } from "@/components/huoran/theme-toggle";
 import { CommandPalette, openCommandPalette } from "@/components/command-palette";
+import { useFormatBinding } from "@/components/shortcut-label";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -457,6 +458,7 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
+	const formatLabel = useFormatBinding();
 	const interactions = useInteractionLayers();
 	const { open, overlay, toggle } = useSidebar();
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
@@ -937,7 +939,7 @@ function SessionsSidebar() {
 						<SearchIcon className="size-4 shrink-0" />
 						<span className="min-w-0 flex-1 truncate text-left">搜索…</span>
 						<kbd className="lh-tabular shrink-0 font-mono text-[12px] text-[var(--text-muted)]">
-							{formatBinding("mod+k")}
+							{formatLabel("mod+k")}
 						</kbd>
 					</button>
 				</div>
