@@ -80,12 +80,13 @@ export function visionCapabilityHint(
 /** Keep the last known completeness during connection invalidation, but
  * follow ordinary slot repairs as soon as their shared snapshot arrives. */
 export function useModelSetup(initialConfigured: boolean) {
-	const { catalog } = useModelCatalog();
+	const { catalog, failed } = useModelCatalog();
 	const [lastConfigured, setLastConfigured] = useState(initialConfigured);
 	const configured = catalog ? savedSlotsConfigured(catalog.slots) : lastConfigured;
 	useEffect(() => { if (catalog) setLastConfigured(savedSlotsConfigured(catalog.slots)); }, [catalog]);
 	return {
 		catalog,
+		catalogFailed: failed,
 		configured,
 		zeroKeys: catalog ? !catalog.providers.some((p) => p.keyPresent) : false,
 		visionReady: hasVisionCapability(catalog),
