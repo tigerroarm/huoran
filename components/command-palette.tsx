@@ -34,7 +34,7 @@ import {
 	type PrimaryNavHref,
 } from "@/components/huoran/navigation";
 import { useAppearance } from "@/components/settings/appearance";
-import { useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { useSettingsDialog } from "@/components/settings/settings-dialog-context.tsx";
 import { useFormatBinding } from "@/components/shortcut-label";
 import { kbdEventForAction, MEMORY_KIND_LABEL, type ChatListItem, type HandbookSummary, type LearnerMemory } from "@/src/core";
 

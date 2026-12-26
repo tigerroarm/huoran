@@ -31,7 +31,8 @@ import { ActivitySection, toBlobs, useActivity } from "@/components/activity-doc
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts";
-import { SettingsDialogProvider, useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { SettingsDialogProvider } from "@/components/settings/settings-dialog-provider.tsx";
+import { useSettingsDialog } from "@/components/settings/settings-dialog-context.tsx";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
