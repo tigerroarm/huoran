@@ -11,6 +11,7 @@ import {
 	ClockIcon,
 	HistoryIcon,
 	Loader2Icon,
+	PauseCircleIcon,
 	PlayIcon,
 	Repeat2Icon,
 	SparklesIcon,
@@ -34,6 +35,7 @@ import {
 } from "./reasoning-review";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
 import { MISTAKE_VIEW_ERROR, recordMistakeView, type MistakeViewSection } from "./mistake-view-record";
+import { QuestionPause } from "./question-pause";
 
 export interface MistakeCardProps {
 	item: MistakeViewItem;
@@ -46,6 +48,8 @@ export interface MistakeCardProps {
 	 * 父组件据此在后台刷新期间保留该卡片不卸载，避免撤掉重练草稿或已展开反馈。
 	 */
 	onPinnedChange?: (questionId: string, pinned: boolean) => void;
+	/** 学生显式暂停或恢复成功后，由父组件刷新错题本快照。 */
+	onPauseChanged?: (questionId: string, paused: boolean) => void | Promise<void>;
 	fetchImpl?: typeof fetch;
 }
 
@@ -62,6 +66,7 @@ export function MistakeCard({
 	onGenerateVariant,
 	onPracticeAnswered,
 	onPinnedChange,
+	onPauseChanged,
 	fetchImpl,
 }: MistakeCardProps) {
 	const {
@@ -81,6 +86,9 @@ export function MistakeCard({
 	// 错因、选择、解析一律以最近一次答错为准；之后借助提示/解法答对不会让原误区消失。
 	const { question } = mistake;
 	const attempt = latestWrong;
+	// 暂停时间戳可能是 0，必须显式检查 !== undefined。
+	const pausedAt = question.pausedAt;
+	const paused = pausedAt !== undefined;
 
 	// 防泄题：默认不展开正确解法、错因与复习历史
 	const [detailsOpen, setDetailsOpen] = useState(false);
@@ -224,7 +232,16 @@ export function MistakeCard({
 			{/* 顶部状态与对应知识点 */}
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3.5">
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
-					{status === "resolved" ? (
+					{paused ? (
+						<span
+							data-testid={`mistake-status-${question.id}`}
+							data-status="paused"
+							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+						>
+							<PauseCircleIcon className="size-3.5" />
+							已暂停{pausedAt !== undefined ? ` · ${formatTimestamp(pausedAt)}` : ""}
+						</span>
+					) : status === "resolved" ? (
 						<span
 							data-testid={`mistake-status-${question.id}`}
 							data-status="resolved"
@@ -254,7 +271,7 @@ export function MistakeCard({
 						</span>
 					)}
 
-					{repeatedErrorCount > 1 && !referenceDisputed && (
+					{repeatedErrorCount > 1 && !referenceDisputed && !paused && (
 						<span
 							data-testid={`mistake-repeat-error-${question.id}`}
 							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
@@ -332,7 +349,7 @@ export function MistakeCard({
 				</p>
 			)}
 
-			{helpedCorrect && (
+			{helpedCorrect && !paused && (
 				<p
 					data-testid={`mistake-helped-note-${question.id}`}
 					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
@@ -341,8 +358,17 @@ export function MistakeCard({
 				</p>
 			)}
 
+			{paused && (
+				<p
+					data-testid={`mistake-paused-note-${question.id}`}
+					className="mt-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+				>
+					已暂停，不参与后续安排、掌握证据与有效错题统计；原卷成绩保留，掌握与排期重算。仍可查看原解、历史，或随时恢复练习。
+				</p>
+			)}
+
 			{/* 同知识点跨题提醒：展开前只给数量与查看提示，绝不在 DOM 中提前泄露具体标签 */}
-			{sharedErrorPattern && !referenceDisputed && (
+			{sharedErrorPattern && !referenceDisputed && !paused && (
 				<div
 					data-testid={`mistake-shared-pattern-${question.id}`}
 					className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
@@ -364,37 +390,46 @@ export function MistakeCard({
 				</div>
 			)}
 
-			{/* 操作栏：立即重练、变式、展开错因与解法、复习历史 */}
+			{/* 操作栏：未暂停可重练、变式与看提交记录；暂停项只保留原解、历史、恢复 */}
 			<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-4">
 				<div className="flex flex-wrap items-center gap-2">
-					<Button
-						type="button"
-						size="sm"
-						data-testid={`mistake-retry-btn-${question.id}`}
-						className="min-h-11 sm:min-h-9"
-						onClick={handleStartRetry}
-					>
-						<PlayIcon className="size-3.5" /> 立即重练
-					</Button>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						data-testid={`mistake-variant-btn-${question.id}`}
-						className="min-h-11 sm:min-h-9"
-						disabled={generatingVariant}
-						onClick={() => void handleTriggerVariant()}
-					>
-						{generatingVariant ? (
-							<Loader2Icon className="size-3.5 animate-spin" />
-						) : (
-							<SparklesIcon className="size-3.5" />
-						)}
-						练一道变式
-					</Button>
-					<Button asChild variant="ghost" size="sm" className="min-h-11 text-[var(--text-secondary)] sm:min-h-9">
-						<Link href={`/review?question=${encodeURIComponent(question.id)}`}>去复习页专练</Link>
-					</Button>
+					{!paused && (
+						<>
+							<Button
+								type="button"
+								size="sm"
+								data-testid={`mistake-retry-btn-${question.id}`}
+								className="min-h-11 sm:min-h-9"
+								onClick={handleStartRetry}
+							>
+								<PlayIcon className="size-3.5" /> 立即重练
+							</Button>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								data-testid={`mistake-variant-btn-${question.id}`}
+								className="min-h-11 sm:min-h-9"
+								disabled={generatingVariant}
+								onClick={() => void handleTriggerVariant()}
+							>
+								{generatingVariant ? (
+									<Loader2Icon className="size-3.5 animate-spin" />
+								) : (
+									<SparklesIcon className="size-3.5" />
+								)}
+								练一道变式
+							</Button>
+							<Button asChild variant="ghost" size="sm" className="min-h-11 text-[var(--text-secondary)] sm:min-h-9">
+								<Link href={`/review?question=${encodeURIComponent(question.id)}`}>去复习页专练</Link>
+							</Button>
+						</>
+					)}
+					<QuestionPause
+						question={question}
+						fetchImpl={fetchImpl}
+						onChanged={onPauseChanged ?? (async () => {})}
+					/>
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">

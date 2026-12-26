@@ -10,8 +10,8 @@ import {
 /** 新后端在错选对应干扰项有结构化短标签时返回；当前分支先用局部交叉类型兼容。 */
 export type GradedAttemptWithErrorPattern = GradedAttempt & { errorPattern?: string };
 
-export type MistakeStatus = "pending" | "reviewing" | "resolved";
-export type MistakeStatusFilter = "all" | "open" | "reviewing" | "resolved";
+export type MistakeStatus = "pending" | "reviewing" | "resolved" | "paused";
+export type MistakeStatusFilter = "all" | "open" | "reviewing" | "resolved" | "paused";
 
 export interface MistakeFilterState {
 	status: MistakeStatusFilter;
@@ -68,7 +68,7 @@ export function parseMistakeQuery(
 	const status: MistakeStatusFilter =
 		rawStatus === "pending"
 			? "open"
-			: rawStatus === "open" || rawStatus === "reviewing" || rawStatus === "resolved" || rawStatus === "all"
+			: rawStatus === "open" || rawStatus === "reviewing" || rawStatus === "resolved" || rawStatus === "paused" || rawStatus === "all"
 				? rawStatus
 				: "all";
 	return {
@@ -128,6 +128,8 @@ export function countRepeatedErrorReason(
  * - 提示、看答案、24 小时内重做（hint/solution/repeat）或只有答错都仍属“待订正”。
  */
 export function deriveMistakeStatus(mistake: LearningMistake): MistakeStatus {
+	// pausedAt 为 0 也是有效暂停时间戳，必须用 !== undefined 判断；主动暂停优先于历史三态。
+	if (mistake.question.pausedAt !== undefined) return "paused";
 	if (typeof mistake.resolvedAt === "number") return "resolved";
 	const wrongAt = latestWrongOf(mistake).at;
 	const independentCorrection = mistake.history.some(
@@ -143,7 +145,8 @@ export function deriveMistakeStatus(mistake: LearningMistake): MistakeStatus {
 const STATUS_ORDER: Record<MistakeStatus, number> = {
 	pending: 0,
 	reviewing: 1,
-	resolved: 2,
+	paused: 2,
+	resolved: 3,
 };
 
 /** 同课程同知识点下，按去外部空白的 errorPattern 完全一致聚出跨题提醒，仅标记最近一题。 */
@@ -153,7 +156,7 @@ function attachSharedErrorPatterns(items: MistakeViewItem[]): void {
 		byQuestion: Map<string, { item: MistakeViewItem; at: number }>;
 	}>();
 	for (const item of items) {
-		// 只统计当前仍待独立订正的原题，已订正待复习与已解决不参与。
+		// 只统计当前仍待独立订正的原题，主动暂停、已订正待复习与已解决不参与重复错因簇。
 		if (item.status !== "pending" || !item.errorPattern) continue;
 		// 组键同时绑定课程与知识点，避免跨课、跨知识点或相似描述被混算。
 		const key = JSON.stringify([item.course?.id ?? "", item.mistake.question.topicId, item.errorPattern]);
@@ -222,7 +225,8 @@ export function buildMistakeViewItems(snapshot: LearningSnapshot): MistakeViewIt
 				stageLabel: topic ? LEARNING_STAGE_LABEL[topic.stage] : undefined,
 				status,
 				resolved: status === "resolved",
-				repeatedErrorCount: countRepeatedErrorReason(mistake.history, latestWrong.error),
+				// 主动暂停的题保持历史可看，但不计入有效重复错因提醒。
+				repeatedErrorCount: status === "paused" ? 0 : countRepeatedErrorReason(mistake.history, latestWrong.error),
 				latestWrong,
 				...(errorPattern ? { errorPattern } : {}),
 				helpedCorrect,
@@ -249,6 +253,7 @@ export function filterMistakeItems(
 		if (filter.status === "open" && item.status !== "pending") return false;
 		if (filter.status === "reviewing" && item.status !== "reviewing") return false;
 		if (filter.status === "resolved" && item.status !== "resolved") return false;
+		if (filter.status === "paused" && item.status !== "paused") return false;
 		if (filter.courseId && item.course?.id !== filter.courseId) return false;
 		if (filter.topicId && item.mistake.question.topicId !== filter.topicId) return false;
 		if (keyword) {
@@ -268,15 +273,17 @@ export function filterMistakeItems(
 	});
 }
 
-/** 统计全部 / 待订正 / 已订正待复习 / 已解决错题数。 */
+/** 统计全部 / 待订正 / 已订正待复习 / 已解决 / 已暂停错题数；暂停项不计入待订正。 */
 export function countMistakeStatuses(items: readonly MistakeViewItem[]) {
 	let pending = 0;
 	let reviewing = 0;
 	let resolved = 0;
+	let paused = 0;
 	for (const item of items) {
-		if (item.status === "resolved") resolved += 1;
+		if (item.status === "paused") paused += 1;
+		else if (item.status === "resolved") resolved += 1;
 		else if (item.status === "reviewing") reviewing += 1;
 		else pending += 1;
 	}
-	return { all: items.length, open: pending, reviewing, resolved };
+	return { all: items.length, open: pending, reviewing, resolved, paused };
 }

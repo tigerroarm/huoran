@@ -6,6 +6,7 @@ import type { Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
 import type { GradedAttempt, LearningCommand, LearningSnapshot, PracticeQuestion } from "../src/core/index.ts";
 import { MistakeBook } from "../components/huoran/mistake-book.tsx";
+import { QuestionPause } from "../components/huoran/question-pause.tsx";
 import {
 	buildMistakeViewItems,
 	countMistakeStatuses,
@@ -896,6 +897,7 @@ describe("错题三态与重复错因契约", () => {
 			open: 1,
 			reviewing: 1,
 			resolved: 1,
+			paused: 0,
 		});
 
 		const filterBase = { courseId: "", topicId: "", query: "" };
@@ -1542,6 +1544,483 @@ describe("错题本同知识点跨题错因标签", () => {
 			!document.body.textContent!.includes("有 2 道题可能卡在同一步"),
 			"旧接口缺少结构化标签时绝不能按自由文本猜同一错因",
 		);
+	});
+});
+
+describe("主动暂停错题与共用暂停按钮契约", () => {
+	function withPausedAt(question: PracticeQuestion, pausedAt: number | undefined): PracticeQuestion {
+		const next = { ...question };
+		if (pausedAt === undefined) delete next.pausedAt;
+		else next.pausedAt = pausedAt;
+		return next;
+	}
+
+	function setSnapshotPaused(
+		snapshot: LearningSnapshot,
+		questionId: string,
+		pausedAt: number | undefined,
+	): LearningSnapshot {
+		return {
+			...snapshot,
+			questions: snapshot.questions.map((question) =>
+				question.id === questionId ? withPausedAt(question, pausedAt) : question,
+			),
+			mistakes: snapshot.mistakes.map((mistake) =>
+				mistake.question.id === questionId
+					? { ...mistake, question: withPausedAt(mistake.question, pausedAt) }
+					: mistake,
+			),
+		};
+	}
+
+	function makeTwoPendingSnapshot(): LearningSnapshot {
+		const base = makeMistakeSnapshot();
+		const m1 = base.mistakes[0]!;
+		const m2 = base.mistakes[1]!;
+		const q1 = { ...m1.question };
+		const q2 = { ...m2.question };
+		return {
+			...base,
+			questions: [q1, q2],
+			mistakes: [
+				{ question: q1, attempt: m1.attempt, history: [...m1.history] },
+				{ question: q2, attempt: m2.attempt, history: [m2.attempt] },
+			],
+		};
+	}
+
+	it("pausedAt 用 !== undefined 判定（含 0），暂停优先于历史三态且不计入待订正与重复错因簇", () => {
+		const base = makeThreeStateSnapshot();
+		const pausedQ1 = { ...base.mistakes[0]!.question, pausedAt: 0 };
+		const snapshot: LearningSnapshot = {
+			...base,
+			questions: [pausedQ1, base.questions[1]!, base.questions[2]!],
+			mistakes: [
+				{ ...base.mistakes[0]!, question: pausedQ1 },
+				base.mistakes[1]!,
+				base.mistakes[2]!,
+			],
+		};
+		const items = buildMistakeViewItems(snapshot);
+		const pausedItem = items.find((item) => item.mistake.question.id === "mq1");
+		assert.equal(pausedItem?.status, "paused");
+		assert.equal(pausedItem?.repeatedErrorCount, 0, "暂停项不计入有效重复错因数");
+		assert.deepEqual(countMistakeStatuses(items), {
+			all: 3,
+			open: 0,
+			reviewing: 1,
+			resolved: 1,
+			paused: 1,
+		});
+		const filterBase = { courseId: "", topicId: "", query: "" };
+		assert.deepEqual(
+			filterMistakeItems(items, { ...filterBase, status: "open" }).map((item) => item.mistake.question.id),
+			[],
+			"暂停项不得出现在待订正中",
+		);
+		assert.deepEqual(
+			filterMistakeItems(items, { ...filterBase, status: "paused" }).map((item) => item.mistake.question.id),
+			["mq1"],
+		);
+		assert.equal(parseMistakeQuery({ status: "paused" }).status, "paused");
+		const resolvedPaused = {
+			...base.mistakes[2]!,
+			question: { ...base.mistakes[2]!.question, pausedAt: 1700009000000 },
+		};
+		assert.equal(deriveMistakeStatus(resolvedPaused), "paused", "主动暂停优先于已解决");
+
+		const makeClusterQuestion = (id: string, pausedAt?: number): PracticeQuestion => ({
+			id,
+			topicId: "t1",
+			prompt: `题 ${id}`,
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+			...(pausedAt !== undefined ? { pausedAt } : {}),
+		});
+		const wrong = (id: string, questionId: string, at: number): GradedAttemptWithErrorPattern => ({
+			id,
+			at,
+			questionId,
+			topicId: "t1",
+			choice: 1,
+			answer: 0,
+			correct: false,
+			assistance: "none",
+			kind: "practice",
+			error: "同一错因",
+			errorPattern: "漏乘内层导数",
+			explanation: "解析",
+		});
+		const active1 = makeClusterQuestion("cluster-active-1");
+		const active2 = makeClusterQuestion("cluster-active-2");
+		const pausedClusterQuestion = makeClusterQuestion("cluster-paused", 123);
+		const w1 = wrong("att-c1", active1.id, 1000);
+		const w2 = wrong("att-c2", active2.id, 2000);
+		const w3 = wrong("att-c3", pausedClusterQuestion.id, 3000);
+		const clusterSnapshot: LearningSnapshot = {
+			...base,
+			courses: base.courses.slice(0, 1),
+			topics: base.topics.slice(0, 1),
+			questions: [active1, active2, pausedClusterQuestion],
+			mistakes: [
+				{ question: active1, attempt: w1, history: [w1] },
+				{ question: active2, attempt: w2, history: [w2] },
+				{ question: pausedClusterQuestion, attempt: w3, history: [w3] },
+			],
+			plan: [],
+		};
+		const clusterItems = buildMistakeViewItems(clusterSnapshot);
+		const clusterPaused = clusterItems.find((item) => item.mistake.question.id === "cluster-paused");
+		assert.equal(clusterPaused?.sharedErrorPattern, undefined, "暂停项不得进入重复错因簇");
+		const clusterRepresentative = clusterItems.find((item) => item.mistake.question.id === "cluster-active-2");
+		assert.deepEqual(
+			clusterRepresentative?.sharedErrorPattern,
+			{ pattern: "漏乘内层导数", questionCount: 2 },
+			"重复错因簇只统计仍待订正的原题",
+		);
+	});
+
+	it("QuestionPause：未确认不请求，确认后才 POST 并由 onChanged 更新，pausedAt=0 显示恢复练习", async () => {
+		const requests: Array<{ url: string; method?: string; body: unknown }> = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const body = JSON.parse(String(init?.body)) as { questionId: string; paused: boolean };
+			requests.push({
+				url: requestUrlOf(input),
+				method: init?.method,
+				body,
+			});
+			return Response.json({ questionId: body.questionId, paused: body.paused });
+		};
+		const changed: Array<[string, boolean]> = [];
+		const question: PracticeQuestion = {
+			id: "qp-1",
+			topicId: "t1",
+			prompt: "共用暂停题",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+		};
+		await mount(
+			<QuestionPause
+				question={question}
+				fetchImpl={fetchMock}
+				onChanged={(id, paused) => {
+					changed.push([id, paused]);
+				}}
+			/>,
+		);
+		const trigger = () => document.querySelector<HTMLButtonElement>('[data-testid="question-pause-qp-1"]');
+		assert.match(trigger()?.textContent ?? "", /暂停这道题/);
+		assert.ok(trigger()?.className.includes("min-h-11"), "暂停按钮保留移动端 44px 触控高度");
+		await click('[data-testid="question-pause-qp-1"]');
+		assert.equal(requests.length, 0, "只打开行内确认时不得发送请求");
+		const confirmGroup = document.querySelector('[data-testid="question-pause-confirm-qp-1"]');
+		assert.ok(confirmGroup);
+		assert.match(confirmGroup.textContent ?? "", /原卷成绩保留/);
+		assert.match(confirmGroup.textContent ?? "", /掌握与排期/);
+		await click('[data-testid="question-pause-cancel-qp-1"]');
+		assert.equal(requests.length, 0, "取消确认不得发送请求");
+		assert.match(trigger()?.textContent ?? "", /暂停这道题/);
+
+		await click('[data-testid="question-pause-qp-1"]');
+		await click('[data-testid="question-pause-accept-qp-1"]');
+		assert.equal(requests.length, 1);
+		assert.deepEqual(requests[0], {
+			url: "/api/huoran/learning",
+			method: "POST",
+			body: { action: "pause-question", questionId: "qp-1", paused: true },
+		});
+		assert.deepEqual(changed, [["qp-1", true]]);
+		assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-1"]'), null);
+		assert.match(trigger()?.textContent ?? "", /暂停这道题/);
+
+		// 恢复：pausedAt 为 0 也必须当作已暂停
+		await act(async () => {
+			root!.render(
+				<QuestionPause
+					question={{ ...question, pausedAt: 0 }}
+					fetchImpl={fetchMock}
+					onChanged={(id, paused) => {
+						changed.push([id, paused]);
+					}}
+				/>,
+			);
+		});
+		assert.match(trigger()?.textContent ?? "", /恢复练习/);
+		await click('[data-testid="question-pause-qp-1"]');
+		assert.match(
+			document.querySelector('[data-testid="question-pause-confirm-qp-1"]')?.textContent ?? "",
+			/按原始时间重算/,
+		);
+		await click('[data-testid="question-pause-accept-qp-1"]');
+		assert.equal(requests.length, 2);
+		assert.deepEqual(requests[1]?.body, { action: "pause-question", questionId: "qp-1", paused: false });
+		assert.deepEqual(changed, [["qp-1", true], ["qp-1", false]]);
+	});
+
+	it("QuestionPause：并发双击只提交一次，请求中锁定确认与取消", async () => {
+		let postCount = 0;
+		let resolvePost!: (response: Response) => void;
+		const fetchMock: typeof fetch = async () => {
+			postCount += 1;
+			return new Promise<Response>((resolve) => {
+				resolvePost = resolve;
+			});
+		};
+		const changed: Array<[string, boolean]> = [];
+		const question: PracticeQuestion = {
+			id: "qp-2",
+			topicId: "t1",
+			prompt: "并发保护题",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+		};
+		await mount(
+			<QuestionPause
+				question={question}
+				fetchImpl={fetchMock}
+				onChanged={(id, paused) => {
+					changed.push([id, paused]);
+				}}
+			/>,
+		);
+		await click('[data-testid="question-pause-qp-2"]');
+		const accept = document.querySelector<HTMLButtonElement>('[data-testid="question-pause-accept-qp-2"]');
+		const cancel = document.querySelector<HTMLButtonElement>('[data-testid="question-pause-cancel-qp-2"]');
+		assert.ok(accept && cancel);
+		await act(async () => {
+			accept.click();
+			accept.click();
+		});
+		assert.equal(postCount, 1, "同一确认按钮并发双击只能提交一次");
+		assert.equal(accept.disabled, true);
+		assert.equal(cancel.disabled, true);
+		assert.match(accept.textContent ?? "", /处理中/);
+		await act(async () => {
+			resolvePost(Response.json({ questionId: "qp-2", paused: true }));
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.deepEqual(changed, [["qp-2", true]]);
+		assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-2"]'), null);
+	});
+
+	it("QuestionPause：网络失败、服务端错误与异常响应均保留错误供重试，重试成功后才回调", async () => {
+		let attempts = 0;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			attempts += 1;
+			const body = JSON.parse(String(init?.body)) as { questionId: string; paused: boolean };
+			if (attempts === 1) throw new TypeError("network down");
+			if (attempts === 2) return Response.json({ error: "服务端暂时不可用" }, { status: 500 });
+			if (attempts === 3) return Response.json({ questionId: body.questionId, paused: false });
+			return Response.json({ questionId: body.questionId, paused: body.paused });
+		};
+		const changed: Array<[string, boolean]> = [];
+		const question: PracticeQuestion = {
+			id: "qp-3",
+			topicId: "t1",
+			prompt: "失败重试题",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+		};
+		await mount(
+			<QuestionPause
+				question={question}
+				fetchImpl={fetchMock}
+				onChanged={(id, paused) => {
+					changed.push([id, paused]);
+				}}
+			/>,
+		);
+		await click('[data-testid="question-pause-qp-3"]');
+		const expectedMessages = [/网络异常/, /服务端暂时不可用/, /未确认暂停状态/];
+		for (let index = 0; index < expectedMessages.length; index += 1) {
+			await click('[data-testid="question-pause-accept-qp-3"]');
+			assert.equal(attempts, index + 1);
+			const alert = document.querySelector('[data-testid="question-pause-error-qp-3"]');
+			assert.ok(alert, "失败必须显示可感知错误");
+			assert.match(alert.textContent ?? "", expectedMessages[index]!);
+			assert.ok(
+				document.querySelector('[data-testid="question-pause-confirm-qp-3"]'),
+				"失败保留行内确认区以便直接重试",
+			);
+			assert.equal(
+				document.querySelector<HTMLButtonElement>('[data-testid="question-pause-accept-qp-3"]')?.disabled,
+				false,
+			);
+			assert.equal(changed.length, 0, "失败不得通知 onChanged 假装成功");
+		}
+		await click('[data-testid="question-pause-accept-qp-3"]');
+		assert.equal(attempts, 4);
+		assert.deepEqual(changed, [["qp-3", true]]);
+		assert.equal(document.querySelector('[data-testid="question-pause-error-qp-3"]'), null);
+		assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-3"]'), null);
+	});
+
+	it("错题本：已暂停项单独可查，不计入待订正，不可重练/变式但可看原解、历史并恢复", async () => {
+		const snapshot = setSnapshotPaused(makeTwoPendingSnapshot(), "mq1", 1700009000000);
+		const requests: Array<Record<string, unknown>> = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+			requests.push(body);
+			if (body.action === "view-mistake") return Response.json({ viewed: true });
+			return Response.json({});
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq1"]')?.getAttribute("data-status"), "paused");
+		assert.match(document.querySelector('[data-testid="mistake-status-mq1"]')?.textContent ?? "", /已暂停/);
+		assert.equal(document.querySelector('[data-testid="mistake-retry-btn-mq1"]'), null);
+		assert.equal(document.querySelector('[data-testid="mistake-variant-btn-mq1"]'), null);
+		assert.equal(
+			document.querySelector('[data-testid="mistake-card-mq1"] a[href*="question=mq1"]'),
+			null,
+			"暂停项不得再进入复习页专练",
+		);
+		assert.match(document.querySelector('[data-testid="question-pause-mq1"]')?.textContent ?? "", /恢复练习/);
+		const pausedNote = document.querySelector('[data-testid="mistake-paused-note-mq1"]')?.textContent ?? "";
+		assert.match(pausedNote, /原卷成绩保留/);
+		assert.match(pausedNote, /掌握与排期/);
+		assert.match(document.querySelector('[data-testid="mistake-status-mq2"]')?.textContent ?? "", /待订正/);
+		assert.ok(document.querySelector('[data-testid="mistake-retry-btn-mq2"]'));
+		assert.match(document.querySelector('[data-testid="mistakes-filter-open"]')?.textContent ?? "", /1/);
+		assert.match(document.querySelector('[data-testid="mistakes-filter-paused"]')?.textContent ?? "", /已暂停/);
+		assert.match(document.querySelector('[data-testid="mistakes-filter-paused"]')?.textContent ?? "", /1/);
+		assert.equal(requests.length, 0, "打开错题本不得自动触发暂停请求");
+
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.ok(document.querySelector('[data-testid="mistake-solution-panel-mq1"]'), "暂停项仍可看原解");
+		await click('[data-testid="mistake-toggle-history-mq1"]');
+		assert.ok(document.querySelector('[data-testid="mistake-history-panel-mq1"]'), "暂停项仍可查看历史");
+		assert.ok(requests.every((body) => body.action === "view-mistake"));
+
+		await click('[data-testid="mistakes-filter-paused"]');
+		assert.equal(document.querySelectorAll('[data-testid^="mistake-card-"]').length, 1);
+		assert.ok(document.querySelector('[data-testid="mistake-card-mq1"]'));
+		await click('[data-testid="mistakes-filter-open"]');
+		assert.equal(document.querySelectorAll('[data-testid^="mistake-card-"]').length, 1);
+		assert.ok(document.querySelector('[data-testid="mistake-card-mq2"]'));
+	});
+
+	it("错题本：暂停/恢复确认后显式刷新，保留其它题草稿且不产生多余请求", async () => {
+		let snapshot = makeTwoPendingSnapshot();
+		const trace: string[] = [];
+		const pauseCommands: Array<Record<string, unknown>> = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			const method = init?.method ?? "GET";
+			if (method === "GET") {
+				trace.push("GET");
+				return Response.json(snapshot);
+			}
+			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			const action = String(body.action);
+			trace.push(action);
+			if (action === "pause-question") {
+				pauseCommands.push(body);
+				const questionId = String(body.questionId);
+				const paused = body.paused === true;
+				snapshot = setSnapshotPaused(snapshot, questionId, paused ? 1700010000000 : undefined);
+				return Response.json({ questionId, paused });
+			}
+			if (action === "start") return Response.json({ sessionId: `sess-${String(body.questionId)}` });
+			if (action === "view-mistake") return Response.json({ viewed: true });
+			return Response.json({});
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		await click('[data-testid="mistake-retry-btn-mq1"]');
+		await click('[data-testid="practice-option-2"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "未提交草稿-1");
+		const getCountBefore = trace.filter((entry) => entry === "GET").length;
+
+		await click('[data-testid="question-pause-mq2"]');
+		assert.equal(pauseCommands.length, 0, "打开确认不得提前暂停");
+		const pausePrompt = document.querySelector('[data-testid="question-pause-confirm-mq2"]')?.textContent ?? "";
+		assert.match(pausePrompt, /原卷成绩保留/);
+		assert.match(pausePrompt, /掌握与排期/);
+		await click('[data-testid="question-pause-cancel-mq2"]');
+		assert.equal(pauseCommands.length, 0);
+		assert.equal(trace.filter((entry) => entry === "GET").length, getCountBefore, "取消确认不得刷新快照");
+
+		await click('[data-testid="question-pause-mq2"]');
+		await click('[data-testid="question-pause-accept-mq2"]');
+		assert.deepEqual(pauseCommands, [
+			{ action: "pause-question", questionId: "mq2", paused: true },
+		]);
+		const firstPauseIndex = trace.indexOf("pause-question");
+		assert.ok(firstPauseIndex >= 0);
+		assert.equal(trace[firstPauseIndex + 1], "GET", "暂停成功后必须显式刷新快照");
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq2"]')?.getAttribute("data-status"), "paused");
+		assert.match(document.querySelector('[data-testid="question-pause-mq2"]')?.textContent ?? "", /恢复练习/);
+		assert.equal(document.querySelector('[data-testid="mistake-retry-btn-mq2"]'), null);
+		assert.ok(document.querySelector('[data-testid="mistake-inline-practice-mq1"]'), "其它题重练区不得被刷新卸载");
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"未提交草稿-1",
+			"刷新不得丢失其它题已填未交草稿",
+		);
+		assert.equal(
+			document.querySelector('[data-testid="practice-option-2"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+
+		const getCountBeforeResume = trace.filter((entry) => entry === "GET").length;
+		await click('[data-testid="question-pause-mq2"]');
+		assert.match(
+			document.querySelector('[data-testid="question-pause-confirm-mq2"]')?.textContent ?? "",
+			/按原始时间重算/,
+		);
+		await click('[data-testid="question-pause-accept-mq2"]');
+		assert.deepEqual(pauseCommands[1], { action: "pause-question", questionId: "mq2", paused: false });
+		assert.equal(trace.filter((entry) => entry === "GET").length, getCountBeforeResume + 1);
+		assert.equal(document.querySelector('[data-testid="mistake-card-mq2"]')?.getAttribute("data-status"), "pending");
+		assert.ok(document.querySelector('[data-testid="mistake-retry-btn-mq2"]'));
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"未提交草稿-1",
+		);
+		assert.equal(
+			document.querySelector('[data-testid="practice-option-2"]')?.getAttribute("aria-checked"),
+			"true",
+		);
+		assert.equal(pauseCommands.length, 2);
+	});
+
+	it("模型思路批阅返回 reference 只提示核对，绝不自动暂停", async () => {
+		const base = makeTwoPendingSnapshot();
+		const m1 = base.mistakes[0]!;
+		const referenceAttempt: GradedAttempt = {
+			...m1.attempt,
+			reasoningReview: {
+				judgment: "reference",
+				feedback: "参考答案待核对。",
+				nextStep: "对照原题核对。",
+			},
+		};
+		const snapshot: LearningSnapshot = {
+			...base,
+			mistakes: [
+				{ ...m1, attempt: referenceAttempt, history: [referenceAttempt] },
+				base.mistakes[1]!,
+			],
+		};
+		const actions: string[] = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init.body)) as { action?: string };
+			actions.push(body.action ?? "");
+			if (body.action === "view-mistake") return Response.json({ viewed: true });
+			return Response.json({});
+		};
+		await mount(<MistakeBook fetchImpl={fetchMock} />);
+		await click('[data-testid="mistake-toggle-solution-mq1"]');
+		assert.ok(document.querySelector('[data-testid="mistake-disputed-note-mq1"]'));
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+		assert.ok(!actions.includes("pause-question"), "reference 判定绝不能自动触发暂停");
+		assert.equal(document.querySelector('[data-testid="mistake-status-mq1"]')?.getAttribute("data-status"), "pending");
 	});
 });
 
