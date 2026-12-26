@@ -46,12 +46,9 @@ const SIDEBAR_AUTOCLOSE = 864;
 
 const PRODUCT_NAME = "豁然 Huoran";
 
-// APP NAME → userData (owner, 2026-10-10): the Application Support dir is
-// exactly "豁然 Huoran" in dev AND packaged. Packaged Electron would
-// otherwise derive it from package.json "name" (now lowercase
-// "huoran"), and productName metadata alone doesn't reach app.name.
-// Must run before the LH_DEV_URL suffix below — dev becomes
-// "豁然 Huoran-dev".
+// The visible product name must not decide which learning profile is opened.
+// Normal boot selects a fixed storage identity (including legacy installs)
+// before acquiring the single-instance lock; browser helpers own no profile.
 app.setName(PRODUCT_NAME);
 const AUTH_FILE = () => path.join(app.getPath("userData"), "auth.json");
 const DATA_DIR = () => path.join(app.getPath("userData"), "data");
@@ -127,8 +124,24 @@ if (process.argv.includes("--browser-service")) {
 	// its own userData so (a) the single-instance lock — checked below — doesn't
 	// silently kill it, and (b) it never reads/writes the real app's
 	// localStorage, auth.json, or logs. Must run before the lock check.
-	if (process.env.LH_DEV_URL) {
-		app.setPath("userData", `${app.getPath("userData")}-dev`);
+	const { selectProfileDirectory } = require("./profile-directory.cjs");
+	const appData = app.getPath("appData");
+	const defaultProfile = app.getPath("userData");
+	if (defaultProfile !== path.join(appData, PRODUCT_NAME)) {
+		// Respect an explicit non-default userData path. Keep the established
+		// dev suffix for that path instead of looking at unrelated profiles.
+		if (process.env.LH_DEV_URL) app.setPath("userData", `${defaultProfile}-dev`);
+	} else {
+		const profileDirectory = selectProfileDirectory(appData, Boolean(process.env.LH_DEV_URL));
+		if (profileDirectory !== defaultProfile) {
+			// app.setPath requires the directory to exist. Do not copy or move state.
+			const defaultSession = app.getPath("sessionData");
+			fs.mkdirSync(profileDirectory, { recursive: true, mode: 0o700 });
+			app.setPath("userData", profileDirectory);
+			// Ensure Chromium preferences stay with the selected profile unless
+			// the launcher explicitly provided a different session directory.
+			if (defaultSession === defaultProfile) app.setPath("sessionData", profileDirectory);
+		}
 	}
 
 	// The whole normal boot — lock included — lives in this else: a helper is

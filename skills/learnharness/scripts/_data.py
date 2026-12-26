@@ -31,6 +31,29 @@ class DataError(Exception):
     """An actionable reader error, suitable for stderr without a traceback."""
 
 
+# Keep the desktop shell's profile precedence in sync. Only inspect presence;
+# the skill never opens or copies credential files.
+_CONNECTION_FILES = ("auth.json", "chatgpt-credentials.json", "github-copilot-credentials.json", "xai-credentials.json")
+
+
+def _profile_has_state(root: Path) -> bool:
+    if any((root / name).exists() for name in _CONNECTION_FILES):
+        return True
+    data = root / "data"
+    return data.is_dir() and next(data.iterdir(), None) is not None
+
+
+def _desktop_profile(base: Path) -> Path:
+    current, legacy = base / "豁然 Huoran", base / "LearnHarness"
+    for root in (current, legacy):
+        if _profile_has_state(root):
+            return root
+    for root in (current, legacy):
+        if root.is_dir():
+            return root
+    return current
+
+
 def data_root(override: str | None = None) -> Path:
     """Resolve an explicit data directory or the normal desktop location.
 
@@ -38,31 +61,26 @@ def data_root(override: str | None = None) -> Path:
     development copy or an app launched with LH_DATA_DIR, pass --data-dir.
     """
     if override is not None:
-        candidates = [Path(override).expanduser()]
+        explicit = Path(override).expanduser()
     elif sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
-        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     elif sys.platform == "win32":
         roaming = os.environ.get("APPDATA")
         if not roaming:
             raise DataError("APPDATA is not set; specify the learning data folder with --data-dir.")
         base = Path(roaming)
-        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     elif sys.platform.startswith("linux"):
         configured = os.environ.get("XDG_CONFIG_HOME")
         base = Path(configured) if configured else Path.home() / ".config"
         if configured and not base.is_absolute():
             raise DataError("XDG_CONFIG_HOME is relative; specify an absolute --data-dir instead.")
-        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     else:
         raise DataError("Unknown desktop data location on this OS; specify --data-dir.")
     try:
-        for candidate in candidates:
-            root = candidate.resolve()
-            if root.is_dir():
-                return root
-        expected = candidates[0].resolve()
-        raise DataError(f"Data folder not found: {expected}. Use --data-dir for another copy; nothing was created.")
+        root = (explicit if override is not None else _desktop_profile(base) / "data").resolve()
+        if root.is_dir():
+            return root
+        raise DataError(f"Data folder not found: {root}. Use --data-dir for another copy; nothing was created.")
     except (OSError, RuntimeError, ValueError) as exc:
         raise DataError(f"Cannot resolve the data folder: {exc}") from exc
 
