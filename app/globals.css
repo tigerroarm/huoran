@@ -34,7 +34,7 @@
 }
 
 /* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
-   Mono chrome = JetBrains Mono; prose = Source Sans 3; titles = CMU Serif.
+   Mono = JetBrains Mono; UI/prose default = Geist + Noto Sans SC.
    Dark is the default variant (:root) and the `.dark` class on <html>.
    THEMES (theme wave, 2026-11-04): the active theme's colors land as
    inline variables on <html> (app/layout.tsx first paint, then the
@@ -45,47 +45,45 @@
 .dark {
 	color-scheme: dark;
 	--radius: 8px;
-	--background: #0c0d10;
-	--foreground: #f3f2ee;
-	--card: #13151a;
-	--card-foreground: #f3f2ee;
-	--popover: #13151a;
-	--popover-foreground: #f3f2ee;
-	--primary: #f3f2ee;
-	--primary-foreground: #0c0d10;
-	--secondary: #13151a;
-	--secondary-foreground: #f3f2ee;
-	--muted: #13151a;
-	--muted-foreground: #9ca3af;
-	--accent: #212328;
-	--accent-foreground: #f3f2ee;
+	--background: #111215;
+	--foreground: #f1f0ec;
+	--card: #181a1f;
+	--card-foreground: #f1f0ec;
+	--popover: #181a1f;
+	--popover-foreground: #f1f0ec;
+	--primary: #f1f0ec;
+	--primary-foreground: #111215;
+	--secondary: #181a1f;
+	--secondary-foreground: #f1f0ec;
+	--muted: #181a1f;
+	--muted-foreground: #9aa0ac;
+	--accent: #26282d;
+	--accent-foreground: #f1f0ec;
 	--destructive: #f87171;
-	--border: #262933;
-	--input: #262933;
-	--ring: #4f8bff;
+	--border: #2a2d35;
+	--input: #2a2d35;
+	--ring: #5b93ff;
 	/* The theme accent (rings, toggles, the selected theme card). The
 	   shadcn --accent above is the HOVER surface, not this. */
-	--lh-accent: #4f8bff;
+	--lh-accent: #5b93ff;
 	/* The strong line ink: plan-map outlines, callout borders, the LH mark. */
-	--lh-line-strong: #f3f2ee;
+	--lh-line-strong: #f1f0ec;
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26); themes give them their own colors. */
-	--lh-ink-strong: #f3f2ee;
-	--lh-ink-italic: #e58c4e;
-	--lh-ink-code: #4f8bff;
+	--lh-ink-strong: #f1f0ec;
+	--lh-ink-italic: #e8985e;
+	--lh-ink-code: #6ea2ff;
 	/* Status inks (text-error, bg-success/15, border-warning/40, …). */
 	--lh-error: #f87171;
 	--lh-success: #34d399;
-	--lh-warning: #e58c4e;
-	/* THE READING SIZE = the ladder's 16px rung (--text-lg). Can't be
-	   var()-linked: @theme inline inlines literals into utilities without
-	   emitting runtime vars — so this is the one documented duplication:
-	   change one, change both. (owner, typography round 4: snapped from
-	   the reskin's hand-tuned 16.5 to the ladder's 16.) */
+	--lh-warning: #e8985e;
+	/* Reading size matches FACTORY_SETTINGS.appearance.proseFontSize (16px).
+	   Leading is tuned for CJK clarity (1.72 gives generous line air). */
 	--lh-prose-size: 16px;
-	--lh-prose-leading: 1.5;
-	/* Markdown heading weight (appearance settings; 900 = the Black cut). */
-	--lh-heading-weight: 900;
+	--lh-prose-leading: 1.72;
+	/* Default Markdown heading weight; user overrides remain supported. */
+	--lh-heading-weight: 600;
+	--font-editorial: "lh-cmu", var(--font-noto-serif-sc), "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
 	/* Chat diagrams (Pele): bind to house tokens so dark, light, and custom
 	   themes cascade into SVGs without re-rendering. */
 	--pele-bg: var(--background);
@@ -109,7 +107,17 @@
 	color-scheme: light;
 }
 
-/* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
+/* Geist Sans for UI and default reading; local OFL asset, no CDN request.
+   Noto Sans SC supplies the Han glyphs, JetBrains Mono stays technical. */
+@font-face {
+	font-family: "Geist";
+	src: url("/fonts/geist-sans-variable.woff2") format("woff2");
+	font-weight: 100 900;
+	font-style: normal;
+	font-display: swap;
+}
+
+/* CMU Serif bold (optional editorial titles) — bundled local file. */
 @font-face {
 	font-family: "lh-cmu";
 	src: url("/fonts/cmunbx.ttf") format("truetype");
@@ -119,16 +127,10 @@
 }
 
 @theme inline {
-	/* Chrome/code = JetBrains Mono; sans surfaces follow the reading font
-	   (Source Sans 3 by default). The loading-face variables attach in
-	   app/layout.tsx. Keep the sans alias pointed at the RUNTIME prose token,
-	   not the loading face, so font-sans also honors Appearance changes. */
-	/* The reading face leads. Latin glyphs stay Source Sans 3; Chinese
-	   falls through to the platform's CJK sans, which is what makes the
-	   interface read like a Chinese product instead of an English one
-	   with translated labels. Mono is reserved for code. */
-	--font-ui: var(--font-sans3), var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
-	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	/* UI Latin uses Geist; the bundled Chinese sans supplies Han glyphs.
+	   Reading utilities still consume the runtime appearance variable. */
+	--font-ui: "Geist", var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+	--font-mono: var(--font-jetbrains), var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* The modular type ladder — each size carries its own line-height.
 	   Component sizes must pull from this ladder. (owner, typography
@@ -140,20 +142,20 @@
 	/* --font-prose and --font-title live in the NON-inline @theme below:
 	   their utilities must read the runtime variables, not bake in the
 	   defaults and bypass the Appearance reading-font/serif overrides. */
-	--text-xs: 11px;
-	--text-xs--line-height: 1.4;
-	--text-sm: 12.5px;
-	--text-sm--line-height: 1.4;
-	--text-base: 14px;
-	--text-base--line-height: 1.45;
+	--text-xs: 12px;
+	--text-xs--line-height: 1.45;
+	--text-sm: 13.5px;
+	--text-sm--line-height: 1.5;
+	--text-base: 14.5px;
+	--text-base--line-height: 1.58;
 	--text-lg: 16px;
-	--text-lg--line-height: 1.45;
+	--text-lg--line-height: 1.72;
 	--text-xl: 20px;
 	--text-xl--line-height: 1.4;
-	--text-2xl: 25px;
-	--text-2xl--line-height: 1.3;
+	--text-2xl: 24px;
+	--text-2xl--line-height: 1.32;
 	--text-3xl: 32px;
-	--text-3xl--line-height: 1.25;
+	--text-3xl--line-height: 1.24;
 	/* Radii ladder — 4/8/12/16 multiples of the 4px base. */
 	--radius-sm: 4px;
 	--radius-md: 8px;
@@ -194,9 +196,8 @@ body {
 	font-family: var(--font-ui);
 }
 
-/* Teaching prose (the markdown renderer's container gets .lh-prose):
-   Source Sans 3 with the size/leading tokens; emphasis color bound to
-   the settings-ready tokens. */
+/* Teaching prose uses the runtime reading family, with size/leading tokens
+   and settings-ready emphasis colors. */
 .lh-prose {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
@@ -213,14 +214,10 @@ body {
 	max-width: calc(var(--lh-transcript-max) + 1rem);
 }
 
-/* Session-name weight (owner, fix wave round 3): with the serif toggle
-   OFF, --font-title resolves to the prose font — Source Sans 3 is loaded
-   as a VARIABLE font, and without an explicit weight the titles render at
-   400, a whisper next to CMU's bold-only face. Request 900: the variable
-   font takes it, and CMU (a single 700 face) snaps to its nearest
-   available weight — the same rendering it already had. */
+/* Calm weight for titles: do not use black weight to manufacture hierarchy.
+   The optional serif face still renders at its nearest supported weight. */
 .font-title {
-	font-weight: 900;
+	font-weight: 600;
 }
 
 .lh-prose :where(strong, b) {
@@ -242,14 +239,18 @@ body {
 	padding-left: 1.5rem;
 }
 
-/* Markdown headings render at the font's BLACK weight (owner ask,
-   2026-09-19) — 900, not streamdown's font-semibold 600. The variable
-   Source Sans 3 axis spans 200–900 (next/font loads the full range), so
-   900 draws the real Black cut. Unlayered CSS beats the utility layer;
-   :where keeps specificity zero. Chrome titles (CMU Serif) don't live
-   under .lh-prose and stay untouched. */
+/* Prose line breaks and user-configurable heading weight. */
+.lh-prose :where(p, li) {
+	text-wrap: pretty;
+	text-autospace: normal;
+}
+.lh-prose :where(code, pre, .katex, [data-streamdown="inline-code"]) {
+	text-autospace: no-autospace;
+}
+
 .lh-prose :where(h1, h2, h3, h4, h5, h6) {
-	font-weight: var(--lh-heading-weight, 900);
+	font-weight: var(--lh-heading-weight, 600);
+	text-wrap: balance;
 }
 
 /* lh-input (owner, typography round 2): lh-prose's 1.5 READING leading
@@ -265,53 +266,55 @@ body {
 	line-height: 1.25;
 }
 
-/* ─── 豁然视觉层（建筑级哑光双模式：徕卡黑曜石 Dark / 暖白无酸纸 Light） ─── */
+/* ─── 豁然视觉层（建筑级哑光双模式：Codex 石墨 Dark / Claude 暖白无酸纸 Light） ─── */
 :root,
 .dark {
-	--lh-paper: #13151a;
-	--lh-paper-2: #191c23;
-	--lh-paper-3: #1f232c;
-	--lh-ink: #f3f2ee;
-	--lh-muted: #9ca3af;
+	--lh-paper: #181a1f;
+	--lh-paper-2: #1f2228;
+	--lh-paper-3: #262931;
+	--lh-ink: #f1f0ec;
+	--lh-muted: #9aa0ac;
 	--lh-rule: rgba(255, 255, 255, 0.08);
-	--lh-rule-strong: rgba(255, 255, 255, 0.16);
-	--lh-clay: #e58c4e;
+	--lh-rule-strong: rgba(255, 255, 255, 0.14);
+	--lh-clay: #e8985e;
 	--lh-clay-deep: #f4b282;
-	--lh-clay-soft: rgba(229, 140, 78, 0.12);
+	--lh-clay-soft: rgba(232, 152, 94, 0.12);
 	--lh-green: #34d399;
 	--lh-green-deep: #6ee7b7;
 	--lh-green-soft: rgba(52, 211, 153, 0.11);
-	--lh-gold: #4f8bff;
-	--lh-gold-soft: rgba(79, 139, 255, 0.11);
+	--lh-gold: #5b93ff;
+	--lh-gold-soft: rgba(91, 147, 255, 0.12);
 
-	/* DESIGN.md unified semantic aliases (cascade across all 11 built-in & custom themes) */
+	/* Unified semantic aliases (cascade across all 11 built-in & custom themes) */
 	--bg-shell: var(--background);
 	--bg-canvas: var(--card);
 	--bg-elevated: var(--lh-paper-2);
-	--bg-hover: color-mix(in srgb, var(--foreground) 5%, transparent);
-	--border-hairline: var(--border);
-	--border-strong: var(--lh-rule-strong);
+	--bg-hover: color-mix(in srgb, var(--foreground) 6%, transparent);
+	--border-hairline: color-mix(in srgb, var(--foreground) 8%, transparent);
+	--border-strong: color-mix(in srgb, var(--foreground) 15%, transparent);
 	--text-primary: var(--foreground);
 	--text-secondary: var(--muted-foreground);
-	--text-muted: #646a78;
+	--text-muted: #8a909e;
 	--accent-primary: var(--lh-accent);
 	--accent-ink: var(--foreground);
-	--semantic-stuck: #e58c4e;
-	--semantic-stuck-bg: rgba(229, 140, 78, 0.10);
+	--semantic-stuck: #e8985e;
+	--semantic-stuck-bg: rgba(232, 152, 94, 0.10);
 	--semantic-mastered: #34d399;
 	--semantic-mastered-bg: rgba(52, 211, 153, 0.10);
-	--shadow-capsule: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+	--shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 16px -6px rgba(0, 0, 0, 0.35);
+	--shadow-composer: 0 2px 6px rgba(0, 0, 0, 0.28), 0 12px 32px -12px rgba(0, 0, 0, 0.52);
+	--shadow-capsule: 0 14px 36px -12px rgba(0, 0, 0, 0.6);
 }
 
 .light {
 	--lh-paper: #ffffff;
 	--lh-paper-2: #faf9f6;
-	--lh-paper-3: #f3f2ee;
-	--lh-ink: #141413;
-	--lh-muted: #575652;
-	--lh-rule: #e5e4df;
-	--lh-rule-strong: #d2d0c8;
-	--lh-clay: #c85a32;
+	--lh-paper-3: #f2f1ec;
+	--lh-ink: #1a1a18;
+	--lh-muted: #5c5b56;
+	--lh-rule: rgba(20, 20, 19, 0.08);
+	--lh-rule-strong: rgba(20, 20, 19, 0.15);
+	--lh-clay: #c25932;
 	--lh-clay-deep: #9a3e1e;
 	--lh-clay-soft: #fcf4f0;
 	--lh-green: #15803d;
@@ -320,34 +323,36 @@ body {
 	--lh-gold: #2554ff;
 	--lh-gold-soft: #eff4ff;
 
-	/* DESIGN.md unified semantic aliases (Alabaster Light) */
+	/* Unified semantic aliases (Claude Paper Light) */
 	--bg-shell: var(--background);
 	--bg-canvas: var(--card);
 	--bg-elevated: var(--lh-paper-2);
-	--bg-hover: color-mix(in srgb, var(--foreground) 4%, transparent);
-	--border-hairline: var(--border);
-	--border-strong: var(--lh-rule-strong);
+	--bg-hover: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+	--border-hairline: color-mix(in srgb, var(--foreground) 8.5%, transparent);
+	--border-strong: color-mix(in srgb, var(--foreground) 15%, transparent);
 	--text-primary: var(--foreground);
 	--text-secondary: var(--muted-foreground);
-	--text-muted: #8c8a84;
+	--text-muted: #6e6c66;
 	--accent-primary: var(--lh-accent);
 	--accent-ink: var(--foreground);
-	--semantic-stuck: #c85a32;
+	--semantic-stuck: #c25932;
 	--semantic-stuck-bg: #fcf4f0;
 	--semantic-mastered: #15803d;
 	--semantic-mastered-bg: #f0f9f4;
-	--shadow-capsule: 0 8px 24px -8px rgba(0, 0, 0, 0.12);
+	--shadow-card: 0 1px 2px rgba(20, 20, 19, 0.04), 0 4px 16px -6px rgba(20, 20, 19, 0.06);
+	--shadow-composer: 0 2px 8px rgba(20, 20, 19, 0.045), 0 12px 32px -12px rgba(20, 20, 19, 0.09);
+	--shadow-capsule: 0 10px 28px -8px rgba(20, 20, 19, 0.14);
 }
 
 .lh-canvas-prose {
 	font-family: var(--font-prose), var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-	font-size: 14px;
+	font-size: 15.5px;
 	line-height: 1.72;
 }
 
 .lh-canvas-prose > :first-child { margin-top: 0; }
 .lh-canvas-prose > :last-child { margin-bottom: 0; }
-.lh-canvas-prose p { margin-block: 0.35em; }
+.lh-canvas-prose p { margin-block: 0.45em; text-wrap: pretty; }
 .lh-canvas-prose :where(strong, b) { font-weight: 650; color: inherit; }
 
 .lh-study-ui .lh-prose,
@@ -357,18 +362,18 @@ body {
 }
 
 .lh-study-ui .katex-display {
-	margin: 0.35em 0;
+	margin: 0.45em 0;
 	overflow-x: auto;
 	overflow-y: hidden;
 }
 
 @media (prefers-reduced-motion: no-preference) {
 	.lh-study-ui {
-		animation: lh-canvas-in 420ms cubic-bezier(.2,.7,.2,1) both;
+		animation: lh-canvas-in 240ms cubic-bezier(.2,.7,.2,1) both;
 	}
 	@keyframes lh-canvas-in {
-		from { opacity: 0; transform: translateY(8px) scale(.992); }
-		to { opacity: 1; transform: translateY(0) scale(1); }
+		from { opacity: 0; transform: translateY(4px); }
+		to { opacity: 1; transform: translateY(0); }
 	}
 }
 
@@ -919,10 +924,11 @@ body {
 
 /* Runtime font contracts: Appearance overrides the reading family and,
    independently, whether titles use serif or the reading family. Non-inline
-   utilities read these vars; Source Sans 3 remains the default/loading face. */
+   utilities read these vars; Geist is the new default and Source Sans 3
+   remains a bundled selectable option. */
 @theme {
-	--font-prose: var(--font-sans3), var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
-	--font-title: "lh-cmu", var(--font-noto-serif-sc), "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
+	--font-prose: "Geist", var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+	--font-title: var(--font-prose);
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot
@@ -973,8 +979,8 @@ body {
 
    The upstream shell is a precise instrument panel. These surfaces are
    the study desk: paper, ink, a little clay. Rules are hairlines, shadow
-   appears only when something lifts off the page, and Chinese display
-   type is always the serif stack.
+   appears only when something lifts off the page, and serif display
+   type is available as an explicit reading preference.
    ------------------------------------------------------------------ */
 
 .lh-paper {
@@ -987,14 +993,14 @@ body {
 
 .lh-display {
 	font-family: var(--font-title);
-	font-weight: 700;
-	letter-spacing: -0.02em;
+	font-weight: 600;
+	letter-spacing: -0.01em;
 	line-height: 1.15;
 }
 
 .lh-display-soft {
 	font-family: var(--font-title);
-	font-weight: 700;
+	font-weight: 600;
 	letter-spacing: -0.01em;
 	line-height: 1.3;
 }
@@ -1004,9 +1010,9 @@ body {
 }
 
 .lh-kicker {
-	font-size: 11px;
-	letter-spacing: 0.2em;
-	text-transform: uppercase;
+	font-size: 12.5px;
+	font-weight: 500;
+	letter-spacing: 0.04em;
 	color: var(--text-muted);
 }
 
@@ -1018,11 +1024,12 @@ body {
 .lh-card {
 	background: var(--bg-canvas);
 	border: 1px solid var(--border-hairline);
-	border-radius: 10px;
+	border-radius: 14px;
+	box-shadow: var(--shadow-card);
 }
 
 .lh-card-lift {
-	transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+	transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
 
 .lh-card-lift:hover {
@@ -1042,7 +1049,7 @@ body {
 	border: 1px solid var(--border-hairline);
 	border-radius: 9999px;
 	padding: 4px 10px;
-	font-size: 11.5px;
+	font-size: 12.5px;
 	color: var(--text-secondary);
 	background: var(--bg-elevated);
 }
@@ -1050,13 +1057,14 @@ body {
 .lh-ask {
 	background: var(--bg-canvas);
 	border: 1px solid var(--border-hairline);
-	border-radius: 10px;
+	border-radius: 16px;
+	box-shadow: var(--shadow-composer);
 	transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .lh-ask:focus-within {
-	border-color: var(--border-strong);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 12%, transparent);
+	border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-strong));
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 14%, transparent), var(--shadow-composer);
 }
 
 /* Matte floating bottom action capsule (Teaching Canvas / Practice Dock). */
@@ -1125,25 +1133,25 @@ body {
 
 .lh-seg {
 	display: inline-flex;
-	padding: 2px;
+	padding: 3px;
 	gap: 2px;
-	border-radius: 8px;
-	background: var(--bg-shell);
-	border: 1px solid var(--border-hairline);
+	border-radius: 10px;
+	background: var(--bg-hover);
 }
 
 .lh-seg button {
-	border-radius: 6px;
-	padding: 5px 12px;
-	font-size: 12.5px;
+	border-radius: 8px;
+	padding: 6px 14px;
+	font-size: 13.5px;
 	font-weight: 500;
 	color: var(--text-secondary);
-	transition: color 150ms ease, background-color 150ms ease;
+	transition: color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .lh-seg button[data-active="true"] {
-	background: var(--accent-ink);
-	color: var(--bg-shell);
+	background: var(--bg-canvas);
+	color: var(--text-primary);
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .lh-sidebar {

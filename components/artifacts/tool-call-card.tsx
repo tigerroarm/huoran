@@ -99,7 +99,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							输入
 						</div>
-						<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
+						<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
 							{JSON.stringify(p.input, null, 2)}
 						</pre>
 					</div>
@@ -109,7 +109,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							错误
 						</div>
-						<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-error">
+						<pre className="whitespace-pre-wrap break-all font-mono text-[12px] text-error">
 							{p.errorText}
 						</pre>
 					</div>
@@ -118,7 +118,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 						<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">
 							输出
 						</div>
-						<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
+						<pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
 							{out}
 						</pre>
 					</div>

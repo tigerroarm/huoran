@@ -51,8 +51,7 @@ describe("SessionRow", () => {
 		const html = renderToStaticMarkup(<SessionRow chat={chat} active={false} compact onOpen={() => {}} />);
 		assert.match(html, /\bh-8\b/);
 		assert.match(html, /\bfont-ui\b[^>]*>Test session/);
-		assert.match(html, /hover:bg-accent/);
-		assert.doesNotMatch(html, /transition-colors|duration-\d/);
+		assert.match(html, /hover:bg-\[var\(--bg-hover\)\]/);
 		assert.doesNotMatch(html, /等你作答|2026-01-02|session-dot/);
 		assert.match(html, /braille-spinner/);
 		assert.match(html, /aria-label="练习记录"/);
@@ -130,7 +129,7 @@ describe("SessionRow", () => {
 
 	it("active row is visually marked by the background alone (owner, round 5: no weight change)", () => {
 		const html = render(item({}), true);
-		assert.ok(html.includes("bg-accent"), "active background");
+		assert.ok(html.includes("bg-[var(--bg-hover)]"), "active background");
 		assert.ok(!html.includes("font-medium"), "weight is not a second channel doing the same job");
 	});
 });

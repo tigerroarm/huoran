@@ -86,7 +86,7 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 			</summary>
 			<div className="mt-2 rounded-[10px] border bg-card p-3 text-xs">
 				<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">输入（生成中）</div>
-				<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
+				<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
 					{hasInput ? JSON.stringify(p.input, null, 2) : "…"}
 				</pre>
 			</div>

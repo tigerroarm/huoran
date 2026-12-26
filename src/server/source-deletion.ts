@@ -7,6 +7,8 @@ import { sourceDirectory } from "./source-organization.ts";
 import { deleteIdleChatRecord, runningWorkBlocker, settleChatsForDeletion } from "./chats.ts";
 import { graphRevision } from "./graph.ts";
 import { deleteNoteText } from "./huoran-note-text.ts";
+import { invalidateKnowledgeIndex } from "./huoran-knowledge.ts";
+import { rebuildWiki } from "./huoran-wiki.ts";
 
 export class SourceDeletionError extends Error {
 	constructor(message: string, public status = 400, public code = "invalid_source_deletion") { super(message); }
@@ -43,6 +45,14 @@ export function deleteSources(raw: unknown): SourceDirectory & { graphRevision: 
 	const noteIds = targets.filter((s) => s.kind === "notes").map((s) => s.id);
 	stores.graphStore.deleteSources(new Set(noteIds));
 	deleteNoteText(noteIds);
+	if (noteIds.length > 0) {
+		try {
+			invalidateKnowledgeIndex();
+			rebuildWiki("remove", noteIds.join(", "));
+		} catch {
+			/* wiki cleanup is best-effort and must not break source deletion */
+		}
+	}
 	const removed = new Set(request.sourceIds.filter((id) => !directory.sources.some((s) => s.id === id)));
 	for (const entry of targets) {
 		if (entry.kind === "chat" && request.deleteSessions) {
