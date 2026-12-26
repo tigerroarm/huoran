@@ -521,16 +521,51 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 	});
 
 	it("app/demo/page.tsx resolves async searchParams and isolates public mode from Sidebar/Appearance chrome", async () => {
-		const element = await DemoPage({ searchParams: Promise.resolve({ step: "practice" }) });
-		assert.equal(element.props.initialStep, "practice");
+		const savedEnv = {
+			LH_PUBLIC_DEMO: process.env.LH_PUBLIC_DEMO,
+			VERCEL: process.env.VERCEL,
+			VERCEL_ENV: process.env.VERCEL_ENV,
+		};
+		const restoreEnv = () => {
+			for (const [key, prev] of Object.entries(savedEnv)) {
+				if (prev === undefined) delete process.env[key];
+				else process.env[key] = prev;
+			}
+		};
+		try {
+			delete process.env.LH_PUBLIC_DEMO;
+			delete process.env.VERCEL;
+			delete process.env.VERCEL_ENV;
+			const element = await DemoPage({ searchParams: Promise.resolve({ step: "practice" }) });
+			assert.equal(element.props.initialStep, "practice");
 
-		const fallbackElement = await DemoPage({ searchParams: Promise.resolve({ step: "unknown" }) });
-		assert.equal(fallbackElement.props.initialStep, undefined);
+			const fallbackElement = await DemoPage({ searchParams: Promise.resolve({ step: "unknown" }) });
+			assert.equal(fallbackElement.props.initialStep, undefined);
 
-		// 源码隔离契约：使用 @/src/server 的 isPublicDemo，且顶层不静态引用依赖 Sidebar/Appearance 的 chrome。
+			// 公开模式直接渲染 DemoLesson，并显式关闭私人页眉与私有路由入口。
+			process.env.LH_PUBLIC_DEMO = "1";
+			const publicElement = await DemoPage({ searchParams: Promise.resolve({ step: "practice" }) });
+			assert.equal(publicElement.type, DemoLesson);
+			assert.equal(publicElement.props.initialStep, "practice");
+			assert.equal(publicElement.props.showHeader, false);
+			assert.equal(publicElement.props.homeHref, null);
+			assert.equal(publicElement.props.coursesHref, null);
+
+			// 反例：VERCEL_ENV 存在时同样属于公开部署，不能误走私人 chrome。
+			delete process.env.LH_PUBLIC_DEMO;
+			process.env.VERCEL_ENV = "production";
+			const vercelElement = await DemoPage({ searchParams: Promise.resolve({ step: "unknown" }) });
+			assert.equal(vercelElement.type, DemoLesson);
+			assert.equal(vercelElement.props.initialStep, undefined);
+		} finally {
+			restoreEnv();
+		}
+
+		// 源码隔离契约：直接使用真实的 @/src/server isPublicDemo，且顶层不静态引用依赖 Sidebar/Appearance 的 chrome。
 		const source = readFileSync(new URL("../app/demo/page.tsx", import.meta.url), "utf8");
-		assert.match(source, /from\s+["']@\/src\/server["']/);
-		assert.match(source, /isPublicDemo/);
+		assert.match(source, /import\s*\{\s*isPublicDemo\s*\}\s*from\s*["']@\/src\/server["']/);
+		assert.doesNotMatch(source, /from\s+["']@\/src\/server\//);
+		assert.doesNotMatch(source, /readIsPublicDemo|as\s*\{\s*isPublicDemo\??:|同事分支合并|兼容读取/);
 		assert.doesNotMatch(source, /^\s*import\s+.*demo-page-chrome/m);
 		assert.doesNotMatch(source, /components\/sidebar|components\/settings\/appearance/);
 		assert.match(source, /showHeader=\{false\}/);

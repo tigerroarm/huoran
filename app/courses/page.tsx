@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
 	title: "课程",
-	description: "管理个人课程、知识点前置关系、真实掌握进度与按需出题练习。",
+	description: "管理课程、知识点和每日练习。",
 };
 
 export default async function CoursesPage({

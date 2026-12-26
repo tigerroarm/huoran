@@ -3,12 +3,6 @@ import { JetBrains_Mono, Noto_Sans_SC, Noto_Serif_SC, Source_Sans_3 } from "next
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
-import { AppShell, SidebarProvider } from "@/components/sidebar";
-import { ActivityProvider } from "@/components/activity-dock";
-import { ServerEventsProvider } from "@/components/server-events";
-import { AppearanceProvider } from "@/components/settings/appearance";
-import UpdateBanner from "@/components/update-banner";
-import { PluginsProvider } from "@/components/plugins";
 import { PublicDemoShell } from "@/components/huoran/public-demo-shell";
 import { publicDemoThemeBoot } from "@/components/huoran/public-demo-boot";
 import { isPublicDemo, readThemeBoot } from "@/src/server";
@@ -113,7 +107,24 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 		);
 	}
 
+	// 公开模式已在上方返回；私人专属 Provider 与更新横幅仅在私人分支按需加载，
+	// 避免公开示范首屏加载或初始化个人工作区组件。
 	const { appearance, theme, vars } = readThemeBoot();
+	const [
+		{ AppShell, SidebarProvider },
+		{ ActivityProvider },
+		{ ServerEventsProvider },
+		{ AppearanceProvider },
+		{ PluginsProvider },
+		{ default: UpdateBanner },
+	] = await Promise.all([
+		import("@/components/sidebar"),
+		import("@/components/activity-dock"),
+		import("@/components/server-events"),
+		import("@/components/settings/appearance"),
+		import("@/components/plugins"),
+		import("@/components/update-banner"),
+	]);
 	return (
 		<html
 			lang="zh-CN"

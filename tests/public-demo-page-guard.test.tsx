@@ -379,8 +379,11 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 		assert.equal(handbooksPageMod.metadata.title, "智能讲义");
 		assert.equal(memoryPageMod.metadata.title, "学习记忆");
 		assert.equal(coursesPageMod.metadata.title, "课程");
+		assert.equal(coursesPageMod.metadata.description, "管理课程、知识点和每日练习。");
 		assert.equal(reviewPageMod.metadata.title, "今日复习");
+		assert.equal(reviewPageMod.metadata.description, "按到期时间复习知识点，也可以做本课模拟考试。");
 		assert.equal(mistakesPageMod.metadata.title, "错题本");
+		assert.equal(mistakesPageMod.metadata.description, "记下做错的题、思路和错因，方便重练。");
 		assert.equal(materialsPageMod.metadata.title, "学习资料");
 	});
 
@@ -505,6 +508,18 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			});
 			assert.equal((reviewEl.props as { active?: string }).active, "/review");
 			const reviewChildren = React.Children.toArray((reviewEl.props as { children: React.ReactNode }).children);
+			const reviewHeaderEl = reviewChildren[0] as React.ReactElement<{
+				kicker: string;
+				title: string;
+				description: string;
+			}>;
+			assert.equal(reviewHeaderEl.props.kicker, "复习");
+			assert.equal(reviewHeaderEl.props.title, "今日复习");
+			assert.equal(
+				reviewHeaderEl.props.description,
+				"按到期安排逐题练习，可以缩短时长、按课程筛选或开始模拟考试。",
+			);
+			assert.doesNotMatch(`${reviewHeaderEl.props.title}${reviewHeaderEl.props.description}`, /模型密钥|零密钥|真实到期|真实作答|把会忘/);
 			const reviewWorkspaceEl = reviewChildren[1] as React.ReactElement<{ initialQuery?: Record<string, unknown> }>;
 			assert.deepEqual(reviewWorkspaceEl.props.initialQuery, {
 				topic: undefined,
@@ -520,6 +535,18 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			});
 			assert.equal((mistakesEl.props as { active?: string }).active, "/mistakes");
 			const mistakesChildren = React.Children.toArray((mistakesEl.props as { children: React.ReactNode }).children);
+			const mistakesHeaderEl = mistakesChildren[0] as React.ReactElement<{
+				kicker: string;
+				title: string;
+				description: string;
+			}>;
+			assert.equal(mistakesHeaderEl.props.kicker, "错题记录");
+			assert.equal(mistakesHeaderEl.props.title, "错题本");
+			assert.equal(
+				mistakesHeaderEl.props.description,
+				"这里收着做错的题、当时的思路和错因，可以重练或做同考点变式。",
+			);
+			assert.doesNotMatch(`${mistakesHeaderEl.props.title}${mistakesHeaderEl.props.description}`, /模型密钥|无需密钥|防泄题|沉淀|默认收起/);
 			const mistakeBookEl = mistakesChildren[1] as React.ReactElement<{ initialFilter?: Record<string, unknown> }>;
 			assert.deepEqual(mistakeBookEl.props.initialFilter, {
 				status: "open",
@@ -588,6 +615,22 @@ describe("client/server boundary and cleanup static check", () => {
 			);
 			assert.doesNotMatch(pageSource, /as unknown as|as Parameters</, `${relPath} 不得保留过渡类型断言`);
 		}
+
+		// 练习、课程、错题页仅保留直白标题与简短说明，不再出现营销或实现细节文案。
+		for (const [relPath, expectedTitle] of [
+			["app/review/page.tsx", "今日复习"],
+			["app/mistakes/page.tsx", "错题本"],
+			["app/courses/page.tsx", "课程"],
+		] as const) {
+			const pageSource = fs.readFileSync(path.join(root, relPath), "utf-8");
+			assert.ok(pageSource.includes(`title: "${expectedTitle}"`), `${relPath} 浏览器标题应为直白名称`);
+			assert.doesNotMatch(pageSource, /模型密钥|零密钥|真实到期|真实作答|防泄题|沉淀|把会忘|每道错题都留着/);
+		}
+		const reviewSource = fs.readFileSync(path.join(root, "app/review/page.tsx"), "utf-8");
+		const mistakesSource = fs.readFileSync(path.join(root, "app/mistakes/page.tsx"), "utf-8");
+		assert.ok(reviewSource.includes('kicker="复习"') && reviewSource.includes('title="今日复习"'));
+		assert.ok(mistakesSource.includes('kicker="错题记录"') && mistakesSource.includes('title="错题本"'));
+		assert.ok(mistakesSource.includes("去复习") && !mistakesSource.includes("去今日复习"));
 
 		for (const dir of [path.join(root, "components"), path.join(root, "app")]) {
 			for (const file of walkCodeFiles(dir)) {

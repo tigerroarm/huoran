@@ -424,7 +424,30 @@ describe("app/layout.tsx 公开/私有隔离边界约束", () => {
 			);
 		}
 
-		// 私有分支保持原样，继续承载全部既有个人工作台 Provider。
+		// 私有专属客户端组件不得静态导入，避免公开示范首屏解析或加载个人工作台模块。
+		const privateModuleSpecs = [
+			"@/components/sidebar",
+			"@/components/activity-dock",
+			"@/components/server-events",
+			"@/components/settings/appearance",
+			"@/components/plugins",
+			"@/components/update-banner",
+		] as const;
+		const topLevelSource = source.slice(0, publicBranchStart);
+		for (const spec of privateModuleSpecs) {
+			assert.equal(
+				topLevelSource.includes(`from "${spec}"`) || topLevelSource.includes(`from '${spec}'`),
+				false,
+				`私有模块不得静态导入: ${spec}`,
+			);
+			assert.equal(
+				publicBranch.includes(`import("${spec}")`) || publicBranch.includes(`import('${spec}')`),
+				false,
+				`公开分支不得触发私有模块加载: ${spec}`,
+			);
+		}
+
+		// 私有分支保持原样，继续承载全部既有个人工作台 Provider（按需动态加载）。
 		const privateBranch = source.slice(privateThemeBoot);
 		for (const required of [
 			"ServerEventsProvider",
@@ -439,6 +462,12 @@ describe("app/layout.tsx 公开/私有隔离边界约束", () => {
 				privateBranch.includes(required),
 				true,
 				`私有模式分支必须保留既有组件: ${required}`,
+			);
+		}
+		for (const spec of privateModuleSpecs) {
+			assert.ok(
+				privateBranch.includes(`import("${spec}")`),
+				`私有分支应按需加载: ${spec}`,
 			);
 		}
 	});

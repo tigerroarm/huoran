@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
 	title: "今日复习",
-	description: "按真实间隔安排复习与本课模拟考试，已有题目零密钥即可作答。",
+	description: "按到期时间复习知识点，也可以做本课模拟考试。",
 };
 
 export default async function ReviewPage({
@@ -25,9 +25,9 @@ export default async function ReviewPage({
 	return (
 		<HuoranPageShell active="/review">
 			<HuoranPageHeader
-				kicker="复习与检验"
-				title="把会忘和容易错的题，按今天的时间练实"
-				description="按真实到期安排逐题推进，可随时缩短时长、按课程筛选或开启本课模拟考试；已有题目无需配置模型密钥即可作答。"
+				kicker="复习"
+				title="今日复习"
+				description="按到期安排逐题练习，可以缩短时长、按课程筛选或开始模拟考试。"
 				actions={
 					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
 						<Link href="/mistakes">查看错题本</Link>

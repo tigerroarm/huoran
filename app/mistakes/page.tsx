@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
 	title: "错题本",
-	description: "集中沉淀答错的题目、思路、错因与复习历史，默认防泄题并支持立即重练与变式。",
+	description: "记下做错的题、思路和错因，方便重练。",
 };
 
 export default async function MistakesPage({
@@ -25,12 +25,12 @@ export default async function MistakesPage({
 	return (
 		<HuoranPageShell active="/mistakes">
 			<HuoranPageHeader
-				kicker="错题沉淀"
-				title="每道错题都留着当时的思路和卡点"
-				description="默认收起错因、正确解法与复习历史，避免重练前泄题；已有错题无需密钥即可立即重练，也可以生成同考点变式。"
+				kicker="错题记录"
+				title="错题本"
+				description="这里收着做错的题、当时的思路和错因，可以重练或做同考点变式。"
 				actions={
 					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-						<Link href="/review">去今日复习</Link>
+						<Link href="/review">去复习</Link>
 					</Button>
 				}
 			/>
