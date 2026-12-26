@@ -1,0 +1,355 @@
+/**
+ * 学习资料工作台的共享类型与纯逻辑辅助。
+ *
+ * 关键约束：
+ * - 接口契约严格对齐 `/api/huoran/materials`、`/api/huoran/knowledge`、`/api/huoran/learning`；
+ * - 全部函数为纯函数、无 IO、可在浏览器与 Node 测试环境直接复用；
+ * - 长文阅读必须基于行窗口切片，避免万行资料一次性渲染造成主线程卡顿。
+ */
+
+import type { KbSearchResult } from "@/src/core";
+
+export interface MaterialSection {
+	title: string;
+	line: number;
+	page?: number;
+}
+
+export interface MaterialItem {
+	id: string;
+	title: string;
+	sections: MaterialSection[];
+	size: number;
+}
+
+export interface MaterialListResponse {
+	materials: MaterialItem[];
+}
+
+export interface MaterialDetailResponse {
+	material: MaterialItem;
+	text: string;
+}
+
+export interface MaterialUploadResponse {
+	material: MaterialItem;
+	text?: string;
+}
+
+export interface KnowledgeSearchResponse {
+	query: string;
+	results: KbSearchResult[];
+}
+
+export interface MaterialCourseCreateRequest {
+	action: "create";
+	course: {
+		title: string;
+		goal: string;
+		examDate?: string;
+		minutes: number;
+		sourceId: string;
+		topics: string[];
+	};
+}
+
+export interface MaterialCourseCreateResponse {
+	courseId?: string;
+	error?: string;
+}
+
+export interface MaterialPageAnchor {
+	page: number;
+	startLine: number;
+	endLine: number;
+}
+
+export interface ParsedMaterialDocument {
+	lines: string[];
+	totalLines: number;
+	/** 从原文 `--- Page N ---` 标记或目录页码推导出的页码定位点（按页码升序）。 */
+	pages: MaterialPageAnchor[];
+	/** 行号（1-indexed）对应的页码标记（仅当原文存在显式分页标记时记录）。 */
+	pageBreakAtLine: Map<number, number>;
+}
+
+export interface LineWindow {
+	startLine: number;
+	endLine: number;
+	windowed: boolean;
+}
+
+export interface MaterialTextSelection {
+	text: string;
+	lineStart?: number;
+	lineEnd?: number;
+	page?: number;
+	sectionTitle?: string;
+}
+
+export interface MaterialLocationParams {
+	id?: string;
+	line?: number;
+	page?: number;
+	q?: string;
+}
+
+/** 支持上传的 8 类学习资料扩展名（与后端解析器保持一致）。 */
+export const SUPPORTED_MATERIAL_EXTENSIONS = [
+	".pdf",
+	".txt",
+	".md",
+	".markdown",
+	".html",
+	".htm",
+	".docx",
+	".pptx",
+	".srt",
+	".vtt",
+] as const;
+
+export const SUPPORTED_MATERIAL_LABELS = ["PDF", "TXT", "Markdown", "HTML", "DOCX", "PPTX", "SRT", "VTT"] as const;
+
+export const MATERIAL_ACCEPT_ATTR = SUPPORTED_MATERIAL_EXTENSIONS.join(",");
+
+/** 长文单屏默认渲染行数；超过阈值自动进入分窗渲染，避免万行文本卡死页面。 */
+export const DEFAULT_WINDOW_LINES = 200;
+export const FULL_RENDER_THRESHOLD = 250;
+
+/** 定向提问带入选中文本的最大字符数，防止超长选区撑爆 sessionStorage 或对话首屏。 */
+export const MAX_PROMPT_QUOTE_CHARS = 1800;
+
+const PAGE_MARKER_RE = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i;
+
+export function isSupportedMaterialFile(fileName: string): boolean {
+	const lower = fileName.trim().toLowerCase();
+	return SUPPORTED_MATERIAL_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+export function formatMaterialSize(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+	if (bytes < 1024) return `${Math.round(bytes)} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** 将资料原文规范化为 1-indexed 行数组，并提取真实页码定位点。 */
+export function parseMaterialDocument(text: string, sections: readonly MaterialSection[] = []): ParsedMaterialDocument {
+	if (!text) {
+		return { lines: [], totalLines: 0, pages: [], pageBreakAtLine: new Map() };
+	}
+	const lines = text.replace(/\r\n?/g, "\n").split("\n");
+	const totalLines = lines.length;
+	const pageBreakAtLine = new Map<number, number>();
+	const explicitPages: MaterialPageAnchor[] = [];
+
+	for (let i = 0; i < totalLines; i++) {
+		const match = lines[i]!.match(PAGE_MARKER_RE);
+		if (!match) continue;
+		const pageNum = Number(match[1]);
+		if (!Number.isInteger(pageNum) || pageNum < 1) continue;
+		const lineNo = i + 1;
+		pageBreakAtLine.set(lineNo, pageNum);
+		if (explicitPages.length > 0) {
+			explicitPages[explicitPages.length - 1]!.endLine = Math.max(
+				explicitPages[explicitPages.length - 1]!.startLine,
+				lineNo - 1,
+			);
+		}
+		explicitPages.push({ page: pageNum, startLine: lineNo, endLine: totalLines });
+	}
+
+	if (explicitPages.length > 0) {
+		return { lines, totalLines, pages: explicitPages, pageBreakAtLine };
+	}
+
+	// 若原文不含显式分页标记，但后端目录携带了页码，仍提供按页定位入口。
+	const pageToLine = new Map<number, number>();
+	for (const section of sections) {
+		if (typeof section.page !== "number" || !Number.isInteger(section.page) || section.page < 1) continue;
+		const lineNo = clampLine(section.line, totalLines);
+		const prev = pageToLine.get(section.page);
+		if (prev === undefined || lineNo < prev) {
+			pageToLine.set(section.page, lineNo);
+		}
+	}
+	const sorted = [...pageToLine.entries()].sort((a, b) => a[0] - b[0]);
+	const pages: MaterialPageAnchor[] = sorted.map(([page, startLine], idx) => {
+		const nextStart = sorted[idx + 1]?.[1];
+		return {
+			page,
+			startLine,
+			endLine: nextStart !== undefined ? Math.max(startLine, nextStart - 1) : totalLines,
+		};
+	});
+
+	return { lines, totalLines, pages, pageBreakAtLine };
+}
+
+export function clampLine(line: number, totalLines: number): number {
+	if (totalLines <= 0) return 1;
+	if (!Number.isFinite(line)) return 1;
+	return Math.max(1, Math.min(totalLines, Math.floor(line)));
+}
+
+/** 计算包含目标锚点行的渲染窗口；短文直接整篇返回，长文围绕锚点切片。 */
+export function computeLineWindow(
+	totalLines: number,
+	anchorLine: number | null,
+	windowSize = DEFAULT_WINDOW_LINES,
+): LineWindow {
+	if (totalLines <= 0) return { startLine: 1, endLine: 0, windowed: false };
+	if (totalLines <= FULL_RENDER_THRESHOLD || totalLines <= windowSize) {
+		return { startLine: 1, endLine: totalLines, windowed: false };
+	}
+	const safeSize = Math.max(40, Math.floor(windowSize));
+	const target = anchorLine !== null ? clampLine(anchorLine, totalLines) : 1;
+	const lead = Math.floor(safeSize * 0.25);
+	let startLine = Math.max(1, target - lead);
+	let endLine = Math.min(totalLines, startLine + safeSize - 1);
+	if (endLine - startLine + 1 < safeSize) {
+		startLine = Math.max(1, endLine - safeSize + 1);
+	}
+	return { startLine, endLine, windowed: true };
+}
+
+/** 查找某个行号所属的最近章节。 */
+export function findSectionForLine(sections: readonly MaterialSection[], line: number): MaterialSection | undefined {
+	if (sections.length === 0) return undefined;
+	let matched: MaterialSection | undefined;
+	for (const section of sections) {
+		if (section.line <= line && (!matched || section.line >= matched.line)) {
+			matched = section;
+		}
+	}
+	return matched ?? sections[0];
+}
+
+/** 查找某个行号所属的页码。 */
+export function findPageForLine(pages: readonly MaterialPageAnchor[], line: number): number | undefined {
+	for (const item of pages) {
+		if (line >= item.startLine && line <= item.endLine) return item.page;
+	}
+	return undefined;
+}
+
+/** 从材料目录提炼去重后的可编辑课程章节列表。 */
+export function deriveInitialCourseTopics(material: Pick<MaterialItem, "title" | "sections">): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const section of material.sections) {
+		const cleaned = section.title.trim();
+		if (!cleaned) continue;
+		const key = cleaned.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(cleaned);
+	}
+	if (out.length > 0) return out;
+	const fallback = material.title.trim();
+	return fallback ? [fallback] : ["核心知识点"];
+}
+
+/** 构造带入已有聊天入口的定向讲解/出题提示词，优先使用用户实际选中的原文片段。 */
+export function buildMaterialChatPrompt(input: {
+	mode: "explain" | "practice";
+	materialTitle: string;
+	selection?: MaterialTextSelection | null;
+	fallbackExcerpt?: string;
+	line?: number;
+	page?: number;
+	sectionTitle?: string;
+}): { prompt: string; truncated: boolean } {
+	const rawQuote = (input.selection?.text ?? input.fallbackExcerpt ?? "").trim();
+	const truncated = rawQuote.length > MAX_PROMPT_QUOTE_CHARS;
+	const quote = truncated ? `${rawQuote.slice(0, MAX_PROMPT_QUOTE_CHARS).trim()}…` : rawQuote;
+
+	const locParts: string[] = [];
+	const page = input.selection?.page ?? input.page;
+	const sectionTitle = input.selection?.sectionTitle ?? input.sectionTitle;
+	const lineStart = input.selection?.lineStart ?? input.line;
+	const lineEnd = input.selection?.lineEnd;
+	if (typeof page === "number" && page >= 1) locParts.push(`第 ${page} 页`);
+	if (sectionTitle) locParts.push(`§ ${sectionTitle}`);
+	if (typeof lineStart === "number" && lineStart >= 1) {
+		locParts.push(
+			typeof lineEnd === "number" && lineEnd > lineStart ? `第 ${lineStart}–${lineEnd} 行` : `第 ${lineStart} 行`,
+		);
+	}
+
+	const header = locParts.length > 0
+		? `基于资料《${input.materialTitle}》（${locParts.join(" · ")}）`
+		: `基于资料《${input.materialTitle}》`;
+
+	const instruction = input.mode === "practice"
+		? "请围绕下面这段原文出 3 道递进的自测题，先让我独立作答，再结合原文逐题讲清思路和易错点："
+		: "请结合下面这段原文，把核心概念、推导逻辑和容易混淆的地方讲透，并给一个具体例子帮助我理解：";
+
+	if (!quote) {
+		const plainInstruction = input.mode === "practice"
+			? `${header}，请围绕当前定位内容出 3 道递进的自测题，先让我作答再解析。`
+			: `${header}，请帮我系统讲解当前定位内容的核心概念、推导逻辑和易错点。`;
+		return { prompt: plainInstruction, truncated: false };
+	}
+
+	return {
+		prompt: `${header}，${instruction}\n\n> ${quote.replace(/\n/g, "\n> ")}`,
+		truncated,
+	};
+}
+
+/** 严格解析 `/materials?id=&line=&page=&q=` 查询参数，屏蔽非法值。 */
+export function parseMaterialLocationParams(raw: {
+	id?: string | string[] | null;
+	line?: string | string[] | null;
+	page?: string | string[] | null;
+	q?: string | string[] | null;
+}): MaterialLocationParams {
+	const pick = (v: string | string[] | null | undefined): string | undefined => {
+		const s = Array.isArray(v) ? v[0] : v;
+		if (typeof s !== "string") return undefined;
+		const trimmed = s.trim();
+		return trimmed.length > 0 ? trimmed : undefined;
+	};
+	const parsePositiveInt = (v: string | undefined): number | undefined => {
+		if (!v || !/^\d+$/.test(v)) return undefined;
+		const n = Number(v);
+		return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
+	};
+	return {
+		id: pick(raw.id),
+		line: parsePositiveInt(pick(raw.line)),
+		page: parsePositiveInt(pick(raw.page)),
+		q: pick(raw.q),
+	};
+}
+
+export function buildMaterialUrl(params: { id?: string; line?: number; page?: number }): string {
+	const search = new URLSearchParams();
+	if (params.id) search.set("id", params.id);
+	if (typeof params.line === "number" && Number.isInteger(params.line) && params.line >= 1) {
+		search.set("line", String(params.line));
+	}
+	if (typeof params.page === "number" && Number.isInteger(params.page) && params.page >= 1) {
+		search.set("page", String(params.page));
+	}
+	const qs = search.toString();
+	return qs ? `/materials?${qs}` : "/materials";
+}
+
+export function buildOriginalDownloadUrl(materialId: string): string {
+	return `/api/huoran/materials?id=${encodeURIComponent(materialId)}&original=1`;
+}
+
+/** 当未显式划词时，从当前行周围抽取一段干净的原文作为兜底上下文。 */
+export function extractLineNeighborhood(lines: readonly string[], centerLine: number, radius = 8): string {
+	if (lines.length === 0) return "";
+	const safeCenter = clampLine(centerLine, lines.length);
+	const startIdx = Math.max(0, safeCenter - 1 - Math.floor(radius / 2));
+	const endIdx = Math.min(lines.length, startIdx + radius + 1);
+	return lines
+		.slice(startIdx, endIdx)
+		.filter((line) => !PAGE_MARKER_RE.test(line))
+		.join("\n")
+		.trim();
+}
