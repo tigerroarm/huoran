@@ -230,6 +230,29 @@ describe("assessLearning", () => {
 		assert.equal(repaired.stage, "independent");
 		assert.equal(repaired.masteredAt, undefined);
 	});
+
+	it("引导下失误回退不虚报提示答对或重做答对，并保留 guided 状态", () => {
+		const topic = makeTopic();
+		const independent = makeAttempt({ at: 1, questionId: "q1" });
+		const wrong = makeAttempt({ at: 2, questionId: "q2", correct: false, assistance: "none" });
+		const regressed = assessLearning(topic, [independent, wrong]);
+		assert.equal(regressed.stage, "guided");
+		assert.equal(regressed.activeErrors, 1);
+		assert.match(regressed.reason, /答错/);
+		assert.match(regressed.reason, /错题/);
+		assert.doesNotMatch(regressed.reason, /答对|提示|答案/);
+		const guidance = learningGuidance([regressed], "知识点");
+		assert.doesNotMatch(guidance, /在提示或答案帮助下答对|重做原题答对/);
+		assert.match(guidance, /下一步：先独立订正错题/);
+
+		const repeatWrong = makeAttempt({ at: 3, questionId: "q2", correct: false, assistance: "repeat" });
+		const repeated = assessLearning(topic, [independent, wrong, repeatWrong]);
+		assert.equal(repeated.stage, "guided");
+		assert.equal(repeated.activeErrors, 1);
+		assert.match(repeated.reason, /答错/);
+		assert.match(repeated.reason, /错题/);
+		assert.doesNotMatch(repeated.reason, /答对|重做原题答对|在提示或答案帮助下答对/);
+	});
 });
 
 describe("planLearning", () => {
@@ -245,7 +268,9 @@ describe("planLearning", () => {
 			makeTopic({ id: "check", title: "检查", courseId: "course-a", stage: "transfer" }),
 			makeTopic({ id: "stable", title: "已掌握未到期", courseId: "course-a", stage: "mastered" }),
 		];
+		// 变式需要题库中确实存在第二道题，避免单题被虚构成迁移变式。
 		const questions = topics.map((topic) => makeQuestion(`q-${topic.id}`, topic.id));
+		questions.push(makeQuestion("q-variant-extra", "variant"));
 		const input = {
 			courses,
 			topics,
@@ -650,6 +675,113 @@ describe("planLearning", () => {
 		assert.doesNotMatch(plan[0]?.reason ?? "", /变式/);
 		assert.match(plan[0]?.reason ?? "", /新题/);
 		assert.match(plan[0]?.reason ?? "", /补充|生成/);
+	});
+
+	it("学习步骤到期不覆盖错题订正、独立变式与引导检查，但保留真实复习", () => {
+		const courses = [makeCourse("course-a", { minutes: 120 })];
+		const now = 10 * DAY;
+		const topics = [
+			makeTopic({ id: "repair", title: "订正", stage: "guided", dueAt: now - 60_000, activeErrors: 1 }),
+			makeTopic({ id: "transfer-repair", title: "迁移错题", stage: "transfer", dueAt: now - 60_000, activeErrors: 1 }),
+			makeTopic({ id: "variant", title: "变式", stage: "independent", dueAt: now - 60_000 }),
+			makeTopic({ id: "variant-missing", title: "缺题变式", stage: "independent", dueAt: now - 60_000 }),
+			makeTopic({ id: "variant-recent", title: "当日重做", stage: "independent", dueAt: now - 60_000 }),
+			makeTopic({ id: "check", title: "检查", stage: "guided", dueAt: now - 60_000 }),
+			makeTopic({ id: "review-transfer", title: "到期迁移复习", stage: "transfer", dueAt: now - 60_000 }),
+			makeTopic({ id: "review-mastered", title: "到期掌握复习", stage: "mastered", dueAt: now - 60_000 }),
+		];
+		const questions = [
+			makeQuestion("wrong", "repair"), makeQuestion("fresh", "repair"),
+			makeQuestion("transfer-wrong", "transfer-repair"),
+			makeQuestion("q-base", "variant"), makeQuestion("q-next", "variant"),
+			makeQuestion("q-recent", "variant-recent"),
+			makeQuestion("check-1", "check"), makeQuestion("check-2", "check"),
+			makeQuestion("review-1", "review-transfer"),
+			makeQuestion("review-2", "review-mastered"),
+		];
+		const attempts = [
+			makeAttempt({ at: now - 600_000, topicId: "repair", questionId: "wrong", correct: false, assistance: "none" }),
+			makeAttempt({ at: now - 600_000, topicId: "transfer-repair", questionId: "transfer-wrong", correct: false, assistance: "none" }),
+			makeAttempt({ at: now - 3 * DAY, topicId: "variant", questionId: "q-base", correct: true, assistance: "none" }),
+			makeAttempt({ at: now - 3_600_000, topicId: "variant-recent", questionId: "q-recent", correct: true, assistance: "none" }),
+			makeAttempt({ at: now - 2 * DAY, topicId: "check", questionId: "check-1", correct: true, assistance: "hint" }),
+		];
+		const plan = planLearning({ courses, topics, questions, attempts, minutes: 120, now, date: "2026-01-01" });
+		const task = (topicId: string) => plan.find((item) => item.topicId === topicId);
+
+		assert.equal(task("repair")?.kind, "repair");
+		assert.equal(task("repair")?.questionId, "fresh");
+		assert.equal(task("transfer-repair")?.kind, "repair");
+		assert.equal(task("transfer-repair")?.questionId, "transfer-wrong");
+		assert.equal(task("variant")?.kind, "variant");
+		assert.equal(task("variant")?.questionId, "q-next");
+		assert.equal(task("variant-missing")?.kind, "check");
+		assert.doesNotMatch(task("variant-missing")?.reason ?? "", /变式/);
+		assert.match(task("variant-missing")?.reason ?? "", /暂无现成题目|新题/);
+		assert.equal(task("variant-recent")?.kind, "check");
+		assert.match(task("variant-recent")?.reason ?? "", /同一道题/);
+		assert.match(task("variant-recent")?.reason ?? "", /24 小时/);
+		assert.equal(task("check")?.kind, "check");
+		assert.notEqual(task("check")?.kind, "review");
+		assert.equal(task("review-transfer")?.kind, "review");
+		assert.equal(task("review-mastered")?.kind, "review");
+		assert.equal(task("review-transfer")?.questionId, "review-1");
+	});
+
+	it("按独立证据判定变式差异：提示旧题可作合法变式并按策略给时长", () => {
+		const now = 10 * DAY;
+		const history = [
+			makeAttempt({ at: now - 3 * DAY, questionId: "q1", correct: true, assistance: "hint" }),
+			makeAttempt({ at: now - 60_000, questionId: "q0", correct: true, assistance: "none" }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.stage, "independent");
+		const input = {
+			courses: [makeCourse("course-a")],
+			topics: [topic],
+			questions: [makeQuestion("q0", topic.id), makeQuestion("q1", topic.id)],
+			attempts: history,
+			minutes: 60,
+			now,
+			date: "2026-01-01",
+		};
+		const policy = { taskMinutes: { variant: 30 } } as const;
+		const plan = planLearning(input, policy);
+		assert.equal(plan[0]?.kind, "variant");
+		assert.equal(plan[0]?.questionId, "q1");
+		assert.equal(plan[0]?.minutes, 30);
+		assert.match(plan[0]?.reason ?? "", /变式/);
+		assert.doesNotMatch(plan[0]?.reason ?? "", /同一道题/);
+
+		const tight = planLearning({ ...input, minutes: 20 }, policy);
+		assert.equal(tight[0]?.kind, "variant");
+		assert.equal(tight[0]?.questionId, "q1");
+		assert.equal(tight[0]?.minutes, 20);
+	});
+
+	it("已独立同一题而其他题近期重做时，不误称只有一题也不谎称变式", () => {
+		const now = 10 * DAY;
+		const history = [
+			makeAttempt({ at: now - 3 * DAY, questionId: "q0", correct: true, assistance: "none" }),
+			makeAttempt({ at: now - 3_600_000, questionId: "q1", correct: true, assistance: "repeat" }),
+		];
+		const topic = assessLearning(makeTopic(), history);
+		assert.equal(topic.stage, "independent");
+		const plan = planLearning({
+			courses: [makeCourse("course-a")],
+			topics: [topic],
+			questions: [makeQuestion("q0", topic.id), makeQuestion("q1", topic.id)],
+			attempts: history,
+			minutes: 10,
+			now,
+			date: "2026-01-01",
+		});
+		assert.equal(plan[0]?.kind, "check");
+		assert.equal(plan[0]?.questionId, "q0");
+		assert.match(plan[0]?.reason ?? "", /同一道题/);
+		assert.match(plan[0]?.reason ?? "", /其他题目/);
+		assert.match(plan[0]?.reason ?? "", /24 小时/);
+		assert.doesNotMatch(plan[0]?.reason ?? "", /只有同一道题|补充新题|变式/);
 	});
 });
 

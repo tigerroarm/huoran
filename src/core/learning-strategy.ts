@@ -158,7 +158,15 @@ export class LearningAccumulator {
 			} else if (this.#stage === "independent") {
 				parts.push("已独立答对，下一步用不同题目或变式验证迁移");
 			} else if (this.#stage === "guided") {
-				parts.push(this.#lastAssistance === "repeat" ? "重做原题答对，尚未独立通过" : "在提示或答案帮助下答对，尚未独立通过");
+				if (this.#lastCorrect === false) {
+					parts.push("失误后已退回引导下完成，尚未独立通过");
+				} else if (this.#lastAssistance === "repeat") {
+					parts.push("重做原题答对，尚未独立通过");
+				} else if (this.#lastAssistance === "hint" || this.#lastAssistance === "solution") {
+					parts.push("在提示或答案帮助下答对，尚未独立通过");
+				} else {
+					parts.push("已完成作答，尚未独立通过");
+				}
 			} else {
 				parts.push("已开始作答，尚未通过检查");
 			}
@@ -261,6 +269,13 @@ interface QuestionActivity {
 interface SelectedQuestion {
 	question?: PlanningQuestion;
 	recent?: QuestionActivity;
+	/** 题库中确实只有选中的这一道题。 */
+	onlyQuestion: boolean;
+	/** 选中的题已经在最近一次失误后独立答对。 */
+	selectedAlreadyIndependent: boolean;
+	/** 选中的题之外还有题目，但它们在 24 小时内刚练过。 */
+	otherQuestionsRecent: boolean;
+	/** 按独立证据无法提供不同题的新变式证据。 */
 	onlySameQuestion: boolean;
 	openErrors: string[];
 }
@@ -280,7 +295,8 @@ function planReason(
 	recentQuestionIds: Set<string>,
 ): string {
 	const suffix = sprint ? "（考试冲刺）" : "";
-	const { question, recent, onlySameQuestion, openErrors } = selected;
+	const { question, recent, onlyQuestion, selectedAlreadyIndependent, otherQuestionsRecent,
+		onlySameQuestion, openErrors } = selected;
 	switch (kind) {
 		case "review":
 			return `已到复习时间，先完成到期复习${suffix}`;
@@ -322,15 +338,27 @@ function planReason(
 				if (!recent.correct) {
 					return `刚答错的题 24 小时内重做不计独立；可先看讲解，满 24 小时后再独立订正${suffix}`;
 				}
-				if (onlySameQuestion) {
+				if (onlyQuestion) {
 					return `只有同一道题，24 小时内重做不计独立；请补充新题，或满 24 小时后再独立作答${suffix}`;
+				}
+				if (selectedAlreadyIndependent && otherQuestionsRecent) {
+					return `已独立答对的仍是同一道题，24 小时内重做不计独立；其他题目 24 小时内刚练过，满 24 小时后再独立作答${suffix}`;
 				}
 				return `相关题目 24 小时内刚练过，重做不计独立；可先回顾讲解，满 24 小时后再独立作答${suffix}`;
 			}
 			if (onlySameQuestion && topic.stage === "independent") {
-				return `只有同一道题，重做原题不能验证迁移；可先独立重做巩固，或补充新题${suffix}`;
+				if (onlyQuestion) {
+					return `只有同一道题，重做原题不能验证迁移；可先独立重做巩固，或补充新题${suffix}`;
+				}
+				if (selectedAlreadyIndependent && otherQuestionsRecent) {
+					return `已独立答对的仍是同一道题，重做原题不能验证迁移；其他题目 24 小时内刚练过，重做不计独立，满 24 小时后再独立作答${suffix}`;
+				}
+				if (selectedAlreadyIndependent) {
+					return `已独立答对的是同一道题，重做原题不能验证迁移；请改用其他题目或补充新题${suffix}`;
+				}
+				return `重做原题不能验证迁移；请改用其他题目或补充新题${suffix}`;
 			}
-			if (onlySameQuestion) {
+			if (onlyQuestion) {
 				return `目前只有这一道题，可先独立作答；后续验证迁移需补充新题${suffix}`;
 			}
 			return `检查当前知识点的独立掌握情况${suffix}`;
@@ -461,12 +489,16 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 		let kind: StudyTask["kind"] | undefined;
 		let rank = 0;
-		if (topic.dueAt !== undefined && topic.dueAt <= input.now) {
-			kind = "review";
-			rank = 0;
-		} else if (topic.activeErrors > 0) {
+		const reviewDue = topic.dueAt !== undefined && topic.dueAt <= input.now
+			&& (topic.stage === "transfer" || topic.stage === "mastered");
+		// FSRS 的学习步骤会让刚答错/首次独立答对的 dueAt 很快到期，
+		// 但只有真正进入迁移或已掌握后的到期才应覆盖错题、变式与检查。
+		if (topic.activeErrors > 0) {
 			kind = "repair";
 			rank = 1;
+		} else if (reviewDue) {
+			kind = "review";
+			rank = 0;
 		} else if (topic.stage === "transfer" && topic.dueAt !== undefined) {
 			// 已有延迟复习安排，留给学生自己选择是否提前加练。
 			return;
@@ -524,14 +556,22 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		const openErrors = candidate.topic.activeErrors > 0 ? openErrorsFor(candidate.topic.id) : [];
 		const available = topicQuestions.filter((q) => !recentQuestionIds.has(q.id));
 		const pool = available.length ? available : topicQuestions;
-		const avoidIds = candidate.kind === "variant" ? independentQuestionsFor(candidate.topic.id) : undefined;
+		const independent = independentQuestionsFor(candidate.topic.id);
+		const avoidIds = candidate.kind === "variant" ? independent : undefined;
 		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, avoidIds);
+		// 变式判定看完整题库与独立证据，不能被过滤 24 小时内已练题的 pool 误导。
+		const onlyQuestion = question !== undefined && !topicQuestions.some((q) => q.id !== question.id);
+		const selectedAlreadyIndependent = question !== undefined && independent.has(question.id);
+		const otherQuestionsRecent = question !== undefined
+			&& topicQuestions.some((q) => q.id !== question.id && recentQuestionIds.has(q.id));
 		return {
 			...(question ? { question } : {}),
 			...(question && recentByQuestion.has(question.id) ? { recent: recentByQuestion.get(question.id) } : {}),
+			onlyQuestion,
+			selectedAlreadyIndependent,
+			otherQuestionsRecent,
 			onlySameQuestion: question !== undefined
-				&& seenQuestions.has(question.id)
-				&& !pool.some((q) => q.id !== question.id),
+				&& (onlyQuestion || selectedAlreadyIndependent),
 			openErrors,
 		};
 	};
