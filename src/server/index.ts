@@ -38,6 +38,7 @@ export * from "./huoran-note-text.ts";
 export * from "./huoran-wiki.ts";
 export * from "./learning-materials.ts";
 export * from "./learning-http.ts";
+export { learningConnectionPost } from "./learning-connection.ts";
 export * from "./home-dashboard.ts";
 export { isPublicDemo } from "./public-demo.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
