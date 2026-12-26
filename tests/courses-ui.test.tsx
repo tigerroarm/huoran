@@ -1,0 +1,664 @@
+import React, { act } from "react";
+(globalThis as Record<string, unknown>).React = React;
+import assert from "node:assert/strict";
+import { afterEach, describe, test } from "node:test";
+import { parseHTML } from "linkedom";
+import type { LearningCommand, LearningSnapshot } from "../src/core/index.ts";
+import {
+	courseExamHref,
+	coursePackDownloadUrl,
+	diffCalendarDays,
+	formatExamCountdown,
+	learningSnapshotUrl,
+	parseDailyMinutes,
+	parseTopicsInput,
+	resolveSelectedCourseId,
+	topicReviewHref,
+} from "../components/huoran/course-helpers.ts";
+
+// 在加载 react-dom 之前准备 linkedom 浏览器环境，确保输入事件、焦点与 history API 可观测。
+const dom = parseHTML("<html><head></head><body></body></html>");
+Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });
+const inputType = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "type")!;
+Object.defineProperty(dom.window.HTMLInputElement.prototype, "type", {
+	...inputType,
+	get() {
+		return inputType.get!.call(this) ?? "text";
+	},
+});
+
+let focusedElement: Element | undefined;
+let currentHref = "http://localhost:3000/courses";
+const replacedUrls: string[] = [];
+
+dom.window.HTMLElement.prototype.focus = function () {
+	focusedElement = this;
+};
+dom.window.HTMLElement.prototype.scrollIntoView = function () {};
+Object.defineProperty(dom.document, "activeElement", {
+	configurable: true,
+	get: () => focusedElement ?? dom.document.body,
+});
+
+function setWindowUrl(nextHref: string) {
+	currentHref = new URL(nextHref, "http://localhost:3000").toString();
+}
+
+const mockLocation = {
+	get href() {
+		return currentHref;
+	},
+	get pathname() {
+		return new URL(currentHref).pathname;
+	},
+	get search() {
+		return new URL(currentHref).search;
+	},
+	get hash() {
+		return new URL(currentHref).hash;
+	},
+};
+
+const mockHistory = {
+	replaceState(_data: unknown, _unused: string, url?: string | URL | null) {
+		if (url != null) {
+			const resolved = new URL(String(url), currentHref);
+			currentHref = resolved.toString();
+			replacedUrls.push(`${resolved.pathname}${resolved.search}${resolved.hash}`);
+		}
+	},
+};
+
+Object.defineProperty(dom.window, "location", { configurable: true, value: mockLocation });
+Object.defineProperty(dom.window, "history", { configurable: true, value: mockHistory });
+
+Object.assign(globalThis, {
+	self: dom.window,
+	window: dom.window,
+	document: dom.document,
+	Element: dom.window.Element,
+	HTMLElement: dom.window.HTMLElement,
+	HTMLInputElement: dom.window.HTMLInputElement,
+	HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+	CustomEvent: dom.window.CustomEvent,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+const { createRoot } = await import("react-dom/client");
+const { CourseWorkspace } = await import("../components/huoran/course-workspace.tsx");
+const { default: CoursesPage } = await import("../app/courses/page.tsx");
+
+const originalFetch = globalThis.fetch;
+let root: ReturnType<typeof createRoot> | undefined;
+let host: HTMLElement | undefined;
+
+function emptySnapshot(): LearningSnapshot {
+	return {
+		courses: [],
+		topics: [],
+		questions: [],
+		mistakes: [],
+		plan: [],
+		minutes: 25,
+		date: "2026-12-27",
+		stats: {
+			masteredToday: 0,
+			masteredWeek: 0,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 0,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		},
+	};
+}
+
+function sampleSnapshot(): LearningSnapshot {
+	const pastDue = Date.UTC(2026, 11, 20, 8, 0, 0);
+	const futureDue = Date.UTC(2027, 0, 10, 8, 0, 0);
+	return {
+		courses: [
+			{
+				id: "course-a",
+				title: "线性代数基础",
+				goal: "掌握矩阵乘法与秩的核心判断",
+				examDate: "2027-01-10",
+				minutes: 30,
+				createdAt: Date.UTC(2026, 11, 1),
+				sourceId: "src-linear",
+			},
+			{
+				id: "course-b",
+				title: "微积分 · 导数基础",
+				goal: "独立完成基础求导与单调性判断",
+				examDate: "2027-01-03",
+				minutes: 25,
+				createdAt: Date.UTC(2026, 11, 5),
+			},
+		],
+		topics: [
+			{
+				id: "topic-a1",
+				courseId: "course-a",
+				title: "矩阵乘法",
+				stage: "mastered",
+				masteredAt: Date.UTC(2026, 11, 15),
+				attempts: 4,
+				independentCorrect: 4,
+				activeErrors: 0,
+				reason: "最近 7 天延迟复习独立答对，已稳定掌握。",
+				prerequisites: [],
+			},
+			{
+				id: "topic-b1",
+				courseId: "course-b",
+				title: "平均变化率与瞬时变化率",
+				stage: "mastered",
+				masteredAt: Date.UTC(2026, 11, 18),
+				dueAt: futureDue,
+				attempts: 5,
+				independentCorrect: 4,
+				activeErrors: 0,
+				reason: "已通过基础题与变式题验证，稳定掌握。",
+				prerequisites: [],
+			},
+			{
+				id: "topic-b2",
+				courseId: "course-b",
+				title: "导数的几何意义",
+				stage: "guided",
+				dueAt: pastDue,
+				attempts: 3,
+				independentCorrect: 1,
+				activeErrors: 1,
+				reason: "曾在切线斜率题上混淆割线与切线，需先修复错题再做变式。",
+				prerequisites: ["topic-b1"],
+			},
+			{
+				id: "topic-b3",
+				courseId: "course-b",
+				title: "链式法则",
+				stage: "new",
+				attempts: 0,
+				independentCorrect: 0,
+				activeErrors: 0,
+				reason: "尚未作答，建议先巩固前置知识点「导数的几何意义」。",
+				prerequisites: ["topic-b1", "topic-b2"],
+			},
+		],
+		questions: [
+			{
+				id: "q-b1",
+				topicId: "topic-b1",
+				prompt: "瞬时速度如何由平均速度取极限得到？",
+				options: ["Δt→0 的极限", "Δt→∞ 的极限", "位移乘时间", "斜率相加"],
+				source: "course",
+				hasHint: true,
+			},
+			{
+				id: "q-b2",
+				topicId: "topic-b2",
+				prompt: "函数在一点的导数在图像上对应什么？",
+				options: ["切线斜率", "曲线长度", "面积", "截距"],
+				source: "course",
+				hasHint: true,
+			},
+		],
+		mistakes: [],
+		plan: [],
+		minutes: 25,
+		date: "2026-12-27",
+		stats: {
+			masteredToday: 1,
+			masteredWeek: 2,
+			correctedToday: 0,
+			due: 1,
+			openErrors: 1,
+			delayedCorrect: 2,
+			delayedTotal: 2,
+		},
+	};
+}
+
+function byTestId<T extends HTMLElement = HTMLElement>(id: string): T {
+	const node = document.querySelector<T>(`[data-testid="${id}"]`);
+	assert.ok(node, `expected element [data-testid="${id}"]`);
+	return node;
+}
+
+function queryTestId<T extends HTMLElement = HTMLElement>(id: string): T | null {
+	return document.querySelector<T>(`[data-testid="${id}"]`);
+}
+
+async function click(id: string) {
+	await act(async () => {
+		byTestId(id).click();
+	});
+}
+
+async function setInputValue(id: string, value: string) {
+	const el = byTestId<HTMLInputElement | HTMLTextAreaElement>(id);
+	const proto =
+		el.tagName === "TEXTAREA"
+			? dom.window.HTMLTextAreaElement.prototype
+			: dom.window.HTMLInputElement.prototype;
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+		el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		el.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+	});
+}
+
+async function submitForm(formTestId: string) {
+	const form = byTestId(formTestId);
+	const formEl = form.tagName === "FORM" ? form : form.querySelector("form");
+	assert.ok(formEl, `expected <form> inside ${formTestId}`);
+	await act(async () => {
+		formEl.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+	});
+}
+
+async function pressEscape(target: Element) {
+	const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "key", { value: "Escape" });
+	await act(async () => {
+		target.dispatchEvent(event);
+	});
+}
+
+async function mountWorkspace(props: { initialCourseId?: string; timeZone?: string } = {}) {
+	host = document.createElement("div");
+	document.body.appendChild(host);
+	root = createRoot(host);
+	await act(async () => {
+		root!.render(<CourseWorkspace timeZone={props.timeZone ?? "Asia/Shanghai"} initialCourseId={props.initialCourseId} />);
+	});
+}
+
+afterEach(async () => {
+	await act(async () => {
+		root?.unmount();
+	});
+	host?.remove();
+	root = undefined;
+	host = undefined;
+	focusedElement = undefined;
+	replacedUrls.length = 0;
+	setWindowUrl("http://localhost:3000/courses");
+	globalThis.fetch = originalFetch;
+});
+
+describe("course-helpers pure contract", () => {
+	test("按行解析知识点并过滤空白行，不篡改原顺序与文案", () => {
+		assert.deepEqual(
+			parseTopicsInput("\n  平均变化率  \r\n\n导数的几何意义\n   \n链式法则 "),
+			["平均变化率", "导数的几何意义", "链式法则"],
+		);
+		assert.deepEqual(parseTopicsInput("   \n\t "), []);
+	});
+
+	test("校验每日学习时长并拒绝非法输入反例", () => {
+		assert.equal(parseDailyMinutes("25"), 25);
+		assert.equal(parseDailyMinutes("5"), 5);
+		assert.equal(parseDailyMinutes("480"), 480);
+		assert.equal(parseDailyMinutes("0"), null);
+		assert.equal(parseDailyMinutes("4"), null);
+		assert.equal(parseDailyMinutes("481"), null);
+		assert.equal(parseDailyMinutes("25.5"), null);
+		assert.equal(parseDailyMinutes(""), null);
+		assert.equal(parseDailyMinutes("abc"), null);
+	});
+
+	test("日历天数计算与 URL 契约编码准确", () => {
+		assert.equal(diffCalendarDays("2026-12-27", "2027-01-03"), 7);
+		assert.equal(diffCalendarDays("2026-12-27", "2026-12-27"), 0);
+		assert.equal(diffCalendarDays("2026-12-27", "2026-12-25"), -2);
+		assert.equal(diffCalendarDays("2026-12-27", "2026-02-30"), null);
+		assert.equal(formatExamCountdown(undefined, "2026-12-27"), "未设考试日期");
+		assert.equal(formatExamCountdown("2026-12-27", "2026-12-27"), "2026-12-27（今天）");
+		assert.equal(formatExamCountdown("2027-01-03", "2026-12-27"), "2027-01-03（还有 7 天）");
+
+		assert.equal(learningSnapshotUrl("Asia/Shanghai"), "/api/huoran/learning?timeZone=Asia%2FShanghai");
+		assert.equal(coursePackDownloadUrl("calc/1"), "/api/huoran/learning/pack?courseId=calc%2F1");
+		assert.equal(topicReviewHref("topic 1"), "/review?topic=topic%201");
+		assert.equal(courseExamHref("course+1"), "/review?mode=exam&course=course%2B1");
+
+		const courses = sampleSnapshot().courses;
+		assert.equal(resolveSelectedCourseId(courses, "course-b", "course-a"), "course-b");
+		assert.equal(resolveSelectedCourseId(courses, "missing", "course-b"), "course-b");
+		assert.equal(resolveSelectedCourseId(courses, "missing", "missing"), "course-a");
+		assert.equal(resolveSelectedCourseId([], "course-a", "course-a"), null);
+	});
+});
+
+describe("CoursesPage server route contract", () => {
+	test("使用 HuoranPageShell active=/courses 并透传 /courses?id=xxx 给 CourseWorkspace", async () => {
+		const element = await CoursesPage({
+			searchParams: Promise.resolve({ id: "course-b" }),
+		});
+		assert.equal(element.props.active, "/courses");
+		const child = element.props.children as React.ReactElement<{ initialCourseId?: string }>;
+		assert.equal(child.props.initialCourseId, "course-b");
+	});
+});
+
+describe("CourseWorkspace UI interactions", () => {
+	test("空态展示关联工作区入口，并可免配置一键导入内置导数课程", async () => {
+		let current = emptySnapshot();
+		const getUrls: string[] = [];
+		const commands: LearningCommand[] = [];
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				getUrls.push(url);
+				return Response.json(current);
+			}
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			commands.push(body);
+			if (body.action === "import" && body.pack === "calculus") {
+				current = sampleSnapshot();
+				return Response.json({ courseId: "course-b" });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		await mountWorkspace();
+
+		assert.equal(getUrls[0], "/api/huoran/learning?timeZone=Asia%2FShanghai");
+		assert.ok(queryTestId("course-empty-state"));
+		// 链接资料 /materials、讲义、地图、记忆均应就绪。
+		assert.equal(byTestId("course-link-materials").getAttribute("href"), "/materials");
+		assert.equal(byTestId("course-link-handbooks").getAttribute("href"), "/handbooks");
+		assert.equal(byTestId("course-link-atlas").getAttribute("href"), "/atlas");
+		assert.equal(byTestId("course-link-memory").getAttribute("href"), "/memory");
+
+		await click("course-empty-start-calculus");
+
+		assert.deepEqual(commands, [{ action: "import", pack: "calculus" }]);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-b");
+	});
+
+	test("支持 /courses?id=xxx 初始选中、展示前置关系与真实进度理由、进入 /review 与导出 JSON", async () => {
+		setWindowUrl("http://localhost:3000/courses?id=course-b");
+		const snapshot = sampleSnapshot();
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+		assert.equal(byTestId("course-detail-progress").textContent, "1 / 3 个知识点");
+		assert.equal(byTestId("course-detail-minutes").textContent, "25 分钟 / 天");
+		assert.match(byTestId("course-detail-exam-date").textContent ?? "", /2027-01-03（还有 7 天）/);
+		assert.equal(byTestId("course-exam-link").getAttribute("href"), "/review?mode=exam&course=course-b");
+		assert.equal(
+			byTestId("course-export-pack").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+
+		// 知识点展示真实阶段、理由与前置关系。
+		assert.match(byTestId("topic-stage-topic-b2").textContent ?? "", /引导下完成/);
+		assert.match(byTestId("topic-reason-topic-b2").textContent ?? "", /切线斜率/);
+		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /平均变化率与瞬时变化率/);
+		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /导数的几何意义/);
+		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /尚有 1 项前置未稳定掌握/);
+
+		// 有题知识点可直达 /review?topic=xxx，无题知识点不渲染虚假练习链接而提供按需出题。
+		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), "/review?topic=topic-b2");
+		assert.equal(queryTestId("topic-review-topic-b3"), null);
+		assert.ok(queryTestId("topic-generate-topic-b3"));
+
+		// 点击前置知识点芯片能定位并聚焦到对应知识点行。
+		const prereqBtn = byTestId("topic-prerequisites-topic-b3").querySelector("button");
+		assert.ok(prereqBtn);
+		await act(async () => {
+			prereqBtn.click();
+		});
+		assert.equal(document.activeElement, byTestId("course-topic-row-topic-b1"));
+
+		// 切换到另一门课程时同步地址栏 ?id=。
+		await click("course-item-course-a");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-a");
+	});
+
+	test("无题知识点按需生成：失败时展示错误反例，重试成功后立即出现 /review?topic= 入口", async () => {
+		const snapshot = sampleSnapshot();
+		let generateCalls = 0;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			assert.deepEqual(body, { action: "generate", topicId: "topic-b3" });
+			generateCalls += 1;
+			if (generateCalls === 1) {
+				return Response.json({ error: "当前未配置模型密钥，无法出题" }, { status: 503 });
+			}
+			snapshot.questions.push({
+				id: "q-b3",
+				topicId: "topic-b3",
+				prompt: "复合函数 f(g(x)) 的导数是什么？",
+				options: ["f'(g(x))g'(x)", "f'(x)+g'(x)", "f(g'(x))", "f'(x)g'(x)"],
+				source: "generated",
+				hasHint: true,
+			});
+			return Response.json({ questionId: "q-b3" });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+		assert.equal(queryTestId("topic-review-topic-b3"), null);
+
+		// 第一次生成失败：显示行内错误提示，不误出现练习链接。
+		await click("topic-generate-topic-b3");
+		assert.match(byTestId("topic-error-topic-b3").textContent ?? "", /当前未配置模型密钥/);
+		assert.equal(queryTestId("topic-review-topic-b3"), null);
+
+		// 第二次重试成功：刷新快照并出现 /review?topic=topic-b3 入口。
+		await click("topic-generate-topic-b3");
+		assert.equal(queryTestId("topic-error-topic-b3"), null);
+		assert.equal(byTestId("topic-review-topic-b3").getAttribute("href"), "/review?topic=topic-b3");
+	});
+
+	test("手动新建课程：校验与服务端失败时保留草稿和错误，成功后自动选中并更新 ?id=", async () => {
+		const snapshot = sampleSnapshot();
+		const postPayloads: LearningCommand[] = [];
+		let attempts = 0;
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			postPayloads.push(body);
+			attempts += 1;
+			if (attempts === 1) {
+				return Response.json({ error: "同名课程已存在，请换个名称" }, { status: 409 });
+			}
+			snapshot.courses.push({
+				id: "course-phy",
+				title: "大学物理 · 电磁学",
+				goal: "独立判断楞次定律方向",
+				examDate: "2027-02-01",
+				minutes: 40,
+				createdAt: Date.UTC(2026, 11, 27),
+			});
+			snapshot.topics.push({
+				id: "topic-phy-1",
+				courseId: "course-phy",
+				title: "磁通量变化",
+				stage: "new",
+				attempts: 0,
+				independentCorrect: 0,
+				activeErrors: 0,
+				reason: "尚未作答。",
+				prerequisites: [],
+			});
+			return Response.json({ courseId: "course-phy" });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-open-create");
+
+		// 反例：空表单提交拦截，不发网络请求。
+		await submitForm("course-create-form");
+		assert.equal(postPayloads.length, 0);
+		assert.match(byTestId("course-create-error").textContent ?? "", /请填写课程名称/);
+
+		await setInputValue("course-create-title", "大学物理 · 电磁学");
+		await setInputValue("course-create-goal", "独立判断楞次定律方向");
+		await setInputValue("course-create-exam-date", "2027-02-01");
+		await setInputValue("course-create-minutes", "40");
+		await setInputValue("course-create-topics", "磁通量变化\n\n法拉第电磁感应定律\n楞次定律");
+		assert.equal(byTestId("course-create-topic-count").textContent, "已识别 3 个知识点");
+
+		// 第一次 POST 失败：保留草稿与服务端错误。
+		await submitForm("course-create-form");
+		assert.match(byTestId("course-create-error").textContent ?? "", /同名课程已存在/);
+		assert.equal(byTestId<HTMLInputElement>("course-create-title").value, "大学物理 · 电磁学");
+		assert.equal(byTestId<HTMLInputElement>("course-create-goal").value, "独立判断楞次定律方向");
+		assert.equal(
+			byTestId<HTMLTextAreaElement>("course-create-topics").value,
+			"磁通量变化\n\n法拉第电磁感应定律\n楞次定律",
+		);
+
+		// 重试成功：自动选中新课程并写入 ?id=course-phy。
+		await submitForm("course-create-form");
+		assert.deepEqual(postPayloads[1], {
+			action: "create",
+			course: {
+				title: "大学物理 · 电磁学",
+				goal: "独立判断楞次定律方向",
+				examDate: "2027-02-01",
+				minutes: 40,
+				topics: ["磁通量变化", "法拉第电磁感应定律", "楞次定律"],
+			},
+		});
+		assert.equal(queryTestId("course-create-form"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "大学物理 · 电磁学");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-phy");
+	});
+
+	test("编辑目标/考试日期/时长：失败保留草稿，Esc 关闭归还焦点，成功后更新视图", async () => {
+		const snapshot = sampleSnapshot();
+		let updateAttempts = 0;
+		const received: LearningCommand[] = [];
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			received.push(body);
+			updateAttempts += 1;
+			if (updateAttempts === 1) {
+				return Response.json({ error: "保存失败：磁盘只读" }, { status: 500 });
+			}
+			if (body.action === "update") {
+				const target = snapshot.courses.find((item) => item.id === body.courseId)!;
+				target.title = body.title;
+				target.goal = body.goal;
+				target.examDate = body.examDate;
+				target.minutes = body.minutes;
+			}
+			return Response.json({ courseId: "course-a" });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-edit-toggle");
+		await setInputValue("course-edit-goal", "两周内把特征值与秩题型全部过关");
+		await setInputValue("course-edit-exam-date", "2027-01-20");
+		await setInputValue("course-edit-minutes", "45");
+
+		// 失败时保留错误和已编辑草稿。
+		await submitForm("course-edit-form");
+		assert.match(byTestId("course-edit-error").textContent ?? "", /磁盘只读/);
+		assert.equal(byTestId<HTMLInputElement>("course-edit-goal").value, "两周内把特征值与秩题型全部过关");
+		assert.equal(byTestId<HTMLInputElement>("course-edit-minutes").value, "45");
+
+		// 重试成功：更新界面并关闭表单。
+		await submitForm("course-edit-form");
+		assert.deepEqual(received[1], {
+			action: "update",
+			courseId: "course-a",
+			title: "线性代数基础",
+			goal: "两周内把特征值与秩题型全部过关",
+			examDate: "2027-01-20",
+			minutes: 45,
+		});
+		assert.equal(queryTestId("course-edit-form"), null);
+		assert.equal(byTestId("course-detail-goal").textContent, "两周内把特征值与秩题型全部过关");
+		assert.equal(byTestId("course-detail-minutes").textContent, "45 分钟 / 天");
+
+		// 打开创建面板后按 Esc 关闭，焦点回到触发按钮。
+		await click("course-open-create");
+		assert.ok(queryTestId("course-create-form"));
+		await pressEscape(byTestId("course-create-title"));
+		assert.equal(queryTestId("course-create-form"), null);
+		assert.equal(document.activeElement, byTestId("course-open-create"));
+	});
+
+	test("导入课程包 JSON：非法 JSON 与服务端错误保留草稿，合法 JSON 导入后选中", async () => {
+		const snapshot = sampleSnapshot();
+		const commands: LearningCommand[] = [];
+		let serverAttempts = 0;
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			commands.push(body);
+			serverAttempts += 1;
+			if (serverAttempts === 1) {
+				return Response.json({ error: "课程包缺少 topics 字段" }, { status: 400 });
+			}
+			snapshot.courses.push({
+				id: "course-pack-1",
+				title: "概率论速通",
+				goal: "掌握条件概率与贝叶斯公式",
+				minutes: 20,
+				createdAt: Date.UTC(2026, 11, 27),
+			});
+			return Response.json({ courseId: "course-pack-1" });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-open-import");
+
+		// 反例 1：非法 JSON 不发请求，保留草稿并提示。
+		await setInputValue("course-import-textarea", "{bad json");
+		await submitForm("course-import-form");
+		assert.equal(commands.length, 0);
+		assert.match(byTestId("course-import-error").textContent ?? "", /JSON 格式有误/);
+		assert.equal(byTestId<HTMLTextAreaElement>("course-import-textarea").value, "{bad json");
+
+		// 反例 2：服务端拒绝导入，保留 JSON 草稿与错误。
+		const rawPack = JSON.stringify({ course: { title: "概率论速通" }, topics: ["贝叶斯公式"] });
+		await setInputValue("course-import-textarea", rawPack);
+		await submitForm("course-import-form");
+		assert.match(byTestId("course-import-error").textContent ?? "", /缺少 topics 字段/);
+		assert.equal(byTestId<HTMLTextAreaElement>("course-import-textarea").value, rawPack);
+
+		// 重试成功：选中导入课程并同步 ?id=。
+		await submitForm("course-import-form");
+		assert.deepEqual(commands[1], {
+			action: "import",
+			pack: { course: { title: "概率论速通" }, topics: ["贝叶斯公式"] },
+		});
+		assert.equal(queryTestId("course-import-form"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "概率论速通");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-pack-1");
+	});
+
+	test("初次载入失败时显示错误与重试按钮，重试成功后恢复", async () => {
+		let calls = 0;
+		globalThis.fetch = async () => {
+			calls += 1;
+			if (calls === 1) {
+				return Response.json({ error: "学习存储暂不可用" }, { status: 503 });
+			}
+			return Response.json(sampleSnapshot());
+		};
+
+		await mountWorkspace();
+		assert.match(byTestId("course-load-error").textContent ?? "", /学习存储暂不可用/);
+
+		await click("course-retry-load");
+		assert.equal(queryTestId("course-load-error"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+	});
+});

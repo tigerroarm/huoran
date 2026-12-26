@@ -1,0 +1,242 @@
+import type {
+	LearningCourse,
+	LearningMistake,
+	LearningStage,
+	LearningTopic,
+	PracticeQuestion,
+} from "@/src/core";
+
+/**
+ * 课程工作台的纯前端辅助逻辑。
+ * 保持纯函数与浏览器安全，便于 UI 组件与测试共享同一套解析、汇总与路由规则。
+ */
+
+export const DEFAULT_DAILY_MINUTES = 25;
+export const MIN_DAILY_MINUTES = 5;
+export const MAX_DAILY_MINUTES = 480;
+
+export interface CourseRelatedLink {
+	href: string;
+	label: string;
+	key: "materials" | "handbooks" | "atlas" | "memory";
+}
+
+export const COURSE_RELATED_LINKS: readonly CourseRelatedLink[] = [
+	{ key: "materials", href: "/materials", label: "资料库" },
+	{ key: "handbooks", href: "/handbooks", label: "智能讲义" },
+	{ key: "atlas", href: "/atlas", label: "知识地图" },
+	{ key: "memory", href: "/memory", label: "学习记忆" },
+];
+
+export interface CourseSummary {
+	totalTopics: number;
+	masteredCount: number;
+	dueCount: number;
+	openErrorCount: number;
+	questionCount: number;
+	daysUntilExam: number | null;
+}
+
+/** 按行拆出知识点标题：去除空白行，保留学习者输入的原始顺序与文字。 */
+export function parseTopicsInput(raw: string): string[] {
+	return raw
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0);
+}
+
+/** 校验并解析每日学习分钟数；非法时返回 null。 */
+export function parseDailyMinutes(raw: string): number | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const parsed = Number(trimmed);
+	if (!Number.isInteger(parsed)) return null;
+	if (parsed < MIN_DAILY_MINUTES || parsed > MAX_DAILY_MINUTES) return null;
+	return parsed;
+}
+
+/** 获取浏览器当前 IANA 时区，异常环境下回退为 UTC。 */
+export function detectTimeZone(): string {
+	try {
+		const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		if (typeof tz === "string" && tz.trim().length > 0) return tz;
+	} catch {
+		// 某些受限运行时不支持 Intl 时区查询，安全回退。
+	}
+	return "UTC";
+}
+
+/** 构造学习快照读取地址（GET /api/huoran/learning?timeZone=IANA）。 */
+export function learningSnapshotUrl(timeZone: string): string {
+	return `/api/huoran/learning?timeZone=${encodeURIComponent(timeZone)}`;
+}
+
+/** 构造课程包导出下载地址（GET /api/huoran/learning/pack?courseId=xxx）。 */
+export function coursePackDownloadUrl(courseId: string): string {
+	return `/api/huoran/learning/pack?courseId=${encodeURIComponent(courseId)}`;
+}
+
+/** 构造按知识点练习的跳转地址（/review?topic=xxx）。 */
+export function topicReviewHref(topicId: string): string {
+	return `/review?topic=${encodeURIComponent(topicId)}`;
+}
+
+/** 构造整门课程测验的跳转地址（/review?mode=exam&course=xxx）。 */
+export function courseExamHref(courseId: string): string {
+	return `/review?mode=exam&course=${encodeURIComponent(courseId)}`;
+}
+
+/** 根据 URL 指定的 id 与当前选中项，确定应选中的课程 id。 */
+export function resolveSelectedCourseId(
+	courses: readonly LearningCourse[],
+	preferredId?: string | null,
+	currentId?: string | null,
+): string | null {
+	if (courses.length === 0) return null;
+	if (preferredId && courses.some((course) => course.id === preferredId)) return preferredId;
+	if (currentId && courses.some((course) => course.id === currentId)) return currentId;
+	return courses[0]?.id ?? null;
+}
+
+/** 按学习者当地日历日期（YYYY-MM-DD）计算距考试日的天数差，避免跨时区偏差。 */
+export function diffCalendarDays(fromDate: string, toDate: string): number | null {
+	const parse = (value: string): number | null => {
+		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+		if (!match) return null;
+		const year = Number(match[1]);
+		const month = Number(match[2]);
+		const day = Number(match[3]);
+		const utc = Date.UTC(year, month - 1, day);
+		const check = new Date(utc);
+		if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+			return null;
+		}
+		return utc;
+	};
+	const start = parse(fromDate);
+	const end = parse(toDate);
+	if (start === null || end === null) return null;
+	return Math.round((end - start) / 86_400_000);
+}
+
+/** 格式化考试倒计时说明（纯事实表达，不做焦虑营销文案）。 */
+export function formatExamCountdown(examDate: string | undefined, todayDate: string): string {
+	if (!examDate) return "未设考试日期";
+	const days = diffCalendarDays(todayDate, examDate);
+	if (days === null) return examDate;
+	if (days === 0) return `${examDate}（今天）`;
+	if (days > 0) return `${examDate}（还有 ${days} 天）`;
+	return `${examDate}（已过 ${Math.abs(days)} 天）`;
+}
+
+/** 汇总单门课程的真实知识点、到期复习、未解错题与题库数量。 */
+export function summarizeCourse(
+	course: LearningCourse,
+	topics: readonly LearningTopic[],
+	questions: readonly PracticeQuestion[],
+	mistakes: readonly LearningMistake[],
+	todayDate: string,
+	nowMs: number,
+): CourseSummary {
+	const courseTopics = topics.filter((topic) => topic.courseId === course.id);
+	const topicIds = new Set(courseTopics.map((topic) => topic.id));
+	const masteredCount = courseTopics.filter((topic) => topic.stage === "mastered").length;
+	const dueCount = courseTopics.filter((topic) => typeof topic.dueAt === "number" && topic.dueAt <= nowMs).length;
+	const topicErrors = courseTopics.reduce((sum, topic) => sum + topic.activeErrors, 0);
+	const unresolvedMistakes = mistakes.filter(
+		(mistake) => !mistake.resolvedAt && topicIds.has(mistake.question.topicId),
+	).length;
+	const openErrorCount = Math.max(topicErrors, unresolvedMistakes);
+	const questionCount = questions.filter((question) => topicIds.has(question.topicId)).length;
+	const daysUntilExam = course.examDate ? diffCalendarDays(todayDate, course.examDate) : null;
+
+	return {
+		totalTopics: courseTopics.length,
+		masteredCount,
+		dueCount,
+		openErrorCount,
+		questionCount,
+		daysUntilExam,
+	};
+}
+
+/** 判断知识点当前是否已到复习时间。 */
+export function isTopicDue(topic: LearningTopic, nowMs: number): boolean {
+	return typeof topic.dueAt === "number" && topic.dueAt <= nowMs;
+}
+
+/** 格式化服务器 Unix 毫秒时间戳为 YYYY-MM-DD（在指定时区下）。 */
+export function formatShortDate(ms: number | undefined, timeZone: string): string | null {
+	if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+	try {
+		const parts = new Intl.DateTimeFormat("zh-CN", {
+			timeZone,
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+		}).formatToParts(new Date(ms));
+		const year = parts.find((p) => p.type === "year")?.value;
+		const month = parts.find((p) => p.type === "month")?.value;
+		const day = parts.find((p) => p.type === "day")?.value;
+		if (year && month && day) return `${year}-${month}-${day}`;
+	} catch {
+		// 时区不可用时退回 ISO 日期前缀。
+	}
+	return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** 将掌握阶段映射到语义色（图标与文字始终并存，不只靠颜色区分）。 */
+export function stageTone(stage: LearningStage): { color: string; bg: string } {
+	switch (stage) {
+		case "mastered":
+			return { color: "var(--semantic-mastered)", bg: "var(--semantic-mastered-bg)" };
+		case "transfer":
+		case "independent":
+			return { color: "var(--accent-primary)", bg: "var(--bg-elevated)" };
+		case "guided":
+		case "exploring":
+			return { color: "var(--text-primary)", bg: "var(--bg-elevated)" };
+		case "new":
+		default:
+			return { color: "var(--text-secondary)", bg: "var(--bg-elevated)" };
+	}
+}
+
+/** 从 /courses?id=xxx 中读取或同步课程 id，避免刷新后丢失选中态。 */
+export function readCourseIdFromWindow(): string | null {
+	if (typeof window === "undefined") return null;
+	const id = new URLSearchParams(window.location.search).get("id");
+	return id && id.trim().length > 0 ? id.trim() : null;
+}
+
+export function syncCourseIdToUrl(courseId: string | null): void {
+	if (typeof window === "undefined" || !window.history?.replaceState) return;
+	try {
+		const url = new URL(window.location.href);
+		if (url.protocol !== "http:" && url.protocol !== "https:") return;
+		if (courseId) {
+			url.searchParams.set("id", courseId);
+		} else {
+			url.searchParams.delete("id");
+		}
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+			window.history.replaceState(null, "", next);
+		}
+	} catch {
+		// 非标准 URL 环境下忽略地址栏同步，不影响页面状态。
+	}
+}
+
+/** 从失败的 fetch 响应中提取服务端 { error } 文案，绝不静默吞错。 */
+export async function readApiError(response: Response, fallback: string): Promise<string> {
+	try {
+		const payload = (await response.json()) as { error?: unknown };
+		if (typeof payload?.error === "string" && payload.error.trim().length > 0) {
+			return payload.error.trim();
+		}
+	} catch {
+		// 响应非 JSON 时使用回退错误提示。
+	}
+	return `${fallback}（状态码 ${response.status}）`;
+}
