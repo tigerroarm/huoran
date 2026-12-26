@@ -2,13 +2,15 @@
 /**
  * The first-run setup flow (model-slots wave, 2026-09-20, owner design
  * "A — composer CTA + send interception"): chats cannot start until the
- * user has picked all three model slots — there are no defaults for 33
- * providers. The graph view's new-session dock (the app's home, where
- * chats start) shows a "Set up your models" CTA while unconfigured;
- * submitting a topic — or sending on /chat/new — opens THIS dialog with
- * the draft preserved; Save stores the slots — the draft WAITS in the
- * composer, the learner sends it themselves (owner ruling 2026-10-09:
- * saving models must never send the message).
+ * user has a strong model — there are no defaults for 33 providers.
+ * Cheap and vision are optional and fall back / activate on demand; a
+ * text-only strong model is enough to start. The graph view's
+ * new-session dock (the app's home, where chats start) shows a "Set up
+ * your models" CTA while unconfigured; submitting a topic — or sending
+ * on /chat/new — opens THIS dialog with the draft preserved; Save stores
+ * the slots — the draft WAITS in the composer, the learner sends it
+ * themselves (owner ruling 2026-10-09: saving models must never send the
+ * message).
  *
  * STAGED BY DEPENDENCY (owner, 2026-09-20: "first keys, then models —
  * there's no point presenting the model picker before the user has set a
@@ -25,10 +27,12 @@
  *     (keyed providers only), the vision slot filtered to image-capable
  *     models, in the app's shared dropdown language (ModelMenuList).
  *     Saved disconnected selections and edits are retained internally in
- *     the exclusive provider stage. Connecting with all slots already saved
- *     closes setup; otherwise the pickers require only the missing slots.
- *     All three required (owner: no skip, no defaults); Save PUTs the
- *     models section and reports onDone(models).
+ *     the exclusive provider stage. Connecting with a strong model already
+ *     saved closes setup; otherwise the pickers require only strong.
+ *     Save PUTs the models section and reports onDone(models).
+ *     Connection verification is explicit: it never runs on open/save,
+ *     discloses the tiny test message/quota cost before the click, saves
+ *     unsaved models first, and can be cancelled, retried or skipped.
  *
  * Closable without configuring (Esc/backdrop/✕) — browsing the app stays
  * possible; the GATE is the send interception, not the dialog. The
@@ -56,6 +60,7 @@ import {
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
+import { CONNECTION_VERIFY_DISCLOSURE, ConnectionVerification } from "@/components/settings/agent-section";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { useModelCatalog } from "@/components/model-catalog";
 import { savedSlotsConfigured } from "@/components/setup-cta";
@@ -188,6 +193,7 @@ export function SetupKeysBody({
 	onPick,
 	onValue,
 	onSave,
+	onSaveAndVerify,
 	menuAnchor,
 	isCustom,
 	onCustomSaved,
@@ -214,6 +220,8 @@ export function SetupKeysBody({
 	onPick: (p: ProviderKeyInfo) => void;
 	onValue: (v: string) => void;
 	onSave: () => void;
+	/** 显式“保存并验证连接”：保存密钥并自动配置后继续验证已保存模型。 */
+	onSaveAndVerify?: () => void;
 	/** The MenuShell anchor — wired by the wrapper (its triggerRef). */
 	menuAnchor: React.RefObject<HTMLDivElement | null>;
 	/** Chosen provider is the custom endpoint: a base URL field joins the key
@@ -368,11 +376,23 @@ export function SetupKeysBody({
 								className="h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring"
 							/>
 							<p className="text-xs leading-relaxed text-muted-foreground">密钥只保存在这台设备上，不会以明文显示。</p>
-						<div className="flex items-center justify-between gap-3 pt-2">
+							{onSaveAndVerify && (
+								<p data-testid="setup-key-verify-disclosure" className="text-xs leading-relaxed text-muted-foreground">
+									验证连接{CONNECTION_VERIFY_DISCLOSURE}
+								</p>
+							)}
+						<div className="flex flex-wrap items-center justify-between gap-3 pt-2">
 							<Button type="button" variant="ghost" onClick={onBack} disabled={saving} className="min-h-11 sm:min-h-9">返回选择</Button>
-							<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save" className="min-h-11 sm:min-h-9">
-								{saving ? "保存中…" : "保存并自动配置"}<span aria-hidden>→</span>
-							</Button>
+							<div className="flex flex-wrap items-center justify-end gap-2">
+								{onSaveAndVerify && (
+									<Button type="button" variant="outline" data-testid="setup-key-save-verify" disabled={saving || !value.trim()} onClick={onSaveAndVerify} className="min-h-11 sm:min-h-9">
+										保存并验证连接
+									</Button>
+								)}
+								<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save" className="min-h-11 sm:min-h-9">
+									{saving ? "保存中…" : "保存并自动配置"}<span aria-hidden>→</span>
+								</Button>
+							</div>
 						</div>
 					</form>
 				))}
@@ -384,6 +404,17 @@ export function SetupKeysBody({
 			</div>
 		</div>
 	);
+}
+
+/** 规范化模型载荷，避免对象字段顺序差异造成重复保存。 */
+function modelsPayloadKey(models: ModelsSettings | null | undefined): string | null {
+	if (!models) return null;
+	return JSON.stringify(MODEL_SLOTS.map((slot) => {
+		const pin = models[slot];
+		return pin?.model
+			? [slot, pin.model.provider, pin.model.id, pin.thinkingLevel ?? null, pin.cacheRetention ?? null]
+			: [slot, null];
+	}));
 }
 
 function prefillLevels(body: ModelsBody | undefined): Partial<Record<ModelSlotName, ThinkingLevel>> {
@@ -427,6 +458,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	const [levels, setLevels] = useState(() => prefillLevels(catalog));
 	const editedSlots = useRef(new Set<ModelSlotName>());
 	const [saving, setSaving] = useState(false);
+	const [verifyingConnection, setVerifyingConnection] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [openMenu, setOpenMenu] = useState<{ slot: ModelSlotName; kind: "model" | "thinking" } | null>(null);
 	const [autoConfiguring, setAutoConfiguring] = useState(false);
@@ -437,6 +469,14 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	const preferredModelId = useRef<string | undefined>(undefined);
 	const autoSaveAttempted = useRef(false);
 	const autoConfigAbort = useRef<AbortController | null>(null);
+	// 记录最近一次成功持久化的模型载荷：验证失败后可跳过而不重复写盘，也避免未保存模型被误验证。
+	const persistedModelsRef = useRef<string | null>(null);
+	const verifyAfterConnect = useRef(false);
+	const autoVerifySaved = useRef(false);
+	const autoVerifySequence = useRef(0);
+	// 显式“保存并验证连接”后保持向导打开展示结果，避免目录刷新触发“恢复已配置连接”的自动关闭。
+	const holdOpenForVerification = useRef(false);
+	const [autoVerifyRequest, setAutoVerifyRequest] = useState<number | undefined>(undefined);
 	const onDoneRef = useRef(onDone);
 	onDoneRef.current = onDone;
 	// Stage 1's first-key screen (zero-keys wave): the provider roster,
@@ -506,6 +546,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	const closeAfterConnection = stage === "pickers"
 		&& providerStageSeen.current
 		&& !connectAnotherTriggered.current
+		&& !holdOpenForVerification.current
 		&& editedSlots.current.size === 0
 		&& savedSlotsConfigured(catalog?.slots);
 	useEffect(() => () => { autoConfigAbort.current?.abort(); }, []);
@@ -542,12 +583,33 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 			}).catch(() => null);
 			if (abort.signal.aborted) return;
 			if (!res || !res.ok) {
+				verifyAfterConnect.current = false;
 				setAutoConfiguring(false);
 				setError(res ? `自动配置失败：${(await res.json().catch(() => ({}))).error ?? res.status}` : "自动配置失败，请检查网络连接后重试。");
 				return;
 			}
 			notifySettingsSaved("models");
 			setAutoConfiguring(false);
+			if (verifyAfterConnect.current) {
+				// 用户显式点了“保存并验证连接”：留在向导里展示真实验证结果；主按钮仍是一键保存后开始。
+				verifyAfterConnect.current = false;
+				autoVerifySaved.current = true;
+				holdOpenForVerification.current = true;
+				persistedModelsRef.current = modelsPayloadKey(models);
+				editedSlots.current.clear();
+				setPicked(() => {
+					const next: Partial<Record<ModelSlotName, ModelSelection>> = {};
+					for (const slot of SLOT_ORDER) if (models[slot]?.model) next[slot] = models[slot]!.model!;
+					return next;
+				});
+				setLevels(() => {
+					const next: Partial<Record<ModelSlotName, ThinkingLevel>> = {};
+					for (const slot of SLOT_ORDER) if (models[slot]?.thinkingLevel) next[slot] = models[slot]!.thinkingLevel;
+					return next;
+				});
+				setAutoVerifyRequest(++autoVerifySequence.current);
+				return;
+			}
 			onDoneRef.current(models);
 		})();
 	}, [catalog, stage]);
@@ -613,11 +675,12 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 	 *  CLEAN the local key field. The fresh catalog decides whether to
 	 *  close recovery or advance to the missing model slots. Shape-gate
 	 *  400s keep their user-facing line inline. */
-	async function saveKey() {
+	async function saveKey(options?: { verify?: boolean }) {
 		if (!keyProvider || keySaving) return;
 		if (!keyValue.trim()) return;
 		setKeySaving(true);
 		setKeyError(null);
+		verifyAfterConnect.current = options?.verify === true;
 		const res = await fetch(`/api/keys/${encodeURIComponent(keyProvider.envVar)}`, {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
@@ -625,6 +688,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 		}).catch(() => null);
 		setKeySaving(false);
 		if (!res || !res.ok) {
+			verifyAfterConnect.current = false;
 			const body = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
 			setKeyError(res ? (body?.error ?? `保存失败（${res.status}）`) : "保存失败，请检查网络连接后重试。");
 			return;
@@ -632,9 +696,59 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 		finishProviderConnection(keyProvider.id);
 	}
 
+	/** 向导验证连接前先保存当前选中的模型；后端只验证已保存的主力模型。 */
+	async function saveBeforeVerification(): Promise<boolean> {
+		if (autoVerifySaved.current) {
+			autoVerifySaved.current = false;
+			return true;
+		}
+		const models = buildSavedModelsPayload(picked, levels, catalog?.slots);
+		if (!models || !picked.strong || saving) return false;
+		const key = modelsPayloadKey(models);
+		if (!key) return false;
+		if (persistedModelsRef.current === key) return true;
+		const savedStrong = catalog?.slots?.strong;
+		const needsSave = !savedStrong?.model
+			|| savedStrong.model.provider !== picked.strong.provider
+			|| savedStrong.model.id !== picked.strong.id
+			|| editedSlots.current.size > 0;
+		if (!needsSave) {
+			persistedModelsRef.current = key;
+			return true;
+		}
+		setSaving(true);
+		setError(null);
+		const res = await fetch("/api/settings/models", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(models),
+		}).catch(() => null);
+		if (!res || !res.ok) {
+			setSaving(false);
+			setError(res ? `保存失败：${(await res.json().catch(() => ({}))).error ?? res.status}` : "保存失败，请检查网络连接后重试。");
+			return false;
+		}
+		editedSlots.current.clear();
+		notifySettingsSaved("models");
+		setSaving(false);
+		persistedModelsRef.current = key;
+		return true;
+	}
+
+	/** 验证失败后跳过验证：已保存则直接开始，否则走既有保存并开始流程；绝不清空草稿或凭据。 */
+	function skipVerificationAndStart() {
+		const models = buildSavedModelsPayload(picked, levels, catalog?.slots);
+		if (!models) return;
+		if (persistedModelsRef.current === modelsPayloadKey(models)) {
+			onDone(models);
+			return;
+		}
+		void save();
+	}
+
 	async function save() {
 		const models = buildSavedModelsPayload(picked, levels, catalog?.slots);
-		if (!models || saving) return;
+		if (!models || saving || verifyingConnection) return;
 		setSaving(true);
 		setError(null);
 		const res = await fetch("/api/settings/models", {
@@ -685,6 +799,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 		onPick={(p) => { setLocalModelsOpen(false); setKeyProvider(p); setKeyValue(""); setKeyMenuOpen(false); setKeyError(null); }}
 		onValue={setKeyValue}
 		onSave={() => void saveKey()}
+		onSaveAndVerify={() => void saveKey({ verify: true })}
 	/>;
 
 	return <HostDialog open onClose={() => { onClose(); return "closed"; }} aria-label="设置模型"
@@ -911,6 +1026,17 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 								</div>
 							);
 						})}
+						<ConnectionVerification
+							testIdPrefix="setup"
+							layout="setup"
+							targetKey={`${picked.strong?.provider ?? ""}:${picked.strong?.id ?? ""}:${levels.strong ?? ""}`}
+							disabled={!canSave || saving || autoConfigPending}
+							onBeforeVerify={saveBeforeVerification}
+							onSkip={skipVerificationAndStart}
+							onBusyChange={setVerifyingConnection}
+							verifyRequest={autoVerifyRequest}
+							onVerifyRequestHandled={() => setAutoVerifyRequest(undefined)}
+						/>
 						<div className="flex flex-wrap items-center justify-between gap-3">
 							<SetupDemoLink
 								testId="setup-pickers-demo-link"
@@ -925,6 +1051,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 									type="button"
 									variant="ghost"
 									data-testid="setup-connect-another"
+									disabled={verifyingConnection}
 									onClick={() => {
 										setError(null);
 										connectAnotherTriggered.current = true;
@@ -937,7 +1064,7 @@ function OpenSetupDialog({ onClose, onDone, reason }: SetupDialogProps) {
 								<Button
 									type="button"
 									data-testid="setup-save"
-									disabled={!canSave || saving}
+									disabled={!canSave || saving || verifyingConnection}
 									onClick={() => void save()}
 									className="min-h-11 sm:min-h-9"
 								>
