@@ -21,6 +21,8 @@ const VERSION = 1;
 const DAY_MS = 86_400_000;
 const MAX_MODEL_CATALOG_BYTES = 8 * 1024 * 1024;
 const MAX_FIRST_LESSON_BYTES = 4 * 1024;
+const MAX_MODEL_USAGE_BYTES = 8 * 1024 * 1024;
+const MODEL_USAGE_TOKEN_KEYS = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cacheWrite1hTokens", "reasoningTokens"]);
 const LEARNING_SCHEMA_MAX = 4;
 const CHAT_SCHEMA_MAX = 2;
 const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
@@ -959,6 +961,126 @@ async function readChatSource(dataRoot, context) {
 	return source;
 }
 
+// ─── 独立模型调用日志（只读 JSONL） ─────────────────────────────────────────
+
+function emptyModelUsageSource(status) {
+	return {
+		status,
+		linesRead: 0,
+		validCalls: 0,
+		invalidLines: 0,
+		duplicatesSkipped: 0,
+		usage: emptyUsageCounts(),
+		unpricedReasons: emptyUnpricedReasons(),
+		pricedUsd: 0,
+		issueCodes: [],
+	};
+}
+
+/** 严格只认固定五个字段与六项 token 数；额外字段/畸形行按坏行部分覆盖。 */
+function isValidModelUsageLine(value) {
+	if (!isRecord(value)) return false;
+	const keys = Object.keys(value);
+	if (keys.length !== 5 || !["id", "at", "operation", "model", "usage"].every((key) => Object.hasOwn(value, key))) return false;
+	if (typeof value.id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(value.id)) return false;
+	if (typeof value.at !== "string" && typeof value.at !== "number") return false;
+	if (typeof value.operation !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(value.operation)) return false;
+	if (typeof value.model !== "string" || value.model.length === 0 || value.model.length > 400) return false;
+	if (/[\s\u0000-\u001f\u007f]/.test(value.model)) return false;
+	if (!isRecord(value.usage)) return false;
+	if (Object.keys(value.usage).some((key) => !MODEL_USAGE_TOKEN_KEYS.has(key))) return false;
+	return true;
+}
+
+function processModelUsageRecord(record, source, context) {
+	const at = parseTimestamp(record.at);
+	if (at === null) {
+		source.usage.missingTimeEntries += 1;
+		return;
+	}
+	if (at > context.asOf || !context.windowKeySet.has(context.dayKeyOf(at))) {
+		source.usage.outsideWindowEntries += 1;
+		return;
+	}
+	source.usage.inWindowEntries += 1;
+	if (isSubscriptionModel(record.model)) {
+		source.usage.subscriptionEntries += 1;
+		return;
+	}
+	const priced = priceStep(record.usage, record.model, context.pricing, context.modelCache);
+	if (!priced.ok) {
+		source.usage.unpricedEntries += 1;
+		if (priced.reason === "missingTokens") source.unpricedReasons.missingTokens += 1;
+		else if (priced.reason === "unknownModel") source.unpricedReasons.unknownModel += 1;
+		else source.unpricedReasons.invalidUsage += 1;
+		return;
+	}
+	source.usage.pricedEntries += 1;
+	source.pricedUsd += priced.usd;
+}
+
+function readModelUsageSource(dataRoot, context) {
+	if (dataRoot.status !== "ok") return emptyModelUsageSource("missing");
+	const file = inspectChildPath(dataRoot.root, ["huoran", "model-usage.jsonl"], "file");
+	if (file.status === "missing") return emptyModelUsageSource("missing");
+	const source = emptyModelUsageSource("ok");
+	let raw;
+	try {
+		raw = readRegularFileNoFollow(file.path, MAX_MODEL_USAGE_BYTES);
+	} catch (error) {
+		if (error?.code === "ELOOP") throw new CliError("Data path must not contain symbolic links");
+		source.status = "corrupt";
+		source.issueCodes.push(error instanceof CliError && error.message === "Data file is too large"
+			? "model_usage_file_too_large" : "model_usage_unreadable");
+		return source;
+	}
+	const seenIds = new Set();
+	for (const rawLine of raw.split(/\r?\n/)) {
+		if (rawLine.trim().length === 0) continue;
+		source.linesRead += 1;
+		let record;
+		try {
+			record = JSON.parse(rawLine);
+		} catch {
+			source.invalidLines += 1;
+			continue;
+		}
+		if (!isValidModelUsageLine(record)) {
+			source.invalidLines += 1;
+			continue;
+		}
+		if (seenIds.has(record.id)) {
+			source.duplicatesSkipped += 1;
+			source.usage.duplicatesSkipped += 1;
+			continue;
+		}
+		seenIds.add(record.id);
+		source.validCalls += 1;
+		processModelUsageRecord(record, source, context);
+	}
+	if (source.invalidLines > 0) {
+		source.status = "partial";
+		source.issueCodes.push("invalid_usage_lines");
+	}
+	return source;
+}
+
+function addUsageCounts(...sources) {
+	const total = emptyUsageCounts();
+	for (const counts of sources) {
+		for (const key of Object.keys(total)) total[key] += counts[key] ?? 0;
+	}
+	return total;
+}
+
+function addUnpricedReasons(...sources) {
+	const total = emptyUnpricedReasons();
+	for (const reasons of sources) {
+		for (const key of Object.keys(total)) total[key] += reasons[key] ?? 0;
+	}
+	return total;
+}
+
 // ─── 指标聚合 ───────────────────────────────────────────────────────────────
 
 function computeLearningMetrics(learning, context) {
@@ -1076,37 +1198,51 @@ function computeD7Return(learning, chats, context) {
 	return { ...base, status: "ok", flag: visited, mature: true, firstActiveDay, targetDay, reason: null };
 }
 
-function computeWeeklyCost(chats) {
-	const sourceReadable = chats.status !== "missing" && chats.status !== "corrupt";
-	const counts = chats.usage;
-	const usageArchiveIncomplete = chats.unreadableRecords > 0 || chats.unsupportedVersionRecords > 0
+function computeWeeklyCost(chats, modelUsage) {
+	const chatsReadable = chats.status !== "missing" && chats.status !== "corrupt";
+	const modelReadable = modelUsage.status === "ok" || modelUsage.status === "partial";
+	const counts = addUsageCounts(chats.usage, modelUsage.usage);
+	const unpricedReasons = addUnpricedReasons(chats.unpricedReasons, modelUsage.unpricedReasons);
+	const chatArchiveIncomplete = chats.unreadableRecords > 0 || chats.unsupportedVersionRecords > 0
 		|| chats.invalidUsageRecords > 0 || chats.usedInvalidUsageShape;
-	const uncertainty = usageArchiveIncomplete
+	const modelArchiveIncomplete = modelUsage.status === "corrupt"
+		|| modelUsage.invalidLines > 0 || modelUsage.status === "partial";
+	const sourceIncomplete = (chatsReadable && chatArchiveIncomplete)
+		|| (chats.status === "corrupt")
+		|| (modelUsage.status !== "missing" && modelArchiveIncomplete);
+	const uncertainty = sourceIncomplete
 		|| counts.unpricedEntries > 0
 		|| counts.missingTimeEntries > 0
 		|| counts.invalidUsageEntries > 0;
-	const pricedAmount = roundNumber(chats.pricedUsd, 12);
+	const pricedAmount = roundNumber(chats.pricedUsd + modelUsage.pricedUsd, 12);
+	const usage = { ...counts, unpricedReasons: { ...unpricedReasons } };
+	if (modelUsage.status !== "missing") {
+		usage.bySource = {
+			chats: { ...chats.usage, unpricedReasons: { ...chats.unpricedReasons } },
+			modelUsage: { ...modelUsage.usage, unpricedReasons: { ...modelUsage.unpricedReasons } },
+		};
+	}
 	const base = {
 		currency: "USD",
 		amount: null,
 		status: "unavailable",
 		complete: false,
 		reason: null,
-		usage: {
-			...counts,
-			unpricedReasons: { ...chats.unpricedReasons },
-		},
-		definition: "sum of API-priced model usage (chat turns and chat extraction runs) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete",
+		usage,
+		definition: modelUsage.status === "missing"
+			? "sum of API-priced model usage (chat turns and chat extraction runs) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete"
+			: "sum of API-priced model usage (chat turns, chat extraction runs, and independent lesson calls in huoran/model-usage.jsonl) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete",
 	};
-	if (chats.status === "missing") {
+	if (chats.status === "missing" && modelUsage.status === "missing") {
 		return { ...base, status: "missing", reason: "chats_data_missing" };
 	}
-	if (chats.status === "corrupt") {
-		return { ...base, status: "unavailable", reason: "chats_data_unreadable" };
+	if (!chatsReadable && !modelReadable) {
+		if (chats.status === "corrupt") return { ...base, status: "unavailable", reason: "chats_data_unreadable" };
+		if (modelUsage.status === "corrupt") return { ...base, status: "unavailable", reason: "model_usage_unreadable" };
+		return { ...base, status: "missing", reason: "chats_data_missing" };
 	}
-	const archiveIncomplete = sourceReadable && usageArchiveIncomplete;
 	if (counts.pricedEntries > 0) {
-		if (uncertainty || archiveIncomplete) {
+		if (uncertainty) {
 			return { ...base, amount: pricedAmount, status: "partial", complete: false, reason: "some_usage_unpriced_or_incomplete" };
 		}
 		return { ...base, amount: pricedAmount, status: "complete", complete: true, reason: null };
@@ -1117,17 +1253,21 @@ function computeWeeklyCost(chats) {
 	if (counts.missingTimeEntries > 0) {
 		return { ...base, status: "unavailable", reason: "usage_time_missing" };
 	}
-	if (archiveIncomplete) {
-		return { ...base, status: "unavailable", reason: "archive_incomplete" };
+	if (sourceIncomplete) {
+		const reason = chats.status === "corrupt" ? "chats_data_unreadable"
+			: modelUsage.status === "corrupt" ? "model_usage_unreadable"
+			: modelUsage.invalidLines > 0 || modelUsage.status === "partial" ? "model_usage_incomplete"
+			: "archive_incomplete";
+		return { ...base, status: "unavailable", reason };
 	}
-	// chats 目录存在且可读，窗口内没有需要计价的 API usage：这是可证实的 0，而非缺失。
+	// 可读来源在窗口内没有需要计价的 API usage：这是可证实的 0，而非缺失。
 	return { ...base, amount: 0, status: "complete", complete: true, reason: null };
 }
 
-function buildReport({ dataRoot, learning, chats, pricing, context, firstLesson }) {
+function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, firstLesson }) {
 	const learningMetrics = computeLearningMetrics(learning, context);
 	const d7 = computeD7Return(learning, chats, context);
-	const weekly = computeWeeklyCost(chats);
+	const weekly = computeWeeklyCost(chats, modelUsage);
 	const firstLessonMetrics = computeFirstLessonMetrics(firstLesson);
 	const masteredCount = learningMetrics.firstMasteriesLast7Days.count;
 	const denominator = masteredCount;
@@ -1211,6 +1351,14 @@ function buildReport({ dataRoot, learning, chats, pricing, context, firstLesson 
 				invalidMessageStructureRecords: chats.invalidMessageStructureRecords,
 				learnerMessages: chats.learnerMessages,
 				issueCodes: [...chats.issueCodes],
+			},
+			modelUsage: {
+				status: modelUsage.status,
+				linesRead: modelUsage.linesRead,
+				validCalls: modelUsage.validCalls,
+				invalidLines: modelUsage.invalidLines,
+				duplicatesSkipped: modelUsage.duplicatesSkipped,
+				issueCodes: [...modelUsage.issueCodes],
 			},
 			pricing: {
 				status: pricing.status,
@@ -1334,7 +1482,8 @@ async function main() {
 	context.modelCache = new Map();
 	const learning = await readLearningSource(dataRoot);
 	const chats = await readChatSource(dataRoot, context);
-	const report = buildReport({ dataRoot, learning, chats, pricing, context, firstLesson });
+	const modelUsage = readModelUsageSource(dataRoot, context);
+	const report = buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, firstLesson });
 	process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
 

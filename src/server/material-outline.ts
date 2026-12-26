@@ -23,6 +23,7 @@ import type { LearningMaterial } from "./learning-materials.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
+import { trackLessonUsage } from "./lesson-usage.ts";
 
 export type MaterialOutlineMode = "local" | "model";
 
@@ -99,27 +100,33 @@ function defaultDependencies(): MaterialOutlineDependencies {
 				: null;
 		},
 		completeStrong: async (spec, systemPrompt, userPayload, signal) => {
-			const engine = piEngineForSpec(spec, true);
-			const stream = engine.streamFn(
-				engine.model,
-				normalizeContext({
-					systemPrompt,
-					messages: [{ role: "user", content: userPayload, timestamp: Date.now() }],
-				}),
-				{ sessionId: `material_outline_${crypto.randomUUID()}`, signal, maxTokens: 4096 },
-			);
-			let text = "";
-			for await (const event of stream) {
-				if (event.type === "text_delta") {
-					text += event.delta;
-					if (text.length > MATERIAL_OUTLINE_LIMITS.maxModelOutputChars) {
-						throw new MaterialOutlineError("模型返回内容过大，请重新生成。", 502);
+			const engine = piEngineForSpec(spec, false);
+			const usage = trackLessonUsage("material_outline", engine.model);
+			try {
+				const stream = engine.streamFn(
+					engine.model,
+					normalizeContext({
+						systemPrompt,
+						messages: [{ role: "user", content: userPayload, timestamp: Date.now() }],
+					}),
+					{ sessionId: `material_outline_${crypto.randomUUID()}`, signal, maxTokens: 4096 },
+				);
+				let text = "";
+				for await (const event of stream) {
+					usage.observe(event);
+					if (event.type === "text_delta") {
+						text += event.delta;
+						if (text.length > MATERIAL_OUTLINE_LIMITS.maxModelOutputChars) {
+							throw new MaterialOutlineError("模型返回内容过大，请重新生成。", 502);
+						}
+					} else if (event.type === "error") {
+						throw new MaterialOutlineError("模型未能生成课程大纲，请检查连接和额度后重试。", 502);
 					}
-				} else if (event.type === "error") {
-					throw new MaterialOutlineError("模型未能生成课程大纲，请检查连接和额度后重试。", 502);
 				}
+				return text;
+			} finally {
+				usage.finish();
 			}
-			return text;
 		},
 	};
 }

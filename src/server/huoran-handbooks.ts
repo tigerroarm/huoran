@@ -30,6 +30,7 @@ import {
 import { learnerMemoryContext, type LearnerMemory } from "../core/learner-memory.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import { activeLearningContext } from "./huoran-memory.ts";
+import { trackLessonUsage, type LessonUsageOperation } from "./lesson-usage.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const DIR = path.join(PATHS.data, "huoran", "handbooks");
@@ -91,26 +92,36 @@ interface Completion {
 	model: string;
 }
 
-async function completeText(system: string, user: string): Promise<Completion | null> {
+async function completeText(
+	system: string,
+	user: string,
+	operation: Extract<LessonUsageOperation, "handbook_outline" | "handbook_chapter">,
+): Promise<Completion | null> {
 	const effective = effectiveSettings();
 	const strong = effective.models.strong;
 	if (!strong) return null;
 	const spec = { provider: strong.provider, id: strong.id, thinkingLevel: strong.thinkingLevel };
 	try {
-		const engine = piEngineForSpec(spec, true);
-		const stream = engine.streamFn(
-			engine.model,
-			normalizeContext({ systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }),
-			// OpenCode Go 拒绝没有会话标识的请求。讲义生成不挂在某一堂课上，但仍要带上这个标识。
-			{ sessionId: `handbook_${crypto.randomUUID()}` },
-		);
-		let text = "";
-		for await (const event of stream) {
-			if (event.type === "text_delta") text += event.delta;
-			else if (event.type === "error") return null;
+		const engine = piEngineForSpec(spec, false);
+		const usage = trackLessonUsage(operation, engine.model);
+		try {
+			const stream = engine.streamFn(
+				engine.model,
+				normalizeContext({ systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }),
+				// OpenCode Go 拒绝没有会话标识的请求。讲义生成不挂在某一堂课上，但仍要带上这个标识。
+				{ sessionId: `handbook_${crypto.randomUUID()}` },
+			);
+			let text = "";
+			for await (const event of stream) {
+				usage.observe(event);
+				if (event.type === "text_delta") text += event.delta;
+				else if (event.type === "error") return null;
+			}
+			const trimmed = text.trim();
+			return trimmed ? { text: trimmed, model: `${spec.provider}:${spec.id}` } : null;
+		} finally {
+			usage.finish();
 		}
-		const trimmed = text.trim();
-		return trimmed ? { text: trimmed, model: `${spec.provider}:${spec.id}` } : null;
 	} catch {
 		return null;
 	}
@@ -359,6 +370,7 @@ export async function createHandbook(input: {
 	const completion = await completeText(
 		OUTLINE_SYSTEM,
 		`主题：${topic}\n读者：${input.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
+		"handbook_outline",
 	);
 	if (completion) {
 		const parsed = extractJson(completion.text) as Record<string, unknown> | null;
@@ -424,6 +436,7 @@ export async function generateNextChapter(id: string): Promise<{ record: Handboo
 			`已经写完：\n${existing || "（这是第一章）"}\n\n` +
 			`现在写第 ${index + 1} 章《${item.title}》。\n这一章的目标：${item.goal}\n` +
 			`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
+			"handbook_chapter",
 		);
 		let chapter = fallbackChapter(record, index);
 		let usedModel = false;

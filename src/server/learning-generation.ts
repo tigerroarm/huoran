@@ -13,6 +13,7 @@ import {
 import { extractMaterialSections } from "./learning-material-parse.ts";
 import { LearningError } from "./learning-session.ts";
 import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
+import { trackLessonUsage } from "./lesson-usage.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const instruction = [
@@ -332,16 +333,22 @@ export async function generatePracticeQuestion(
 	const deadline = AbortSignal.any([signal, AbortSignal.timeout(80_000)]);
 	let response = "";
 	try {
-		const engine = piEngineForSpec(strong, true);
-		const stream = engine.streamFn(engine.model,
-			normalizeContext({ systemPrompt: instruction, messages: [{ role: "user", content: data, timestamp: Date.now() }] }),
-			{ sessionId: "practice_" + crypto.randomUUID(), signal: deadline, maxTokens: 4096 });
-		for await (const part of stream) {
-			if (part.type === "error") throw new Error("generation failed");
-			if (part.type === "text_delta") response += part.delta;
-			if (response.length > 32_000) throw new Error("generation too large");
+		const engine = piEngineForSpec(strong, false);
+		const usage = trackLessonUsage("practice_question", engine.model);
+		try {
+			const stream = engine.streamFn(engine.model,
+				normalizeContext({ systemPrompt: instruction, messages: [{ role: "user", content: data, timestamp: Date.now() }] }),
+				{ sessionId: "practice_" + crypto.randomUUID(), signal: deadline, maxTokens: 4096 });
+			for await (const part of stream) {
+				usage.observe(part);
+				if (part.type === "error") throw new Error("generation failed");
+				if (part.type === "text_delta") response += part.delta;
+				if (response.length > 32_000) throw new Error("generation too large");
+			}
+			deadline.throwIfAborted();
+		} finally {
+			usage.finish();
 		}
-		deadline.throwIfAborted();
 	} catch {
 		throw new LearningError(deadline.aborted ? "出题已中止，可以重新生成。" : "模型未能出题，请检查连接和额度后重试。", 502);
 	}
