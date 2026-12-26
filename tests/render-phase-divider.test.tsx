@@ -21,6 +21,7 @@ describe("PhaseChip (header)", () => {
 			["probe", "探查"],
 			["plan", "规划"],
 			["teach", "讲解"],
+			["direct", "问答"],
 		] as const) {
 			const html = renderToStaticMarkup(<PhaseChip phase={phase} />);
 			assert.ok(html.includes('data-testid="phase-chip"'));

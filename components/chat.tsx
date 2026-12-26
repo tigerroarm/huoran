@@ -278,6 +278,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
+	direct = false,
 }: {
 	chatId: string;
 	title: string;
@@ -288,6 +289,8 @@ export function Chat({
 	 *  renders no phase chip (no probe→teach arc applies) and a Practice
 	 *  tag rides the header instead. */
 	kind?: "teach" | "practice";
+	/** 首页“问答”的直接答疑会话：保留消息、工具与图解，只切换为问答状态，不展示探查/计划阶段。 */
+	direct?: boolean;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -302,6 +305,8 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 }) {
+	// 刷题标记优先；直接问答不进入系统课的探查、计划与讲解阶段。
+	const directSession = direct && kind !== "practice";
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -1817,7 +1822,7 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
+					{!directSession && planTree && (
 						<Hint label={planOpen ? "收起计划" : "打开完整计划"} side="bottom">
 							<button
 								type="button"
@@ -1848,7 +1853,8 @@ export function Chat({
 				    run behind it would lie. */}
 					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. */}
+					    instead of the phase chip. Direct Q&A has its own quiet
+					    status label; course phases stay folded from transcript. */}
 					{kind === "practice" ? (
 						<span
 							data-testid="phase-chip"
@@ -1860,7 +1866,7 @@ export function Chat({
 							练习
 						</span>
 					) : (
-						<PhaseChip phase={phases.at(-1) ?? "probe"} />
+						<PhaseChip phase={directSession ? "direct" : phases.at(-1) ?? "probe"} />
 					)}
 					<nav aria-label="学习入口" className="lh-no-drag hidden shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-muted-foreground md:flex">
 						<Link href="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">工作台</Link>
@@ -1881,7 +1887,9 @@ export function Chat({
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="新开一页"
-									description="写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"
+									description={directSession
+										? "直接写下你的问题，我会结合资料讲清楚。"
+										: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"}
 								/>
 							)}
 
@@ -1893,7 +1901,7 @@ export function Chat({
 									// PROTOCOL" §4). Key fallback: legacy transcripts (pre id-hygiene)
 									// can still hold empty ids — the index keeps keys unique for them.
 									<SubagentSteerCard key={m.id || `m-${mi}`} message={m} />
-								) : m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
+								) : !directSession && m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
 								// The probe→teach handoff wake (custom-message scheme): the
 								// PLANNING DIVIDER IS the seam (owner ruling 2026-09-26 — it
 								// replaced the "Preparing your plan…" system line; the marker
@@ -1944,7 +1952,7 @@ export function Chat({
 								</Fragment>
 							) : (
 									<Fragment key={m.id || `m-${mi}`}>
-									{m.role === "assistant" &&
+									{!directSession && m.role === "assistant" &&
 									mi > 0 &&
 									phases[mi] === "teach" &&
 									phases[mi - 1] !== "teach" &&
@@ -1972,7 +1980,7 @@ export function Chat({
 												// The step boundary where teaching begins (round 8): when
 												// the teach flip happens in a LATER step, its PhaseDivider
 												// replaces this boundary's plain hairline.
-												const teachBoundary =
+												const teachBoundary = !directSession &&
 													m.role === "assistant" &&
 													mi > 0 &&
 													phases[mi] === "teach" &&
@@ -2021,6 +2029,8 @@ export function Chat({
 													case "data-plan-block":
 														// The plan in the chat (wave 4): a frozen snapshot
 														// block — rendered as carried, never re-derived.
+														// 问答不展示计划入口，避免出现课程诊断式按钮。
+														if (directSession) return null;
 														return (
 															<PlanBlock
 																key={pi}
@@ -2161,7 +2171,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={!directSession && hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -2356,7 +2366,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{!directSession && planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
