@@ -13,6 +13,7 @@ import { MessageResponse, ToolContentResponse } from "../components/ai-elements/
 import { HostMarkdown } from "../components/host-markdown.tsx";
 import { PassiveMarkdown } from "../components/passive-markdown.tsx";
 import { allowedStudyHref } from "../components/ai-elements/study-link.tsx";
+import { validStudyDate } from "../src/core/index.ts";
 
 function documentFor(node: ReactNode): Document {
 	return parseHTML(`<html><body>${renderToStaticMarkup(<>{node}</>)}</body></html>`).document;
@@ -21,6 +22,15 @@ function documentFor(node: ReactNode): Document {
 function chat(markdown: string, props: Partial<React.ComponentProps<typeof MessageResponse>> = {}): Document {
 	return documentFor(<MessageResponse mode="static" {...props}>{markdown}</MessageResponse>);
 }
+
+describe("核心入口的日期校验", () => {
+	it("接受合法自然日并拒绝自动进位或格式错误的日期", () => {
+		for (const value of ["2024-02-29", "2027-01-20"]) assert.equal(validStudyDate(value), true, value);
+		for (const value of ["2027-02-29", "2026-02-30", "2027-1-01", "2027-01-20 ", "0000-01-01"]) {
+			assert.equal(validStudyDate(value), false, value);
+		}
+	});
+});
 
 describe("allowedStudyHref", () => {
 	const valid = [

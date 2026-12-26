@@ -3,8 +3,7 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { parseHTML } from "linkedom";
-import type { LearningSnapshot } from "../src/core/index.ts";
-import type { CourseFeedback, CourseReport } from "../src/core/course-coaching.ts";
+import type { CourseFeedback, CourseReport, LearningSnapshot } from "../src/core/index.ts";
 
 const dom = parseHTML("<html><head></head><body></body></html>");
 Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });

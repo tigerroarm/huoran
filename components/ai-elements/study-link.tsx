@@ -4,9 +4,7 @@ import type { ComponentProps } from "react";
 import type { Element, Root } from "hast";
 import { defaultComponents, type ExtraProps } from "streamdown";
 import { cn } from "@/lib/utils";
-// 复用既有纯核心日期校验，确保建议链接与学习档案使用同一套有效自然日规则。
-// eslint-disable-next-line import/no-restricted-paths -- 本次批准范围直接复用纯核心日期校验
-import { validStudyDate } from "@/src/core/study-stats";
+import { validStudyDate } from "@/src/core";
 
 // 普通聊天里的学习路径只放行这两条站内路由；不把 `/` 或其他页面整体加白。
 const STUDY_ORIGIN = "https://huoran.local";

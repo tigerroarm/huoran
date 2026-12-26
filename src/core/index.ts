@@ -121,7 +121,10 @@ export * from "./learner-memory.ts";
 export * from "./handbook.ts";
 export * from "./home-dashboard.ts";
 export * from "./learning.ts";
-export type { MaterialReference } from "./learning.ts";
 export * from "./practice-reflection.ts";
 export * from "./kb-search.ts";
 export * from "./llm-wiki.ts";
+// 学习档案、学习计划与站内学习链接共用同一套有效自然日校验（纯逻辑，浏览器与服务端共用）。
+export { validStudyDate } from "./study-stats.ts";
+// 离线报告/反馈契约仅向界面开放实际使用的类型与严格解析函数。
+export { parseCourseFeedback, parseCourseReport, type CourseFeedback, type CourseReport } from "./course-coaching.ts";

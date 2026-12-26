@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
-import type { CourseFeedback, CourseReport } from "../src/core/course-coaching.ts";
+import type { CourseFeedback, CourseReport } from "../src/core/index.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-course-coaching-"));
 const dataDir = path.join(root, "data");
@@ -22,7 +22,8 @@ globalThis.fetch = async () => {
 	throw new Error("Unexpected network in course coaching tests");
 };
 
-const { parseCourseReport, parseCourseFeedback, MAX_COACHING_TOPICS, MAX_COACHING_COMMENTS, MAX_FEEDBACK_TEXT } =
+const { parseCourseReport, parseCourseFeedback } = await import("../src/core/index.ts");
+const { MAX_COACHING_TOPICS, MAX_COACHING_COMMENTS, MAX_FEEDBACK_TEXT } =
 	await import("../src/core/course-coaching.ts");
 const { GET, POST } = await import("../app/api/huoran/learning/coaching/route.ts");
 const { runLocalCommand, withLedger } = await import("../src/server/learning-service.ts");

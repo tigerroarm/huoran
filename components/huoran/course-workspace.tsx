@@ -24,9 +24,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-// 复用核心日期校验：建议链接的有效自然日与学习档案/学习计划保持一致。
-// eslint-disable-next-line import/no-restricted-paths -- 本次批准范围直接复用纯核心日期校验
-import { validStudyDate } from "@/src/core/study-stats";
+import { validStudyDate } from "@/src/core";
 import type {
 	LearningCommand,
 	LearningCourse,

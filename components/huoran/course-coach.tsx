@@ -23,16 +23,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { LEARNING_STAGE_LABEL } from "@/src/core";
-// 课程报告/反馈契约由后端纯核心模块并行提供，按集成约定直接引用该模块。
-/* eslint-disable import/no-restricted-paths -- 已批准的课程辅导纯核心契约模块路径 */
 import {
+	LEARNING_STAGE_LABEL,
 	type CourseFeedback,
 	type CourseReport,
 	parseCourseFeedback,
 	parseCourseReport,
-} from "@/src/core/course-coaching";
-/* eslint-enable import/no-restricted-paths */
+} from "@/src/core";
 
 export type { CourseFeedback, CourseReport };
 import { downloadFile } from "../artifacts/download";
