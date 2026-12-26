@@ -96,23 +96,69 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 	}
 }
 
+const GENERATION_LOCKS_KEY = Symbol.for("huoran.learning-service.generation-locks.v1");
+const lockGlobal = globalThis as typeof globalThis & { [GENERATION_LOCKS_KEY]?: Set<string> };
+
+/** 同一进程内多个 Next 入口模块副本共享；按学习空间与知识点隔离。 */
+function acquireGenerationLock(topicId: string): (() => void) | undefined {
+	const locks = (lockGlobal[GENERATION_LOCKS_KEY] ??= new Set<string>());
+	// 包含学习空间路径，避免同一进程里的不同测试工作区或数据目录互相误伤。
+	const key = JSON.stringify([learningFile(), topicId]);
+	if (locks.has(key)) return undefined;
+	locks.add(key);
+	let active = true;
+	return () => {
+		if (!active) return;
+		active = false;
+		locks.delete(key);
+	};
+}
+
+/** 仅折叠等价空白与全半角，保留换行和词间空格，避免混同代码缩进或数学相邻符号。 */
+function questionPromptKey(prompt: string): string {
+	return prompt
+		.normalize("NFKC")
+		.replace(/\r\n?|\u2028|\u2029/g, "\n")
+		.replace(/[^\S\n]+/g, " ")
+		.trim();
+}
+
 export async function runLearningCommand(input: LearningCommand, signal: AbortSignal): Promise<LearningResult> {
 	if (input.action !== "generate") return withLedger(store => runLocalCommand(store, input, Date.now()), true);
-	const { course, topic, original } = withLedger(store => {
-		const topic = required(store.topic(input.topicId), "找不到这个知识点。");
-		const course = required(store.course(topic.courseId), "找不到这门课程。");
-		const original = input.variantOf ? required(store.question(input.variantOf), "找不到原题。")
-			: store.questions(course.id).findLast(q => q.topicId === topic.id);
-		if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
-		return { course, topic, original };
-	});
-	const question = await generatePracticeQuestion(course, topic, original?.prompt, signal);
-	return withLedger(store => {
-		if (course.sourceId) assertGeneratedMaterialCurrent(course.sourceId, question.materialRef);
-		const existing = store.questions(course.id).find(q => q.prompt.normalize("NFKC") === question.prompt.normalize("NFKC"));
-		if (existing) throw new LearningError("模型重复了已有题目，请换一道。", 409);
-		return { questionId: addPracticeQuestion(store, topic.id, question, "generated").id };
-	}, true);
+	// 网络与最终入库前都持锁；不在 SQLite 事务中等待异步，所有退出路径统一释放。
+	const release = acquireGenerationLock(input.topicId);
+	if (!release) throw new LearningError("这个知识点正在生成新题，请稍候再试。", 409);
+	try {
+		const { course, topic, original } = withLedger(store => {
+			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
+			const course = required(store.course(topic.courseId), "找不到这门课程。");
+			if (course.archivedAt !== undefined) throw new LearningError("课程已归档，无法生成新题。", 409);
+			const courseQuestions = store.questions(course.id);
+			const original = input.variantOf
+				? required(store.question(input.variantOf), "找不到原题。")
+				: courseQuestions.find(q => q.topicId === topic.id && q.source !== "generated")
+					?? courseQuestions.find(q => q.topicId === topic.id);
+			if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
+			return { course, topic, original };
+		});
+		const question = await generatePracticeQuestion(course, topic, original?.prompt, signal);
+		return withLedger(store => {
+			const currentCourse = store.course(course.id);
+			if (!currentCourse) throw new LearningError("课程已失效，无法保存新题。", 409);
+			if (currentCourse.archivedAt !== undefined) throw new LearningError("课程已归档，无法保存新题。", 409);
+			const currentTopic = store.topic(topic.id);
+			if (!currentTopic || currentTopic.courseId !== currentCourse.id) {
+				throw new LearningError("知识点已失效，无法保存新题。", 409);
+			}
+			if (currentCourse.sourceId) assertGeneratedMaterialCurrent(currentCourse.sourceId, question.materialRef);
+			const promptKey = questionPromptKey(question.prompt);
+			const existing = store.questions(currentCourse.id).find(q => questionPromptKey(q.prompt) === promptKey);
+			if (existing) throw new LearningError("模型重复了已有题目，请换一道。", 409);
+			return { questionId: addPracticeQuestion(store, currentTopic.id, question, "generated").id };
+		}, true);
+	} finally {
+		release();
+	}
 }
 
 /** 讲义与对话原题只收第一次提交，后续练习从复习页单独开题。 */
