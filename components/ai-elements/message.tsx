@@ -38,7 +38,7 @@ import {
 import { mdComponents } from "@/components/md-blocks";
 import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
-import { rehypeMarkStudyLinks, StudyMarkdownLink } from "@/components/ai-elements/study-link";
+import { rehypeMarkStudyLinks, StudyMarkdownLink, type StudyPlanLinkContext } from "@/components/ai-elements/study-link";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: LhViewMessage["role"];
@@ -335,6 +335,9 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
    * like $[n,\infty)$ as an unfinished link and appends
    * "](streamdown:incomplete-link)". */
   streaming?: boolean;
+  /** 同一条 assistant 消息内已完成 tool-study_plan 确认的站内入口；仅用于
+   * 默认聊天 Markdown 管线，不传给宿主显式覆盖的渲染配置。 */
+  studyLinkContext?: StudyPlanLinkContext;
 };
 
 // Type-only version skew: @streamdown/code bundles shiki@3 types while
@@ -407,15 +410,21 @@ const chatMarkdownComponents = { ...mdComponents, a: StudyMarkdownLink };
 const hardenIndex = rehypeEntries.findIndex(
   (entry) => Array.isArray(entry) && entry[0] === hardenPlugin
 );
-const chatRehypePlugins = [
-  ...rehypeEntries.slice(0, hardenIndex),
-  rehypeMarkStudyLinks,
-  ...rehypeEntries.slice(hardenIndex),
-  rehypeGluePunctuation,
-] as NonNullable<StreamdownProps["rehypePlugins"]>;
+function chatRehypePluginsFor(studyLinkContext?: StudyPlanLinkContext) {
+  const markerPlugin = studyLinkContext
+    ? [rehypeMarkStudyLinks, studyLinkContext]
+    : rehypeMarkStudyLinks;
+  return [
+    ...rehypeEntries.slice(0, hardenIndex),
+    markerPlugin,
+    ...rehypeEntries.slice(hardenIndex),
+    rehypeGluePunctuation,
+  ] as NonNullable<StreamdownProps["rehypePlugins"]>;
+}
+const chatRehypePlugins = chatRehypePluginsFor();
 
 export const MessageResponse = memo(
-  ({ className, children, streaming = false, mode, parseIncompleteMarkdown, components, rehypePlugins, ...props }: MessageResponseProps) => {
+  ({ className, children, streaming = false, mode, parseIncompleteMarkdown, components, rehypePlugins, studyLinkContext, ...props }: MessageResponseProps) => {
     const renderMode = mode ?? (streaming || props.isAnimating ? "streaming" : "static");
     const repair = parseIncompleteMarkdown ?? (renderMode === "streaming");
     // Streamdown's memo compares mode, but not parseIncompleteMarkdown.
@@ -429,6 +438,12 @@ export const MessageResponse = memo(
         ? transformMathDelimiters(children)
         : children;
     const defaultChatProfile = components === undefined && rehypePlugins === undefined;
+    const defaultRehypePluginsForContext = useMemo(
+      () => studyLinkContext && studyLinkContext.links.length > 0
+        ? chatRehypePluginsFor(studyLinkContext)
+        : chatRehypePlugins,
+      [studyLinkContext]
+    );
 
     return (
       <Streamdown
@@ -441,7 +456,7 @@ export const MessageResponse = memo(
         )}
         components={components ?? (defaultChatProfile ? chatMarkdownComponents : mdComponents)}
         plugins={streamdownPlugins}
-        rehypePlugins={rehypePlugins ?? (defaultChatProfile ? chatRehypePlugins : streamdownRehypePlugins)}
+        rehypePlugins={rehypePlugins ?? (defaultChatProfile ? defaultRehypePluginsForContext : streamdownRehypePlugins)}
         remend={streamdownRemend}
         mode={renderMode}
         parseIncompleteMarkdown={repair}
