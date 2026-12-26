@@ -4023,9 +4023,10 @@ describe("模拟考试报告恢复与历次成绩", () => {
 		const redoNote = document.querySelector('[data-testid="exam-report-redo-note"]');
 		assert.match(
 			redoNote?.textContent ?? "",
-			/24 小时内.*本卷已答题.*不计入独立/,
+			/24 小时内.*本卷已答题.*不算独立作答/,
 		);
-		assert.match(redoNote?.textContent ?? "", /仍可错题复做或重新开考/);
+		assert.match(redoNote?.textContent ?? "", /错题复做或重新开考不受影响/);
+		assert.doesNotMatch(redoNote?.textContent ?? "", /不计入独立|仍可/);
 		assert.ok(redoNote?.className.includes("text-[var(--text-muted)]"), "说明文案使用既有语义辅助色");
 		const report = document.querySelector('[data-testid="exam-report-panel"]');
 		assert.ok(report);

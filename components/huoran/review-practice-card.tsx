@@ -38,6 +38,7 @@ import {
 	QUESTION_SOURCE_LABEL,
 	formatOptionLetter,
 } from "./review-model";
+import { ReasoningReview } from "./reasoning-review";
 
 function isSameMaterialReference(a: MaterialReference, b: MaterialReference): boolean {
 	return a.id === b.id
@@ -1076,7 +1077,7 @@ export function ReviewPracticeCard({
 
 					{attempt.error && (
 						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
-							<span className="font-semibold">错因提示：</span>
+							<span className="font-semibold">可能的原因：</span>
 							{attempt.error}
 						</p>
 					)}
@@ -1085,6 +1086,8 @@ export function ReviewPracticeCard({
 						<span className="font-semibold">解析：</span>
 						{attempt.explanation}
 					</p>
+
+					<ReasoningReview attempt={attempt} fetchImpl={fetchImpl} className="mt-3" />
 
 					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
 					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">

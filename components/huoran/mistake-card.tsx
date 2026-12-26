@@ -24,6 +24,7 @@ import { MaterialSourceLink } from "./material-source-link";
 import { readMaterialRef } from "./material-types";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
+import { ReasoningReview } from "./reasoning-review";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
 import { MISTAKE_VIEW_ERROR, recordMistakeView, type MistakeViewSection } from "./mistake-view-record";
 
@@ -319,7 +320,7 @@ export function MistakeCard({
 					data-testid={`mistake-helped-note-${question.id}`}
 					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
 				>
-					已在提示、解法或 24 小时内重做的帮助下做对，还需稍后独立再做对一次才算订正。
+					这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。
 				</p>
 			)}
 
@@ -451,7 +452,7 @@ export function MistakeCard({
 				</div>
 			)}
 
-			{/* 主动展开后的完整复盘区：我的答案/思路、错误原因、正确解法；直接展开在卡片内，不再套一层浮卡 */}
+			{/* 主动展开后的完整复盘区：我的答案/思路、可能的原因、正确解法；直接展开在卡片内，不再套一层浮卡 */}
 			{detailsOpen && (
 				<section
 					data-testid={`mistake-solution-panel-${question.id}`}
@@ -461,7 +462,7 @@ export function MistakeCard({
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
 						<p className="mt-1 text-[var(--text-primary)]">
-							上次答错选择：
+							当时的选择：
 							<span className="font-mono font-semibold text-[var(--semantic-stuck)]">
 								{myChoiceLetter}
 							</span>
@@ -476,9 +477,9 @@ export function MistakeCard({
 					</div>
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
-						<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">错误原因</h3>
+						<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">可能的原因</h3>
 						<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
-							{attempt.error || "与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。"}
+							{attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"}
 						</p>
 						{errorPattern && (
 							<p
@@ -504,6 +505,12 @@ export function MistakeCard({
 							{attempt.explanation}
 						</p>
 					</div>
+
+					<ReasoningReview
+						attempt={attempt}
+						fetchImpl={fetchImpl}
+						className="border-t border-[var(--border-hairline)] pt-3"
+					/>
 				</section>
 			)}
 

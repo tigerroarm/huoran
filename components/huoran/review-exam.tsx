@@ -63,6 +63,7 @@ import {
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
+import { ReasoningReview } from "./reasoning-review";
 
 export interface ReviewExamProps {
 	snapshot: ReviewSnapshot;
@@ -1507,6 +1508,7 @@ export function ReviewExam({
 							onRetake={handleRetake}
 							retaking={retaking}
 							retakeError={retakeError}
+							fetchImpl={fetchImpl}
 						/>
 					) : currentQuestion && currentItem ? (
 						<ExamQuestionCard
@@ -2013,6 +2015,7 @@ function ExamReportPanel({
 	onRetake,
 	retaking,
 	retakeError,
+	fetchImpl,
 }: {
 	courseTitle: string;
 	queue: readonly ReviewQueueItem[];
@@ -2023,6 +2026,7 @@ function ExamReportPanel({
 	onRetake: () => void;
 	retaking: boolean;
 	retakeError: string | null;
+	fetchImpl?: typeof fetch;
 }) {
 	return (
 		<section
@@ -2047,7 +2051,7 @@ function ExamReportPanel({
 						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
 					</p>
 					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
-						看过本报告后，24 小时内重做本卷已答题不计入独立，仍可错题复做或重新开考。
+						看过本报告后，24 小时内重做本卷已答题不算独立作答；错题复做或重新开考不受影响。
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
@@ -2144,12 +2148,12 @@ function ExamReportPanel({
 										</span>
 										{item.question.options[attempt.answer] ? ` · ${item.question.options[attempt.answer]}` : ""}
 									</p>
-									{attempt.reasoning && (
-										<p>我的思路：{attempt.reasoning}</p>
-									)}
+									<p>
+										{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
+									</p>
 									{attempt.error && (
 										<p className="text-base leading-relaxed text-[var(--semantic-stuck)]">
-											<span className="font-semibold">错误原因：</span>
+											<span className="font-semibold">可能的原因：</span>
 											{attempt.error}
 										</p>
 									)}
@@ -2157,6 +2161,11 @@ function ExamReportPanel({
 										<span className="font-semibold">正确解法：</span>
 										{attempt.explanation}
 									</p>
+									<ReasoningReview
+										attempt={attempt}
+										fetchImpl={fetchImpl}
+										className="border-t border-[var(--border-hairline)] pt-3"
+									/>
 								</div>
 							) : (
 								<p className="mt-2 text-xs text-[var(--text-muted)]">
