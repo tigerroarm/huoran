@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
 	AlertCircleIcon,
 	AlertTriangleIcon,
+	ArchiveIcon,
 	ArrowRightIcon,
 	CheckCircle2Icon,
 	CircleDashedIcon,
@@ -59,6 +60,7 @@ export function CourseTopicList({
 	generatingIds,
 	topicErrors,
 	highlightedTopicId,
+	archived = false,
 	onGenerateQuestion,
 	onJumpToTopic,
 }: {
@@ -70,6 +72,7 @@ export function CourseTopicList({
 	generatingIds: ReadonlySet<string>;
 	topicErrors: Readonly<Record<string, string>>;
 	highlightedTopicId: string | null;
+	archived?: boolean;
 	onGenerateQuestion: (topicId: string) => Promise<void> | void;
 	onJumpToTopic: (topic: LearningTopic) => void;
 }) {
@@ -167,6 +170,17 @@ export function CourseTopicList({
 					</div>
 				)}
 			</div>
+
+			{archived && (
+				<p
+					role="note"
+					data-testid="course-topic-archived-note"
+					className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]"
+				>
+					<ArchiveIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-[var(--text-muted)]" />
+					<span>课程已归档，已暂停新练习与出题；请先恢复课程后再继续。</span>
+				</p>
+			)}
 
 			{topics.length === 0 ? (
 				<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-6 py-10 text-center">
@@ -340,27 +354,45 @@ export function CourseTopicList({
 									<div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end">
 										{questionCount > 0 ? (
 											<>
-												<Button
-													asChild
-													size="sm"
-													variant={urgent ? "default" : "outline"}
-													className="min-h-11 sm:min-h-9"
-												>
-													<Link
-														href={topicReviewHref(topic.id)}
+												{archived ? (
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														disabled
+														title="课程已归档，请先恢复课程再练习"
 														data-testid={`topic-review-${topic.id}`}
+														className="min-h-11 sm:min-h-9"
 													>
 														<span>{reviewLabel}</span>
 														<ArrowRightIcon aria-hidden="true" className="size-3.5" />
-													</Link>
-												</Button>
+													</Button>
+												) : (
+													<Button
+														asChild
+														size="sm"
+														variant={urgent ? "default" : "outline"}
+														className="min-h-11 sm:min-h-9"
+													>
+														<Link
+															href={topicReviewHref(topic.id)}
+															data-testid={`topic-review-${topic.id}`}
+														>
+															<span>{reviewLabel}</span>
+															<ArrowRightIcon aria-hidden="true" className="size-3.5" />
+														</Link>
+													</Button>
+												)}
 												<Button
 													type="button"
 													size="sm"
 													variant="ghost"
-													disabled={generating}
+													disabled={generating || archived}
+													title={archived ? "课程已归档，请先恢复课程再出题" : undefined}
 													data-testid={`topic-generate-${topic.id}`}
-													onClick={() => void onGenerateQuestion(topic.id)}
+													onClick={() => {
+														if (!archived) void onGenerateQuestion(topic.id);
+													}}
 													className="min-h-11 text-[var(--text-secondary)] sm:min-h-8"
 												>
 													{generating ? (
@@ -377,9 +409,12 @@ export function CourseTopicList({
 													type="button"
 													size="sm"
 													variant="outline"
-													disabled={generating}
+													disabled={generating || archived}
+													title={archived ? "课程已归档，请先恢复课程再出题" : undefined}
 													data-testid={`topic-generate-${topic.id}`}
-													onClick={() => void onGenerateQuestion(topic.id)}
+													onClick={() => {
+														if (!archived) void onGenerateQuestion(topic.id);
+													}}
 													className="min-h-11 sm:min-h-9"
 												>
 													{generating ? (

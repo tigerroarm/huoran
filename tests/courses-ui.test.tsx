@@ -30,6 +30,7 @@ Object.defineProperty(dom.window.HTMLInputElement.prototype, "type", {
 let focusedElement: Element | undefined;
 let currentHref = "http://localhost:3000/courses";
 const replacedUrls: string[] = [];
+const pushedUrls: string[] = [];
 
 dom.window.HTMLElement.prototype.focus = function () {
 	focusedElement = this;
@@ -67,6 +68,13 @@ const mockHistory = {
 			replacedUrls.push(`${resolved.pathname}${resolved.search}${resolved.hash}`);
 		}
 	},
+	pushState(_data: unknown, _unused: string, url?: string | URL | null) {
+		if (url != null) {
+			const resolved = new URL(String(url), currentHref);
+			currentHref = resolved.toString();
+			pushedUrls.push(`${resolved.pathname}${resolved.search}${resolved.hash}`);
+		}
+	},
 };
 
 Object.defineProperty(dom.window, "location", { configurable: true, value: mockLocation });
@@ -87,6 +95,7 @@ Object.assign(globalThis, {
 const { createRoot } = await import("react-dom/client");
 const { CourseWorkspace } = await import("../components/huoran/course-workspace.tsx");
 const { default: CoursesPage } = await import("../app/courses/page.tsx");
+const courseHelpers = await import("../components/huoran/course-helpers.ts");
 
 const originalFetch = globalThis.fetch;
 let root: ReturnType<typeof createRoot> | undefined;
@@ -230,9 +239,12 @@ function queryTestId<T extends HTMLElement = HTMLElement>(id: string): T | null 
 	return document.querySelector<T>(`[data-testid="${id}"]`);
 }
 
+const flush = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function click(id: string) {
 	await act(async () => {
 		byTestId(id).click();
+		await flush();
 	});
 }
 
@@ -263,6 +275,15 @@ async function pressEscape(target: Element) {
 	Object.defineProperty(event, "key", { value: "Escape" });
 	await act(async () => {
 		target.dispatchEvent(event);
+		await flush();
+	});
+}
+
+async function backTo(href: string) {
+	setWindowUrl(href);
+	await act(async () => {
+		dom.window.dispatchEvent(new dom.window.Event("popstate"));
+		await flush();
 	});
 }
 
@@ -284,6 +305,7 @@ afterEach(async () => {
 	host = undefined;
 	focusedElement = undefined;
 	replacedUrls.length = 0;
+	pushedUrls.length = 0;
 	setWindowUrl("http://localhost:3000/courses");
 	globalThis.fetch = originalFetch;
 });
@@ -319,6 +341,10 @@ describe("course-helpers pure contract", () => {
 		assert.equal(formatExamCountdown("2027-01-03", "2026-12-27"), "2027-01-03（还有 7 天）");
 
 		assert.equal(learningSnapshotUrl("Asia/Shanghai"), "/api/huoran/learning?timeZone=Asia%2FShanghai");
+		assert.equal(
+			learningSnapshotUrl("Asia/Shanghai", "all"),
+			"/api/huoran/learning?timeZone=Asia%2FShanghai&scope=all",
+		);
 		assert.equal(coursePackDownloadUrl("calc/1"), "/api/huoran/learning/pack?courseId=calc%2F1");
 		assert.equal(topicReviewHref("topic 1"), "/review?topic=topic%201");
 		assert.equal(courseExamHref("course+1"), "/review?mode=exam&course=course%2B1");
@@ -328,6 +354,27 @@ describe("course-helpers pure contract", () => {
 		assert.equal(resolveSelectedCourseId(courses, "missing", "course-b"), "course-b");
 		assert.equal(resolveSelectedCourseId(courses, "missing", "missing"), "course-a");
 		assert.equal(resolveSelectedCourseId([], "course-a", "course-a"), null);
+
+		const archivedCourses = [
+			{ ...courses[0]!, archivedAt: Date.UTC(2026, 11, 20) },
+			courses[1]!,
+		];
+		const split = courseHelpers.splitCourses(archivedCourses);
+		assert.deepEqual(split.active.map((course) => course.id), ["course-b"]);
+		assert.deepEqual(split.archived.map((course) => course.id), ["course-a"]);
+		assert.equal(courseHelpers.isCourseArchived(archivedCourses[0]!), true);
+		assert.equal(courseHelpers.isCourseArchived(courses[1]!), false);
+		assert.equal(resolveSelectedCourseId(archivedCourses, "missing", "missing"), "course-b");
+		assert.equal(resolveSelectedCourseId(archivedCourses, "course-a", null), "course-a");
+		assert.equal(resolveSelectedCourseId(archivedCourses, null, "course-a"), "course-a");
+		assert.equal(
+			resolveSelectedCourseId(
+				[{ ...courses[0]!, archivedAt: Date.UTC(2026, 11, 20) }],
+				"missing",
+				"missing",
+			),
+			"course-a",
+		);
 	});
 });
 
@@ -410,7 +457,7 @@ describe("CourseWorkspace UI interactions", () => {
 
 		await mountWorkspace();
 
-		assert.equal(getUrls[0], "/api/huoran/learning?timeZone=Asia%2FShanghai");
+		assert.equal(getUrls[0], "/api/huoran/learning?timeZone=Asia%2FShanghai&scope=all");
 		assert.ok(queryTestId("course-empty-state"));
 		assert.match(document.body.textContent ?? "", /还没有课程/);
 		assert.ok(!document.body.textContent!.includes("真实作答证据"));
@@ -475,10 +522,11 @@ describe("CourseWorkspace UI interactions", () => {
 		});
 		assert.equal(document.activeElement, byTestId("course-topic-row-topic-b1"));
 
-		// 切换到另一门课程时同步地址栏 ?id=。
+		// 切换到另一门课程时写入历史并同步地址栏 ?id=。
 		await click("course-item-course-a");
 		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
-		assert.equal(replacedUrls.at(-1), "/courses?id=course-a");
+		assert.equal(pushedUrls.at(-1), "/courses?id=course-a");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
 	});
 
 	test("无题知识点按需生成：失败时展示错误反例，重试成功后立即出现 /review?topic= 入口", async () => {
@@ -717,5 +765,354 @@ describe("CourseWorkspace UI interactions", () => {
 		await click("course-retry-load");
 		assert.equal(queryTestId("course-load-error"), null);
 		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+	});
+
+	test("归档当前课程：确认一次说明保留记录与隐藏计划，失败可重试，归档后禁练并保留导出与记录", async () => {
+		const snapshot = sampleSnapshot();
+		const posts: LearningCommand[] = [];
+		let gets = 0;
+		let archiveAttempts = 0;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				gets += 1;
+				assert.equal(url, "/api/huoran/learning?timeZone=Asia%2FShanghai&scope=all");
+				return Response.json(snapshot);
+			}
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			posts.push(body);
+			assert.deepEqual(body, { action: "archive", courseId: "course-b", archived: true });
+			archiveAttempts += 1;
+			if (archiveAttempts === 1) {
+				return Response.json({ error: "归档写入失败" }, { status: 500 });
+			}
+			snapshot.courses.find((course) => course.id === "course-b")!.archivedAt = Date.UTC(
+				2026,
+				11,
+				27,
+				10,
+				0,
+				0,
+			);
+			return Response.json({ courseId: "course-b" });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+		assert.equal(gets, 1);
+		assert.equal(queryTestId("course-archived-list"), null);
+		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), "/review?topic=topic-b2");
+
+		await click("course-archive-toggle");
+		assert.equal(posts.length, 0);
+		const confirm = byTestId("course-archive-confirm");
+		assert.match(confirm.textContent ?? "", /保留课程与全部学习记录/);
+		assert.match(confirm.textContent ?? "", /从学习计划中隐藏/);
+		assert.equal(document.activeElement, byTestId("course-archive-confirm-button"));
+
+		await pressEscape(byTestId("course-archive-confirm-button"));
+		assert.equal(queryTestId("course-archive-confirm"), null);
+		assert.equal(posts.length, 0);
+		assert.equal(document.activeElement, byTestId("course-archive-toggle"));
+
+		await click("course-archive-toggle");
+		await click("course-archive-cancel");
+		assert.equal(queryTestId("course-archive-confirm"), null);
+		assert.equal(posts.length, 0);
+		assert.equal(document.activeElement, byTestId("course-archive-toggle"));
+
+		await click("course-archive-toggle");
+		await click("course-archive-confirm-button");
+		assert.match(byTestId("course-archive-error").textContent ?? "", /归档写入失败/);
+		assert.equal(gets, 1);
+		assert.equal(posts.length, 1);
+		assert.ok(queryTestId("course-archive-confirm"));
+
+		await click("course-archive-confirm-button");
+		assert.equal(posts.length, 2);
+		assert.equal(gets, 2);
+		assert.equal(queryTestId("course-item-course-b"), null);
+		assert.ok(queryTestId("course-archived-list"));
+		assert.ok(queryTestId("course-archived-item-course-b"));
+		assert.match(byTestId("course-archived-row-course-b").textContent ?? "", /归档于 2026-12-27/);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.match(byTestId("course-archived-notice").textContent ?? "", /学习记录已保留/);
+		assert.match(byTestId("course-archived-notice").textContent ?? "", /恢复课程/);
+		assert.equal(queryTestId("course-archive-toggle"), null);
+		assert.equal(queryTestId("course-exam-link"), null);
+		assert.equal(queryTestId("course-edit-toggle"), null);
+		assert.equal(
+			byTestId("course-export-pack").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+		assert.equal(
+			byTestId("course-archived-export-course-b").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+		assert.equal(byTestId("topic-review-topic-b2").tagName, "BUTTON");
+		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), null);
+		assert.equal(byTestId<HTMLButtonElement>("topic-review-topic-b2").disabled, true);
+		assert.equal(byTestId<HTMLButtonElement>("topic-generate-topic-b3").disabled, true);
+		assert.match(byTestId("course-topic-archived-note").textContent ?? "", /先恢复课程/);
+		assert.match(byTestId("topic-reason-topic-b2").textContent ?? "", /切线斜率/);
+		assert.ok(byTestId("course-report-toggle"));
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已归档课程「微积分 · 导数基础」/);
+		assert.equal(document.activeElement, byTestId("course-detail-restore"));
+
+		// 已归档不得继续新练习或按需出题。
+		await click("topic-generate-topic-b3");
+		assert.equal(posts.length, 2);
+		assert.equal(gets, 2);
+	});
+
+	test("已归档列表紧凑展示并支持恢复与导出；恢复失败保留错误，成功后回到在学", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.courses.find((course) => course.id === "course-b")!.archivedAt = Date.UTC(
+			2026,
+			11,
+			20,
+			4,
+			0,
+			0,
+		);
+		const posts: LearningCommand[] = [];
+		let gets = 0;
+		let restoreAttempts = 0;
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				gets += 1;
+				assert.equal(url, "/api/huoran/learning?timeZone=Asia%2FShanghai&scope=all");
+				return Response.json(snapshot);
+			}
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			posts.push(body);
+			assert.deepEqual(body, { action: "archive", courseId: "course-b", archived: false });
+			restoreAttempts += 1;
+			if (restoreAttempts === 1) throw new Error("offline");
+			if (restoreAttempts === 2) {
+				return Response.json({ error: "恢复写入失败" }, { status: 503 });
+			}
+			delete snapshot.courses.find((course) => course.id === "course-b")!.archivedAt;
+			return Response.json({ courseId: "course-b" });
+		};
+
+		await mountWorkspace();
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.ok(queryTestId("course-archived-list"));
+		assert.equal(queryTestId("course-item-course-b"), null);
+		assert.equal(
+			byTestId("course-archived-export-course-b").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+
+		await click("course-archived-item-course-b");
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(pushedUrls.at(-1), "/courses?id=course-b");
+		assert.ok(queryTestId("course-archived-notice"));
+		assert.equal(queryTestId("course-exam-link"), null);
+		assert.equal(byTestId("topic-review-topic-b2").tagName, "BUTTON");
+		assert.equal(byTestId<HTMLButtonElement>("topic-review-topic-b2").disabled, true);
+
+		// 网络失败：保留归档行与错误，可重试。
+		await click("course-archived-restore-course-b");
+		assert.match(
+			byTestId("course-restore-error-course-b").textContent ?? "",
+			/网络连接失败，课程尚未恢复/,
+		);
+		assert.match(
+			byTestId("course-detail-restore-error").textContent ?? "",
+			/网络连接失败，课程尚未恢复/,
+		);
+		assert.ok(queryTestId("course-archived-list"));
+		assert.equal(gets, 1);
+
+		// 服务端失败：保留服务端错误。
+		await click("course-archived-restore-course-b");
+		assert.match(byTestId("course-restore-error-course-b").textContent ?? "", /恢复写入失败/);
+		assert.equal(gets, 1);
+
+		await click("course-archived-restore-course-b");
+		assert.equal(posts.length, 3);
+		assert.equal(gets, 2);
+		assert.equal(queryTestId("course-archived-list"), null);
+		assert.equal(queryTestId("course-archived-notice"), null);
+		assert.equal(queryTestId("course-detail-restore"), null);
+		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+		assert.equal(
+			byTestId("course-exam-link").getAttribute("href"),
+			"/review?mode=exam&course=course-b",
+		);
+		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), "/review?topic=topic-b2");
+		assert.equal(byTestId<HTMLButtonElement>("topic-generate-topic-b3").disabled, false);
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已恢复课程「微积分 · 导数基础」/);
+		assert.equal(document.activeElement, byTestId("course-item-course-b"));
+	});
+
+	test("在学课程全部归档时仍保留恢复入口，恢复后重新出现在学列表", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.courses = snapshot.courses.filter((course) => course.id === "course-b");
+		snapshot.courses[0]!.archivedAt = Date.UTC(2026, 11, 22, 4, 0, 0);
+		const posts: LearningCommand[] = [];
+		let gets = 0;
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") {
+				gets += 1;
+				return Response.json(snapshot);
+			}
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			posts.push(body);
+			assert.deepEqual(body, { action: "archive", courseId: "course-b", archived: false });
+			delete snapshot.courses[0]!.archivedAt;
+			return Response.json({ courseId: "course-b" });
+		};
+
+		await mountWorkspace();
+		assert.equal(queryTestId("course-empty-state"), null);
+		assert.ok(queryTestId("course-active-empty"));
+		assert.ok(queryTestId("course-archived-list"));
+		assert.equal(queryTestId("course-item-course-b"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.ok(queryTestId("course-archived-notice"));
+		assert.ok(queryTestId("course-detail-restore"));
+		assert.match(document.body.textContent ?? "", /在学课程已全部归档（1 门）/);
+		assert.equal(queryTestId("course-exam-link"), null);
+
+		await click("course-detail-restore");
+		assert.equal(posts.length, 1);
+		assert.equal(gets, 2);
+		assert.equal(queryTestId("course-archived-list"), null);
+		assert.equal(queryTestId("course-active-empty"), null);
+		assert.equal(queryTestId("course-archived-notice"), null);
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+		assert.ok(byTestId("course-exam-link").getAttribute("href"));
+	});
+
+	test("切换在学/已归档课程写入 URL，后退与失效 id 回退有效", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.courses.push({
+			id: "course-c",
+			title: "概率论",
+			goal: "掌握条件概率",
+			minutes: 20,
+			createdAt: Date.UTC(2026, 11, 10),
+			archivedAt: Date.UTC(2026, 11, 21, 8, 0, 0),
+		});
+		snapshot.topics.push({
+			id: "topic-c1",
+			courseId: "course-c",
+			title: "条件概率",
+			stage: "new",
+			attempts: 0,
+			independentCorrect: 0,
+			activeErrors: 0,
+			reason: "尚未作答。",
+			prerequisites: [],
+		});
+		globalThis.fetch = async () => Response.json(snapshot);
+		setWindowUrl("http://localhost:3000/courses?id=course-b");
+		await mountWorkspace();
+		assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+		assert.equal(byTestId("course-item-course-b").getAttribute("aria-current"), "true");
+
+		await click("course-item-course-a");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(pushedUrls.at(-1), "/courses?id=course-a");
+
+		await click("course-archived-item-course-c");
+		assert.equal(byTestId("course-detail-title").textContent, "概率论");
+		assert.equal(pushedUrls.at(-1), "/courses?id=course-c");
+		assert.ok(queryTestId("course-archived-notice"));
+
+		await backTo("/courses?id=course-a");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(byTestId("course-item-course-a").getAttribute("aria-current"), "true");
+
+		await backTo("/courses?id=course-c");
+		assert.equal(byTestId("course-detail-title").textContent, "概率论");
+		assert.ok(queryTestId("course-archived-notice"));
+
+		await backTo("/courses");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-a");
+
+		await backTo("/courses?id=missing");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+	});
+
+	test("慢回包不会覆盖更新的快照或当前课程选择", async () => {
+		const base = sampleSnapshot();
+		const stale = sampleSnapshot();
+		const newer = sampleSnapshot();
+		newer.questions.push(
+			{
+				id: "q-a1",
+				topicId: "topic-a1",
+				prompt: "矩阵乘法的行乘列规则是什么？",
+				options: ["行乘列", "列乘行", "对应元素相加", "行列式相乘"],
+				source: "generated",
+				hasHint: true,
+			},
+			{
+				id: "q-b3",
+				topicId: "topic-b3",
+				prompt: "链式法则如何求复合函数导数？",
+				options: ["外层导数乘内层导数", "内层导数相加", "外层导数加内层导数", "只求外层导数"],
+				source: "generated",
+				hasHint: true,
+			},
+		);
+		let gets = 0;
+		const posts: LearningCommand[] = [];
+		let resolveSlow!: (response: Response) => void;
+		const slowPromise = new Promise<Response>((resolve) => {
+			resolveSlow = resolve;
+		});
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				gets += 1;
+				if (gets === 1) return Response.json(base);
+				if (gets === 2) return slowPromise;
+				assert.equal(gets, 3);
+				return Response.json(newer);
+			}
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as LearningCommand;
+			posts.push(body);
+			if (body.action === "generate") {
+				return Response.json({ questionId: `q-${body.topicId}` });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+		assert.equal(gets, 1);
+		assert.equal(queryTestId("topic-review-topic-b3"), null);
+
+		await click("topic-generate-topic-b3");
+		assert.equal(posts.length, 1);
+		assert.equal(gets, 2);
+
+		await click("course-item-course-a");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+		await click("topic-generate-topic-a1");
+		assert.equal(posts.length, 2);
+		assert.equal(gets, 3);
+		assert.equal(byTestId("topic-review-topic-a1").getAttribute("href"), "/review?topic=topic-a1");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+
+		await act(async () => {
+			resolveSlow(Response.json(stale));
+			await flush(10);
+		});
+		assert.equal(byTestId("topic-review-topic-a1").getAttribute("href"), "/review?topic=topic-a1");
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(byTestId("course-item-course-a").getAttribute("aria-current"), "true");
+		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
 	});
 });

@@ -66,9 +66,10 @@ export function detectTimeZone(): string {
 	return "UTC";
 }
 
-/** 构造学习快照读取地址（GET /api/huoran/learning?timeZone=IANA）。 */
-export function learningSnapshotUrl(timeZone: string): string {
-	return `/api/huoran/learning?timeZone=${encodeURIComponent(timeZone)}`;
+/** 构造学习快照读取地址；scope=all 时返回包含已归档课程的标准快照。 */
+export function learningSnapshotUrl(timeZone: string, scope?: "all"): string {
+	const base = `/api/huoran/learning?timeZone=${encodeURIComponent(timeZone)}`;
+	return scope === "all" ? `${base}&scope=all` : base;
 }
 
 /** 构造课程包导出下载地址（GET /api/huoran/learning/pack?courseId=xxx）。 */
@@ -86,7 +87,26 @@ export function courseExamHref(courseId: string): string {
 	return `/review?mode=exam&course=${encodeURIComponent(courseId)}`;
 }
 
-/** 根据 URL 指定的 id 与当前选中项，确定应选中的课程 id。 */
+/** 已归档课程仍保留在 scope=all 快照中，以 archivedAt 时间戳标记。 */
+export function isCourseArchived(course: Pick<LearningCourse, "archivedAt">): boolean {
+	return typeof course.archivedAt === "number" && Number.isFinite(course.archivedAt);
+}
+
+/** 把快照课程拆成在学与已归档两组，保持服务端返回顺序。 */
+export function splitCourses(courses: readonly LearningCourse[]): {
+	active: LearningCourse[];
+	archived: LearningCourse[];
+} {
+	const active: LearningCourse[] = [];
+	const archived: LearningCourse[] = [];
+	for (const course of courses) {
+		if (isCourseArchived(course)) archived.push(course);
+		else active.push(course);
+	}
+	return { active, archived };
+}
+
+/** 根据 URL/当前选中项解析课程 id：显式选择可为已归档，默认回退优先在学课程。 */
 export function resolveSelectedCourseId(
 	courses: readonly LearningCourse[],
 	preferredId?: string | null,
@@ -95,7 +115,7 @@ export function resolveSelectedCourseId(
 	if (courses.length === 0) return null;
 	if (preferredId && courses.some((course) => course.id === preferredId)) return preferredId;
 	if (currentId && courses.some((course) => course.id === currentId)) return currentId;
-	return courses[0]?.id ?? null;
+	return courses.find((course) => !isCourseArchived(course))?.id ?? courses[0]?.id ?? null;
 }
 
 /** 按学习者当地日历日期（YYYY-MM-DD）计算距考试日的天数差，避免跨时区偏差。 */
@@ -209,8 +229,16 @@ export function readCourseIdFromWindow(): string | null {
 	return id && id.trim().length > 0 ? id.trim() : null;
 }
 
-export function syncCourseIdToUrl(courseId: string | null): void {
-	if (typeof window === "undefined" || !window.history?.replaceState) return;
+export function syncCourseIdToUrl(
+	courseId: string | null,
+	mode: "replace" | "push" = "replace",
+): void {
+	if (typeof window === "undefined" || !window.history) return;
+	const update =
+		mode === "push"
+			? window.history.pushState ?? window.history.replaceState
+			: window.history.replaceState;
+	if (typeof update !== "function") return;
 	try {
 		const url = new URL(window.location.href);
 		if (url.protocol !== "http:" && url.protocol !== "https:") return;
@@ -221,7 +249,8 @@ export function syncCourseIdToUrl(courseId: string | null): void {
 		}
 		const next = `${url.pathname}${url.search}${url.hash}`;
 		if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
-			window.history.replaceState(null, "", next);
+			// 用户切换课程写入历史记录，浏览器前进/后退可回到上一门课程。
+			update.call(window.history, null, "", next);
 		}
 	} catch {
 		// 非标准 URL 环境下忽略地址栏同步，不影响页面状态。

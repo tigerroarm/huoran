@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
+	ArchiveIcon,
+	ArchiveRestoreIcon,
 	BookOpenIcon,
 	BrainIcon,
 	CalendarIcon,
@@ -24,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type {
 	LearningCommand,
+	LearningCourse,
 	LearningCourseInput,
 	LearningResult,
 	LearningSnapshot,
@@ -35,13 +38,16 @@ import {
 	coursePackDownloadUrl,
 	detectTimeZone,
 	formatExamCountdown,
+	isCourseArchived,
 	learningSnapshotUrl,
 	readApiError,
 	readCourseIdFromWindow,
 	resolveSelectedCourseId,
+	splitCourses,
 	summarizeCourse,
 	syncCourseIdToUrl,
 } from "./course-helpers";
+import { ArchiveConfirmPanel, ArchivedCourseList } from "./course-archive";
 import {
 	CourseCreateForm,
 	CourseEditForm,
@@ -117,37 +123,64 @@ export function CourseWorkspace({
 	const [generatingIds, setGeneratingIds] = useState<Set<string>>(() => new Set());
 	const [topicErrors, setTopicErrors] = useState<Record<string, string>>({});
 	const [highlightedTopicId, setHighlightedTopicId] = useState<string | null>(null);
+	const [archiveConfirmingId, setArchiveConfirmingId] = useState<string | null>(null);
+	const [archiveBusyId, setArchiveBusyId] = useState<string | null>(null);
+	const [archiveErrors, setArchiveErrors] = useState<Record<string, string>>({});
 
 	const createTriggerRef = useRef<HTMLButtonElement>(null);
 	const importTriggerRef = useRef<HTMLButtonElement>(null);
 	const editTriggerRef = useRef<HTMLButtonElement>(null);
+	const archiveTriggerRef = useRef<HTMLButtonElement>(null);
+	const archiveConfirmRef = useRef<HTMLButtonElement>(null);
+	const archiveFocusReturnRef = useRef(false);
+	const pendingFocusCourseIdRef = useRef<string | null>(null);
 	const selectedIdRef = useRef<string | null>(selectedId);
 	selectedIdRef.current = selectedId;
+	const snapshotRequestSeqRef = useRef(0);
+	const snapshotAbortRef = useRef<AbortController | null>(null);
+	const archiveBusyRef = useRef<string | null>(null);
 
 	const fetchSnapshot = useCallback(
 		async (preferredId?: string | null) => {
+			const requestId = ++snapshotRequestSeqRef.current;
+			snapshotAbortRef.current?.abort();
+			const controller = new AbortController();
+			snapshotAbortRef.current = controller;
 			setLoadError(null);
 			try {
-				const response = await fetch(learningSnapshotUrl(timeZone), { cache: "no-store" });
+				const response = await fetch(learningSnapshotUrl(timeZone, "all"), {
+					cache: "no-store",
+					signal: controller.signal,
+				});
+				if (requestId !== snapshotRequestSeqRef.current) return null;
 				if (!response.ok) {
-					setLoadError(await readApiError(response, "无法载入课程数据"));
+					const message = await readApiError(response, "无法载入课程数据");
+					if (requestId !== snapshotRequestSeqRef.current) return null;
+					setLoadError(message);
 					return null;
 				}
 				const data = (await response.json()) as LearningSnapshot;
+				// 慢回包不得覆盖更新的快照与选中态。
+				if (requestId !== snapshotRequestSeqRef.current) return null;
 				setSnapshot(data);
 				const nextId = resolveSelectedCourseId(
 					data.courses,
 					preferredId ?? readCourseIdFromWindow(),
 					selectedIdRef.current,
 				);
+				selectedIdRef.current = nextId;
 				setSelectedId(nextId);
 				if (nextId) syncCourseIdToUrl(nextId);
 				return data;
 			} catch {
+				if (requestId !== snapshotRequestSeqRef.current || controller.signal.aborted) return null;
 				setLoadError("网络连接失败，暂时无法载入课程数据。");
 				return null;
 			} finally {
-				setLoading(false);
+				if (requestId === snapshotRequestSeqRef.current) {
+					setLoading(false);
+					snapshotAbortRef.current = null;
+				}
 			}
 		},
 		[timeZone],
@@ -158,20 +191,67 @@ export function CourseWorkspace({
 		void fetchSnapshot(requested);
 	}, [fetchSnapshot, initialCourseId]);
 
-	// 响应浏览器前进/后退对 ?id= 的切换。
+	useEffect(() => {
+		return () => {
+			snapshotAbortRef.current?.abort();
+			snapshotRequestSeqRef.current += 1;
+		};
+	}, []);
+
+	// 响应浏览器前进/后退对 ?id= 的切换，并为缺失/失效的 id 回退到在学课程。
 	useEffect(() => {
 		const onPopState = () => {
+			if (!snapshot) return;
 			const urlId = readCourseIdFromWindow();
-			if (!urlId || !snapshot) return;
-			if (snapshot.courses.some((course) => course.id === urlId)) {
-				setSelectedId(urlId);
-				setEditingCourseId(null);
-				setEditError(null);
-			}
+			const resolvedId = resolveSelectedCourseId(snapshot.courses, urlId, null);
+			if (!resolvedId) return;
+			selectedIdRef.current = resolvedId;
+			setSelectedId(resolvedId);
+			setEditingCourseId(null);
+			setEditDraft(null);
+			setEditError(null);
+			setArchiveConfirmingId(null);
+			setHighlightedTopicId(null);
+			if (resolvedId !== urlId) syncCourseIdToUrl(resolvedId);
 		};
 		window.addEventListener("popstate", onPopState);
 		return () => window.removeEventListener("popstate", onPopState);
 	}, [snapshot]);
+
+	// 归档确认面板打开时聚焦确认按钮；取消或 Esc 关闭后归还触发按钮焦点。
+	useEffect(() => {
+		if (archiveConfirmingId) {
+			archiveConfirmRef.current?.focus();
+		} else if (archiveFocusReturnRef.current) {
+			archiveFocusReturnRef.current = false;
+			archiveTriggerRef.current?.focus();
+		}
+	}, [archiveConfirmingId]);
+
+	useEffect(() => {
+		if (archiveConfirmingId && archiveConfirmingId !== selectedId) {
+			setArchiveConfirmingId(null);
+		}
+	}, [archiveConfirmingId, selectedId]);
+
+	// 归档/恢复后把焦点移到可见的课程入口，避免按钮移除后焦点丢失。
+	useEffect(() => {
+		const courseId = pendingFocusCourseIdRef.current;
+		if (!courseId || archiveBusyId) return;
+		const activeItem = document.getElementById(`course-item-${courseId}`);
+		if (activeItem) {
+			pendingFocusCourseIdRef.current = null;
+			activeItem.focus();
+			return;
+		}
+		const detailRestore = document.querySelector<HTMLButtonElement>(
+			'[data-testid="course-detail-restore"]',
+		);
+		if (detailRestore && selectedId === courseId) {
+			pendingFocusCourseIdRef.current = null;
+			detailRestore.focus();
+		}
+	}, [snapshot, selectedId, archiveBusyId]);
 
 	const postCommand = useCallback(async (command: LearningCommand, fallbackError: string) => {
 		const response = await fetch("/api/huoran/learning", {
@@ -187,12 +267,77 @@ export function CourseWorkspace({
 	}, []);
 
 	const selectCourse = (courseId: string) => {
+		const changed = selectedIdRef.current !== courseId;
+		selectedIdRef.current = courseId;
 		setSelectedId(courseId);
-		syncCourseIdToUrl(courseId);
+		if (changed) syncCourseIdToUrl(courseId, "push");
 		setEditingCourseId(null);
 		setEditDraft(null);
 		setEditError(null);
+		setArchiveConfirmingId(null);
 		setHighlightedTopicId(null);
+	};
+
+	const clearArchiveError = (courseId: string) => {
+		setArchiveErrors((prev) => {
+			if (!(courseId in prev)) return prev;
+			const next = { ...prev };
+			delete next[courseId];
+			return next;
+		});
+	};
+
+	const closeArchiveConfirm = () => {
+		if (archiveBusyId) return;
+		archiveFocusReturnRef.current = true;
+		if (archiveConfirmingId) clearArchiveError(archiveConfirmingId);
+		setArchiveConfirmingId(null);
+	};
+
+	const handleArchiveCourse = async (course: LearningCourse, archived: boolean) => {
+		if (archiveBusyRef.current) return;
+		archiveBusyRef.current = course.id;
+		if (!archived) setArchiveConfirmingId(null);
+		setArchiveBusyId(course.id);
+		clearArchiveError(course.id);
+		setPageError(null);
+		setStatusMessage(null);
+		try {
+			const res = await postCommand(
+				{ action: "archive", courseId: course.id, archived },
+				archived ? "归档课程失败" : "恢复课程失败",
+			);
+			if (!res.ok) {
+				setArchiveErrors((prev) => ({ ...prev, [course.id]: res.error }));
+				return;
+			}
+			await fetchSnapshot();
+			if (archived) {
+				if (selectedIdRef.current === course.id) {
+					pendingFocusCourseIdRef.current = course.id;
+				}
+				setArchiveConfirmingId(null);
+				setEditingCourseId(null);
+				setEditDraft(null);
+				setEditError(null);
+				setStatusMessage(
+					`已归档课程「${course.title}」，学习记录已保留并从计划隐藏；可在已归档课程中恢复。`,
+				);
+			} else {
+				pendingFocusCourseIdRef.current = course.id;
+				setStatusMessage(`已恢复课程「${course.title}」，已重新加入学习计划，可继续练习。`);
+			}
+		} catch {
+			setArchiveErrors((prev) => ({
+				...prev,
+				[course.id]: archived
+					? "网络连接失败，课程尚未归档，请重试。"
+					: "网络连接失败，课程尚未恢复，请重试。",
+			}));
+		} finally {
+			archiveBusyRef.current = null;
+			setArchiveBusyId(null);
+		}
 	};
 
 	const closeTopPanel = (panel: OpenPanel) => {
@@ -249,7 +394,7 @@ export function CourseWorkspace({
 			}
 			setEditingCourseId(null);
 			setEditDraft(null);
-			await fetchSnapshot(payload.courseId);
+			await fetchSnapshot();
 			setStatusMessage(`已更新课程「${payload.title}」的目标与计划。`);
 			editTriggerRef.current?.focus();
 		} catch {
@@ -315,6 +460,8 @@ export function CourseWorkspace({
 	};
 
 	const handleGenerateQuestion = async (topicId: string) => {
+		const currentCourse = snapshot?.courses.find((course) => course.id === selectedIdRef.current);
+		if (currentCourse && isCourseArchived(currentCourse)) return;
 		if (generatingIds.has(topicId)) return;
 		setGeneratingIds((prev) => new Set(prev).add(topicId));
 		setTopicErrors((prev) => {
@@ -330,7 +477,7 @@ export function CourseWorkspace({
 				setTopicErrors((prev) => ({ ...prev, [topicId]: res.error }));
 				return;
 			}
-			const updated = await fetchSnapshot(selectedIdRef.current);
+			const updated = await fetchSnapshot();
 			const topicTitle = updated?.topics.find((item) => item.id === topicId)?.title;
 			setStatusMessage(topicTitle ? `已为「${topicTitle}」生成练习题，可直接进入练习。` : "已生成练习题。");
 		} catch {
@@ -365,7 +512,13 @@ export function CourseWorkspace({
 
 	const nowMs = Date.now();
 	const courses = snapshot?.courses ?? [];
-	const selectedCourse = courses.find((course) => course.id === selectedId) ?? courses[0] ?? null;
+	const { active: activeCourses, archived: archivedCourses } = useMemo(
+		() => splitCourses(snapshot?.courses ?? []),
+		[snapshot],
+	);
+	const selectedCourse =
+		courses.find((course) => course.id === selectedId) ?? activeCourses[0] ?? archivedCourses[0] ?? null;
+	const isSelectedArchived = Boolean(selectedCourse && isCourseArchived(selectedCourse));
 
 	const selectedTopics = useMemo(() => {
 		if (!snapshot || !selectedCourse) return [];
@@ -384,13 +537,22 @@ export function CourseWorkspace({
 		);
 	}, [snapshot, selectedCourse, nowMs]);
 
-	const isEditingSelected = Boolean(selectedCourse && editingCourseId === selectedCourse.id && editDraft);
+	const isEditingSelected = Boolean(
+		selectedCourse && !isSelectedArchived && editingCourseId === selectedCourse.id && editDraft,
+	);
+	const isArchiveConfirming = Boolean(
+		selectedCourse && !isSelectedArchived && archiveConfirmingId === selectedCourse.id,
+	);
 
 	const headerSummary = useMemo(() => {
 		if (!snapshot) return "正在读取课程…";
-		if (snapshot.courses.length === 0) return "还没有课程";
-		return `共 ${snapshot.courses.length} 门课程 · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道`;
-	}, [snapshot]);
+		if (courses.length === 0) return "还没有课程";
+		if (activeCourses.length === 0) {
+			return `在学课程已全部归档（${archivedCourses.length} 门） · 可在已归档课程中恢复`;
+		}
+		const archivedNote = archivedCourses.length > 0 ? ` · 已归档 ${archivedCourses.length} 门` : "";
+		return `共 ${activeCourses.length} 门课程${archivedNote} · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道`;
+	}, [activeCourses.length, archivedCourses.length, courses.length, snapshot]);
 
 	return (
 		<div className="space-y-6">
@@ -584,7 +746,7 @@ export function CourseWorkspace({
 						data-testid="course-retry-load"
 						onClick={() => {
 							setLoading(true);
-							void fetchSnapshot(selectedId);
+							void fetchSnapshot();
 						}}
 						className="mt-4 min-h-11 sm:min-h-9"
 					>
@@ -625,66 +787,88 @@ export function CourseWorkspace({
 					<aside aria-label="课程列表" className="space-y-4 lg:sticky lg:top-6">
 						<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3">
 							<div className="flex items-center justify-between px-2 pb-2">
-								<h2 className="text-xs font-medium text-[var(--text-muted)]">全部课程</h2>
+								<h2 className="text-xs font-medium text-[var(--text-muted)]">
+									{archivedCourses.length > 0 ? "在学课程" : "全部课程"}
+								</h2>
 								<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-									{courses.length}
+									{activeCourses.length}
 								</span>
 							</div>
 
-							<ul data-testid="course-list" className="space-y-1">
-								{courses.map((course) => {
-									const active = selectedCourse?.id === course.id;
-									const summary = snapshot
-										? summarizeCourse(
-												course,
-												snapshot.topics,
-												snapshot.questions,
-												snapshot.mistakes,
-												snapshot.date,
-												nowMs,
-											)
-										: null;
-									return (
-										<li key={course.id}>
-											<button
-												type="button"
-												data-testid={`course-item-${course.id}`}
-												aria-current={active ? "true" : undefined}
-												onClick={() => selectCourse(course.id)}
-												className={cn(
-													"flex min-h-11 w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors",
-													active
-														? "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
-														: "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
-												)}
-											>
-												<span className="break-words text-sm font-medium leading-snug text-[var(--text-primary)]">
-													{course.title}
-												</span>
-												{summary && (
-													<span className="lh-tabular flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)]">
-														<span>
-															已掌握 {summary.masteredCount}/{summary.totalTopics}
-														</span>
-														<span>· {course.minutes} 分钟/天</span>
-														{summary.dueCount > 0 && (
-															<span className="text-[var(--semantic-stuck)]">
-																· 到期 {summary.dueCount}
-															</span>
-														)}
-														{summary.openErrorCount > 0 && (
-															<span className="text-[var(--semantic-stuck)]">
-																· 错题 {summary.openErrorCount}
-															</span>
-														)}
+							{activeCourses.length === 0 ? (
+								<p
+									data-testid="course-active-empty"
+									className="px-2 py-3 text-xs leading-relaxed text-[var(--text-secondary)]"
+								>
+									暂无在学课程。可从下方已归档课程恢复，或新建/导入课程。
+								</p>
+							) : (
+								<ul data-testid="course-list" className="space-y-1">
+									{activeCourses.map((course) => {
+										const active = selectedCourse?.id === course.id;
+										const summary = snapshot
+											? summarizeCourse(
+													course,
+													snapshot.topics,
+													snapshot.questions,
+													snapshot.mistakes,
+													snapshot.date,
+													nowMs,
+												)
+											: null;
+										return (
+											<li key={course.id}>
+												<button
+													id={`course-item-${course.id}`}
+													type="button"
+													data-testid={`course-item-${course.id}`}
+													aria-current={active ? "true" : undefined}
+													onClick={() => selectCourse(course.id)}
+													className={cn(
+														"flex min-h-11 w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors",
+														active
+															? "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+															: "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+													)}
+												>
+													<span className="break-words text-sm font-medium leading-snug text-[var(--text-primary)]">
+														{course.title}
 													</span>
-												)}
-											</button>
-										</li>
-									);
-								})}
-							</ul>
+													{summary && (
+														<span className="lh-tabular flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-muted)]">
+															<span>
+																已掌握 {summary.masteredCount}/{summary.totalTopics}
+															</span>
+															<span>· {course.minutes} 分钟/天</span>
+															{summary.dueCount > 0 && (
+																<span className="text-[var(--semantic-stuck)]">
+																	· 到期 {summary.dueCount}
+																</span>
+															)}
+															{summary.openErrorCount > 0 && (
+																<span className="text-[var(--semantic-stuck)]">
+																	· 错题 {summary.openErrorCount}
+																</span>
+															)}
+														</span>
+													)}
+												</button>
+											</li>
+										);
+									})}
+								</ul>
+							)}
 						</div>
+
+						<ArchivedCourseList
+							courses={archivedCourses}
+							selectedId={selectedCourse?.id ?? null}
+							timeZone={timeZone}
+							busyCourseId={archiveBusyId}
+							errors={archiveErrors}
+							onSelect={selectCourse}
+							onRestore={(course) => handleArchiveCourse(course, false)}
+						/>
 
 						{loadError && (
 							<div
@@ -696,7 +880,7 @@ export function CourseWorkspace({
 									type="button"
 									variant="ghost"
 									size="xs"
-									onClick={() => void fetchSnapshot(selectedId)}
+									onClick={() => void fetchSnapshot()}
 									className="mt-2 min-h-9 text-[var(--text-primary)]"
 								>
 									重新同步
@@ -721,43 +905,50 @@ export function CourseWorkspace({
 											data-testid="course-detail-goal"
 											className="mt-1.5 break-words text-sm leading-relaxed text-[var(--text-secondary)]"
 										>
-											{selectedCourse.goal.trim() || "暂未填写学习目标，点击编辑可补充。"}
+											{selectedCourse.goal.trim() ||
+												(isSelectedArchived
+													? "暂未填写学习目标。"
+													: "暂未填写学习目标，点击编辑可补充。")}
 										</p>
 									</div>
 
 									<div className="flex shrink-0 flex-wrap items-center gap-2">
-										<Button asChild className="min-h-11 sm:min-h-9">
-											<Link
-												href={courseExamHref(selectedCourse.id)}
-												data-testid="course-exam-link"
-											>
-												<ClipboardCheckIcon aria-hidden="true" className="size-4" />
-												<span>模拟考试</span>
-											</Link>
-										</Button>
+										{!isSelectedArchived && (
+											<>
+												<Button asChild className="min-h-11 sm:min-h-9">
+													<Link
+														href={courseExamHref(selectedCourse.id)}
+														data-testid="course-exam-link"
+													>
+														<ClipboardCheckIcon aria-hidden="true" className="size-4" />
+														<span>模拟考试</span>
+													</Link>
+												</Button>
 
-										<Button
-											ref={editTriggerRef}
-											type="button"
-											variant="outline"
-											data-testid="course-edit-toggle"
-											aria-expanded={isEditingSelected}
-											onClick={() => {
-												if (isEditingSelected) {
-													setEditingCourseId(null);
-													setEditDraft(null);
-													setEditError(null);
-												} else {
-													setEditingCourseId(selectedCourse.id);
-													setEditDraft(courseEditDraftFrom(selectedCourse));
-													setEditError(null);
-												}
-											}}
-											className="min-h-11 sm:min-h-9"
-										>
-											<PencilIcon aria-hidden="true" className="size-4" />
-											<span>编辑计划</span>
-										</Button>
+												<Button
+													ref={editTriggerRef}
+													type="button"
+													variant="outline"
+													data-testid="course-edit-toggle"
+													aria-expanded={isEditingSelected}
+													onClick={() => {
+														if (isEditingSelected) {
+															setEditingCourseId(null);
+															setEditDraft(null);
+															setEditError(null);
+														} else {
+															setEditingCourseId(selectedCourse.id);
+															setEditDraft(courseEditDraftFrom(selectedCourse));
+															setEditError(null);
+														}
+													}}
+													className="min-h-11 sm:min-h-9"
+												>
+													<PencilIcon aria-hidden="true" className="size-4" />
+													<span>编辑计划</span>
+												</Button>
+											</>
+										)}
 
 										<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
 											<a
@@ -769,8 +960,94 @@ export function CourseWorkspace({
 												<span>导出 JSON</span>
 											</a>
 										</Button>
+
+										{!isSelectedArchived && (
+											<Button
+												ref={archiveTriggerRef}
+												type="button"
+												variant="outline"
+												data-testid="course-archive-toggle"
+												aria-expanded={isArchiveConfirming}
+												aria-controls={
+													isArchiveConfirming ? "course-archive-confirm-panel" : undefined
+												}
+												disabled={archiveBusyId !== null}
+												onClick={() => {
+													if (isArchiveConfirming) {
+														closeArchiveConfirm();
+														return;
+													}
+													clearArchiveError(selectedCourse.id);
+													setArchiveConfirmingId(selectedCourse.id);
+												}}
+												className="min-h-11 sm:min-h-9"
+											>
+												<ArchiveIcon aria-hidden="true" className="size-4" />
+												<span>归档课程</span>
+											</Button>
+										)}
 									</div>
 								</div>
+
+								{isArchiveConfirming && (
+									<ArchiveConfirmPanel
+										confirmRef={archiveConfirmRef}
+										courseTitle={selectedCourse.title}
+										busy={archiveBusyId === selectedCourse.id}
+										error={archiveErrors[selectedCourse.id] ?? null}
+										onConfirm={() => void handleArchiveCourse(selectedCourse, true)}
+										onCancel={closeArchiveConfirm}
+									/>
+								)}
+
+								{isSelectedArchived && (
+									<>
+										<div
+											role="status"
+											data-testid="course-archived-notice"
+											className="mt-5 flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+										>
+											<div className="flex min-w-0 items-start gap-2">
+												<ArchiveIcon
+													aria-hidden="true"
+													className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]"
+												/>
+												<div className="min-w-0">
+													<p className="font-medium text-[var(--text-primary)]">
+														课程已归档
+													</p>
+													<p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+														学习记录已保留，已从学习计划隐藏；恢复课程后才能继续新练习与模拟考试。
+													</p>
+												</div>
+											</div>
+											<Button
+												type="button"
+												data-testid="course-detail-restore"
+												disabled={archiveBusyId !== null}
+												onClick={() => void handleArchiveCourse(selectedCourse, false)}
+												className="min-h-11 shrink-0 sm:min-h-9"
+											>
+												{archiveBusyId === selectedCourse.id ? (
+													<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
+												) : (
+													<ArchiveRestoreIcon aria-hidden="true" className="size-4" />
+												)}
+												<span>{archiveBusyId === selectedCourse.id ? "恢复中…" : "恢复课程"}</span>
+											</Button>
+										</div>
+										{archiveErrors[selectedCourse.id] && (
+											<div
+												role="alert"
+												data-testid="course-detail-restore-error"
+												className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--lh-error)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--lh-error)]"
+											>
+												<AlertCircleIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+												<span>{archiveErrors[selectedCourse.id]}</span>
+											</div>
+										)}
+									</>
+								)}
 
 								{/* 真实进度与计划参数（克制行内事实，不堆砌指标卡） */}
 								<dl className="mt-5 grid gap-3 border-t border-[var(--border-hairline)] pt-4 text-sm sm:grid-cols-2 xl:grid-cols-4">
@@ -861,6 +1138,7 @@ export function CourseWorkspace({
 								generatingIds={generatingIds}
 								topicErrors={topicErrors}
 								highlightedTopicId={highlightedTopicId}
+								archived={isSelectedArchived}
 								onGenerateQuestion={handleGenerateQuestion}
 								onJumpToTopic={handleJumpToTopic}
 							/>
