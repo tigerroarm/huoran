@@ -215,6 +215,8 @@ interface MountOptions {
 	catalog?: ModelCatalogResponse;
 	learningResponse?: (url: string) => Promise<Response>;
 	dashboardResponse?: (url: string) => Promise<Response>;
+	chatCreationResponse?: (url: string, init: RequestInit | undefined, body: unknown) => Promise<Response> | Response;
+	online?: boolean;
 	sttProbeAvailable?: boolean;
 	/** false/省略 = 无原生识别；true/"network" = 仅联网识别；"local" = available() 确认可本机识别。 */
 	nativeSpeech?: boolean | "network" | "local";
@@ -305,7 +307,7 @@ async function withMountedHome(
 		MutationObserver: dom.window.MutationObserver,
 		NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
 		getComputedStyle: style,
-		navigator: { maxTouchPoints: 0, userAgent: "fixture" },
+		navigator: { maxTouchPoints: 0, userAgent: "fixture", ...(options.online === undefined ? {} : { onLine: options.online }) },
 		localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
 		sessionStorage: {
 			getItem: (key: string) => sessionData.get(key) ?? null,
@@ -340,7 +342,9 @@ async function withMountedHome(
 				return new Response("Not Found", { status: 404 });
 			}
 			if (url === "/api/chats" && init?.method === "POST") {
-				chatCreationBodies.push(JSON.parse(String(init.body)));
+				const body: unknown = JSON.parse(String(init.body));
+				chatCreationBodies.push(body);
+				if (options.chatCreationResponse) return options.chatCreationResponse(url, init, body);
 				return Response.json({ id: `chat_home_${chatCreationBodies.length}` });
 			}
 			if (url.startsWith("/api/chats") || url.startsWith("/api/huoran/memory") || url.startsWith("/api/sources")) {
@@ -1079,6 +1083,72 @@ describe("HuoranHome three-state UI", () => {
 				},
 			);
 		}
+	});
+
+	it("offline creation failure keeps the draft, explains reconnect/delivery, and manual retry still works", async () => {
+		let attempts = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				online: false,
+				chatCreationResponse: async () => {
+					if (++attempts === 1) throw new TypeError("Failed to fetch");
+					return Response.json({ id: "chat_after_reconnect" });
+				},
+			},
+			async ({ document, flush, chatCreationBodies, pushedUrls }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+
+				const alert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(alert, /网络|离线/);
+				assert.match(alert, /重连/);
+				assert.match(alert, /是否已送达/);
+				assert.doesNotMatch(alert, /Failed to fetch|没有打开成功|模型连接/);
+				assert.equal(textarea.value, draft, "draft stays intact after network failure");
+				assert.equal(pushedUrls.length, 0);
+				assert.equal(chatCreationBodies.length, 1, "the failed attempt reached /api/chats once");
+				assert.equal(submit.disabled, false, "manual retry is available after failure");
+
+				(globalThis.navigator as { onLine?: boolean }).onLine = true;
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.equal(chatCreationBodies.length, 2, "one manual retry posts again");
+				assert.equal(pushedUrls.at(-1), "/chat/chat_after_reconnect");
+				assert.equal(document.querySelector('[role="alert"]'), null, "retry success clears the old error");
+			},
+		);
+	});
+
+	it("server refusal at creation is shown instead of being relabeled as a network failure", async () => {
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				chatCreationResponse: () => Response.json({ error: "额度不足，暂时无法创建学习记录。" }, { status: 503 }),
+			},
+			async ({ document, flush }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+				const alert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(alert, /额度不足，暂时无法创建学习记录。/);
+				assert.doesNotMatch(alert, /网络连接失败|离线状态|重连|是否已送达/);
+				assert.equal(textarea.value, draft);
+			},
+		);
 	});
 
 	it("voice input: uses native browser SpeechRecognition without calling server probe", async () => {

@@ -33,6 +33,7 @@ import { selectedModelUnavailable, useModelSetup } from "@/components/setup-cta"
 import { SessionStarter } from "@/components/start-session";
 import { prettyModel } from "@/components/usage-format";
 import { Button } from "@/components/ui/button";
+import { userFacingErrorMessage } from "@/components/network-failure";
 import {
 	HOME_IMAGE_MAX_COUNT,
 	readHomeImageFile,
@@ -495,9 +496,10 @@ export function HuoranHome({
 				return;
 			}
 			router.push(target);
-		} catch {
+		} catch (err) {
 			setBusy(false);
-			setError("没有打开成功。再点一次，或检查一下模型连接。");
+			// 网络失败显示重连与核对送达提示；服务端/存储等实际错误原样保留，且不清理草稿。
+			setError(userFacingErrorMessage(err, "没能打开这次学习记录。你写的内容还在，再发一次就行。"));
 		}
 	};
 
