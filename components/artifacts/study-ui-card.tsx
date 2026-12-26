@@ -488,7 +488,7 @@ function renderBlock(block: StudyUiBlock, index: number) {
 export function StudyUiCard({ part }: ArtifactPartProps) {
 	const actions = useContext(ChatActionsContext);
 	if (part.state !== "output-available") return null;
-	const spec: StudyUiSpec = normalizeStudyUi(part.output, "讲解画布");
+	const spec: StudyUiSpec = normalizeStudyUi(part.output, "图文讲解");
 	const hasSplit = spec.layout === "split";
 	return (
 		<article
@@ -498,7 +498,7 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 			<header className="border-b border-[var(--border-hairline)] px-6 pb-5 pt-6 sm:px-8">
 				<div className="flex items-center gap-2 font-ui text-[12px] font-medium text-[var(--text-muted)] lh-tabular">
 					<span className="size-2 rounded-full bg-[var(--accent-primary)]" />
-					<span>讲解画布</span>
+					<span>图文讲解</span>
 					<span className="text-[var(--border-strong)]">·</span>
 					<span>{spec.blocks.length} 个模块</span>
 				</div>

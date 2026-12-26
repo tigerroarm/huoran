@@ -190,7 +190,7 @@ export function CommandPalette() {
 					<Command.Input
 						value={query}
 						onValueChange={setQuery}
-						placeholder="搜索画布、讲义、卡点，或输入命令…"
+						placeholder="搜索学习记录、讲义、卡点，或输入命令…"
 						data-testid="command-palette-input"
 						className="w-full bg-transparent text-[15.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
 					/>
@@ -201,7 +201,7 @@ export function CommandPalette() {
 
 				<Command.List className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
 					<Command.Empty className="px-3 py-8 text-center text-[14px] text-[var(--text-muted)]">
-						{loading ? "正在检索学习空间…" : "没有找到匹配的画布、讲义或命令。"}
+						{loading ? "正在检索学习空间…" : "没有找到匹配的学习记录、讲义或命令。"}
 					</Command.Empty>
 
 					<Command.Group
@@ -209,10 +209,10 @@ export function CommandPalette() {
 						className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 					>
 						<PaletteItem
-							value="新建讲解画布 学新知识 new teach"
+							value="开始学新知识 新建学习记录 new teach"
 							onSelect={() => run(() => router.push("/chat/new"))}
 							icon={<SparklesIcon className="size-4" />}
-							label="新建讲解画布"
+							label="开始学新知识"
 							shortcut={formatBinding("mod+n")}
 						/>
 						<PaletteItem
@@ -276,13 +276,13 @@ export function CommandPalette() {
 
 					{data.chats.length > 0 && (
 						<Command.Group
-							heading="学习画布"
+							heading="学习记录"
 							className="mt-1.5 border-t border-[var(--border-hairline)] pt-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
 						>
 							{(searching ? data.chats : data.chats.slice(0, 12)).map((chat) => (
 								<PaletteItem
 									key={chat.id}
-									value={`画布 ${chat.title} ${chat.kind ?? "teach"}`}
+									value={`学习记录 ${chat.title} ${chat.kind ?? "teach"}`}
 									onSelect={() => run(() => router.push(`/chat/${chat.id}`))}
 									icon={chat.kind === "practice" ? <PenLineIcon className="size-4" /> : <BookOpenIcon className="size-4" />}
 									label={chat.title}
@@ -345,7 +345,7 @@ export function CommandPalette() {
 
 				<div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
 					<span>↑↓ 移动 · Enter 打开 · Esc 关闭</span>
-					<span className="lh-tabular font-mono">{loading ? "同步中…" : `${data.chats.length} 画布 · ${stuckEntries.length} 卡点`}</span>
+					<span className="lh-tabular font-mono">{loading ? "同步中…" : `${data.chats.length} 条学习记录 · ${stuckEntries.length} 卡点`}</span>
 				</div>
 			</Command>
 		</HostDialog>

@@ -385,7 +385,15 @@ const [hardenPlugin, hardenOptions] = defaultRehypePlugins.harden as [unknown, R
 export const streamdownRehypePlugins = [
   ...Object.values({
     ...defaultRehypePlugins,
-    harden: [hardenPlugin, { ...hardenOptions, allowedImagePrefixes: [] }],
+    harden: [hardenPlugin, {
+      ...hardenOptions,
+      allowedImagePrefixes: [],
+      // Streamdown 2.8 allows arbitrary custom protocols by default. Huoran
+      // renders untrusted model text, so only the browser's ordinary web and
+      // link protocols may survive. Remend's synthetic incomplete-link
+      // protocol is therefore blocked and rendered as plain text.
+      allowedProtocols: [],
+    }],
   }),
   rehypeGluePunctuation,
 ] as NonNullable<StreamdownProps["rehypePlugins"]>;

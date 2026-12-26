@@ -297,10 +297,10 @@ describe("desktop packaging policy", () => {
 
 	it("deb has public maintainer metadata and a matching desktop identity", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-		assert.equal(pkg.author.name, "Amos Blomqvist");
-		assert.equal(pkg.author.email, "255718537+amosblomqvist@users.noreply.github.com");
+		assert.equal(pkg.author.name, "tigerroarm");
+		assert.equal(pkg.author.email, undefined);
 		assert.equal(pkg.homepage, "https://github.com/tigerroarm/huoran");
-		assert.equal(pkg.desktopName, "learnharness.desktop");
+		assert.equal(pkg.desktopName, "huoran.desktop");
 	});
 });
 

@@ -5,7 +5,7 @@ import { readLearnerMemory } from "@/src/server";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-	title: "学习记忆 · 豁然",
+	title: "学习记忆",
 	description: "豁然记住的目标、薄弱点和讲法偏好。可以看，也可以删。",
 };
 

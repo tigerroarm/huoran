@@ -15,7 +15,7 @@ export default function NotFound() {
 					找不到这个页面
 				</h1>
 				<p className="mt-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-					可能链接已经过期，或者这篇课程画布、讲义已被移动或删除。
+					可能链接已经过期，或者这条学习记录、讲义已被移动或删除。
 				</p>
 				<div className="mt-6 flex items-center gap-3 border-t border-[var(--border-hairline)] pt-5">
 					<Link

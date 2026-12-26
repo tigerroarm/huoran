@@ -66,8 +66,9 @@ async function closed<T>(run: () => Promise<T>): Promise<T> {
 }
 
 describe("native app and conversation identity", { concurrency: false }, () => {
+	const nativeIdentity = { ...APP_IDENTITY, client: "pi-agent-core" };
 	it("shares one deeply frozen metadata-derived identity, without mutable conversation state", () => {
-		assert.deepEqual(APP_IDENTITY, { userAgent: { custom: `learnharness/${metadata.version}` }, attribution: { name: metadata.name, url: metadata.homepage } });
+		assert.deepEqual(APP_IDENTITY, { userAgent: { custom: `huoran/${metadata.version}` }, attribution: { name: "Huoran", url: metadata.homepage } });
 		for (const value of [APP_IDENTITY, APP_IDENTITY.userAgent, APP_IDENTITY.attribution]) assert.ok(Object.isFrozen(value));
 		assert.ok(!Object.hasOwn(APP_IDENTITY, "sessionId"));
 	});
@@ -83,7 +84,7 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 				assert.equal(requests.length, 2);
 				for (const options of requests) {
 					assert.equal(options.sessionId, chatId);
-					assert.deepEqual(options.identity, APP_IDENTITY);
+					assert.deepEqual(options.identity, nativeIdentity);
 					assert.ok(options.signal instanceof AbortSignal);
 					assert.equal(options.apiKey, undefined);
 				}
@@ -105,7 +106,7 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 			assert.notEqual(id, "chat_shared_debug_only");
 			assert.ok(!ids.has(id));
 			ids.add(id);
-			for (const options of requests) { assert.equal(options.sessionId, id); assert.deepEqual(options.identity, APP_IDENTITY); }
+			for (const options of requests) { assert.equal(options.sessionId, id); assert.deepEqual(options.identity, nativeIdentity); }
 			assert.ok(result.newMessages.some((m) => m.role === "toolResult" && typeof m.durationMs === "number"), "new native tool duration fields are preserved");
 			assert.ok(result.newMessages.some((m) => m.role === "assistant" && typeof m.durationMs === "number"), "new native assistant duration fields are preserved");
 		}
@@ -123,15 +124,15 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 			assert.equal(requests.length, 3);
 			for (const request of requests) {
 				assert.equal(new URL(request.url).pathname, endpoint);
-				assert.equal(request.headers.get("user-agent"), `learnharness/${metadata.version}`);
+				assert.equal(request.headers.get("user-agent"), `huoran/${metadata.version}`);
 				if (provider === "opencode-go") {
 					assert.equal(new URL(request.url).origin, "https://opencode.ai");
-					assert.equal(request.headers.get("x-opencode-client"), metadata.name);
+					assert.equal(request.headers.get("x-opencode-client"), "Huoran");
 					assert.equal(request.headers.get("x-opencode-session"), "chat_wire_exact");
 					assert.ok(!JSON.stringify(Object.fromEntries(request.headers)).includes("dummy-router"));
 				} else {
 					assert.equal(new URL(request.url).origin, "https://openrouter.ai");
-					assert.equal(request.headers.get("x-openrouter-title"), metadata.name);
+					assert.equal(request.headers.get("x-openrouter-title"), "Huoran");
 					assert.equal(request.headers.get("http-referer"), metadata.homepage);
 					assert.equal(request.headers.get("x-session-id"), "chat_wire_exact");
 				}
@@ -149,7 +150,7 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 			assert.equal(requests.length, 1);
 			assert.equal(new URL(requests[0]!.url).pathname, endpoint);
 			assert.equal(requests[0]!.headers.get("x-opencode-session"), "chat_wire_side");
-			assert.equal(requests[0]!.headers.get("x-opencode-client"), metadata.name);
+			assert.equal(requests[0]!.headers.get("x-opencode-client"), "Huoran");
 		}));
 	}
 
@@ -168,7 +169,7 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 			for (const request of requests) {
 				assert.equal(request.url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
 				assert.equal(request.headers.get("x-opencode-session"), "chat_custom_side");
-				assert.equal(request.headers.get("x-opencode-client"), metadata.name);
+				assert.equal(request.headers.get("x-opencode-client"), "Huoran");
 				assert.equal(request.headers.get("authorization"), "Bearer not-needed");
 			}
 		} finally { models.deleteProvider("custom"); }
@@ -215,8 +216,8 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 				for (const request of requests) {
 					assert.equal(new URL(request.url).origin, "https://opencode.ai");
 					assert.equal(new URL(request.url).pathname, endpoint);
-					assert.equal(request.headers.get("x-opencode-client"), metadata.name);
-					assert.equal(request.headers.get("user-agent"), `learnharness/${metadata.version}`);
+					assert.equal(request.headers.get("x-opencode-client"), "Huoran");
+					assert.equal(request.headers.get("user-agent"), `huoran/${metadata.version}`);
 				}
 			} finally {
 				controller.abort();
@@ -389,8 +390,8 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 			for (const request of requests) {
 				assert.equal(new URL(request.url).origin, "https://opencode.ai");
 				assert.equal(new URL(request.url).pathname, "/inference/go/openai/v1/chat/completions");
-				assert.equal(request.headers.get("x-opencode-client"), metadata.name);
-				assert.equal(request.headers.get("user-agent"), `learnharness/${metadata.version}`);
+				assert.equal(request.headers.get("x-opencode-client"), "Huoran");
+				assert.equal(request.headers.get("user-agent"), `huoran/${metadata.version}`);
 				assert.ok(!JSON.stringify(Object.fromEntries(request.headers)).includes("dummy-router"));
 			}
 		} finally {
@@ -425,10 +426,10 @@ describe("native app and conversation identity", { concurrency: false }, () => {
 				assert.equal(requests.length, 1);
 				const { headers, body } = requests[0]!;
 				assert.equal(headers.get("x-opencode-session"), null);
-				assert.equal(headers.get("user-agent"), `learnharness/${metadata.version}`);
+				assert.equal(headers.get("user-agent"), `huoran/${metadata.version}`);
 				if (provider === "openrouter") {
 					assert.equal(headers.get("x-session-id"), sessionId);
-					assert.equal(headers.get("x-openrouter-title"), metadata.name);
+					assert.equal(headers.get("x-openrouter-title"), "Huoran");
 				} else {
 					assert.equal(headers.get("session-id"), sessionId);
 					assert.equal(body.prompt_cache_key, sessionId);

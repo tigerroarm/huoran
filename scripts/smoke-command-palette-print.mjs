@@ -141,7 +141,7 @@ try {
 	await page.waitForSelector(input);
 	await page.waitForFunction(() => {
 		const text = document.querySelector('[data-testid="command-palette"]')?.innerText ?? "";
-		return text.includes("13 画布") && text.includes("9 卡点");
+		return text.includes("13 条学习记录") && text.includes("9 卡点");
 	});
 	results.empty = await page.evaluate(() => [...document.querySelectorAll("[cmdk-group]")].slice(-3).map(group => group.querySelectorAll("[cmdk-item]").length));
 	for (const query of ["old-chat-sentinel", "old-handbook-sentinel", "old-memory-sentinel"]) {

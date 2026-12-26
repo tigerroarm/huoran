@@ -5,8 +5,6 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import { SetupDialog } from "../components/setup-dialog.tsx";
-import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { installModalDom } from "./modal-dom.ts";
 import type { ModelCatalogEntry } from "../src/core/contracts/models.ts";
 
@@ -27,6 +25,8 @@ Object.assign(globalThis, {
 });
 installModalDom(dom);
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+const { SetupDialog } = await import("../components/setup-dialog.tsx");
+const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
 
 const originalFetch = globalThis.fetch;
 const provider = { id: "openrouter", envVar: "OPENROUTER_API_KEY", label: "OpenRouter" };
@@ -109,10 +109,10 @@ afterEach(async () => {
 });
 
 describe("setup polish interactions", () => {
-	it("first-run custom and DeepSeek are directly accessible; return only changes the local draft", async () => {
+	it("first-run domestic providers lead and carry official key links; return only changes the local draft", async () => {
 		await mount();
 		const options = [...element('[data-testid="setup-provider-grid"]').querySelectorAll('button')];
-		assert.deepEqual(options.map((e) => e.getAttribute("data-testid")), ["setup-provider-custom", "setup-provider-deepseek", "setup-provider-openrouter"]);
+		assert.deepEqual(options.map((e) => e.getAttribute("data-testid")), ["setup-provider-deepseek", "setup-provider-openrouter", "setup-provider-custom"]);
 		assert.equal(new Set(options.map((e) => e.className)).size, 1, "all providers use the same visual style");
 		assert.ok(element('[data-testid="setup-provider-custom"]').querySelector("svg"));
 		assert.match(element('[data-testid="setup-provider-deepseek"]').innerHTML, /brands\.svg#deepseek-color/);
@@ -125,6 +125,8 @@ describe("setup polish interactions", () => {
 		const keyInput = element('[data-testid="setup-key-input"]') as HTMLInputElement;
 		assert.equal(keyInput.getAttribute("type"), "password");
 		assert.equal(keyInput.getAttribute("aria-label"), "DeepSeek API 密钥");
+		assert.equal(element('[data-testid="setup-provider-docs"]').getAttribute("href"), "https://platform.deepseek.com/api_keys");
+		assert.match(element('[data-testid="setup-stage-keys"]').textContent ?? "", /联网搜索已内置/);
 		assert.equal(element('[data-testid="setup-key-save"]').hasAttribute("disabled"), true);
 		await click(element('[data-testid="setup-stage-keys"] button[type="button"]'));
 		assert.ok(element('[data-testid="setup-provider-custom"]'));
@@ -184,7 +186,11 @@ describe("setup polish interactions", () => {
 
 	it("model and thinking dropdowns keep outside-click dismissal and model guidance uses two sentences", async () => {
 		await mount({ keyed: true });
-		assert.equal(element('[data-testid="setup-stage-pickers"] > p').textContent, "先选主力模型。轻量和视觉如果还空着，会先用同一个模型，之后可以改。三档都有模型后才能开始对话。");
+		assert.equal(
+			element('[data-testid="setup-stage-pickers"] > p').textContent,
+			"已选好可用模型，还差视觉模型。请选择模型，或连接提供该能力的服务。",
+		);
+		assert.equal(element('[data-testid="setup-save"]').hasAttribute("disabled"), true);
 		await click(element('[data-testid="setup-trigger-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-menu-strong"]'), null);
@@ -196,6 +202,13 @@ describe("setup polish interactions", () => {
 		assert.ok(document.querySelector('[data-testid="setup-thinking-menu-strong"]'));
 		await click(element('[data-testid="setup-dialog"] h2'));
 		assert.equal(document.querySelector('[data-testid="setup-thinking-menu-strong"]'), null);
+		assert.equal(closed, 0);
+	});
+
+	it("a missing model slot can connect another service without discarding the picker draft", async () => {
+		await mount({ keyed: true });
+		await click(element('[data-testid="setup-connect-another"]'));
+		assert.ok(element('[data-testid="setup-stage-keys"]'));
 		assert.equal(closed, 0);
 	});
 

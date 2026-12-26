@@ -6,7 +6,7 @@ import { resolveSettings, slotsConfigured } from "@/src/core";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-	title: "知识地图 · 豁然",
+	title: "知识地图",
 	description: "把学过的东西连成图：概念、前置关系和已经掌握的部分。",
 };
 

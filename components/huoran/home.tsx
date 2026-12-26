@@ -63,6 +63,9 @@ export function HuoranHome({
 	const [setupOpen, setSetupOpen] = useState(false);
 	const starter = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const isEmptyDashboard = dashboard.counts.totalSessions === 0
+		&& dashboard.counts.stuckCount === 0
+		&& dashboard.counts.handbookCount === 0;
 
 	const strongModelId = catalog?.slots.strong?.model.id;
 	const modelBadgeLabel = useMemo(() => {
@@ -74,9 +77,9 @@ export function HuoranHome({
 	const subtitleText = useMemo(() => {
 		const { totalSessions, stuckCount, handbookCount } = dashboard.counts;
 		if (totalSessions === 0 && stuckCount === 0 && handbookCount === 0) {
-			return "从下方输入一道题或概念开始你的第一个学习画布";
+			return "从下方输入一道题或概念，开始第一次学习";
 		}
-		return `共 ${totalSessions} 个学习画布 · ${stuckCount} 个待攻克卡点 · ${handbookCount} 份智能讲义`;
+		return `共 ${totalSessions} 次学习 · ${stuckCount} 个待攻克卡点 · ${handbookCount} 份智能讲义`;
 	}, [dashboard.counts]);
 
 	const addImageFiles = async (files: readonly File[]) => {
@@ -112,13 +115,13 @@ export function HuoranHome({
 				const data = (await res.json()) as { available?: boolean };
 				if (data.available) {
 					// Live dictation lives inside the session composer.
-					setMicNotice("语音服务已就绪，进入画布后可随时开始语音输入。");
+					setMicNotice("语音服务已就绪，开始学习后即可使用语音输入。");
 				} else {
 					setMicNotice("语音输入需先在设置中配置 Deepgram 密钥。");
 				}
 			}
 		} catch {
-			setMicNotice("无法检测语音服务，进入画布后重试。");
+			setMicNotice("无法检测语音服务，开始学习后再试。");
 		} finally {
 			setMicChecking(false);
 		}
@@ -148,7 +151,7 @@ export function HuoranHome({
 			const match = /^\/chat\/([^/?#]+)/.exec(target);
 			if (match?.[1] && images.length > 0 && !stashOpeningImages(match[1], images)) {
 				setBusy(false);
-				setError("图片没能保存到本次会话中（可能图片过大或存储空间不足）。请移除部分图片后重试，或进入画布后再上传。");
+				setError("图片没能保存到本次学习中（可能图片过大或存储空间不足）。请移除部分图片后重试，或开始学习后再上传。");
 				return;
 			}
 			router.push(target);
@@ -404,6 +407,42 @@ export function HuoranHome({
 							</button>
 						))}
 					</div>
+
+					{isEmptyDashboard && (
+						<section
+							aria-label="第一次使用"
+							data-testid="home-onboarding"
+							className="mt-5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3.5 text-left"
+						>
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<p className="font-ui text-sm font-medium text-[var(--text-primary)]">第一次使用，从这里开始</p>
+								{(!configured || zeroKeys) && (
+									<button
+										type="button"
+										data-testid="home-onboarding-setup"
+										onClick={() => setSetupOpen(true)}
+										className="cursor-pointer text-xs text-[var(--text-secondary)] underline-offset-4 transition-colors hover:text-[var(--text-primary)] hover:underline"
+									>
+										连接模型（只需一个 Key）
+									</button>
+								)}
+							</div>
+							<ol className="mt-3 grid grid-cols-1 gap-3 text-xs leading-relaxed text-[var(--text-secondary)] sm:grid-cols-3">
+								<li className="flex min-w-0 gap-2">
+									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">1</span>
+									<span>写下问题，或上传题目图片</span>
+								</li>
+								<li className="flex min-w-0 gap-2">
+									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">2</span>
+									<span>回答检查题，看图、公式和例子</span>
+								</li>
+								<li className="flex min-w-0 gap-2">
+									<span aria-hidden="true" className="font-mono text-[var(--text-muted)]">3</span>
+									<span>卡点、资料、讲义都在本机</span>
+								</li>
+							</ol>
+						</section>
+					)}
 				</section>
 
 				{/* 3-Column Elevated Quiet Dashboard — fits comfortably above 1280×800 fold */}
@@ -411,10 +450,10 @@ export function HuoranHome({
 					aria-label="学习概览"
 					className="mt-7 grid grid-cols-1 gap-4 lg:grid-cols-3"
 				>
-					{/* Col 1: 最近学习画布 */}
+					{/* Col 1: 最近学习 */}
 					<div className="flex flex-col rounded-[16px] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)]">
 						<div className="flex items-center justify-between gap-2 pb-3">
-							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">最近学习画布</h2>
+							<h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">最近学习</h2>
 							<button
 								type="button"
 								onClick={openCommandPalette}
@@ -426,7 +465,7 @@ export function HuoranHome({
 
 						{dashboard.recentCanvases.length === 0 ? (
 							<div className="flex flex-1 flex-col items-center justify-center rounded-[12px] bg-[var(--bg-elevated)] px-4 py-8 text-center">
-								<p className="text-[14px] text-[var(--text-secondary)]">还没有学习画布</p>
+								<p className="text-[14px] text-[var(--text-secondary)]">还没有学习记录</p>
 								<p className="mt-1 text-[12.5px] text-[var(--text-muted)]">在上方输入问题后会自动记录</p>
 							</div>
 						) : (
@@ -520,7 +559,7 @@ export function HuoranHome({
 									<p className="lh-tabular font-mono text-[22px] font-semibold leading-none text-[var(--text-primary)]">
 										{dashboard.counts.totalSessions}
 									</p>
-									<p className="mt-1.5 text-[12.5px] text-[var(--text-muted)]">总画布数</p>
+									<p className="mt-1.5 text-[12.5px] text-[var(--text-muted)]">学习次数</p>
 								</div>
 								<div>
 									<p className="lh-tabular font-mono text-[22px] font-semibold leading-none text-[var(--text-primary)]">

@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React, { act, useRef, useState } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";

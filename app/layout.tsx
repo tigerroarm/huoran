@@ -10,6 +10,13 @@ import { AppearanceProvider } from "@/components/settings/appearance";
 import UpdateBanner from "@/components/update-banner";
 import { PluginsProvider } from "@/components/plugins";
 import { readThemeBoot } from "@/src/server";
+import {
+	SITE_DESCRIPTION,
+	SITE_KEYWORDS,
+	SITE_NAME,
+	SITE_TITLE,
+	SITE_URL,
+} from "@/src/core";
 
 // Geist is served locally in globals.css; Source Sans 3 remains selectable.
 // Noto Sans SC provides CJK glyphs, JetBrains Mono provides code, and the
@@ -34,21 +41,45 @@ const notoSansSC = Noto_Sans_SC({
 });
 
 export const metadata: Metadata = {
-	metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
-	title: "豁然 · 把不会的地方，讲到豁然开朗",
-	description: "会画、会记、会出题的中文学习工作台：边讲边画，记得你的卡点，也能把一章内容整理成讲义。",
+	metadataBase: new URL(SITE_URL),
+	title: {
+		default: SITE_TITLE,
+		template: `%s · ${SITE_NAME}`,
+	},
+	description: SITE_DESCRIPTION,
+	keywords: SITE_KEYWORDS,
+	applicationName: SITE_NAME,
+	category: "education",
+	alternates: { canonical: "/" },
+	robots: {
+		index: true,
+		follow: true,
+		googleBot: {
+			index: true,
+			follow: true,
+			"max-image-preview": "large",
+			"max-snippet": -1,
+			"max-video-preview": -1,
+		},
+	},
 	openGraph: {
 		type: "website",
 		locale: "zh_CN",
-		siteName: "豁然 Huoran",
-		title: "豁然 · 把不会的地方，讲到豁然开朗",
-		description: "会画、会记、会出题的中文学习工作台：边讲边画，记得你的卡点，也能把一章内容整理成讲义。",
-		images: [{ url: "/og.png", width: 1200, height: 630, alt: "豁然 Huoran · 中国学生的学习工作台" }],
+		siteName: SITE_NAME,
+		url: "/",
+		title: SITE_TITLE,
+		description: SITE_DESCRIPTION,
+		images: [{
+			url: "/og.png",
+			width: 1200,
+			height: 630,
+			alt: "豁然 Huoran · 开源学习 Harness 与 AI 教学平台",
+		}],
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "豁然 · 把不会的地方，讲到豁然开朗",
-		description: "会画、会记、会出题的中文学习工作台。",
+		title: SITE_TITLE,
+		description: SITE_DESCRIPTION,
 		images: ["/og.png"],
 	},
 };

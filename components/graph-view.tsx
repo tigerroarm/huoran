@@ -1750,7 +1750,7 @@ export function GraphView({
 									href="/"
 									className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2 text-[12.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
 								>
-									<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" /> 讲解画布
+									<SparklesIcon className="size-3.5 text-[var(--accent-primary)]" /> 图文讲解
 								</Link>
 							</div>
 						</div>

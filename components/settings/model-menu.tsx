@@ -21,7 +21,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "@/src/core";
-import { CLAUDE_CODE_PROVIDER, CUSTOM_PROVIDER, DEFAULT_READING_FONT, fuzzyScore, subscriptionLabel } from "@/src/core";
+import {
+	CLAUDE_CODE_PROVIDER,
+	CUSTOM_PROVIDER,
+	DEFAULT_READING_FONT,
+	fuzzyScore,
+	isProviderPickerVisible,
+	providerDisplayLabel,
+	providerMenuPriority,
+	subscriptionLabel,
+} from "@/src/core";
 import { formatTokens } from "@/components/usage-format";
 import { ProviderIcon } from "./provider-icon";
 import { SearchMenuList } from "./search-menu-list";
@@ -165,12 +174,26 @@ export function ThinkingMenuList({
  *  language) — the same fuzzy-search + arrow-walk + Enter machine over
  *  the pi-ai provider table. Rows read: provider label, its env var in
  *  quiet mono on the right. */
-/** In the default list, surface custom and DeepSeek first. Searches still rank real matches. */
+/** Domestic, plain-language services lead; unfamiliar foreign providers are
+ *  not offered for new keys. Unknown/custom integrations stay searchable. */
 export function providerMenuResults<T extends { id: string; envVar: string; label: string }>(query: string, providers: readonly T[]): T[] {
-	const priority = (id: string) => id === CUSTOM_PROVIDER.id ? 0 : id === "deepseek" ? 1 : 2;
-	return providers.map((p) => ({ p, s: fuzzyScore(query, p.id, p.envVar, p.label, p.id === CUSTOM_PROVIDER.id ? "自定义接口" : "") }))
+	return providers.filter((provider) => isProviderPickerVisible(provider.id))
+		.map((p) => ({
+			p,
+			s: fuzzyScore(
+				query,
+				p.id,
+				p.envVar,
+				p.label,
+				providerDisplayLabel(p),
+				p.id === CUSTOM_PROVIDER.id ? "自定义接口" : "",
+			),
+		}))
 		.filter((r) => r.s !== null)
-		.sort((a, b) => (query.trim() ? 0 : priority(a.p.id) - priority(b.p.id)) || b.s! - a.s! || a.p.id.localeCompare(b.p.id))
+		.sort((a, b) =>
+			(query.trim() ? 0 : providerMenuPriority(a.p.id) - providerMenuPriority(b.p.id))
+			|| b.s! - a.s!
+			|| a.p.id.localeCompare(b.p.id))
 		.map((r) => r.p);
 }
 
@@ -246,7 +269,7 @@ export function ProviderMenuList({
 						>
 							<ProviderIcon provider={p.id} className="size-4 shrink-0 text-card-foreground" />
 							<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-								<span className="truncate text-card-foreground" title={p.label}>{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
+								<span className="truncate text-card-foreground" title={p.label}>{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerDisplayLabel(p)}</span>
 								<span className="truncate font-mono text-xs text-muted-foreground" title={p.envVar}>{p.envVar}</span>
 							</span>
 						</button>

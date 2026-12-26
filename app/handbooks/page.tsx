@@ -5,7 +5,7 @@ import { listHandbooks } from "@/src/server";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-	title: "智能讲义 · 豁然",
+	title: "智能讲义",
 	description: "写一个主题，生成一本能自己读、能自测、能导出的中文讲义。",
 };
 

@@ -1145,7 +1145,7 @@ export function Chat({
 				body: JSON.stringify({
 					kind: "weakness",
 					title: titleText.trim() || "待巩固概念",
-					detail: `在「${titleText.trim() || "当前讲解"}」讲解画布中主动标记为卡点，需要稍后重点复习与检验。`,
+					detail: `在「${titleText.trim() || "当前学习"}」学习过程中主动标记为卡点，需要稍后重点复习与检验。`,
 					confidence: 0.78,
 					sourceChatId: chatId,
 					tags: [kind === "practice" ? "刷题卡点" : "讲解卡点"],
@@ -1782,7 +1782,7 @@ export function Chat({
 								data-plugin-chrome-title
 								aria-label="学习记录标题"
 								title="重命名这次学习记录"
-								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent py-0.5 font-title text-[20px] leading-[1.35] tracking-tight caret-current outline-none [field-sizing:content] sm:text-[22px]"
+								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent py-0.5 font-title text-xl leading-tight tracking-tight caret-current outline-none [field-sizing:content] sm:text-2xl"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
 							    the right edge; clicks here commit via the header
@@ -1804,7 +1804,7 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 py-0.5 text-left font-title text-[20px] leading-[1.35] tracking-tight transition-colors hover:bg-accent sm:text-[22px]"
+							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 py-0.5 text-left font-title text-xl leading-tight tracking-tight transition-colors hover:bg-accent sm:text-2xl"
 						>
 							{titleText}
 							</button>

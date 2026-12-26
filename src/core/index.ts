@@ -71,6 +71,7 @@ export * from "./fuzzy.ts";
 // the user-settings record's shape/sanitizer (pure) and its fully-resolved
 // view. Browser-safe — the Wave-4 panel imports these directly.
 export * from "./settings.ts";
+export * from "./model-recommendation.ts";
 export * from "./file-access.ts";
 // themes.ts (theme wave, 2026-11-04): the 12-color theme vocabulary, the
 // presets and the theme → CSS-token adapter — pure, shared by the layout,
@@ -85,6 +86,8 @@ export * from "./dictation.ts";
 export type { ChatDeleteMode, ChatDeletionStats } from "./graph-deletion.ts";
 export * from "./settings-resolution.ts";
 export * from "./search.ts"; // search port (search wave, 2026-09-20)
+export * from "./provider-guidance.ts";
+export * from "./site.ts";
 export * from "./session-find.ts";
 export * from "./session-navigation.ts";
 // auth-keys.ts (auth-keys wave, 2026-09-19): the curated key catalog +
@@ -111,7 +114,7 @@ export * from "./plugin-submissions.ts";
 export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
-// 豁然：生成式讲解画布的共享契约（纯逻辑，浏览器与服务端共用）。
+// 豁然：图文讲解的共享契约（纯逻辑，浏览器与服务端共用）。
 export * from "./study-ui.ts";
 export * from "./learner-memory.ts";
 export * from "./handbook.ts";

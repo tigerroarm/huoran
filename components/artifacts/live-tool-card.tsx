@@ -42,7 +42,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	ask_user_question: "正在出题…",
 	explain: "正在出题…",
 	recall: "正在出题…",
-	study_ui: "正在画讲解画布…",
+	study_ui: "正在整理图文讲解…",
 	show_image: "正在打开图片…",
 	problem: "正在出练习题…",
 	conclude: "正在揭晓这道题…",

@@ -108,7 +108,7 @@ describe("buildHomeDashboard", () => {
 			chats: [
 				{
 					id: "c1",
-					title: "导数画布",
+					title: "导数讲解",
 					kind: "teach",
 					createdAt: "2026-12-06T08:00:00.000Z",
 					updatedAt: "2026-12-06T08:30:00.000Z",

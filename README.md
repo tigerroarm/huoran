@@ -1,74 +1,77 @@
 # 豁然 Huoran
 
-中文学习工作台。写下卡住的地方，它用讲解、画布、练习和讲义帮你把这一步讲通。
+豁然是一个开源、本地优先的**学习 harness**：把 AI 知识点讲解、追问、刷题、学习记忆、资料检索和讲义串成一套可以持续使用的学习流程。它同时提供桌面客户端和网页版，既能当个人 AI 学习工具，也能自托管为 AI 教学项目或教学平台的基础。
 
-[在线演示](https://huoran.vercel.app) · [快速开始](#快速开始) · [文档](docs/README.md) · [协议](LICENSE)
+harness 是围绕模型搭好的整套学习环境。它保存资料、卡点和学习记录，让下一轮能接着上次继续讲。
 
-![讲解画布：导数为什么能表示瞬时速度](docs/images/canvas.webp)
+[在线体验](https://huoran.vercel.app) · [快速开始](#快速开始) · [文档](docs/README.md) · [桌面版说明](docs/desktop-release.md) · [协议](LICENSE)
 
-演示站可以看界面和交互。数据写在临时目录，实例回收后会清空。要长期学习，用下面的 Docker 方式。自己用 Docker 启动时，工作台是空的；示例讲义和示例课只出现在演示站，或设置了 `LH_DEMO_SEED=1` 的首次启动里。
+![豁然 Huoran：图文讲解、练习与学习记忆](docs/images/canvas.webp)
 
 ## 快速开始
 
-需要 [Docker](https://docs.docker.com/get-docker/)。
+第一次连接模型时，只填一家模型服务的 API Key。保存后，豁然会按当前服务自动配好主力、轻量、视觉三档模型，可以直接开始学习；想换模型时再进设置调整。联网搜索内置 DuckDuckGo，不需要另配 Key。
 
-```bash
-git clone https://github.com/tigerroarm/huoran.git
-cd huoran
-docker compose up -d --build
-```
+### 桌面客户端
 
-打开 <http://localhost:3000>。第一次构建要装依赖、编译 Next.js，通常 5–15 分钟。
-
-然后：
-
-1. 点「连接模型」，或点右上角的设置。填入模型服务的 API Key。
-2. 选好主力、轻量、视觉三个模型。三个都选好、并且至少有一个可用密钥之前，首页点「开始」会打开配置窗口，不会开课。
-3. 回到首页，写下卡住的地方，点「开始」。
-
-没有 Key 也能打开界面。聊天、写讲义和导入资料需要可用模型。
-
-从源码跑：
+需要 Node.js 22 或更新版本：
 
 ```bash
 git clone https://github.com/tigerroarm/huoran.git
 cd huoran
 npm ci
 npm run plugins:setup
-npm run dev
+npm run desktop:dev
 ```
 
-需要 Node.js 22 或更新版本。打开 <http://localhost:3000>。
+桌面版会启动本机服务并打开独立窗口，学习数据保存在系统的应用数据目录里。制作 macOS 安装包用 `npm run desktop:dist`，正式分发还需要 Apple Developer ID 签名和公证，步骤见 [桌面版构建与发布](docs/desktop-release.md)。
 
-## 用它做什么
+### 网页版
 
-在首页写下问题，例如「导数为什么能表示瞬时速度？我只会算，不会想。」讲解过程中，模型可以画出一张讲解画布：先给结论，再拆步骤，并放对照、公式、记忆卡或检查题。
-
-| 你想做的事 | 去哪里 |
-| --- | --- |
-| 问一道题，或说「这一步我没懂」 | 首页，选「学新知识」 |
-| 做一组练习 | 首页切换到「刷题巩固」 |
-| 看它记住了哪些卡点，并修改、删掉或补上 | `/memory` |
-| 把一章内容写成可导出的讲义 | `/handbooks` |
-| 导入课件、笔记、真题 | 知识地图 `/atlas` 上的「导入资料…」 |
-
-已经记下的学习记忆，会放进之后的学习会话里。讲解、探查和刷题时，模型都可以把新卡点记下来；你也可以在记忆页修改、添加或删除。
-
-资料导入后会进入知识地图，并留下一份正文。讲解、探查和刷题都可以检索命题和这份原文。查不到时，它应当说明资料里没有，而不是编页码。
-
-讲义按章生成，每章写完就保存，中途关掉可以接着写，写完可以导出 Markdown。模型没写出这一章时，会留下离线骨架。还有骨架章时，页面会说明目录写完了，但还不是按主题写完的讲义。
-
-## 部署
-
-长期使用请自托管。演示站不保存数据。
+最省事的方式是用 Docker：
 
 ```bash
+git clone https://github.com/tigerroarm/huoran.git
+cd huoran
 docker compose up -d --build
 ```
 
-数据在名为 `huoran-data` 的卷里。备份、升级、Nginx 和直接跑 Node 的步骤见 [docs/deploy.md](docs/deploy.md)。
+打开 <http://localhost:3000>。第一次构建要装依赖、编译 Next.js，通常需要 5–15 分钟。
 
-默认数据目录是仓库下的 `data/`：
+也可以直接从源码启动：
+
+```bash
+npm ci
+npm run plugins:setup
+npm run dev
+```
+
+在线演示站只用于体验界面，实例回收后会清空数据。长期学习请使用桌面客户端、Docker 或自己的服务器。
+
+## 能做什么
+
+| 你想做的事 | 去哪里 |
+| --- | --- |
+| 问一个不会的知识点，先看卡点分析，再看图文讲解和检查题 | 首页「学新知识」 |
+| 做一组题，写下思路并核对结果 | 首页「刷题巩固」 |
+| 查看、修改或删除它记住的卡点和学习偏好 | 学习记忆 `/memory` |
+| 按章节写一份可导出的讲义 | 智能讲义 `/handbooks` |
+| 导入 PDF、Markdown 或笔记，再按原文检索 | 知识地图 `/atlas` |
+
+讲解会先用几道小问题判断卡在哪里，再按需要给出文字、示意图、公式、对照和检查题。学习记忆会进入后续会话，资料导入后可以检索正文。
+
+## 常见用途
+
+- **AI 学习和知识点讲解**：把一个概念拆成步骤，配图和例题，再确认是否真的理解。
+- **AI 刷题与复习**：先写思路再提交，错题和卡点留到下一轮继续练。
+- **AI 教学项目**：提示词、工具、插件 API 和本地数据结构都在仓库里，可以继续开发成自己的教学流程。
+- **教学平台自托管**：用 Docker 或 Node 运行在自己的服务器、NAS 或电脑上，学习记录留在自己的存储里。
+
+可以用这些关键词找到或介绍它：AI 学习、AI 知识点讲解、AI 教学项目、教学平台、learning harness、AI tutor、AI study assistant、open-source learning platform。界面、讲解语言和例子会跟随用户使用。
+
+## 数据和部署
+
+网页版默认把数据放在 `data/`，Docker 使用名为 `huoran-data` 的卷：
 
 ```text
 data/
@@ -81,28 +84,32 @@ data/
 └── settings.json          # 模型与界面设置
 ```
 
-设置 `LH_DATA_DIR` 可以把这些文件放到别处。本地运行时，API Key 写在仓库根目录的 `auth.json`，这个文件已被 Git 忽略。
+`LH_DATA_DIR` 可以修改数据目录，`LH_AUTH_FILE` 可以修改本机模型密钥文件。仓库本地的 `auth.json` 已被 Git 忽略，不会提交。
+
+备份、升级、Nginx 反代和直接运行 Node 的步骤见 [部署](docs/deploy.md)。
 
 ## 已知限制
 
-- 开始提问前要配齐主力、轻量、视觉三个模型。
-- 资料检索是词法检索。这次改动之后新导入的资料会留下正文；更早导入、没有正文副本的资料，仍然只能按文件名和命题查找。
-- 讲义骨架是通用结构，章末会标明这是离线骨架。配好模型后，可以点「重写」按主题重写这一章。
-- 容器里的 localhost 不是你电脑上的模型服务。Docker 里请用 host.docker.internal。
-- 桌面版仍使用上游的 Electron 壳。安装包构建需要 macOS 签名环境。
+- 对话、讲义和资料检索需要至少一个可用的模型服务。
+- 联网搜索默认使用免费的 DuckDuckGo；遇到频率限制时可能在短时间内不可用，也可以自行接入其他搜索 API。
+- 资料检索使用词法检索。较早导入且没有正文副本的资料，只能按文件名和命题查找。
+- 模型没有写出某一章时，应用会保留离线骨架，之后可以重写并导出 Markdown。
+- Docker 里的 `localhost` 指向容器本身，本机模型服务请使用 `host.docker.internal`。
+- macOS 正式安装包需要签名和公证环境；无签名的本地测试包只适合开发验收。
 
 ## 文档
 
-- [上手](docs/getting-started.md)：连接模型、开课、记忆、讲义和导入资料。
-- [部署](docs/deploy.md)
-- [开发](docs/development.md)
-- [讲解画布](docs/study-ui.md)
+- [上手](docs/getting-started.md)：连接模型、开始学习、记忆、讲义和资料导入。
+- [部署](docs/deploy.md)：Docker、Node、Nginx、备份和升级。
+- [开发](docs/development.md)：本地开发、调试和检查。
+- [图文讲解](docs/study-ui.md)：讲解数据结构、降级和渲染规则。
 - [参与贡献](CONTRIBUTING.md)
 
 常用命令：
 
 ```bash
 npm run dev
+npm run desktop:dev
 npm run build
 npm test
 npm run typecheck
@@ -111,6 +118,6 @@ npm run lint
 
 ## 协议与来源
 
-本项目基于 [LearnHarness](https://github.com/amosblomqvist/learnharness) 改造，协议是 [AGPL-3.0-only](LICENSE)。
+本项目基于 [LearnHarness](https://github.com/amosblomqvist/learnharness) 改造，协议是 [AGPL-3.0-only](LICENSE)。项目保留了上游的插件体系、学习数据格式和部分贡献者成果。
 
-能力设计参考了 [DeepTutor](https://github.com/HKUDS/DeepTutor)，没有使用它的代码或 Python 运行时。图标来自 [Lucide](https://lucide.dev)。公式渲染使用 [KaTeX](https://katex.org)。
+能力设计参考了 [DeepTutor](https://github.com/HKUDS/DeepTutor)，没有使用它的代码或 Python 运行时。图标来自 [Lucide](https://lucide.dev)，公式渲染使用 [KaTeX](https://katex.org)。

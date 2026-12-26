@@ -115,7 +115,7 @@ async function verifyGrid(mode, width, height) {
 	}, { grid, dialog });
 	const { box, rows } = observed;
 	assert.ok(box.left >= 0 && box.top >= 0 && box.right <= width + 1 && box.bottom <= height + 1, "modal fits window");
-	assert.deepEqual(rows.slice(0, 2).map(row => row.id), ["setup-provider-custom", "setup-provider-deepseek"]);
+	assert.deepEqual(rows.slice(0, 2).map(row => row.id), ["setup-provider-deepseek", "setup-provider-qwen-token-plan-individual-cn"]);
 	assert.ok(Math.abs(rows[0].y - rows[1].y) < 0.5, "first row shares a horizontal keyline");
 	assert.equal(new Set(rows.map(row => row.className)).size, 1, "all providers have equal visual weight");
 	// Require the actual design dimensions; compare subpixel geometry at rest
@@ -126,14 +126,14 @@ async function verifyGrid(mode, width, height) {
 		row.iconCss === 20 &&
 		Math.abs(row.icon - 20) < 0.5 &&
 		!row.labelClipped), JSON.stringify(rows));
-	assert.equal(rows[1].mark, "/provider-icons/brands.svg#deepseek-color");
+	assert.equal(rows[0].mark, "/provider-icons/brands.svg#deepseek-color");
 	await page.screenshot({ path: path.join(out, `${mode}-${width}-setup.png`) });
 	if (width === 1440) {
 		// A computed font family can lie about fallback. Inspect actual glyph
 		// faces selected by Chromium for Latin and Chinese provider labels.
 		await verifyGlyphFonts([
 			['[data-testid="setup-provider-deepseek"] span.min-w-0', /Geist/, true],
-			['[data-testid="setup-provider-custom"] span.min-w-0', /Noto Sans (?:SC|CJK SC)/, false],
+			['[data-testid="setup-provider-qwen-token-plan-individual-cn"] span.min-w-0', /Noto Sans (?:SC|CJK SC)/, false],
 		]);
 		await page.click('[data-testid="setup-key-provider"]');
 		await page.waitForSelector('[data-testid="provider-search"]', { visible: true });

@@ -35,9 +35,9 @@ const PROVIDERS: ProviderKeyInfo[] = [
 ];
 
 describe("provider selection order", () => {
-	it("custom, DeepSeek, then the remaining providers; search still filters", () => {
+	it("domestic and common providers lead while custom stays searchable", () => {
 		const providers = [...PROVIDERS, CUSTOM_PROVIDER_INFO];
-		assert.deepEqual(providerMenuResults("", providers).map(p => p.id), ["custom", "deepseek", "anthropic", "openrouter"]);
+		assert.deepEqual(providerMenuResults("", providers).map(p => p.id), ["deepseek", "openrouter", "anthropic", "custom"]);
 		assert.deepEqual(providerMenuResults("自定义", providers).map(p => p.id), ["custom"]);
 		assert.deepEqual(providerMenuResults("OpenRouter", providers).map(p => p.id), ["openrouter"]);
 	});
@@ -88,15 +88,19 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		const html = renderToStaticMarkup(
 			createElement(SetupKeysBody, { ...base, providers: PROVIDERS, provider: null }),
 		);
-		assert.ok(html.indexOf('data-testid="setup-key-provider"') < html.indexOf('data-testid="chatgpt-login"'), "API keys remain primary, ChatGPT is secondary");
+		assert.ok(!html.includes('data-testid="chatgpt-login"'), "subscription login stays out of first-run setup");
 		assert.doesNotMatch(html, /chatgpt-privacy-notice|OpenAI privacy|Manage usage/);
 		assert.ok(html.includes("第一步 · 连接服务"));
 		assert.ok(html.includes("选择你的模型服务"));
-		assert.ok(html.indexOf('data-testid="setup-provider-custom"') < html.indexOf('data-testid="setup-provider-deepseek"'));
-		assert.ok(html.indexOf('data-testid="setup-provider-deepseek"') < html.indexOf('data-testid="setup-provider-anthropic"'));
-		assert.ok(html.indexOf('data-testid="setup-provider-anthropic"') < html.indexOf('data-testid="setup-key-provider"'));
+		assert.ok(html.includes("联网搜索已内置"));
+		assert.ok(html.includes("三步开始使用"));
+		assert.ok(html.indexOf('data-testid="setup-provider-deepseek"') < html.indexOf('data-testid="setup-provider-openrouter"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-openrouter"') < html.indexOf('data-testid="setup-provider-anthropic"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-anthropic"') < html.indexOf('data-testid="setup-provider-custom"'));
+		assert.ok(html.indexOf('data-testid="setup-provider-custom"') < html.indexOf('data-testid="setup-key-provider"'));
 		assert.doesNotMatch(html, /setup-featured|使用 DeepSeek API 密钥|OpenAI 兼容接口 · 本地或自建服务/);
-		assert.match(html, /<details[^>]*data-testid="setup-subscription-options"/);
+		assert.doesNotMatch(html, /data-testid="setup-subscription-options"/);
+		assert.doesNotMatch(html, /ChatGPT · Copilot · Grok/);
 		assert.doesNotMatch(html, /First, add|keys unlock|—/);
 		assert.ok(html.includes('data-testid="setup-key-provider"'));
 		assert.ok(html.includes("查看全部服务商"));
@@ -110,10 +114,11 @@ describe("SetupKeysBody — stage 1's self-contained first-key screen", () => {
 		assert.ok(html.includes('data-testid="setup-key-input"'));
 		assert.match(html, /type="password"/);
 		assert.ok(html.includes('data-testid="setup-key-save"'));
-		assert.ok(html.includes("保存密钥"));
+		assert.ok(html.includes("保存并自动配置"));
 		assert.ok(html.includes("粘贴 API 密钥…"));
 		assert.ok(html.includes("OpenRouter API 密钥"));
 		assert.ok(html.includes("OpenRouter"), "the chosen provider's label rides the trigger");
+		assert.ok(html.includes('href="https://openrouter.ai/keys"'));
 	});
 
 	it("a shape-gate 400 keeps its line inline — no Settings round-trip chrome", () => {

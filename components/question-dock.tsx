@@ -886,7 +886,7 @@ function QuestionDockForm({
 						type="button"
 						data-testid="question-dock-collapse"
 						onClick={onCollapse}
-						aria-label="收起题目，先看讲解画布"
+						aria-label="收起题目，先看讲解"
 						className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-hover)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
 					>
 						<ArrowDownIcon className="size-3" aria-hidden="true" />

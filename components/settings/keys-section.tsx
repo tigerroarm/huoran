@@ -30,6 +30,8 @@ import {
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 	CUSTOM_PROVIDER,
 	normalizeBaseUrl,
+	providerDisplayLabel,
+	providerDocsUrl,
 	type AuthKeyStatus,
 	type AuthProviderInfo,
 	type CustomModel,
@@ -38,7 +40,7 @@ import {
 import { SettingsGroup } from "./controls.tsx";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
-import { ProviderMenuList } from "./model-menu.tsx";
+import { ProviderMenuList, providerMenuResults } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { MenuShell } from "@/components/menu-shell";
@@ -148,7 +150,17 @@ export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo
 		if (id === "QWEN_TOKEN_PLAN_API_KEY") return "Qwen Token Plan";
 		if (id === "QWEN_TOKEN_PLAN_CN_API_KEY") return "Qwen Token Plan CN";
 	}
-	return matches?.[0]?.label;
+	const first = matches?.[0];
+	return first ? providerDisplayLabel(first) : undefined;
+}
+
+function providerDocsForEnv(
+	envVar: string,
+	providers: readonly ProviderKeyInfo[] | undefined,
+): string | undefined {
+	const matches = providers?.filter((provider) => provider.envVar === envVar) ?? [];
+	const preferred = matches.find((provider) => provider.id === "opencode-go") ?? matches[0];
+	return preferred ? providerDocsUrl(preferred.id) : undefined;
 }
 
 function localizedMask(masked: string): string {
@@ -350,7 +362,6 @@ function AddProviderRow({
 				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left font-ui text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
 			>
 				<span>+ 添加服务商</span>
-				{addable.length > 0 && <span className="font-mono text-[11px]">{addable.length}</span>}
 			</button>
 			{open && (
 				<MenuShell
@@ -363,7 +374,7 @@ function AddProviderRow({
 					{/* Close on pick (owner, fix wave): a chosen provider ends
 					    the dropdown — the paste row is the next step. */}
 					<ProviderMenuList
-						providers={addable}
+						providers={providerMenuResults("", addable)}
 						onPick={(p) => {
 							setOpen(false);
 							onPick(p);
@@ -511,7 +522,7 @@ export function KeysSection({
 					<KeyTableRow
 						key={status.id}
 						label={providerKeyLabel(status.id, providers) ?? status.info?.label ?? status.id}
-						docsUrl={status.info?.docsUrl}
+						docsUrl={status.info?.docsUrl ?? providerDocsForEnv(status.id, providers)}
 						status={status}
 						expanded={openRow === status.id}
 						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
@@ -581,8 +592,8 @@ export function KeysSection({
 					<div key={provider.id} hidden={adding?.id !== provider.id} inert={adding?.id !== provider.id}
 						style={{ display: adding?.id === provider.id ? undefined : "none" }}
 						className="flex items-center gap-2 rounded-sm px-1 py-1.5" data-testid={`key-${provider.id}-editor`}>
-						<span className="shrink-0 font-ui text-xs text-foreground">{provider.label}</span>
-						<AddProviderEditor provider={provider} active={adding?.id === provider.id} onSave={(v) => void saveNewProvider(provider, v)} onCancel={() => discardProviderEditor(provider.id)} error={addError} />
+						<span className="shrink-0 font-ui text-xs text-foreground">{providerDisplayLabel(provider)}</span>
+						<AddProviderEditor provider={provider} docsUrl={providerDocsUrl(provider.id)} active={adding?.id === provider.id} onSave={(v) => void saveNewProvider(provider, v)} onCancel={() => discardProviderEditor(provider.id)} error={addError} />
 					</div>
 				))}
 				{unknownRows.length > 0 && <div data-testid="group-unknown-keys">
@@ -594,15 +605,29 @@ export function KeysSection({
 			</SettingsGroup>
 
 			<SettingsGroup label="订阅" testid="group-subscriptions">
-				<SubscriptionConnections />
+				<details data-testid="subscription-connections-details" className="px-1">
+					<summary className="cursor-pointer py-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+						使用已有账号登录（可选）
+					</summary>
+					<div className="mt-2 border-t border-border pt-3">
+						<SubscriptionConnections />
+					</div>
+				</details>
 			</SettingsGroup>
 
 			<SettingsGroup label="外部 CLI" testid="group-external-cli">
-				<ClaudeCodeInstallationStatus />
+				<details data-testid="external-cli-details" className="px-1">
+					<summary className="cursor-pointer py-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+						使用本机命令行工具（可选）
+					</summary>
+					<div className="mt-2 border-t border-border pt-3">
+						<ClaudeCodeInstallationStatus />
+					</div>
+				</details>
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((group) => <SettingsGroup key={group} label={group === "Dictation" ? "语音输入" : "搜索"} testid={group === "Dictation" ? "group-dictation" : "group-search"}>
-				{toolRows.filter((status) => group === "Dictation" ? status.id === "DEEPGRAM_API_KEY" : status.id !== "DEEPGRAM_API_KEY").map((status) => (
+				{group === "Dictation" && toolRows.filter((status) => status.id === "DEEPGRAM_API_KEY").map((status) => (
 					<KeyTableRow
 						key={status.id}
 						label={status.info?.label ?? status.id}
@@ -631,6 +656,36 @@ export function KeysSection({
 						>Deepgram 控制台</a>创建一个权限不低于 Member 的 API 密钥，然后在上方添加。
 					</p>
 				</>}
+				{group === "Search" && <>
+					<p data-testid="free-search-note" className="px-1 pb-1 text-xs leading-relaxed text-muted-foreground">
+						DuckDuckGo 免费联网搜索已默认启用，无需密钥。
+					</p>
+					<details data-testid="advanced-search-keys" className="px-1">
+						<summary className="cursor-pointer py-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+							可选：接入其他搜索 API
+						</summary>
+						<div className="pt-1">
+							{toolRows.filter((status) => status.id !== "DEEPGRAM_API_KEY").map((status) => (
+								<KeyTableRow
+									key={status.id}
+									label={status.info?.label ?? status.id}
+									docsUrl={status.info?.docsUrl}
+									status={status}
+									expanded={openRow === status.id}
+									onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
+									onSave={async (v) => {
+										const err = await saveKey(status.id, v);
+										if (!err) setOpenRow(null);
+										return err;
+									}}
+									onCancel={() => setOpenRow(null)}
+									onDelete={() => deleteKey(status.id)}
+									testid={`key-${status.id.toLowerCase()}`}
+								/>
+							))}
+						</div>
+					</details>
+				</>}
 			</SettingsGroup>)}
 
 		</div>
@@ -641,12 +696,14 @@ export function KeysSection({
  *  beneath the Add row until saved or cancelled. */
 function AddProviderEditor({
 	provider,
+	docsUrl,
 	active,
 	onSave,
 	onCancel,
 	error,
 }: {
 	provider: ProviderKeyInfo;
+	docsUrl?: string;
 	active: boolean;
 	onSave: (value: string) => void;
 	onCancel: () => void;
@@ -660,6 +717,17 @@ function AddProviderEditor({
 	}, [active, interactions]);
 	return (
 		<>
+			{docsUrl && (
+				<a
+					href={docsUrl}
+					target="_blank"
+					rel="noreferrer"
+					className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+					data-testid={`key-${provider.id}-docs`}
+				>
+					获取 Key ↗
+				</a>
+			)}
 			<input
 				ref={inputRef}
 				type="text"

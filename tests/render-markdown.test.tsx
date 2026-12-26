@@ -225,6 +225,7 @@ describe("render — mermaid", () => {
 			<MermaidError
 				chart={"not a diagram @@@\nA --> B"}
 				error="Parse error on line 1: unexpected text"
+				hasFallback={false}
 				retry={() => {}}
 			/>,
 		);

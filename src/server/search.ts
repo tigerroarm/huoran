@@ -19,12 +19,99 @@
  * tool depends on the PORT only and tests never touch the network.
  */
 
-import { SEARCH_ENGINES, type SearchEngineId, type SearchHit, type SearchProvider, type SearchStatus } from "../core/search.ts";
+import { parseHTML } from "linkedom";
+import {
+	FREE_SEARCH_ENGINE,
+	SEARCH_ENGINES,
+	isFreeSearchEngine,
+	type KeyedSearchEngineId,
+	type SearchEngineId,
+	type SearchHit,
+	type SearchProvider,
+	type SearchStatus,
+} from "../core/search.ts";
 import { keyValue } from "./keys.ts";
 import { effectiveSettings } from "./stores.ts";
 
 /** The wire-callable shape the adapters close over (tests inject a stub). */
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+/** Normalize visible text from the HTML endpoint without preserving markup. */
+function compactText(value: string | null | undefined): string {
+	return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** DuckDuckGo Lite redirects result links through /l/?uddg=…; unsafe or
+ *  malformed targets are dropped before they reach the agent. */
+function duckDuckGoResultUrl(href: string | null): string | null {
+	if (!href) return null;
+	try {
+		const absolute = new URL(href, "https://lite.duckduckgo.com/lite/");
+		let target = absolute;
+		if (absolute.hostname === "duckduckgo.com" || absolute.hostname.endsWith(".duckduckgo.com")) {
+			const redirect = absolute.searchParams.get("uddg");
+			if (!redirect) return null;
+			target = new URL(redirect);
+		}
+		if (target.protocol !== "http:" && target.protocol !== "https:") return null;
+		return target.toString();
+	} catch {
+		return null;
+	}
+}
+
+/** Free, no-key web search through DuckDuckGo's Lite HTML endpoint.
+ *  The adapter parses only result rows and never follows result links itself.
+ *  A challenge page is reported as a clear, retryable failure rather than as
+ *  an empty result set. */
+export function duckDuckGoProvider(fetchFn: FetchLike = fetch): SearchProvider {
+	return {
+		id: FREE_SEARCH_ENGINE.id,
+		async search(query: string, count: number): Promise<SearchHit[]> {
+			const url = new URL("https://lite.duckduckgo.com/lite/");
+			url.searchParams.set("q", query);
+			const resp = await fetchFn(url.toString(), {
+				headers: {
+					accept: "text/html,application/xhtml+xml",
+					"accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+					"user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+				},
+				signal: AbortSignal.timeout(20_000),
+			});
+			if (!resp.ok) throw new Error(`DuckDuckGo 搜索暂时不可用（${resp.status}）`);
+			const html = await resp.text();
+			const { document } = parseHTML(html);
+			if (document.querySelector(".anomaly-modal, #challenge-form")) {
+				throw new Error("DuckDuckGo 暂时限制了自动搜索，请稍后重试");
+			}
+			const limit = Math.min(20, Math.max(1, Number.isFinite(count) ? Math.floor(count) : 5));
+			const hits: SearchHit[] = [];
+			const seen = new Set<string>();
+			for (const link of Array.from(document.querySelectorAll("a.result-link"))) {
+				const resultUrl = duckDuckGoResultUrl(link.getAttribute("href"));
+				if (!resultUrl || seen.has(resultUrl)) continue;
+				let snippet = "";
+				let next = link.closest("tr")?.nextElementSibling ?? null;
+				while (next && !next.querySelector("a.result-link")) {
+					const candidate = compactText(next.querySelector(".result-snippet")?.textContent);
+					if (candidate) {
+						snippet = candidate;
+						break;
+					}
+					next = next.nextElementSibling;
+				}
+				seen.add(resultUrl);
+				hits.push({
+					title: compactText(link.textContent) || resultUrl,
+					url: resultUrl,
+					snippet: snippet.slice(0, 500),
+				});
+				if (hits.length >= limit) break;
+			}
+			return hits;
+		},
+	};
+}
 
 /** Tavily: POST https://api.tavily.com/search — Bearer auth in the
  *  Authorization header (the current documented scheme; the legacy
@@ -227,15 +314,15 @@ function searchHit(title: unknown, url: unknown, snippet: unknown): SearchHit[] 
 
 /** The engine's key (env-or-file; env wins) — null when the engine is
  *  not keyed, which by owner decision means NOT LIVE. */
-function engineKey(id: SearchEngineId): string | null {
+function engineKey(id: KeyedSearchEngineId): string | null {
 	const envVar = SEARCH_ENGINES.find((e) => e.id === id)?.envVar;
 	const value = envVar ? keyValue(envVar) : undefined;
 	return value ? value : null;
 }
 
 /** Every engine's live key, read fresh (the resolver's input). */
-function engineKeys(): Partial<Record<SearchEngineId, string>> {
-	const keys: Partial<Record<SearchEngineId, string>> = {};
+function engineKeys(): Partial<Record<KeyedSearchEngineId, string>> {
+	const keys: Partial<Record<KeyedSearchEngineId, string>> = {};
 	for (const { id } of SEARCH_ENGINES) {
 		const key = engineKey(id);
 		if (key) keys[id] = key;
@@ -249,9 +336,17 @@ function engineKeys(): Partial<Record<SearchEngineId, string>> {
 export function resolveSearchEngineFor(
 	pinned: SearchEngineId | undefined,
 	/** Per-engine live keys (absent engine = absent property is fine). */
-	keys: Partial<Record<SearchEngineId, string | undefined>>,
+	keys: Partial<Record<KeyedSearchEngineId, string | undefined>>,
 ): SearchStatus & { key: string | null } {
-	const pinnedKey = pinned ? keys[pinned] ?? null : null;
+	if (pinned && isFreeSearchEngine(pinned)) {
+		return {
+			available: true,
+			engine: pinned,
+			reason: `search engine: ${pinned} (chosen)`,
+			key: null,
+		};
+	}
+	const pinnedKey = pinned ? keys[pinned as KeyedSearchEngineId] ?? null : null;
 	if (pinned) {
 		if (!pinnedKey) {
 			return {
@@ -268,9 +363,9 @@ export function resolveSearchEngineFor(
 		if (key) return { available: true, engine: id, reason: `search engine: ${id} (auto)`, key };
 	}
 	return {
-		available: false,
-		engine: null,
-		reason: "no search engine configured — set a Tavily, Brave, Exa, Firecrawl, or Ollama search API key",
+		available: true,
+		engine: FREE_SEARCH_ENGINE.id,
+		reason: `search engine: ${FREE_SEARCH_ENGINE.id} (auto)`,
 		key: null,
 	};
 }
@@ -296,7 +391,9 @@ export function searchAvailable(): boolean {
  *  rotations take effect immediately. */
 export function searchProvider(): SearchProvider | null {
 	const resolved = resolveSearchEngineFor(effectiveSettings().agent.search?.engine, engineKeys());
-	if (!resolved.available || !resolved.key) return null;
+	if (!resolved.available) return null;
+	if (resolved.engine === FREE_SEARCH_ENGINE.id) return duckDuckGoProvider();
+	if (!resolved.key) return null;
 	switch (resolved.engine) {
 		case "tavily":
 			return tavilyProvider(resolved.key);

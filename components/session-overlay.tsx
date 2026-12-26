@@ -276,7 +276,7 @@ export function MermaidOverlay({
 			>
 				{error ? (
 					<div className="flex h-full items-center justify-center p-4">
-						<MermaidError chart={chart ?? ""} error={error} retry={() => setAttempt((a) => a + 1)} />
+						<MermaidError chart={chart ?? ""} error={error} hasFallback={false} retry={() => setAttempt((a) => a + 1)} />
 					</div>
 				) : (svg || image) ? (
 					<>

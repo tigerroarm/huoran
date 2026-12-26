@@ -8,8 +8,8 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
 	const record = readHandbook((await params).id);
 	return record
-		? { title: `${record.title} · 豁然` }
-		: { title: "智能讲义 · 豁然" };
+		? { title: record.title }
+		: { title: "智能讲义" };
 }
 
 export default async function HandbookPage({ params }: { params: Promise<{ id: string }> }) {

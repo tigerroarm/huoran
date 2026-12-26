@@ -1,6 +1,6 @@
 # 部署
 
-豁然是自带服务端的应用：聊天、记忆、讲义、知识图谱都要读写数据文件，不是纯静态站点。推荐用 Docker 跑在自己的服务器或 NAS 上，数据落在挂载卷里，升级和备份都简单。
+豁然自带服务端，聊天、记忆、讲义和知识图谱会读写本地数据文件。推荐用 Docker 跑在自己的服务器或 NAS 上，数据落在挂载卷里，升级和备份都简单。
 
 ## 在线演示站
 
@@ -87,10 +87,16 @@ NEXT_PUBLIC_SITE_URL=https://huoran.example.com
 
 ## 桌面版
 
-仓库保留了 LearnHarness 的 Electron 壳：
+桌面客户端与网页版共用同一套本地服务：
 
 ```bash
 npm run desktop:dev
 ```
 
-打包安装包需要 macOS 签名环境，见 `package.json` 里的 `desktop:dist`。普通用户建议先用 Docker 版。
+生成 macOS Apple Silicon 的本地无签名验收包：
+
+```bash
+npm run desktop:pack
+```
+
+正式分发包需要 Apple Developer ID 签名和公证，见 [桌面版构建与发布](desktop-release.md)。桌面端的学习数据放在系统的应用数据目录，不会写进 `.app` 包。

@@ -4,7 +4,7 @@ import { STUDY_UI_TOOL, normalizeStudyUi, studyUiFallbackTitle } from "../../cor
 import { serverExecute } from "../tool-execute.ts";
 
 /**
- * 模型侧的画布描述。字段刻意保持扁平、几乎全部可选：
+ * 模型侧的图文讲解描述。字段刻意保持扁平、几乎全部可选：
  * 弱模型最常见的失败是漏字段、把数组写成字符串、或者只写一句标题。
  * 真正的修补在 core/study-ui.ts，工具边界只负责接收、解析、返回。
  */
@@ -65,8 +65,8 @@ const blockSchema = Type.Object({
 });
 
 export const studyUiInputSchema = Type.Object({
-	title: Type.Optional(Type.String({ description: "画布标题，短而具体。" })),
-	subtitle: Type.Optional(Type.String({ description: "一句话说明这张画布解决什么困惑。" })),
+	title: Type.Optional(Type.String({ description: "图文讲解标题，短而具体。" })),
+	subtitle: Type.Optional(Type.String({ description: "一句话说明这份讲解解决什么困惑。" })),
 	layout: Type.Optional(Type.Union([Type.Literal("focus"), Type.Literal("split")])),
 	summary: Type.Optional(Type.String({ description: "完整讲解；即使卡片渲染失败也能读。" })),
 	blocks: Type.Optional(Type.Array(blockSchema)),
@@ -92,7 +92,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 	name: STUDY_UI_TOOL,
 	label: STUDY_UI_TOOL,
 	description:
-		"把讲解组织成一张『图文并茂、可交互』的讲解画布，直接显示在学生的问题下面。\n\n" +
+		"把讲解整理成一份『图文并茂、可交互』的图文讲解，直接显示在用户的问题下面。\n\n" +
 		"适用场景：任何概念机制、公式推导、对比辨析、物理过程、算法原理、时间线、知识梳理、检查题。\n" +
 		"不适用场景：一句话就能答完的简单事实、纯闲聊。\n\n" +
 		"图文并茂原则（非常重要）：\n" +
@@ -149,7 +149,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 	execute: serverExecute(STUDY_UI_TOOL, studyUiInputSchema, (input) => {
 		const raw = input as Record<string, unknown>;
 		const fallback = typeof raw.title === "string" ? raw.title : studyUiFallbackTitle(
-			typeof raw.summary === "string" ? raw.summary : "讲解画布",
+			typeof raw.summary === "string" ? raw.summary : "图文讲解",
 		);
 		return normalizeStudyUi(input, fallback);
 	}),

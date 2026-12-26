@@ -14,7 +14,7 @@ import {
 } from "../src/core/handbook.ts";
 import { normalizeStudyUi, studyUiFallbackTitle } from "../src/core/study-ui.ts";
 
-describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
+describe("图文讲解：弱模型输出也能落到可渲染结构", () => {
 	it("接受纯文本，并保留提问作为标题", () => {
 		const spec = normalizeStudyUi("先把变化量除以时间间隔。", "导数为什么表示瞬时速度");
 		assert.equal(spec.version, 1);
@@ -62,11 +62,11 @@ describe("讲解画布：弱模型输出也能落到可渲染结构", () => {
 		]);
 	});
 
-	it("空输出仍有可读的兜底，不会出现空白画布", () => {
+	it("空输出仍有可读的兜底，不会出现空白讲解", () => {
 		const spec = normalizeStudyUi(null, "二次函数");
 		assert.equal(spec.title, "二次函数");
 		assert.equal(spec.blocks.length, 1);
-		assert.match(spec.blocks[0]?.body ?? "", /暂时没有生成/);
+		assert.match(spec.blocks[0]?.body ?? "", /暂时没有整理成图文讲解/);
 		assert.equal(studyUiFallbackTitle("  为什么  导数能表示瞬时速度？  "), "为什么 导数能表示瞬时速度？");
 	});
 });

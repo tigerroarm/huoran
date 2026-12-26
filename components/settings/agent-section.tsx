@@ -64,8 +64,10 @@ import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
 	COMPACTION_THRESHOLD_FLOOR,
+	FREE_SEARCH_ENGINE,
 	MODEL_SLOTS,
 	SEARCH_ENGINES,
+	searchEngineLabel,
 	resolveSettings,
 	isFileAccessFolder,
 	type AgentSettings,
@@ -112,16 +114,19 @@ const CATALOG_REFRESH_MESSAGES: Record<ModelCatalogRefreshOutcome | "pending" | 
 function localizedSearchReason(reason: string | undefined): string | undefined {
 	if (!reason) return reason;
 	if (/^no search engine (?:is )?configured/i.test(reason)) {
-		return "还没有可用的搜索引擎。请先在「服务商」中添加 Tavily、Brave、Exa、Firecrawl 或 Ollama 的搜索 API 密钥。";
+		return "内置免费搜索暂时不可用，请检查网络后重试。";
 	}
 	const missingKey = /^search engine is set to "([^"]+)" but its API key is missing — set the (\S+) key$/.exec(reason);
 	if (missingKey) {
-		const label = SEARCH_ENGINES.find(({ id }) => id === missingKey[1])?.label ?? missingKey[1];
+		const label = searchEngineLabel(missingKey[1]);
 		return `已指定 ${label} 为搜索引擎，但缺少 API 密钥。请配置 ${missingKey[2]}。`;
 	}
 	const live = /^search engine: (\S+) \((chosen|auto)\)$/.exec(reason);
 	if (live) {
-		const label = SEARCH_ENGINES.find(({ id }) => id === live[1])?.label ?? live[1];
+		const label = searchEngineLabel(live[1]);
+		if (live[1] === FREE_SEARCH_ENGINE.id) {
+			return `当前搜索引擎：${label}（免费，无需密钥，${live[2] === "chosen" ? "手动指定" : "自动选择"}）`;
+		}
 		return `当前搜索引擎：${label}（${live[2] === "chosen" ? "手动指定" : "自动选择"}）`;
 	}
 	return reason;
@@ -597,12 +602,12 @@ export function AgentSection({
 		return outcome;
 	}
 
-		/** The search-engine menu row — label + the quiet live-key mark. */
+	/** The search-engine menu row — label + the quiet live-key mark. */
 	const engineOption = (
 		id: SearchEngineId | "auto",
 		label: string,
 		active: boolean,
-		live: boolean | null,
+		live: boolean | "free" | null,
 		onPick: () => void,
 	) => (
 		<button
@@ -616,7 +621,13 @@ export function AgentSection({
 		>
 			<span>{label}</span>
 			<span className="text-muted-foreground">
-				{live === null ? (active && <span aria-hidden>✓</span>) : live ? <span aria-hidden>✓ 有密钥</span> : <span aria-hidden>· 无密钥</span>}
+				{live === null
+					? (active && <span aria-hidden>✓</span>)
+					: live === "free"
+						? <span aria-hidden>{active ? "✓ 免费" : "免费"}</span>
+						: live
+							? <span aria-hidden>✓ 有密钥</span>
+							: <span aria-hidden>· 无密钥</span>}
 			</span>
 		</button>
 	);
@@ -910,25 +921,23 @@ export function AgentSection({
 				})()}
 				{(() => {
 					const engine = agent?.search?.engine ?? null;
-					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
+					const configuredEngines = SEARCH_ENGINES.filter(({ id }) => engineKeys[id] || engine === id);
 					const open = openMenu?.target === "search";
 					return (
 						<SettingsRow
 							label="搜索引擎"
 							hint={localizedSearchReason(search?.reason)}
 							testid="search-engine-row"
-							dimmed={!anyKey}
 						>
 							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
 								<MenuTrigger
-									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
-									emptyLabel="自动选择"
+									value={searchEngineLabel(engine)}
+									emptyLabel={search?.engine === FREE_SEARCH_ENGINE.id ? "自动 · 免费搜索" : "自动选择"}
 									ariaLabel="搜索引擎"
 									testid="search-engine-trigger"
 									open={open}
 									onClick={() => setOpenMenu(open ? null : { target: "search", kind: "engine" })}
 									widthClass="min-w-20"
-									disabled={!anyKey}
 								/>
 								{open && (
 									<MenuShell
@@ -938,11 +947,15 @@ export function AgentSection({
 										onClose={() => { setOpenMenu(null); return "closed"; }}
 										menuClass="flex w-44 flex-col gap-0.5 rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 									>
-										{engineOption("auto", "自动选择", engine === null, null, () => {
+										{engineOption("auto", "自动选择（有密钥优先）", engine === null, null, () => {
 											onSectionChange(composeSearchEngine(agent, null));
 											setOpenMenu(null);
 										})}
-										{SEARCH_ENGINES.map(({ id, label }) =>
+										{engineOption(FREE_SEARCH_ENGINE.id, `${FREE_SEARCH_ENGINE.label}（免费）`, engine === FREE_SEARCH_ENGINE.id, "free", () => {
+											onSectionChange(composeSearchEngine(agent, FREE_SEARCH_ENGINE.id));
+											setOpenMenu(null);
+										})}
+										{configuredEngines.map(({ id, label }) =>
 											engineOption(id, label, engine === id, engineKeys[id] ?? false, () => {
 												onSectionChange(composeSearchEngine(agent, id));
 												setOpenMenu(null);

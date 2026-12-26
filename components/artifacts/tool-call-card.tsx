@@ -62,7 +62,7 @@ function outputText(output: unknown): string | null {
 }
 
 const TOOL_DISPLAY_LABELS: Record<string, string> = {
-	list_sessions: "查阅历史画布",
+	list_sessions: "查阅历史学习记录",
 	search_knowledge: "检索知识库",
 	remember_learner: "记入学习记忆",
 	list_propositions: "查看知识命题",

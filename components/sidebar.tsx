@@ -956,12 +956,12 @@ function SessionsSidebar() {
 						<button
 							type="button"
 							data-testid="new-session"
-							title="讲解画布"
+							title="开始学习"
 							onClick={() => void newSession()}
 							className={navItemClass(onNewCanvas)}
 						>
 							<BookOpenIcon className="size-4 shrink-0" strokeWidth={1.75} />
-							<span className="min-w-0 truncate">讲解画布</span>
+							<span className="min-w-0 truncate">开始学习</span>
 							<span className="sr-only">新建学习记录</span>
 						</button>
 						<button

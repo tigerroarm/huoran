@@ -27,8 +27,8 @@ export interface SearchHit {
 	snippet: string;
 }
 
-/** Search engines in automatic preference order. Keep existing preferences
- * stable when adding an engine: an explicit pin always wins. */
+/** Keyed search engines in automatic preference order. Keep existing
+ *  preferences stable when adding an engine: an explicit pin always wins. */
 export const SEARCH_ENGINES = [
 	{ id: "tavily", label: "Tavily", envVar: "TAVILY_API_KEY" },
 	{ id: "brave", label: "Brave", envVar: "BRAVE_API_KEY" },
@@ -37,11 +37,32 @@ export const SEARCH_ENGINES = [
 	{ id: "ollama", label: "Ollama", envVar: "OLLAMA_API_KEY" },
 ] as const;
 
-export type SearchEngineId = (typeof SEARCH_ENGINES)[number]["id"];
+/** Built-in search that works immediately without an account or API key. */
+export const FREE_SEARCH_ENGINE = {
+	id: "duckduckgo",
+	label: "DuckDuckGo",
+	description: "免费，无需密钥",
+} as const;
+
+/** Every selectable engine for settings and validation. Paid providers stay
+ *  first in automatic keyed preference to preserve existing configuration;
+ *  keyless search is the fallback when no keyed provider is present. */
+export const SEARCH_ENGINE_OPTIONS = [FREE_SEARCH_ENGINE, ...SEARCH_ENGINES] as const;
+
+export type SearchEngineId = (typeof SEARCH_ENGINE_OPTIONS)[number]["id"];
+export type KeyedSearchEngineId = (typeof SEARCH_ENGINES)[number]["id"];
 
 /** The read/write guards' membership check (settings record + PUT body). */
 export function isSearchEngineId(value: unknown): value is SearchEngineId {
-	return SEARCH_ENGINES.some((engine) => engine.id === value);
+	return SEARCH_ENGINE_OPTIONS.some((engine) => engine.id === value);
+}
+
+export function isFreeSearchEngine(id: string | null | undefined): boolean {
+	return id === FREE_SEARCH_ENGINE.id;
+}
+
+export function searchEngineLabel(id: string | null | undefined): string {
+	return SEARCH_ENGINE_OPTIONS.find((engine) => engine.id === id)?.label ?? id ?? "";
 }
 
 /** A live search engine: an id (for status/labels) + one operation. The

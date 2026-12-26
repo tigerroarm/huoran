@@ -1,5 +1,5 @@
 /**
- * 讲解画布（study UI）的共享数据契约。
+ * 图文讲解（study UI）的共享数据契约。
  *
  * 模型只输出一份扁平的、可降级的卡片描述；服务端负责修补缺失字段，
  * 客户端只渲染白名单里的组件。弱模型漏字段、把数组写成字符串，
@@ -94,7 +94,7 @@ export interface StudyUiAction {
 }
 
 /**
- * 画布只有两种密度：focus 适合一段讲解，split 适合对照或练习。
+ * 图文讲解只有两种密度：focus 适合一段讲解，split 适合对照或练习。
  * 没有 layout 时按内容推断，避免把布局选择也压给弱模型。
  */
 export type StudyUiLayout = "focus" | "split";
@@ -106,7 +106,7 @@ export interface StudyUiSpec {
 	layout: StudyUiLayout;
 	blocks: StudyUiBlock[];
 	actions?: StudyUiAction[];
-	/** 说明这张画布依据了什么资料，可留空。 */
+	/** 说明这份图文讲解依据了什么资料，可留空。 */
 	sources?: string[];
 }
 
@@ -332,7 +332,7 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 	};
 
 	// 弱模型常见退化：只给 title，不给内容。这里不丢弃它，而是把
-	// title 当作正文，让画布至少保留信息。
+	// title 当作正文，让图文讲解至少保留信息。
 	if (!block.body && !block.items && !block.cards && !block.rows && !block.formula && !block.question && block.title) {
 		block.body = block.title;
 		block.title = undefined;
@@ -363,7 +363,7 @@ function inferLayout(blocks: readonly StudyUiBlock[]): StudyUiLayout {
  * 把模型的任意输出收束成可渲染的 StudyUiSpec。
  * 这是唯一的写入边界；客户端渲染时不再相信原始输入。
  */
-export function normalizeStudyUi(input: unknown, fallbackTitle = "讲解画布"): StudyUiSpec {
+export function normalizeStudyUi(input: unknown, fallbackTitle = "图文讲解"): StudyUiSpec {
 	const root = record(input);
 	const rawBlocks = root
 		? Array.isArray(root.blocks) ? root.blocks
@@ -384,7 +384,7 @@ export function normalizeStudyUi(input: unknown, fallbackTitle = "讲解画布")
 	if (blocks.length === 0) {
 		const fallbackBlock: StudyUiBlock = {
 			type: "explain",
-			body: summary ?? "这部分内容暂时没有生成可交互的画布，先看上面的文字讲解。",
+			body: summary ?? "这部分内容暂时没有整理成图文讲解，先看上面的文字说明。",
 		};
 		blocks = [fallbackBlock];
 	}
@@ -400,10 +400,10 @@ export function normalizeStudyUi(input: unknown, fallbackTitle = "讲解画布")
 	};
 }
 
-/** 从提问里给画布一个可读的兜底标题。 */
+/** 从提问里给图文讲解一个可读的兜底标题。 */
 export function studyUiFallbackTitle(question: string): string {
 	const clean = question.replace(/\s+/g, " ").trim();
-	if (!clean) return "讲解画布";
+	if (!clean) return "图文讲解";
 	const cut = clean.slice(0, 28);
 	return clean.length > 28 ? `${cut}…` : cut;
 }

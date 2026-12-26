@@ -1,4 +1,5 @@
 /** Update UI with a fake preload bridge: no Electron, network or updates. */
+import "./radix-dom-bootstrap.ts";
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

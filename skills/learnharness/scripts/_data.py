@@ -38,29 +38,33 @@ def data_root(override: str | None = None) -> Path:
     development copy or an app launched with LH_DATA_DIR, pass --data-dir.
     """
     if override is not None:
-        root = Path(override).expanduser()
+        candidates = [Path(override).expanduser()]
     elif sys.platform == "darwin":
-        root = Path.home() / "Library" / "Application Support" / "LearnHarness" / "data"
+        base = Path.home() / "Library" / "Application Support"
+        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     elif sys.platform == "win32":
         roaming = os.environ.get("APPDATA")
         if not roaming:
             raise DataError("APPDATA is not set; specify the learning data folder with --data-dir.")
-        root = Path(roaming) / "LearnHarness" / "data"
+        base = Path(roaming)
+        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     elif sys.platform.startswith("linux"):
         configured = os.environ.get("XDG_CONFIG_HOME")
         base = Path(configured) if configured else Path.home() / ".config"
         if configured and not base.is_absolute():
             raise DataError("XDG_CONFIG_HOME is relative; specify an absolute --data-dir instead.")
-        root = base / "LearnHarness" / "data"
+        candidates = [base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"]
     else:
         raise DataError("Unknown desktop data location on this OS; specify --data-dir.")
     try:
-        root = root.resolve()
-        if not root.is_dir():
-            raise DataError(f"Data folder not found: {root}. Use --data-dir for another copy; nothing was created.")
+        for candidate in candidates:
+            root = candidate.resolve()
+            if root.is_dir():
+                return root
+        expected = candidates[0].resolve()
+        raise DataError(f"Data folder not found: {expected}. Use --data-dir for another copy; nothing was created.")
     except (OSError, RuntimeError, ValueError) as exc:
         raise DataError(f"Cannot resolve the data folder: {exc}") from exc
-    return root
 
 
 def safe_path(root: Path, relative: str | Path) -> Path:

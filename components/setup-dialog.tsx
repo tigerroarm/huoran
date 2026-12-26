@@ -42,7 +42,18 @@ import { ProviderIcon } from "@/components/settings/provider-icon";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import type React from "react";
-import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER } from "@/src/core";
+import {
+	type ModelCatalogEntry,
+	type ModelSlotName,
+	type ModelsSettings,
+	CUSTOM_PROVIDER,
+	MODEL_SLOTS,
+	providerDisplayLabel,
+	providerDocsUrl,
+	providerQuickLabel,
+	providerQuickPicks,
+	recommendedSetupModels,
+} from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
@@ -54,7 +65,7 @@ import { Button } from "@/components/ui/button";
 import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from "@/components/settings/keys-section";
 import { ProviderMenuList, providerMenuResults } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
-import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
+import { NativeSubscriptionBackgroundAccess } from "@/components/settings/subscription-connections";
 import { defaultOrderLevel, populateLevel } from "@/components/thinking-default";
 import { ThinkingMenuList } from "@/components/settings/model-menu";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -180,18 +191,32 @@ export function SetupKeysBody({
 	onBack?: () => void;
 }) {
 	const roster = providerMenuResults("", [CUSTOM_PROVIDER_INFO, ...(providers ?? []).filter((p) => p.id !== CUSTOM_PROVIDER.id)]);
+	const quickPicks = providerQuickPicks(roster, 8);
+	const providerLabel = provider
+		? provider.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerDisplayLabel(provider)
+		: "";
+	const docsUrl = provider ? providerDocsUrl(provider.id) : undefined;
 	return (
 		<div className="flex flex-col gap-5 px-7 py-6" data-testid="setup-stage-keys">
 			<div>
 				<p className="mb-1 font-ui text-xs font-medium tracking-wide text-muted-foreground">第一步 · 连接服务</p>
-				<h3 className="font-ui text-xl font-semibold text-foreground">{provider ? `连接 ${isCustom ? "自定义接口" : provider.label}` : "选择你的模型服务"}</h3>
-				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">{provider ? "连接后，选择用于学习的模型。" : "已有 API 密钥或本地模型？选择一种方式连接，即可继续配置学习模型。"}</p>
+				<h3 className="font-ui text-xl font-semibold text-foreground">{provider ? `连接 ${providerLabel}` : "选择你的模型服务"}</h3>
+				<p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+					{provider
+						? "保存后会自动选好常用模型；联网搜索已内置，之后可以随时调整。"
+						: "只填一个模型服务的密钥即可。保存后会自动配好模型；联网搜索已内置，无需额外配置。"}
+				</p>
 			</div>
+			<ol aria-label="三步开始使用" className="grid grid-cols-3 gap-3 border-y border-border py-3 text-xs text-muted-foreground">
+				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">1</span><span>连接一个模型服务</span></li>
+				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">2</span><span>自动选好模型</span></li>
+				<li className="flex min-w-0 items-start gap-2"><span className="font-mono text-foreground">3</span><span>回首页写下不会的问题</span></li>
+			</ol>
 			{!provider && <div data-testid="setup-provider-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-				{roster.slice(0, 8).map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
+				{quickPicks.map((p) => <button key={p.id} type="button" data-testid={`setup-provider-${p.id}`} onClick={() => onPick(p)}
 					className="group flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-background px-3 py-2 text-left font-ui text-sm font-medium text-foreground transition-colors hover:border-muted-foreground/50 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 					<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted/55"><ProviderIcon provider={p.id} /></span>
-					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : p.label}</span>
+					<span className="min-w-0 flex-1 truncate">{p.id === CUSTOM_PROVIDER.id ? "自定义接口" : providerQuickLabel(p)}</span>
 					<ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />
 				</button>)}
 			</div>}
@@ -224,7 +249,20 @@ export function SetupKeysBody({
 				</div>}
 				{provider && (isCustom ? <div className="rounded-xl border border-border bg-background p-4"><CustomEndpointSetup onSaved={onCustomSaved ?? onSave} onCancel={onBack} /></div> : (
 					<form className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4" onSubmit={(e) => { e.preventDefault(); if (value.trim() && !saving) onSave(); }}>
-						<label htmlFor="setup-api-key" className="font-ui text-sm font-medium text-foreground">API 密钥</label>
+						<div className="flex items-center justify-between gap-3">
+							<label htmlFor="setup-api-key" className="font-ui text-sm font-medium text-foreground">API 密钥</label>
+							{docsUrl && (
+								<a
+									href={docsUrl}
+									target="_blank"
+									rel="noreferrer"
+									data-testid="setup-provider-docs"
+									className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+								>
+									去 {providerLabel} 获取 Key ↗
+								</a>
+							)}
+						</div>
 							<input
 								id="setup-api-key"
 								type="password"
@@ -233,17 +271,17 @@ export function SetupKeysBody({
 								value={value}
 								onChange={(e) => onValue(e.target.value)}
 								placeholder="粘贴 API 密钥…"
-								aria-label={`${provider.label} API 密钥`}
+								aria-label={`${providerLabel} API 密钥`}
 								data-testid="setup-key-input"
 								disabled={saving}
 								autoFocus
 								className="h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring"
 							/>
-							<p className="text-xs leading-relaxed text-muted-foreground">密钥不会以明文显示。请确认它属于你选择的服务商。</p>
+							<p className="text-xs leading-relaxed text-muted-foreground">密钥只保存在这台设备上，不会以明文显示。</p>
 						<div className="flex items-center justify-between gap-3 pt-2">
 							<Button type="button" variant="ghost" onClick={onBack} disabled={saving}>返回选择</Button>
 							<Button type="submit" disabled={saving || !value.trim()} data-testid="setup-key-save">
-								{saving ? "保存中…" : "保存密钥，继续"}<span aria-hidden>→</span>
+								{saving ? "保存中…" : "保存并自动配置"}<span aria-hidden>→</span>
 							</Button>
 						</div>
 					</form>
@@ -254,10 +292,6 @@ export function SetupKeysBody({
 					</p>
 				)}
 			</div>
-			{!provider && <details data-testid="setup-subscription-options" className="rounded-xl border border-border bg-background px-4 py-3">
-				<summary className="cursor-pointer font-ui text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">使用已有订阅<span className="ml-2 text-xs font-normal text-muted-foreground">ChatGPT · Copilot · Grok</span></summary>
-				<div className="mt-4 border-t border-border pt-3"><SubscriptionConnections setup /></div>
-			</details>}
 		</div>
 	);
 }
@@ -302,6 +336,14 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [openMenu, setOpenMenu] = useState<{ slot: ModelSlotName; kind: "model" | "thinking" } | null>(null);
+	const [autoConfiguring, setAutoConfiguring] = useState(false);
+	const [connectAnother, setConnectAnother] = useState(false);
+	const freshConnection = useRef(false);
+	const preferredProvider = useRef<string | undefined>(undefined);
+	const autoSaveAttempted = useRef(false);
+	const autoConfigAbort = useRef<AbortController | null>(null);
+	const onDoneRef = useRef(onDone);
+	onDoneRef.current = onDone;
 	// Stage 1's first-key screen (zero-keys wave): the provider roster,
 	// the chosen provider + pasted value, its busy/error pair, and its own
 	// menu-open bit (the slot menus' dismissal machinery covers it too —
@@ -339,33 +381,65 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		if (!catalog) return;
 		const pre = prefillFromSlots(catalog.models, catalog.slots);
 		const preLevels = prefillLevels(catalog);
-		// Fresh metadata is always used, but a response cannot reset an
-		// edited slot, including a level chosen while the request was pending.
+		const recommended = recommendedSetupModels(catalog.models, catalog.slots, preferredProvider.current);
 		setPicked((prev) => {
 			const next = { ...prev };
 			for (const slot of SLOT_ORDER) if (!editedSlots.current.has(slot)) {
-				if (pre[slot]) next[slot] = pre[slot]; else delete next[slot];
+				const pickedSlot = pre[slot] ?? recommended?.[slot]?.model;
+				if (pickedSlot) next[slot] = pickedSlot; else delete next[slot];
 			}
 			return next;
 		});
 		setLevels((prev) => {
 			const next = { ...prev };
 			for (const slot of SLOT_ORDER) if (!editedSlots.current.has(slot)) {
-				if (preLevels[slot] !== undefined) next[slot] = preLevels[slot]; else delete next[slot];
+				const level = preLevels[slot] ?? recommended?.[slot]?.thinkingLevel;
+				if (level !== undefined) next[slot] = level; else delete next[slot];
 			}
 			return next;
 		});
 	}, [catalog]);
 
-	const stage = setupStage(catalog?.providers ?? null);
+	const derivedStage = setupStage(catalog?.providers ?? null);
+	const stage = connectAnother ? "keys" : derivedStage;
 	const closeAfterConnection = stage === "pickers" && providerStageSeen.current && savedSlotsConfigured(catalog?.slots);
+	useEffect(() => () => { autoConfigAbort.current?.abort(); }, []);
 	useEffect(() => {
-		if (stage === "keys") providerStageSeen.current = true;
+		if (derivedStage === "keys") providerStageSeen.current = true;
 		if (closeAfterConnection && !connectionCloseRequested.current) {
 			connectionCloseRequested.current = true;
 			onClose(); // Connection recovery is not a model-settings save.
 		}
-	}, [stage, closeAfterConnection, onClose]);
+	}, [derivedStage, closeAfterConnection, onClose]);
+
+	useEffect(() => {
+		if (!freshConnection.current || autoSaveAttempted.current) return;
+		if (stage !== "pickers" || !catalog || catalog.models.length === 0) return;
+		const models = recommendedSetupModels(catalog.models, catalog.slots, preferredProvider.current);
+		if (!models?.strong || !models.cheap || !models.vision) return;
+		autoSaveAttempted.current = true;
+		setAutoConfiguring(true);
+		setError(null);
+		const controller = new AbortController();
+		autoConfigAbort.current = controller;
+		void (async () => {
+			const res = await fetch("/api/settings/models", {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(models),
+				signal: controller.signal,
+			}).catch(() => null);
+			if (controller.signal.aborted) return;
+			if (!res || !res.ok) {
+				setAutoConfiguring(false);
+				setError(res ? `自动配置失败：${(await res.json().catch(() => ({}))).error ?? res.status}` : "自动配置失败，请检查网络连接后重试。");
+				return;
+			}
+			notifySettingsSaved("models");
+			setAutoConfiguring(false);
+			onDoneRef.current(models);
+		})();
+	}, [catalog, stage]);
 
 	// Keep setup's existing outside-pointer policy; MenuShell and HostDialog
 	// own leaf-first Escape, including while a connection dialog covers setup.
@@ -394,6 +468,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	if (closeAfterConnection) return null;
 
 	const allPicked = SLOT_ORDER.every((s) => picked[s]);
+	const missingSlots = SLOT_ORDER.filter((slot) => !picked[slot]);
 
 	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
 	 *  CLEAN the local key field. The fresh catalog decides whether to
@@ -415,6 +490,10 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			setKeyError(res ? (body?.error ?? `保存失败（${res.status}）`) : "保存失败，请检查网络连接后重试。");
 			return;
 		}
+		const hadSavedSlot = MODEL_SLOTS.some((slot) => Boolean(catalog?.slots?.[slot]?.model));
+		freshConnection.current = !hadSavedSlot;
+		preferredProvider.current = keyProvider.id;
+		setConnectAnother(false);
 		setKeyProvider(null);
 		setKeyValue("");
 		notifySettingsSaved("keys");
@@ -445,6 +524,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			return;
 		}
 		notifySettingsSaved("models");
+		setSaving(false);
 		onDone(models);
 	}
 
@@ -457,7 +537,15 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		menuOpen={keyMenuOpen}
 		menuAnchor={keyTriggerRef}
 		isCustom={keyProvider?.id === CUSTOM_PROVIDER.id}
-		onCustomSaved={() => { setKeyProvider(null); setKeyValue(""); notifySettingsSaved("keys"); }}
+		onCustomSaved={() => {
+			const hadSavedSlot = MODEL_SLOTS.some((slot) => Boolean(catalog?.slots?.[slot]?.model));
+			freshConnection.current = !hadSavedSlot;
+			preferredProvider.current = CUSTOM_PROVIDER.id;
+			setConnectAnother(false);
+			setKeyProvider(null);
+			setKeyValue("");
+			notifySettingsSaved("keys");
+		}}
 		onBack={() => { setKeyProvider(null); setKeyValue(""); setKeyError(null); }}
 		onToggleMenu={() => setKeyMenuOpen((v) => !v)}
 		onCloseMenu={() => setKeyMenuOpen(false)}
@@ -472,8 +560,8 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 			className="settings-dialog-pop flex max-h-[85vh] w-[680px] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()} />}>
 				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-7">
-					<h2 className="font-ui text-2xl font-semibold tracking-normal">{stage === "keys" ? "连接模型服务" : "设置模型"}</h2>
-					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "2 / 2" : "1 / 2"}</span>
+					<h2 className="font-ui text-2xl font-semibold tracking-normal">{stage === "keys" ? "连接模型服务" : "确认模型"}</h2>
+					<span className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground">{stage === "pickers" ? "可随时调整" : "只需 1 个 Key"}</span>
 					<Hint label="关闭" binding="escape" side="left">
 <button
 						type="button"
@@ -496,10 +584,16 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">正在加载模型…</p>
 				) : stage === "keys" ? (
 					<div className="min-h-0 overflow-y-auto">{keysBody}</div>
+				) : autoConfiguring ? (
+					<p data-testid="setup-auto-config" role="status" className="px-7 py-8 text-sm text-muted-foreground">
+						正在自动配置模型并保存…
+					</p>
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-7 py-6" data-testid="setup-stage-pickers">
 						<p className="text-sm leading-relaxed text-muted-foreground">
-							先选主力模型。轻量和视觉如果还空着，会先用同一个模型，之后可以改。三档都有模型后才能开始对话。
+							{missingSlots.length === 0
+								? "已按当前服务自动选好模型。可以直接开始学习，也可以在这里更换。"
+								: `已选好可用模型，还差${missingSlots.map((slot) => SLOT_META[slot].label).join("、")}。请选择模型，或连接提供该能力的服务。`}
 						</p>
 						{SLOT_ORDER.map((slot) => {
 							const entry = picked[slot];
@@ -646,11 +740,22 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 						<div className="flex items-center justify-end gap-3">
 							<Button
 								type="button"
+								variant="ghost"
+								data-testid="setup-connect-another"
+								onClick={() => {
+									setError(null);
+									setConnectAnother(true);
+								}}
+							>
+								连接其他服务
+							</Button>
+							<Button
+								type="button"
 								data-testid="setup-save"
 								disabled={!allPicked || saving}
 								onClick={() => void save()}
 							>
-								{saving ? "保存中…" : "保存模型，返回学习"}
+								{saving ? "保存中…" : "保存并开始学习"}
 							</Button>
 							{error && <p className="text-xs text-error">{error}</p>}
 						</div>

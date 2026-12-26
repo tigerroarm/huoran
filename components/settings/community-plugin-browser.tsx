@@ -43,7 +43,7 @@ export function localizedCatalogOperationMessage(message: string): string {
 	}
 	const installed = /^(.+) was installed and is off\. Enable it from Installed if you trust it\.$/.exec(message);
 	if (installed) return `已安装 ${installed[1]}。插件目前处于停用状态，确认信任后可在「已安装插件」中启用。`;
-	const updated = /^(.+) was updated and is off\. Restart LearnHarness before enabling it\.$/.exec(message);
+	const updated = /^(.+) was updated and is off\. Restart Huoran before enabling it\.$/.exec(message);
 	if (updated) return `已更新 ${updated[1]}。插件目前处于停用状态，重启豁然后才能启用。`;
 	const uninstalled = /^(.+) was uninstalled\. Its saved data was kept\.$/.exec(message);
 	if (uninstalled) return `已卸载 ${uninstalled[1]}，已保存的数据仍然保留。`;
@@ -158,7 +158,7 @@ export function CommunityPluginBrowser({ onClose, onInstall, onUninstall, onOpen
 						</button>;
 					})}
 				</div>
-				<p className="mt-auto shrink-0 text-xs text-muted-foreground" data-testid="community-plugin-credit">内容来自 <a className={pluginLinkClass} href={COMMUNITY_CREDIT_URL} target="_blank" rel="noreferrer">RA!DEN 的精选清单</a>，感谢各位插件作者。</p>
+				<p className="mt-auto shrink-0 text-xs text-muted-foreground" data-testid="community-plugin-credit">社区插件目录来自 <a className={pluginLinkClass} href={COMMUNITY_CREDIT_URL} target="_blank" rel="noreferrer">豁然 Huoran</a>，感谢各位插件作者。</p>
 			</div>
 		</div>
 		{selected && <section id={detailId} aria-label={`${selected.listing.name} 详情`} data-testid="community-plugin-details" className="flex min-h-0 min-w-0 flex-1 flex-col border-t border-border md:border-t-0">
@@ -238,6 +238,6 @@ function PluginReadme({ id, sha256 }: { id: string; sha256: string }) {
 			const path = communityReadmeImagePath(snapshot.repository, source, value);
 			if (path && snapshot.images?.includes(path)) return `/api/plugin-catalog/${encodeURIComponent(id)}/image?${new URLSearchParams({ sha256, repository: snapshot.repository, commit: source.commit, readmePath: source.path, path })}`;
 		}} />
-		<p className="text-xs text-muted-foreground"><a className={pluginLinkClass} href={baseHref} target="_blank" rel="noreferrer">README 源码</a>{!pinnedGithub && <> · <a className={pluginLinkClass} href="https://learnharness.ai/community-plugins/README-LICENSES.txt" target="_blank" rel="noreferrer">README 许可证</a></>}</p>
+		<p className="text-xs text-muted-foreground"><a className={pluginLinkClass} href={baseHref} target="_blank" rel="noreferrer">README 源码</a>{!pinnedGithub && <> · <a className={pluginLinkClass} href="/community-plugins/README-LICENSES.txt" target="_blank" rel="noreferrer">README 许可证</a></>}</p>
 	</div>;
 }
