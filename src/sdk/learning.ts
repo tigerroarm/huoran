@@ -5,6 +5,7 @@
  * LearningResult 与 CoursePack，不增加密钥、认证头或服务端业务逻辑。
  */
 import { parseCoursePack, type CoursePack } from "../core/course-pack.ts";
+import type { ExamAgenda } from "../core/exam-agenda.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 import type {
@@ -21,6 +22,8 @@ import type {
  * PlanLearningInput 契约，由调用方传入完整作答历史与自定义策略。
  */
 export { planLearning } from "../core/learning-strategy.ts";
+export { planExamAgenda } from "../core/exam-agenda.ts";
+export type { ExamAgenda, ExamAgendaInput } from "../core/exam-agenda.ts";
 export type { LearningPolicy, PlanLearningInput } from "../core/learning-strategy.ts";
 export { parseLearningPolicy };
 
@@ -151,10 +154,10 @@ export class LearningClient {
 		this.defaultSignal = options.signal;
 	}
 
-	private snapshotUrl(query: LearningSnapshotQuery, home: boolean): string {
+	private snapshotUrl(query: LearningSnapshotQuery, view: "full" | "home" | "agenda"): string {
 		const params = new URLSearchParams();
-		if (home) params.set("view", "home");
-		if (query.scope !== undefined) params.set("scope", query.scope);
+		if (view === "home") params.set("view", "home");
+		if (view !== "agenda" && query.scope !== undefined) params.set("scope", query.scope);
 		if (query.timeZone !== undefined && query.timeZone.trim().length > 0) {
 			params.set("timeZone", query.timeZone.trim());
 		}
@@ -168,7 +171,8 @@ export class LearningClient {
 			params.set("courseId", query.courseId.trim());
 		}
 		const search = params.toString();
-		return `${this.baseUrl}${LEARNING_API_PATH}${search ? `?${search}` : ""}`;
+		const path = view === "agenda" ? LEARNING_API_PATH + "/agenda" : LEARNING_API_PATH;
+		return `${this.baseUrl}${path}${search ? `?${search}` : ""}`;
 	}
 
 	private async requestJson(
@@ -241,7 +245,7 @@ export class LearningClient {
 	/** 读取完整学习档案（含题目与错题历史），对应 GET /api/huoran/learning。 */
 	async getSnapshot(query: LearningSnapshotQuery = {}): Promise<LearningSnapshot> {
 		const payload = await this.requestJson(
-			this.snapshotUrl(query, false),
+			this.snapshotUrl(query, "full"),
 			{ method: "GET", cache: "no-store" },
 			query,
 			"未能读取学习进展。",
@@ -253,7 +257,7 @@ export class LearningClient {
 	/** 读取首页精简进展（view=home），不下载题干、作答与完整错题历史。 */
 	async getHomeSnapshot(query: LearningSnapshotQuery = {}): Promise<HomeLearningSnapshot> {
 		const payload = await this.requestJson(
-			this.snapshotUrl(query, true),
+			this.snapshotUrl(query, "home"),
 			{ method: "GET", cache: "no-store" },
 			query,
 			"未能读取学习进展。",
@@ -266,6 +270,23 @@ export class LearningClient {
 	async getPlan(query: LearningSnapshotQuery = {}): Promise<StudyTask[]> {
 		const snapshot = await this.getHomeSnapshot(query);
 		return snapshot.plan;
+	}
+
+	/** 读取在学课程的备考日历。未来安排会随练习证据变化，不代表实际完成。 */
+	async getExamAgenda(courseId: string, options: Omit<LearningSnapshotQuery, "courseId" | "scope"> = {}): Promise<ExamAgenda> {
+		const id = courseId.trim();
+		if (!id) throw new LearningClientError("请指定备考课程。", 400);
+		const payload = await this.requestJson(
+			this.snapshotUrl({ ...options, courseId: id }, "agenda"),
+			{ method: "GET", cache: "no-store" },
+			options,
+			"未能读取备考日历。",
+			value => isRecord(value) && value.courseId === id && (value.status === "active" || value.status === "past")
+				&& typeof value.today === "string" && typeof value.examDate === "string" && typeof value.through === "string"
+				&& typeof value.daysLeft === "number" && typeof value.dailyMinutes === "number" && typeof value.truncated === "boolean"
+				&& Array.isArray(value.days) && Array.isArray(value.unplaced),
+		);
+		return payload as unknown as ExamAgenda;
 	}
 
 	/** 提交任意 LearningCommand；所有交互与考试动作都走同一 POST 契约。 */

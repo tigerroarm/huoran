@@ -85,9 +85,10 @@ function validMinutes(value: number | undefined): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-function itemFromTask(task: StudyTask, conditionalOn: string[], conditionalTitles: string[] = []): ExamAgendaItem {
-	const reason = conditionalTitles.length > 0
-		? `${task.reason}；需先通过前置知识点：${conditionalTitles.join("、")}`
+function itemFromTask(task: StudyTask, conditionalOn: string[]): ExamAgendaItem {
+	// 将来某日的前置任务只是预计安排，不能沿用今日可直接开课的理由。
+	const reason = conditionalOn.length > 0
+		? `先通过「${conditionalOn.join("」、「")}」的检查，再学这一节。`
 		: task.reason;
 	return {
 		topicId: task.topicId,
@@ -265,7 +266,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 		const dayIndex = dateStamp(date)! - todayStamp;
 		const syntheticNow = input.now + dayIndex * DAY_MS;
 		const eligible: LearningTopic[] = [];
-		const eligibilityByTopic = new Map<string, { conditionalOn: string[]; titles: string[] }>();
+		const conditionsByTopic = new Map<string, string[]>();
 
 		for (const topic of topics) {
 			const step = pending.get(topic.id);
@@ -278,8 +279,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			if (step.kind === "learn") {
 				const state = learnEligibility(topic, date, topicById, stages, placedDayByTopic);
 				if (!state.eligible) continue;
-				const titles = [...new Set(state.conditionalOn)];
-				eligibilityByTopic.set(topic.id, { conditionalOn: titles, titles });
+				conditionsByTopic.set(topic.id, state.conditionalOn);
 			}
 			eligible.push(syntheticTopic(topic, step, syntheticNow));
 		}
@@ -300,8 +300,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 		}, policy);
 		const items: ExamAgendaItem[] = [];
 		for (const task of tasks) {
-			const conditional = eligibilityByTopic.get(task.topicId) ?? { conditionalOn: [], titles: [] };
-			items.push(itemFromTask(task, conditional.conditionalOn, conditional.titles));
+			items.push(itemFromTask(task, conditionsByTopic.get(task.topicId) ?? []));
 			pending.delete(task.topicId);
 			placedDayByTopic.set(task.topicId, date);
 		}

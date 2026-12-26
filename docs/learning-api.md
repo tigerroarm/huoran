@@ -18,6 +18,12 @@ console.log(today.stats);
 
 `GET /api/huoran/learning?view=home` 返回课程、知识点、计划和统计，不含完整题面或学生原始作答。不传 `view` 返回题目和错题历史。`minutes` 取 1 到 480，`timeZone` 使用 IANA 时区，`courseId` 限定课程。`scope` 默认只看在学课程，`archived` 只读归档，`all` 全部读取。归档课程不进日计划。
 
+## 备考日历
+
+给在学课程设置目标日期后，调用 `await app.getExamAgenda(courseId, { minutes: 15, timeZone: "Asia/Shanghai" })`。对应的只读接口是 `GET /api/huoran/learning/agenda?courseId=…&minutes=15&timeZone=Asia%2FShanghai`。
+
+今天的安排和同一课程、同一预算的首页计划一致。明天起按课程日常时长预排，最多展示含今天在内的 31 个自然日。每个知识点只列下一步。`conditionalOn` 列出要先通过检查的知识点，`unplaced` 说明哪些任务暂时排不下。学生作答后再查询，就能看到调整后的安排。目标日期已过时，`status` 为 `past`。课程已归档或未设置目标日期时，接口返回 409。
+
 ## 排课策略
 
 `GET /api/huoran/learning/policy` 读取当前设置。`POST` 到同一地址会替换整份设置，传 `{}` 恢复默认。下面的调用会写入当前学习空间，使用前可先用 `getPolicy()` 保留原设置。
@@ -60,6 +66,8 @@ await app.setPolicy({
 最近七天新增掌握按知识点首次通过计算。延迟复习正确率统计相隔至少七天的独立复习。第七天回访只看首次学习日期加七天的那个本地自然日。例如，周一开始学习，下周一又做题或提问，就算回访。这个指标要等下周一结束后才有结果。单个学习空间的记录无法说明全体学生的留存率。
 
 模型费用按能找到本地价格的聊天和提取调用估算。按资料出题等独立调用以及缺少价格的用量可能没有计入。查看每个新掌握知识点的费用前，请先核对覆盖情况。
+
+个人版示范课摘要里的「本机首课记录」可以导出 `huoran-first-lesson.json`。运行 `node scripts/learning-outcomes.mjs --first-lesson ./huoran-first-lesson.json` 可核对这个浏览器从首次打开到提交三题的耗时。文件仅含格式版本和打开、开始、完成三个时刻。没有导入文件时，脚本不会从聊天日期推算首课耗时。`completionRate` 是当前样本是否提交完三题的 0 或 1，无法代表所有学生的完成率。
 
 ## 分享和备份
 

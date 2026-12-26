@@ -123,6 +123,7 @@ test("备考纯函数：今日临时预算、未来日常时长、真实到期�
 	assert.ok(dependent.date > byTopic.get("prereq")!.date, "前置任务之后的日期才能安排新课");
 	assert.deepEqual(dependent.item.conditionalOn, ["前置基础"]);
 	assert.match(dependent.item.reason, /前置基础/);
+	assert.doesNotMatch(dependent.item.reason, /已具备|已通过|已掌握/);
 
 	const existingQuestionIds = new Set(questions.map((question) => question.id));
 	for (const { item } of byTopic.values()) {

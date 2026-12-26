@@ -104,6 +104,23 @@ const coursePack: CoursePack = {
 };
 
 describe("LearningClient 读取接口", () => {
+	it("备考日历只查询指定在学课程，保留时区和本次预算，拒绝跨课响应", async () => {
+		const agenda = { courseId: "数学 A", status: "active", today: "2027-01-01", examDate: "2027-01-02",
+			through: "2027-01-02", daysLeft: 1, dailyMinutes: 25, truncated: false, days: [], unplaced: [] };
+		const { calls, fetchImpl } = makeJsonFetch(agenda);
+		const client = createLearningClient({ fetch: fetchImpl });
+		const { signal } = new AbortController();
+		assert.deepEqual(await client.getExamAgenda(" 数学 A ", { signal, timeZone: "Asia/Shanghai", minutes: 10 }), agenda);
+		const url = new URL(calls[0]!.url, "http://localhost");
+		assert.equal(url.pathname, "/api/huoran/learning/agenda");
+		assert.deepEqual(Object.fromEntries(url.searchParams), { courseId: "数学 A", minutes: "10", timeZone: "Asia/Shanghai" });
+		assert.equal(calls[0]!.init?.method, "GET");
+		assert.equal(calls[0]!.init?.signal, signal);
+		await assert.rejects(client.getExamAgenda(" "), { status: 400 });
+		assert.equal(calls.length, 1);
+		await assert.rejects(client.getExamAgenda("数学 B"), { status: 502 });
+	});
+
 	it("读取完整进展，正确编码 query 并透传自定义 fetch 与 signal", async () => {
 		const { calls, fetchImpl } = makeJsonFetch(snapshot);
 		const client = createLearningClient({ fetch: fetchImpl });
