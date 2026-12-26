@@ -354,6 +354,48 @@ describe("HuoranPageShell 分区扩展与免密钥示范课", () => {
 			await dom.close();
 		}
 	});
+
+	it("/review 使用紧凑主区留白并收紧窄屏顶栏间距，其他页面保持既有留白节奏", async () => {
+		const dom = await mountNavDom({ width: 320 });
+		try {
+			await dom.render(
+				<Providers pathname="/review" pushed={dom.pushed}>
+					<InteractionLayersProvider>
+						<SettingsDialogProvider>
+							<HuoranPageShell active="/review">
+								<div>复习正文</div>
+							</HuoranPageShell>
+						</SettingsDialogProvider>
+					</InteractionLayersProvider>
+				</Providers>,
+			);
+			const reviewMain = dom.document.querySelector("main")!;
+			assert.ok(reviewMain.className.includes("pt-3"), "/review 移动端主区顶部留白应紧凑");
+			assert.ok(reviewMain.className.includes("md:pt-5"), "/review 桌面端主区顶部留白应紧凑");
+			const sectionEl = dom.document.querySelector('[data-testid="page-shell-section"]')!;
+			assert.equal(sectionEl.textContent?.trim(), "复习");
+			assert.ok(sectionEl.className.includes("text-sm"), "窄屏页名采用 text-sm 避免 320px 截断");
+			const headerBar = dom.document.querySelector("header > div")!;
+			assert.ok(headerBar.className.includes("px-3"), "320px 顶栏使用更紧凑横向内边距留出页名空间");
+			// 反例：其他子页面（如 /mistakes）必须维持既有 pt-8 / md:pt-12 留白节奏。
+			await dom.render(
+				<Providers pathname="/mistakes" pushed={dom.pushed}>
+					<InteractionLayersProvider>
+						<SettingsDialogProvider>
+							<HuoranPageShell active="/mistakes">
+								<div>错题正文</div>
+							</HuoranPageShell>
+						</SettingsDialogProvider>
+					</InteractionLayersProvider>
+				</Providers>,
+			);
+			const mistakesMain = dom.document.querySelector("main")!;
+			assert.ok(mistakesMain.className.includes("pt-8"));
+			assert.ok(mistakesMain.className.includes("md:pt-12"));
+		} finally {
+			await dom.close();
+		}
+	});
 });
 
 describe("侧栏新结构、折叠学习工具与移动端导航交互", () => {

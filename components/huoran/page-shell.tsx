@@ -37,19 +37,20 @@ export function HuoranPageShell({
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
 				<div
 					className={cn(
-						"mx-auto flex w-full max-w-[1360px] items-center justify-between gap-3 px-4 md:h-13 md:px-8",
+						"mx-auto flex w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-4 md:h-13 md:px-8",
 						overlay ? "min-h-14 py-1.5" : "h-13",
 					)}
 				>
-					<div className="flex min-w-0 items-center gap-3">
+					{/* 侧栏展开时 SidebarToggle 自带 -mr-3，保留 gap-3 与其抵消；窄屏收起态收紧间距并隐藏竖线，保证 320px 页名不截断为「复…」。 */}
+					<div className={cn("flex min-w-0 items-center", open ? "gap-3" : "gap-1.5 sm:gap-3")}>
 						<SidebarToggle />
 						{showCompactChrome && (
 							<>
 								<HuoranBrand compact />
-								<span aria-hidden="true" className="h-4 w-px bg-[var(--border-hairline)]" />
+								<span aria-hidden="true" className="hidden h-4 w-px bg-[var(--border-hairline)] sm:block" />
 							</>
 						)}
-						<span data-testid="page-shell-section" className="truncate text-base font-medium text-[var(--text-primary)]">
+						<span data-testid="page-shell-section" className="truncate text-sm font-medium text-[var(--text-primary)] sm:text-base">
 							{sectionLabel}
 						</span>
 						{active === "/demo" && (
@@ -61,7 +62,7 @@ export function HuoranPageShell({
 							</span>
 						)}
 					</div>
-					<div className="flex shrink-0 items-center gap-2">
+					<div className="flex shrink-0 items-center gap-1 sm:gap-2">
 						{rightSlot}
 						{showCompactChrome && (
 							<>
@@ -75,7 +76,17 @@ export function HuoranPageShell({
 				</div>
 			</header>
 
-			<main className="mx-auto w-full max-w-[1360px] px-5 pb-20 pt-8 md:px-8 md:pt-12">{children}</main>
+			{/* /review 采用更紧凑的主区留白，让手机开页尽快进入题干与选项，其余页面维持既有节奏。 */}
+			<main
+				className={cn(
+					"mx-auto w-full max-w-[1360px]",
+					active === "/review"
+						? "px-4 pb-16 pt-3 sm:px-5 md:px-8 md:pt-5"
+						: "px-5 pb-20 pt-8 md:px-8 md:pt-12",
+				)}
+			>
+				{children}
+			</main>
 
 			<footer className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-5 py-6 text-xs text-[var(--text-muted)] md:px-8">
 				<span>豁然 · 把不会的地方，讲到豁然开朗。</span>

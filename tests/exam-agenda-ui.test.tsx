@@ -496,8 +496,11 @@ describe("ReviewWorkspace 考前安排", () => {
 		const summary = byTestId("exam-agenda-summary").textContent ?? "";
 		assert.match(summary, /离考试还有 42 天/);
 		assert.match(summary, /2027-02-15/);
-		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /今天预算 10 分钟/);
-		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /之后每天 25 分钟/);
+		// 界面展示改用更自然的「今天 X 分钟 / 可用 X 分钟」，不再向学生呈现「预算」术语。
+		const budgetText = byTestId("exam-agenda-budget").textContent ?? "";
+		assert.match(budgetText, /今天 10 分钟/);
+		assert.match(budgetText, /之后每天 25 分钟/);
+		assert.doesNotMatch(budgetText, /预算/);
 		assert.match(byTestId("exam-agenda-truncated").textContent ?? "", /31 天/);
 		assert.match(byTestId("exam-agenda-truncated").textContent ?? "", /2027-01-31/);
 
@@ -505,17 +508,21 @@ describe("ReviewWorkspace 考前安排", () => {
 		assert.equal(todayLink.getAttribute("href"), "/review?topic=t1&question=q1&minutes=10&course=c1");
 		assert.match(todayLink.textContent ?? "", /可导与连续/);
 		assert.match(todayLink.textContent ?? "", /4 分钟/);
+		// 反例：今日链接不得使用负横向外边距导致超出容器 8px，且应提供克制右箭头提示可点击。
+		assert.doesNotMatch(todayLink.className, /(?:^|\s)-mx-/);
+		assert.doesNotMatch(todayLink.className, /(?:^|\s)shadow-/);
+		assert.ok(todayLink.querySelector('[data-testid="exam-agenda-today-arrow"]'), "今日行应有克制右箭头提示");
 		const readingLink = byTestId<HTMLAnchorElement>("exam-agenda-today-item-t1b");
 		assert.equal(readingLink.getAttribute("href"), "/review?topic=t1b&minutes=10&course=c1");
 		assert.match(readingLink.textContent ?? "", /先读原文这一节/);
 
 		const future = byTestId("exam-agenda-future-item-t-future");
 		assert.equal(future.querySelector("a"), null, "未来任务只读，不提供链接");
+		assert.equal(future.querySelector('[data-testid="exam-agenda-today-arrow"]'), null, "未来只读行不得显示可点击箭头");
 		assert.match(future.textContent ?? "", /链式法则/);
 		assert.match(future.textContent ?? "", /12 分钟/);
-		assert.match(future.textContent ?? "", /前置条件/);
-		assert.match(future.textContent ?? "", /先通过「基础课」的检查/);
-		assert.doesNotMatch(future.textContent ?? "", /已通过|已具备|已掌握/);
+		assert.match(future.textContent ?? "", /需先通过「基础课」/);
+		assert.doesNotMatch(future.textContent ?? "", /前置条件：|已通过|已具备|已掌握/);
 
 		const emptyRanges = document.querySelectorAll('[data-testid="exam-agenda-empty-range"]');
 		assert.equal(emptyRanges.length, 1, "连续空白日压缩为一行");
@@ -712,12 +719,13 @@ describe("ReviewWorkspace 考前安排", () => {
 		);
 		await click('[data-testid="exam-agenda-toggle"]');
 		assert.equal(agendaRequests.length, 1);
-		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /今天预算 10 分钟/);
+		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /今天 10 分钟/);
+		assert.doesNotMatch(byTestId("exam-agenda-budget").textContent ?? "", /预算/);
 
 		await click('[data-testid="minutes-20"]');
 		assert.equal(agendaRequests.length, 2, "改时间预算后重新读取");
 		assert.equal(agendaRequests[1]!.searchParams.get("minutes"), "20");
-		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /今天预算 20 分钟/);
+		assert.match(byTestId("exam-agenda-budget").textContent ?? "", /今天 20 分钟/);
 
 		await click('[data-testid="practice-option-0"]');
 		byTestId("practice-option-0").focus();
@@ -884,6 +892,100 @@ describe("CourseWorkspace 考前安排", () => {
 		await submitForm('[data-testid="course-edit-form"]');
 		assert.equal(agendaRequests.length, 3, "改每日预算后刷新已展开安排");
 		assert.equal(agendaRequests[2]!.searchParams.get("minutes"), "45");
-		assert.match(byTestId("exam-agenda-panel").textContent ?? "", /预算 45 分钟/);
+		assert.match(byTestId("exam-agenda-panel").textContent ?? "", /可用 45 分钟/);
+		assert.doesNotMatch(byTestId("exam-agenda-panel").textContent ?? "", /预算/);
+	});
+
+	it("考前安排文案自然简短且保留冲刺、无题与多前置含义，切到无日期课再切回保持默认收起", async () => {
+		const snapshot = makeSnapshot();
+		const agendaRequests: URL[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				if (url.includes("/api/huoran/learning/agenda")) {
+					agendaRequests.push(agendaRequestUrl(url));
+					return Response.json(
+						makeAgenda({
+							truncated: false,
+							days: [
+								{
+									date: "2027-01-04",
+									budget: 15,
+									items: [
+										{
+											topicId: "t1",
+											title: "平均速度与瞬时速度",
+											kind: "learn",
+											minutes: 15,
+											reason: "前置知识已具备，开始学习新知识点（考试冲刺）",
+											questionId: "q1",
+											conditionalOn: [],
+										},
+										{
+											topicId: "t1b",
+											title: "导数概念",
+											kind: "learn",
+											minutes: 10,
+											reason: "前置知识已具备，但暂无现成题目，可先学习讲解或生成题目（考试冲刺）",
+											conditionalOn: [],
+										},
+									],
+								},
+								{
+									date: "2027-01-05",
+									budget: 25,
+									items: [
+										{
+											topicId: "t-multi",
+											title: "隐函数求导",
+											kind: "learn",
+											minutes: 15,
+											reason: "先通过「导数的定义」、「链式法则」的检查，再学这一节。",
+											conditionalOn: ["导数的定义", "链式法则"],
+										},
+									],
+								},
+							],
+							unplaced: [],
+						}),
+					);
+				}
+				return Response.json(snapshot);
+			}
+			const command = JSON.parse(String(init?.body)) as LearningCommand;
+			if (command.action === "start") return Response.json({ sessionId: `sess-${command.questionId}` });
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ course: "c1", minutes: 15 }} fetchImpl={fetchMock} />);
+		await click('[data-testid="exam-agenda-toggle"]');
+		assert.equal(agendaRequests.length, 1);
+
+		const todaySprint = byTestId("exam-agenda-today-item-t1");
+		assert.match(todaySprint.textContent ?? "", /可开始学新知（冲刺）/);
+		assert.doesNotMatch(todaySprint.textContent ?? "", /前置知识已具备/);
+		assert.doesNotMatch(todaySprint.className, /(?:^|\s)-mx-|(?:^|\s)shadow-/);
+
+		const todayNoQuestion = byTestId("exam-agenda-today-item-t1b");
+		assert.match(todayNoQuestion.textContent ?? "", /可学新知，暂无题（冲刺）/);
+
+		const multiPrereq = byTestId("exam-agenda-future-item-t-multi");
+		assert.match(multiPrereq.textContent ?? "", /需先通过「导数的定义」、「链式法则」/);
+		assert.doesNotMatch(multiPrereq.textContent ?? "", /前置条件：|已通过|已具备|已掌握/);
+
+		const panel = byTestId("exam-agenda-panel");
+		assert.doesNotMatch(panel.className, /(?:^|\s)shadow-/);
+		assert.match(byTestId("exam-agenda-day-2027-01-04").textContent ?? "", /可用 15 分钟/);
+		assert.doesNotMatch(panel.textContent ?? "", /预算/);
+
+		// 切到无考试日期课程再切回：必须回到默认收起态，不自动重新拉取。
+		await setSelectValue('[data-testid="review-course-select"]', "c3");
+		assert.equal(queryTestId("exam-agenda-toggle"), null);
+		assert.equal(queryTestId("exam-agenda-panel"), null);
+
+		await setSelectValue('[data-testid="review-course-select"]', "c1");
+		assert.equal(byTestId("exam-agenda-toggle").getAttribute("aria-expanded"), "false");
+		assert.equal(queryTestId("exam-agenda-panel"), null);
+		assert.equal(agendaRequests.length, 1, "切回有考试日期课程后默认收起，不得自动请求");
 	});
 });

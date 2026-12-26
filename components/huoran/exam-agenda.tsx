@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
 	CalendarDaysIcon,
 	ChevronDownIcon,
+	ChevronRightIcon,
 	ChevronUpIcon,
 	Loader2Icon,
 	RefreshCwIcon,
@@ -34,8 +35,55 @@ export interface ExamAgendaProps {
 	refreshKey?: number;
 	/** 已过期目标日期的改期入口；未提供时跳转到课程页修改。 */
 	onChangeTarget?: () => void;
+	/** 可选受控展开态：外层把触发按钮放到筛选同行时，由外层控制并在下方全宽展开面板。 */
+	expanded?: boolean;
+	onExpandedChange?: (expanded: boolean) => void;
+	/** 隐藏内置触发按钮（配合 ExamAgendaToggle 与 panelId 使用，切课不卸载同行控件）。 */
+	hideTrigger?: boolean;
+	panelId?: string;
 	fetchImpl?: typeof fetch;
 	className?: string;
+}
+
+export interface ExamAgendaToggleProps {
+	panelId: string;
+	expanded: boolean;
+	archived?: boolean;
+	onToggle: () => void;
+	className?: string;
+}
+
+/** 考前安排展开按钮：可内嵌在 ExamAgenda，也可放进复习筛选同行并与下方全宽面板绑定同一 aria-controls。 */
+export function ExamAgendaToggle({
+	panelId,
+	expanded,
+	archived = false,
+	onToggle,
+	className,
+}: ExamAgendaToggleProps) {
+	const panelOpen = expanded && !archived;
+	return (
+		<Button
+			type="button"
+			variant="outline"
+			size="sm"
+			data-testid="exam-agenda-toggle"
+			aria-expanded={panelOpen}
+			aria-controls={panelOpen ? panelId : undefined}
+			disabled={archived}
+			title={archived ? "课程已归档，恢复后可查看考前安排" : undefined}
+			onClick={onToggle}
+			className={cn("min-h-11 shrink-0 sm:min-h-9", className)}
+		>
+			<CalendarDaysIcon aria-hidden="true" className="size-4" />
+			<span>考前安排</span>
+			{panelOpen ? (
+				<ChevronUpIcon aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
+			) : (
+				<ChevronDownIcon aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
+			)}
+		</Button>
+	);
 }
 
 type AgendaLoadState =
@@ -56,14 +104,26 @@ export function ExamAgenda({
 	archived = false,
 	refreshKey = 0,
 	onChangeTarget,
+	expanded: controlledExpanded,
+	onExpandedChange,
+	hideTrigger = false,
+	panelId: externalPanelId,
 	fetchImpl,
 	className,
 }: ExamAgendaProps) {
-	const panelId = useId();
-	const [expanded, setExpanded] = useState(false);
+	const generatedPanelId = useId();
+	const panelId = externalPanelId ?? generatedPanelId;
+	const [uncontrolledExpanded, setUncontrolledExpanded] = useState(false);
+	const isControlled = controlledExpanded !== undefined;
+	const expanded = isControlled ? controlledExpanded : uncontrolledExpanded;
 	const [retryNonce, setRetryNonce] = useState(0);
 	const [load, setLoad] = useState<AgendaLoadState | null>(null);
 	const seqRef = useRef(0);
+
+	const setExpandedState = (next: boolean) => {
+		if (!isControlled) setUncontrolledExpanded(next);
+		onExpandedChange?.(next);
+	};
 
 	const normalizedCourseId = courseId.trim();
 	const validExamDate = typeof examDate === "string" && validStudyDate(examDate);
@@ -82,11 +142,17 @@ export function ExamAgenda({
 	].join("\n");
 
 	useEffect(() => {
-		if (archived || !validExamDate) setExpanded(false);
-	}, [archived, validExamDate]);
+		if (archived || !validExamDate) {
+			if (!isControlled) setUncontrolledExpanded(false);
+			onExpandedChange?.(false);
+		}
+	}, [archived, validExamDate, isControlled, onExpandedChange]);
 
 	useEffect(() => {
-		if (!expanded || archived || !validExamDate || !normalizedCourseId) return;
+		if (!expanded || archived || !validExamDate || !normalizedCourseId) {
+			setLoad(null);
+			return;
+		}
 		const seq = ++seqRef.current;
 		const controller = new AbortController();
 		setLoad({ key: requestKey, status: "loading" });
@@ -127,17 +193,18 @@ export function ExamAgenda({
 	if (!normalizedCourseId || !validExamDate) return null;
 
 	const panelOpen = expanded && !archived;
+	if (hideTrigger && !panelOpen) return null;
 	const activeLoad = panelOpen && load?.key === requestKey ? load : null;
 
 	const handleToggle = () => {
 		if (archived) return;
 		if (expanded) {
-			setExpanded(false);
+			setExpandedState(false);
 			setLoad(null);
 			return;
 		}
 		setLoad(null);
-		setExpanded(true);
+		setExpandedState(true);
 	};
 
 	const handleRetry = () => {
@@ -147,33 +214,21 @@ export function ExamAgenda({
 
 	return (
 		<div data-testid="exam-agenda" className={cn("min-w-0", className)}>
-			<Button
-				type="button"
-				variant="outline"
-				size="sm"
-				data-testid="exam-agenda-toggle"
-				aria-expanded={panelOpen}
-				aria-controls={panelOpen ? panelId : undefined}
-				disabled={archived}
-				title={archived ? "课程已归档，恢复后可查看考前安排" : undefined}
-				onClick={handleToggle}
-				className="min-h-11 sm:min-h-9"
-			>
-				<CalendarDaysIcon aria-hidden="true" className="size-4" />
-				<span>考前安排</span>
-				{panelOpen ? (
-					<ChevronUpIcon aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
-				) : (
-					<ChevronDownIcon aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
-				)}
-			</Button>
+			{!hideTrigger && (
+				<ExamAgendaToggle
+					panelId={panelId}
+					expanded={panelOpen}
+					archived={archived}
+					onToggle={handleToggle}
+				/>
+			)}
 
 			{panelOpen && (
 				<section
 					id={panelId}
 					data-testid="exam-agenda-panel"
 					aria-label="考前安排"
-					className="mt-3 border-t border-[var(--border-hairline)] pt-3"
+					className={cn("border-t border-[var(--border-hairline)] pt-3", !hideTrigger && "mt-3")}
 				>
 					{activeLoad?.status === "ready" ? (
 						<ExamAgendaContent
@@ -238,9 +293,9 @@ function ExamAgendaContent({
 				data-testid="exam-agenda-summary"
 				className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
 			>
-				<p className="font-ui text-sm font-semibold text-[var(--text-primary)]">
-					{formatExamAgendaCountdown(agenda)}
-					<span className="lh-tabular ml-2 font-mono text-xs font-normal text-[var(--text-secondary)]">
+				<p className="font-ui inline-flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-sm font-semibold text-[var(--text-primary)]">
+					<span>{formatExamAgendaCountdown(agenda)}</span>{" "}
+					<span className="lh-tabular font-mono text-xs font-normal text-[var(--text-secondary)]">
 						{agenda.examDate}
 					</span>
 				</p>
@@ -249,7 +304,7 @@ function ExamAgendaContent({
 						data-testid="exam-agenda-budget"
 						className="lh-tabular text-xs text-[var(--text-muted)]"
 					>
-						今天预算 {todayBudget} 分钟 · 之后每天 {agenda.dailyMinutes} 分钟
+						今天 {todayBudget} 分钟 · 之后每天 {agenda.dailyMinutes} 分钟
 					</p>
 				)}
 			</div>
@@ -275,7 +330,7 @@ function ExamAgendaContent({
 			)}
 
 			{!past && groups.length > 0 && (
-				<div className="mt-2 divide-y divide-[var(--border-hairline)]">
+				<div className="mt-3 divide-y divide-[var(--border-hairline)]">
 					{groups.map((group) => {
 						if (group.kind === "empty") {
 							return (
@@ -303,16 +358,18 @@ function ExamAgendaContent({
 								className="py-2.5 first:pt-1 last:pb-0"
 							>
 								<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-									<h3 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
+									<h3 className="font-ui inline-flex flex-wrap items-baseline gap-x-2 text-sm font-semibold text-[var(--text-primary)]">
 										{group.kind === "today" && (
-											<span className="mr-1.5 text-xs font-medium text-[var(--text-secondary)]">今天</span>
+											<>
+												<span className="text-xs font-medium text-[var(--text-secondary)]">今天</span>{" "}
+											</>
 										)}
 										<time dateTime={group.date} className="lh-tabular">
 											{group.date}
 										</time>
 									</h3>
 									<span className="lh-tabular text-xs text-[var(--text-muted)]">
-										预算 {group.budget} 分钟
+										可用 {group.budget} 分钟
 									</span>
 								</div>
 								{group.items.length === 0 ? (
@@ -320,21 +377,29 @@ function ExamAgendaContent({
 										{group.kind === "today" ? "今天没有待安排任务。" : "当天没有安排。"}
 									</p>
 								) : (
-									<ul className="mt-1 divide-y divide-[var(--border-hairline)]">
+									<ul className="mt-1.5 divide-y divide-[var(--border-hairline)]">
 										{group.items.map((item, index) => (
 											<li key={`${item.topicId}:${item.questionId ?? index}`} className="min-w-0">
 												{group.kind === "today" ? (
+													/* 不使用负横向外边距（原 -mx-2 导致各宽度超出容器 8px）；用克制右箭头标明今日行可直达练习，不增加阴影。 */
 													<Link
 														href={examAgendaTodayHref(item, courseId, group.budget)}
 														data-testid={`exam-agenda-today-item-${item.topicId}`}
-														className="-mx-2 flex min-h-11 min-w-0 flex-col gap-1 rounded-md px-3 py-2 transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+														className="group flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-inset"
 													>
-														<AgendaItemBody item={item} />
+														<div className="flex min-w-0 flex-1 flex-col gap-1">
+															<AgendaItemBody item={item} />
+														</div>
+														<ChevronRightIcon
+															aria-hidden="true"
+															data-testid="exam-agenda-today-arrow"
+															className="size-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)] motion-reduce:transition-none"
+														/>
 													</Link>
 												) : (
 													<div
 														data-testid={`exam-agenda-future-item-${item.topicId}`}
-														className="flex min-w-0 flex-col gap-1 px-1 py-2"
+														className="flex min-w-0 flex-col gap-1 px-2 py-2"
 													>
 														<AgendaItemBody item={item} />
 													</div>
@@ -376,16 +441,32 @@ function ExamAgendaContent({
 	);
 }
 
-function AgendaItemBody({ item }: { item: ExamAgendaItem }) {
-	const conditions = Array.isArray(item.conditionalOn) ? item.conditionalOn : [];
+/** 仅在展示层把冗长的引擎说明润色为自然简短的中文，保留前置未通过与冲刺/无题等真实语义。 */
+function formatAgendaItemReason(item: ExamAgendaItem): string {
+	const conditions = Array.isArray(item.conditionalOn)
+		? item.conditionalOn.map((title) => title.trim()).filter(Boolean)
+		: [];
 	const trimmedReason = item.reason.trim();
-	let reason = trimmedReason;
 	if (conditions.length > 0) {
-		const conditionText = `先通过「${conditions.join("、")}」的检查`;
-		reason = trimmedReason
-			? `前置条件：${trimmedReason}`
-			: `前置条件：${conditionText}。`;
+		const prereq = `需先通过「${conditions.join("」、「")}」`;
+		if (!trimmedReason || /^先通过「.+」的检查，再学这一节。?$/.test(trimmedReason)) {
+			return prereq;
+		}
+		return `${prereq} · ${trimmedReason}`;
 	}
+	const compactTemplates: Record<string, string> = {
+		"前置知识已具备，开始学习新知识点（考试冲刺）": "可开始学新知（冲刺）",
+		"前置知识已具备，开始学习新知识点": "可开始学新知",
+		"前置知识已具备，但暂无现成题目，可先学习讲解或生成题目（考试冲刺）": "可学新知，暂无题（冲刺）",
+		"前置知识已具备，但暂无现成题目，可先学习讲解或生成题目": "可学新知，暂无题",
+		"已到复习时间，先完成到期复习（考试冲刺）": "到期复习（冲刺）",
+		"已到复习时间，先完成到期复习": "到期复习",
+	};
+	return compactTemplates[trimmedReason] ?? trimmedReason;
+}
+
+function AgendaItemBody({ item }: { item: ExamAgendaItem }) {
+	const reason = formatAgendaItemReason(item);
 	return (
 		<>
 			<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">

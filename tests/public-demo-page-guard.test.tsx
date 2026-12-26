@@ -515,25 +515,14 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			const courseWorkspaceEl = (coursesEl.props as { children: React.ReactElement<{ initialCourseId?: string }> }).children;
 			assert.equal(courseWorkspaceEl.props.initialCourseId, "course-b");
 
-			// 11. 今日复习页：直接传 /review 字面量并透传解析后的 initialQuery
+			// 11. 今日复习页：直接传 /review 字面量并由 ReviewWorkspace 一体化紧凑呈现标题，不再套用冗余 HuoranPageHeader 与整段功能介绍
 			const reviewEl = await reviewPageMod.default({
 				searchParams: Promise.resolve({ mode: "exam", course: "c1", minutes: "5" }),
 			});
 			assert.equal((reviewEl.props as { active?: string }).active, "/review");
 			const reviewChildren = React.Children.toArray((reviewEl.props as { children: React.ReactNode }).children);
-			const reviewHeaderEl = reviewChildren[0] as React.ReactElement<{
-				kicker: string;
-				title: string;
-				description: string;
-			}>;
-			assert.equal(reviewHeaderEl.props.kicker, "复习");
-			assert.equal(reviewHeaderEl.props.title, "今日复习");
-			assert.equal(
-				reviewHeaderEl.props.description,
-				"按到期安排逐题练习，可以缩短时长、按课程筛选或开始模拟考试。",
-			);
-			assert.doesNotMatch(`${reviewHeaderEl.props.title}${reviewHeaderEl.props.description}`, /模型密钥|零密钥|真实到期|真实作答|把会忘/);
-			const reviewWorkspaceEl = reviewChildren[1] as React.ReactElement<{ initialQuery?: Record<string, unknown> }>;
+			assert.equal(reviewChildren.length, 1, "复习页直接渲染 ReviewWorkspace，不再叠加独立大页头");
+			const reviewWorkspaceEl = reviewChildren[0] as React.ReactElement<{ initialQuery?: Record<string, unknown> }>;
 			assert.deepEqual(reviewWorkspaceEl.props.initialQuery, {
 				topic: undefined,
 				question: undefined,
@@ -640,8 +629,13 @@ describe("client/server boundary and cleanup static check", () => {
 			assert.doesNotMatch(pageSource, /模型密钥|零密钥|真实到期|真实作答|防泄题|沉淀|把会忘|每道错题都留着/);
 		}
 		const reviewSource = fs.readFileSync(path.join(root, "app/review/page.tsx"), "utf-8");
+		const reviewWorkspaceSource = fs.readFileSync(path.join(root, "components/huoran/review-workspace.tsx"), "utf-8");
 		const mistakesSource = fs.readFileSync(path.join(root, "app/mistakes/page.tsx"), "utf-8");
-		assert.ok(reviewSource.includes('kicker="复习"') && reviewSource.includes('title="今日复习"'));
+		// 复习页去掉重复 kicker 与长段功能说明，标题与查看错题本由 ReviewWorkspace 紧凑承载。
+		assert.doesNotMatch(reviewSource, /HuoranPageHeader|kicker="复习"|按到期安排逐题练习/);
+		assert.match(reviewWorkspaceSource, /<h1[\s\S]*?今日复习[\s\S]*?<\/h1>/);
+		assert.ok(reviewWorkspaceSource.includes("查看错题本"));
+		assert.doesNotMatch(reviewWorkspaceSource, /按到期安排逐题练习|模型密钥|把会忘/);
 		assert.ok(mistakesSource.includes('kicker="错题记录"') && mistakesSource.includes('title="错题本"'));
 		assert.ok(mistakesSource.includes("去复习") && !mistakesSource.includes("去今日复习"));
 

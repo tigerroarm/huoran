@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -19,7 +19,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { validStudyDate, type GradedAttempt, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { isCourseArchived } from "./course-helpers";
-import { ExamAgenda } from "./exam-agenda";
+import { ExamAgenda, ExamAgendaToggle } from "./exam-agenda";
 import {
 	fetchReviewLearningSnapshot,
 	resolveClientTimeZone,
@@ -111,6 +111,8 @@ export function ReviewWorkspace({
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [agendaRefreshKey, setAgendaRefreshKey] = useState(0);
+	const [agendaOpen, setAgendaOpen] = useState(false);
+	const agendaPanelId = useId();
 
 	const [activeIndex, setActiveIndex] = useState<number>(0);
 
@@ -257,6 +259,17 @@ export function ReviewWorkspace({
 		[snapshot],
 	);
 	const hasStaleCourse = Boolean(snapshot && courseId && !isKnownReviewCourse(snapshot, courseId));
+	const agendaCourse = snapshot && courseId
+		? snapshot.courses.find((course) => course.id === courseId) ?? null
+		: null;
+	const agendaExamDate = agendaCourse?.examDate;
+	const agendaArchived = agendaCourse ? isCourseArchived(agendaCourse) : false;
+	const hasExamAgenda = Boolean(agendaCourse && agendaExamDate && validStudyDate(agendaExamDate));
+
+	// 切到无考试日期或已归档课程时自动收起考前安排，切回有考试日期课程时保持默认收起不自动请求。
+	useEffect(() => {
+		if (!hasExamAgenda || agendaArchived) setAgendaOpen(false);
+	}, [hasExamAgenda, agendaArchived]);
 
 	const handleReload = async () => {
 		cancelPendingGenerate();
@@ -579,28 +592,34 @@ export function ReviewWorkspace({
 	// 首屏加载占位，保留页面框架不抖动
 	if (loading && !snapshot) {
 		return (
-			<div className="mt-6 flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]" role="status">
-				<Loader2Icon className="size-4 animate-spin text-[var(--text-muted)]" />
-				<p>正在读取今日复习安排…</p>
+			<div className="space-y-4">
+				<ReviewCompactHeader />
+				<div className="flex items-center gap-2 py-8 text-sm text-[var(--text-secondary)]" role="status">
+					<Loader2Icon className="size-4 animate-spin text-[var(--text-muted)]" />
+					<p>正在读取今日复习安排…</p>
+				</div>
 			</div>
 		);
 	}
 
 	if (loadError && !snapshot) {
 		return (
-			<div
-				role="alert"
-				data-testid="review-load-error"
-				className="mt-6 max-w-xl py-6"
-			>
-				<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
-					<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
-					无法加载今日复习
-				</h2>
-				<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
-				<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void handleReload()}>
-					<RefreshCwIcon className="size-4" /> 重新加载
-				</Button>
+			<div className="space-y-4">
+				<ReviewCompactHeader />
+				<div
+					role="alert"
+					data-testid="review-load-error"
+					className="max-w-xl py-4"
+				>
+					<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+						<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
+						无法加载今日复习
+					</h2>
+					<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
+					<Button type="button" className="mt-4 min-h-11 sm:min-h-9" onClick={() => void handleReload()}>
+						<RefreshCwIcon className="size-4" /> 重新加载
+					</Button>
+				</div>
 			</div>
 		);
 	}
@@ -611,48 +630,55 @@ export function ReviewWorkspace({
 		completedRecords.length > 0 || roundFinished || queue.some((item) => Boolean(item.question));
 	if (snapshot && isTrulyEmptySnapshot(snapshot) && !hasFrozenWork) {
 		return (
-			<section
-				data-testid="review-empty-state"
-				className="mt-6 max-w-xl py-6"
-			>
-				<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有可复习的内容</h2>
-				<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-					先新建课程并添加知识点，或打开演示课程。
-				</p>
-				<div className="mt-5 flex flex-wrap items-center gap-3">
-					<Button asChild className="min-h-11 sm:min-h-9">
-						<Link href="/courses" data-testid="empty-goto-courses">
-							<BookOpenIcon className="size-4" /> 去创建课程
-						</Link>
-					</Button>
-					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-						<Link href="/demo" data-testid="empty-goto-demo">
-							体验演示课程
-						</Link>
-					</Button>
-				</div>
-			</section>
+			<div className="space-y-4">
+				<ReviewCompactHeader />
+				<section
+					data-testid="review-empty-state"
+					className="max-w-xl py-4"
+				>
+					<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有可复习的内容</h2>
+					<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+						先新建课程并添加知识点，或打开演示课程。
+					</p>
+					<div className="mt-5 flex flex-wrap items-center gap-3">
+						<Button asChild className="min-h-11 sm:min-h-9">
+							<Link href="/courses" data-testid="empty-goto-courses">
+								<BookOpenIcon className="size-4" /> 去创建课程
+							</Link>
+						</Button>
+						<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
+							<Link href="/demo" data-testid="empty-goto-demo">
+								体验演示课程
+							</Link>
+						</Button>
+					</div>
+				</section>
+			</div>
 		);
 	}
 
 	if (!snapshot) return null;
 
 	if (mode === "exam") {
+		// 模拟考试独立使用 ReviewExam 内部切课与开考保护，顶栏仅保留标题与错题本入口，不渲染复习筛选避免误切课开考。
 		return (
-			<ReviewExam
-				snapshot={snapshot}
-				initialCourseId={courseId || undefined}
-				initialExamId={examId}
-				fetchImpl={fetchImpl}
-				onExamLocationChange={handleExamLocationChange}
-				onExitToReview={() => handleSwitchMode("review")}
-				onSelectCourse={handleExamSelectCourse}
-				onEnsureSnapshot={handleEnsureSnapshot}
-				onRedoWrong={startRedoFromRecords}
-				onGenerateQuestion={(topicId) => void handleGenerateQuestion(topicId)}
-				generatingQuestion={generating}
-				generateError={generateError}
-			/>
+			<div>
+				<ReviewCompactHeader />
+				<ReviewExam
+					snapshot={snapshot}
+					initialCourseId={courseId || undefined}
+					initialExamId={examId}
+					fetchImpl={fetchImpl}
+					onExamLocationChange={handleExamLocationChange}
+					onExitToReview={() => handleSwitchMode("review")}
+					onSelectCourse={handleExamSelectCourse}
+					onEnsureSnapshot={handleEnsureSnapshot}
+					onRedoWrong={startRedoFromRecords}
+					onGenerateQuestion={(topicId) => void handleGenerateQuestion(topicId)}
+					generatingQuestion={generating}
+					generateError={generateError}
+				/>
+			</div>
 		);
 	}
 
@@ -669,126 +695,172 @@ export function ReviewWorkspace({
 		) ?? null
 		: null;
 	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
-	const agendaCourse = courseId
-		? snapshot.courses.find((course) => course.id === courseId) ?? null
-		: null;
-	const agendaExamDate = agendaCourse?.examDate;
 
 	return (
-		<div className="mt-6 space-y-4">
-			{/* 顶部控制条：模式切换、时间预算（可缩短）、课程筛选与今日进度；不再包一层卡片，让题目成为页面唯一的主表面。 */}
+		<div className="space-y-3 md:space-y-4">
+			{/* 顶部一体化标题与控制区：利用页头空间收敛 h1、模式、错题本、时长、切课与统计，手机首屏直达题干与选项。 */}
 			<section
 				aria-label="复习筛选与控制"
-				className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-4"
+				className="space-y-2 border-b border-[var(--border-hairline)] pb-2.5 md:space-y-2.5 md:pb-3"
 			>
-				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-					{/* 模式切换：今日复习 / 模拟考试 */}
-					<div className="flex flex-wrap items-center gap-2" role="group" aria-label="复习模式">
-						<Button
-							type="button"
-							size="sm"
-							variant="default"
-							data-testid="mode-review-btn"
-							className="min-h-11 sm:min-h-9"
-							onClick={() => handleSwitchMode("review")}
-						>
+				<header className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 sm:gap-x-3 sm:gap-y-2">
+					<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2 sm:gap-x-3">
+						<h1 className="font-ui shrink-0 text-lg font-semibold text-[var(--text-primary)] sm:text-xl md:text-2xl">
 							今日复习
-						</Button>
-						<Button
-							type="button"
-							size="sm"
-							variant="outline"
-							data-testid="mode-exam-btn"
-							className="min-h-11 sm:min-h-9"
-							disabled={courseOptions.length === 0}
-							onClick={() => handleSwitchMode("exam")}
+						</h1>
+						{/* 模式切换采用紧凑分段控件，避免与 h1「今日复习」重复并保持 44px 移动端触控热区。 */}
+						<div
+							className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5"
+							role="group"
+							aria-label="复习模式"
 						>
-							<FileCheck2Icon className="size-3.5" /> 本课模拟考试
-						</Button>
+							<button
+								type="button"
+								aria-pressed={true}
+								data-testid="mode-review-btn"
+								className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md bg-[var(--bg-canvas)] px-1.5 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] ring-1 ring-[var(--border-strong)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8 sm:px-3 sm:text-sm"
+								onClick={() => handleSwitchMode("review")}
+							>
+								日常复习
+							</button>
+							<button
+								type="button"
+								aria-pressed={false}
+								data-testid="mode-exam-btn"
+								disabled={courseOptions.length === 0}
+								className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:pointer-events-none disabled:opacity-50 sm:min-h-8 sm:px-3 sm:text-sm"
+								onClick={() => handleSwitchMode("exam")}
+							>
+								<FileCheck2Icon aria-hidden="true" className="hidden size-3.5 shrink-0 sm:inline" />
+								<span>模拟考试</span>
+							</button>
+						</div>
 						{(focusedTopicId || focusedQuestionId || isRedo) && (
 							<Button
 								type="button"
 								size="sm"
 								variant="ghost"
 								data-testid="clear-focus-btn"
-								className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+								className="min-h-11 px-2 text-xs text-[var(--text-secondary)] sm:min-h-8 sm:px-2.5"
 								onClick={handleClearFocus}
 							>
-								<RotateCcwIcon className="size-3.5" /> 回到今日全部安排
+								<RotateCcwIcon aria-hidden="true" className="size-3.5" /> 回到今日全部安排
 							</Button>
 						)}
 					</div>
 
-					<ReviewStatsStrip stats={snapshot.stats} />
-				</div>
-
-				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-					{/* 时间预算：允许随时缩短今日安排 */}
-					<div className="flex flex-wrap items-center gap-2" role="group" aria-label="今日可用时长">
-						<span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-							<ClockIcon className="size-3.5" /> 今日时长
-						</span>
-						{durationOptions.map((preset) => {
-							const active = minutes === preset;
-							return (
-								<Button
-									key={preset}
-									type="button"
-									size="sm"
-									variant={active ? "secondary" : "ghost"}
-									aria-pressed={active}
-									data-testid={`minutes-${preset}`}
-									className={cn(
-										"min-h-11 lh-tabular sm:min-h-8",
-										active
-											? "border-[var(--border-strong)] bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]"
-											: "text-[var(--text-secondary)]",
-									)}
-									onClick={() => void handleSelectMinutes(preset)}
-								>
-									{preset} 分钟
-								</Button>
-							);
-						})}
+					{/* 统计条在 DOM 中仅渲染一次：大屏收入页头同行，中窄屏自动落在标题下方单行显示。 */}
+					<div className="order-last w-full lg:order-none lg:ml-auto lg:w-auto">
+						<ReviewStatsStrip stats={snapshot.stats} />
 					</div>
 
-					{/* 课程筛选：始终列出服务端 courseOptions 的全部在学课程，长课名收束在容器内 */}
-					<div className="flex min-w-0 max-w-full items-center gap-2">
-						<label htmlFor="review-course-filter" className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
-							按课程筛选
-						</label>
-						<select
-							id="review-course-filter"
-							data-testid="review-course-select"
-							value={courseId}
-							onChange={(event) => void handleSelectCourse(event.target.value)}
-							className="min-h-11 min-w-0 max-w-full truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] sm:min-h-9"
+					<Button
+						asChild
+						variant="ghost"
+						size="sm"
+						className="min-h-11 shrink-0 px-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:min-h-8 sm:border sm:border-[var(--border-hairline)] sm:bg-[var(--bg-canvas)] sm:px-3 sm:text-sm sm:text-[var(--text-primary)] sm:hover:border-[var(--border-strong)]"
+					>
+						<Link href="/mistakes">查看错题本</Link>
+					</Button>
+				</header>
+
+				<div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
+					{/* 时间预算：单行等分紧凑分段条，完整保留 data-testid、aria-pressed 与非预设值（如 15/25 分钟），不让单个选项孤立换行。 */}
+					<div
+						className="inline-flex w-full min-w-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5 md:w-auto"
+						role="group"
+						aria-label="今日可用时长"
+					>
+						<span
+							aria-hidden="true"
+							className="inline-flex shrink-0 items-center gap-1 px-1.5 text-xs text-[var(--text-muted)] sm:px-2"
 						>
-							{hasStaleCourse && (
-								<option value={courseId} disabled>
-									已归档或不存在
-								</option>
-							)}
-							<option value="">全部课程</option>
-							{courseOptions.map((course) => (
-								<option key={course.id} value={course.id}>
-									{course.title}
-								</option>
-							))}
-						</select>
+							<ClockIcon className="size-3.5" />
+							<span className="hidden sm:inline">时长</span>
+						</span>
+						<div className="flex min-w-0 flex-1 items-center gap-0.5 md:flex-initial">
+							{durationOptions.map((preset) => {
+								const active = minutes === preset;
+								return (
+									<button
+										key={preset}
+										type="button"
+										aria-pressed={active}
+										aria-label={`${preset} 分钟`}
+										data-testid={`minutes-${preset}`}
+										className={cn(
+											"lh-tabular inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8 sm:px-2.5 md:flex-initial",
+											active
+												? "bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+												: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+										)}
+										onClick={() => void handleSelectMinutes(preset)}
+									>
+										{preset}分
+									</button>
+								);
+							})}
+						</div>
+					</div>
+
+					{/* 课程筛选与按需展开入口同行：下拉框保持在固定树位置且在容器内截断长课名，切课不丢焦点。 */}
+					<div className="flex min-w-0 items-center gap-2 md:flex-initial">
+						<div className="flex min-w-0 flex-1 items-center gap-2 md:flex-initial">
+							<label
+								htmlFor="review-course-filter"
+								className="sr-only shrink-0 text-xs font-medium text-[var(--text-secondary)] sm:not-sr-only"
+							>
+								按课程筛选
+							</label>
+							<select
+								id="review-course-filter"
+								data-testid="review-course-select"
+								value={courseId}
+								onChange={(event) => void handleSelectCourse(event.target.value)}
+								className="min-h-11 w-full min-w-0 max-w-full truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-sm text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]/40 sm:min-h-9 sm:w-auto sm:max-w-64 sm:px-3"
+							>
+								{hasStaleCourse && (
+									<option value={courseId} disabled>
+										已归档或不存在
+									</option>
+								)}
+								<option value="">全部课程</option>
+								{courseOptions.map((course) => (
+									<option key={course.id} value={course.id}>
+										{course.title}
+									</option>
+								))}
+							</select>
+						</div>
+
+						{hasExamAgenda && (
+							<ExamAgendaToggle
+								panelId={agendaPanelId}
+								expanded={agendaOpen && !agendaArchived}
+								archived={agendaArchived}
+								onToggle={() => {
+									if (agendaArchived) return;
+									setAgendaOpen((open) => !open);
+								}}
+							/>
+						)}
 					</div>
 				</div>
 
-				{agendaCourse && agendaExamDate && validStudyDate(agendaExamDate) && (
+				{hasExamAgenda && agendaCourse && agendaExamDate && (
 					<ExamAgenda
 						courseId={agendaCourse.id}
 						examDate={agendaExamDate}
 						courseMinutes={agendaCourse.minutes}
 						minutes={minutes}
 						timeZone={timeZone}
-						archived={isCourseArchived(agendaCourse)}
+						archived={agendaArchived}
 						refreshKey={agendaRefreshKey}
 						fetchImpl={fetchImpl}
+						hideTrigger
+						panelId={agendaPanelId}
+						expanded={agendaOpen && !agendaArchived}
+						onExpandedChange={setAgendaOpen}
 					/>
 				)}
 
@@ -1089,28 +1161,41 @@ function RoundSummaryPanel({
 	);
 }
 
+function ReviewCompactHeader() {
+	return (
+		<header className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-2.5 md:pb-3">
+			<h1 className="font-ui text-lg font-semibold text-[var(--text-primary)] sm:text-xl md:text-2xl">
+				今日复习
+			</h1>
+			<Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 sm:min-h-8">
+				<Link href="/mistakes">查看错题本</Link>
+			</Button>
+		</header>
+	);
+}
+
 function ReviewStatsStrip({ stats }: { stats: ReviewSnapshot["stats"] }) {
 	return (
-		<dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
-			<div className="flex items-baseline gap-1.5">
+		<dl className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--text-secondary)] sm:gap-x-4">
+			<div className="flex items-baseline gap-1">
 				<dt>待复习</dt>
-				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">{stats.due}</dd>
+				<dd className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{stats.due}</dd>
 			</div>
-			<div className="flex items-baseline gap-1.5">
+			<div className="flex items-baseline gap-1">
 				<dt>今日掌握</dt>
-				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-mastered)]">
+				<dd className="lh-tabular font-mono font-semibold text-[var(--semantic-mastered)]">
 					{stats.masteredToday}
 				</dd>
 			</div>
-			<div className="flex items-baseline gap-1.5">
+			<div className="flex items-baseline gap-1">
 				<dt>今日订正</dt>
-				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--text-primary)]">
+				<dd className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">
 					{stats.correctedToday}
 				</dd>
 			</div>
-			<div className="flex items-baseline gap-1.5">
+			<div className="flex items-baseline gap-1">
 				<dt>未解决错题</dt>
-				<dd className="lh-tabular font-mono text-sm font-semibold text-[var(--semantic-stuck)]">
+				<dd className="lh-tabular font-mono font-semibold text-[var(--semantic-stuck)]">
 					<Link href="/mistakes" className="hover:underline">
 						{stats.openErrors}
 					</Link>

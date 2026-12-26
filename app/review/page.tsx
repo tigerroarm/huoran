@@ -1,7 +1,5 @@
-import Link from "next/link";
 import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
-import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
-import { Button } from "@/components/ui/button";
+import { HuoranPageShell } from "@/components/huoran/page-shell";
 import { parseReviewQuery } from "@/components/huoran/review-model";
 import { ReviewWorkspace } from "@/components/huoran/review-workspace";
 
@@ -22,18 +20,9 @@ export default async function ReviewPage({
 	const resolvedSearch = await searchParams;
 	const initialQuery = parseReviewQuery(resolvedSearch);
 
+	// 标题（h1）、模式切换与查看错题本交由 ReviewWorkspace 一体化紧凑渲染，消除重复页头与整段说明对首屏的挤压。
 	return (
 		<HuoranPageShell active="/review">
-			<HuoranPageHeader
-				kicker="复习"
-				title="今日复习"
-				description="按到期安排逐题练习，可以缩短时长、按课程筛选或开始模拟考试。"
-				actions={
-					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-						<Link href="/mistakes">查看错题本</Link>
-					</Button>
-				}
-			/>
 			<ReviewWorkspace initialQuery={initialQuery} />
 		</HuoranPageShell>
 	);

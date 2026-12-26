@@ -4361,6 +4361,89 @@ describe("复习投影接入与陈旧课程恢复", () => {
 		assert.equal(reviewSelect.value, "c1");
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /函数 f\(x\)/);
 	});
+
+	it("紧凑页头收敛 h1、模式、错题本、非预设 15 分钟分段条与长课名截断，且各状态与考试页不重复控件", async () => {
+		const longCourseTitle = "高等数学与微积分基础强化训练营（2026秋季期末冲刺全覆盖版）";
+		const snapshot: ReviewLearningSnapshot = {
+			...makeReviewSnapshot(),
+			courses: [
+				{ id: "c1", title: longCourseTitle, goal: "期末复习", minutes: 15, createdAt: 1700000000000 },
+				{ id: "c2", title: "线性代数", goal: "概念梳理", minutes: 10, createdAt: 1700000100000 },
+			],
+			courseOptions: [
+				{ id: "c1", title: longCourseTitle },
+				{ id: "c2", title: "线性代数" },
+			],
+			minutes: 15,
+		};
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "exam-start") {
+				return Response.json({ exam: makeExam({ courseId: cmd.courseId }) });
+			}
+			return Response.json({});
+		};
+
+		await mount(
+			<ReviewWorkspace
+				initialQuery={{ minutes: 15, course: "c1" }}
+				initialSnapshot={snapshot}
+				fetchImpl={fetchMock}
+			/>,
+		);
+
+		// 保留单一 h1「今日复习」与「查看错题本」，去掉整段功能介绍和重复「今日复习」模式文案。
+		const headings = document.querySelectorAll("h1");
+		assert.equal(headings.length, 1);
+		assert.equal(headings[0]?.textContent?.trim(), "今日复习");
+		const mistakesLinks = [...document.querySelectorAll<HTMLAnchorElement>('a[href="/mistakes"]')];
+		assert.ok(
+			mistakesLinks.some((link) => link.textContent?.trim() === "查看错题本"),
+			"页头应保留「查看错题本」入口",
+		);
+		assert.doesNotMatch(document.body.textContent ?? "", /按到期安排逐题练习/);
+
+		const modeReview = document.querySelector<HTMLButtonElement>('[data-testid="mode-review-btn"]')!;
+		const modeExam = document.querySelector<HTMLButtonElement>('[data-testid="mode-exam-btn"]')!;
+		assert.equal(modeReview.textContent?.trim(), "日常复习");
+		assert.equal(modeReview.getAttribute("aria-pressed"), "true");
+		assert.ok(modeReview.className.includes("min-h-11"), "模式按钮应维持移动端 44px 触控高度");
+		assert.equal(modeExam.getAttribute("aria-pressed"), "false");
+		assert.ok(modeExam.className.includes("min-h-11"));
+
+		// 非预设 15 分钟保留在紧凑时长组中，完整维持 role/aria/data-testid 与 44px 触控高度。
+		const durationGroup = document.querySelector<HTMLElement>('[role="group"][aria-label="今日可用时长"]')!;
+		assert.ok(durationGroup);
+		const minuteButtons = [...durationGroup.querySelectorAll<HTMLButtonElement>('button[data-testid^="minutes-"]')];
+		assert.deepEqual(
+			minuteButtons.map((btn) => btn.getAttribute("data-testid")),
+			["minutes-5", "minutes-10", "minutes-15", "minutes-20", "minutes-30"],
+		);
+		const min15 = document.querySelector<HTMLButtonElement>('[data-testid="minutes-15"]')!;
+		assert.equal(min15.getAttribute("aria-pressed"), "true");
+		assert.equal(min15.getAttribute("aria-label"), "15 分钟");
+		assert.ok(min15.className.includes("min-h-11"));
+		assert.ok(min15.className.includes("whitespace-nowrap"));
+
+		// 统计条在 DOM 中只渲染一次，不重复制造节点。
+		assert.equal(document.querySelectorAll("dl").length, 1);
+
+		// 长课名下拉框带 min-w-0/max-w-full/truncate 约束，避免移动端横向溢出。
+		const courseSelect = document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')!;
+		assert.ok(courseSelect.className.includes("min-w-0"));
+		assert.ok(courseSelect.className.includes("max-w-full"));
+		assert.ok(courseSelect.className.includes("truncate"));
+		assert.ok(courseSelect.className.includes("min-h-11"));
+
+		// 切入模拟考试后仍保留唯一 h1 与查看错题本，且不再渲染复习时长条或额外课程筛选器。
+		await click('[data-testid="mode-exam-btn"]');
+		assert.equal(document.querySelectorAll("h1").length, 1);
+		assert.equal(document.querySelector('a[href="/mistakes"]')?.textContent?.trim(), "查看错题本");
+		assert.equal(document.querySelector('[data-testid="minutes-15"]'), null, "考试页不得残留复习时长条");
+		assert.equal(document.querySelectorAll('[data-testid="review-course-select"]').length, 1, "考试页只保留考场自身切课器");
+	});
 });
 
 describe("ReviewPage server route contract", () => {
