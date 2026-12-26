@@ -298,4 +298,78 @@ describe("独立模型调用日志：定价缺失、坏行与安全读取", () =
 		assert.equal(report.metrics.weeklyModelCost.status, "unavailable");
 		assert.equal(report.metrics.weeklyModelCost.reason, "model_usage_unreadable");
 	});
+
+	it("超过旧 8MiB 上限的 64MiB 小行历史仍读取当周、去重并恢复坏行后的有效记录", () => {
+		const data = tempDir();
+		const dir = path.join(data, "huoran");
+		fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(dir, "model-usage.jsonl");
+		const usageJson = JSON.stringify(pricedStep());
+		const lineFor = (id: string, at = OUTSIDE) => `{"id":"${id}","at":"${at}","operation":"practice_question","model":"${PRICED_MODEL}","usage":${usageJson}}\n`;
+		const secret = "SECRET_MODEL_USAGE_LARGE_LINE";
+		const fd = fs.openSync(file, "w");
+		let historyCount = 0;
+		let bytes = 0;
+		try {
+			while (bytes < 64 * 1024 * 1024 + 1024) {
+				let batch = "";
+				for (let index = 0; index < 2048; index += 1) {
+					batch += lineFor(`call_history_${historyCount}`);
+					historyCount += 1;
+				}
+				fs.writeSync(fd, batch);
+				bytes += Buffer.byteLength(batch);
+			}
+			fs.writeSync(fd, `{ ${secret}\n`);
+			fs.writeSync(fd, lineFor("call_after_bad", INSIDE));
+			fs.writeSync(fd, lineFor("call_history_0", OUTSIDE));
+			fs.writeSync(fd, lineFor("call_after_bad", INSIDE));
+			fs.writeSync(fd, lineFor("call_week_2", INSIDE));
+		} finally {
+			fs.closeSync(fd);
+		}
+		assert.ok(fs.statSync(file).size > 64 * 1024 * 1024);
+		const result = run(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(result.status, 0, String(result.stderr));
+		assert.equal(String(result.stdout).includes(secret), false);
+		const report = JSON.parse(String(result.stdout));
+		assert.equal(report.sources.modelUsage.status, "partial");
+		assert.equal(report.sources.modelUsage.linesRead, historyCount + 5);
+		assert.equal(report.sources.modelUsage.validCalls, historyCount + 2);
+		assert.equal(report.sources.modelUsage.invalidLines, 1);
+		assert.equal(report.sources.modelUsage.duplicatesSkipped, 2);
+		assert.deepEqual(report.sources.modelUsage.issueCodes, ["invalid_usage_lines"]);
+		const weekly = report.metrics.weeklyModelCost;
+		assert.equal(weekly.amount, 2);
+		assert.equal(weekly.status, "partial");
+		assert.equal(weekly.complete, false);
+		assert.equal(weekly.usage.inWindowEntries, 2);
+		assert.equal(weekly.usage.pricedEntries, 2);
+		assert.equal(weekly.usage.outsideWindowEntries, historyCount);
+		assert.equal(weekly.usage.duplicatesSkipped, 2);
+	});
+
+	it("超大单行按块跳过不缓存，后续坏行与有效行仍可恢复", () => {
+		const data = tempDir();
+		const file = writeLog(data, "");
+		const fd = fs.openSync(file, "w");
+		try {
+			fs.writeSync(fd, Buffer.alloc(8 * 1024 * 1024 + 1, 0x7b));
+			fs.writeSync(fd, "\n{ broken\n");
+			fs.writeSync(fd, `${JSON.stringify(usageLine({ id: "call_recovered" }))}\n`);
+		} finally {
+			fs.closeSync(fd);
+		}
+		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(report.sources.modelUsage.status, "partial");
+		assert.equal(report.sources.modelUsage.linesRead, 3);
+		assert.equal(report.sources.modelUsage.validCalls, 1);
+		assert.equal(report.sources.modelUsage.invalidLines, 2);
+		assert.ok(report.sources.modelUsage.issueCodes.includes("model_usage_file_too_large"));
+		assert.ok(report.sources.modelUsage.issueCodes.includes("invalid_usage_lines"));
+		const weekly = report.metrics.weeklyModelCost;
+		assert.equal(weekly.amount, 1);
+		assert.equal(weekly.status, "partial");
+		assert.equal(weekly.complete, false);
+	});
 });

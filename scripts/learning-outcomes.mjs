@@ -21,7 +21,11 @@ const VERSION = 1;
 const DAY_MS = 86_400_000;
 const MAX_MODEL_CATALOG_BYTES = 8 * 1024 * 1024;
 const MAX_FIRST_LESSON_BYTES = 4 * 1024;
-const MAX_MODEL_USAGE_BYTES = 8 * 1024 * 1024;
+// 多年累积的真实调用日志可以超过旧 8MiB 上限；整文件仍设 I/O 上限，
+// 行读取使用固定块缓冲，避免把超大单行或整份历史同时读入内存。
+const MAX_MODEL_USAGE_BYTES = 128 * 1024 * 1024;
+const MAX_MODEL_USAGE_LINE_BYTES = 16 * 1024;
+const MODEL_USAGE_CHUNK_BYTES = 64 * 1024;
 const MODEL_USAGE_TOKEN_KEYS = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cacheWrite1hTokens", "reasoningTokens"]);
 const LEARNING_SCHEMA_MAX = 4;
 const CHAT_SCHEMA_MAX = 2;
@@ -1019,50 +1023,136 @@ function processModelUsageRecord(record, source, context) {
 	source.pricedUsd += priced.usd;
 }
 
+function addIssueCode(source, code) {
+	if (!source.issueCodes.includes(code)) source.issueCodes.push(code);
+}
+
 function readModelUsageSource(dataRoot, context) {
 	if (dataRoot.status !== "ok") return emptyModelUsageSource("missing");
 	const file = inspectChildPath(dataRoot.root, ["huoran", "model-usage.jsonl"], "file");
 	if (file.status === "missing") return emptyModelUsageSource("missing");
 	const source = emptyModelUsageSource("ok");
-	let raw;
+	const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+	let fd;
 	try {
-		raw = readRegularFileNoFollow(file.path, MAX_MODEL_USAGE_BYTES);
+		fd = fs.openSync(file.path, fs.constants.O_RDONLY | noFollow);
 	} catch (error) {
 		if (error?.code === "ELOOP") throw new CliError("Data path must not contain symbolic links");
 		source.status = "corrupt";
-		source.issueCodes.push(error instanceof CliError && error.message === "Data file is too large"
-			? "model_usage_file_too_large" : "model_usage_unreadable");
+		source.issueCodes.push("model_usage_unreadable");
 		return source;
 	}
-	const seenIds = new Set();
-	for (const rawLine of raw.split(/\r?\n/)) {
-		if (rawLine.trim().length === 0) continue;
-		source.linesRead += 1;
-		let record;
+	try {
+		let stat;
 		try {
-			record = JSON.parse(rawLine);
+			stat = fs.fstatSync(fd);
 		} catch {
-			source.invalidLines += 1;
-			continue;
+			source.status = "corrupt";
+			addIssueCode(source, "model_usage_unreadable");
+			return source;
 		}
-		if (!isValidModelUsageLine(record)) {
-			source.invalidLines += 1;
-			continue;
+		if (!stat.isFile()) {
+			source.status = "corrupt";
+			addIssueCode(source, "model_usage_unreadable");
+			return source;
 		}
-		if (seenIds.has(record.id)) {
-			source.duplicatesSkipped += 1;
-			source.usage.duplicatesSkipped += 1;
-			continue;
+		if (stat.size > MAX_MODEL_USAGE_BYTES) {
+			source.status = "corrupt";
+			source.issueCodes.push("model_usage_file_too_large");
+			return source;
 		}
-		seenIds.add(record.id);
-		source.validCalls += 1;
-		processModelUsageRecord(record, source, context);
+		const seenIds = new Set();
+		let oversizedLine = false;
+		const processLine = (lineBuffer, length) => {
+			let contentLength = length;
+			if (contentLength > 0 && lineBuffer[contentLength - 1] === 0x0d) contentLength -= 1;
+			if (contentLength === 0) return;
+			const rawLine = lineBuffer.toString("utf8", 0, contentLength);
+			if (rawLine.trim().length === 0) return;
+			source.linesRead += 1;
+			let record;
+			try {
+				record = JSON.parse(rawLine);
+			} catch {
+				source.invalidLines += 1;
+				return;
+			}
+			if (!isValidModelUsageLine(record)) {
+				source.invalidLines += 1;
+				return;
+			}
+			if (seenIds.has(record.id)) {
+				source.duplicatesSkipped += 1;
+				source.usage.duplicatesSkipped += 1;
+				return;
+			}
+			seenIds.add(record.id);
+			source.validCalls += 1;
+			processModelUsageRecord(record, source, context);
+		};
+		const completeLine = (lineBuffer, length, tooLong) => {
+			if (tooLong) {
+				// 超长单行只按块扫描并跳过，既不缓存整行，也不阻断后续有效行。
+				source.linesRead += 1;
+				source.invalidLines += 1;
+				oversizedLine = true;
+				return;
+			}
+			processLine(lineBuffer, length);
+		};
+		const chunk = Buffer.allocUnsafe(MODEL_USAGE_CHUNK_BYTES);
+		const lineBuffer = Buffer.allocUnsafe(MAX_MODEL_USAGE_LINE_BYTES);
+		let lineLength = 0;
+		let lineTooLong = false;
+		let totalBytes = 0;
+		while (true) {
+			let bytesRead;
+			try {
+				bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+			} catch {
+				source.status = "corrupt";
+				addIssueCode(source, "model_usage_unreadable");
+				return source;
+			}
+			if (bytesRead === 0) break;
+			totalBytes += bytesRead;
+			if (totalBytes > MAX_MODEL_USAGE_BYTES) {
+				source.status = "corrupt";
+				addIssueCode(source, "model_usage_file_too_large");
+				return source;
+			}
+			let start = 0;
+			while (start < bytesRead) {
+				const newline = chunk.indexOf(0x0a, start);
+				const end = newline === -1 ? bytesRead : newline;
+				const segmentLength = end - start;
+				if (!lineTooLong) {
+					if (lineLength + segmentLength > MAX_MODEL_USAGE_LINE_BYTES) {
+						lineTooLong = true;
+						lineLength = 0;
+					} else if (segmentLength > 0) {
+						chunk.copy(lineBuffer, lineLength, start, end);
+						lineLength += segmentLength;
+					}
+				}
+				if (newline === -1) break;
+				completeLine(lineBuffer, lineLength, lineTooLong);
+				lineLength = 0;
+				lineTooLong = false;
+				start = newline + 1;
+			}
+		}
+		if (lineLength > 0 || lineTooLong) completeLine(lineBuffer, lineLength, lineTooLong);
+		if (oversizedLine) addIssueCode(source, "model_usage_file_too_large");
+		if (source.invalidLines > 0) addIssueCode(source, "invalid_usage_lines");
+		// 只剩一个无法读取的超长行时保持原来的 corrupt 判定；若后续有有效行则按
+		// partial 保留已算出的当周金额与标记。
+		if (oversizedLine && source.validCalls === 0) source.status = "corrupt";
+		else if (source.invalidLines > 0) source.status = "partial";
+		return source;
+	} finally {
+		try { fs.closeSync(fd); } catch { /* 关闭失败不覆盖已有诊断 */ }
 	}
-	if (source.invalidLines > 0) {
-		source.status = "partial";
-		source.issueCodes.push("invalid_usage_lines");
-	}
-	return source;
 }
 
 function addUsageCounts(...sources) {

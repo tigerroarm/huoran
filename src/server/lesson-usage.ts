@@ -27,7 +27,62 @@ const USAGE_DIR = path.join(/* turbopackIgnore: true */ PATHS.data, "huoran");
 const USAGE_FILE = path.join(/* turbopackIgnore: true */ USAGE_DIR, "model-usage.jsonl");
 const MAX_LINE_BYTES = 2048;
 const PROVIDER_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,199}$/;
+// 真实 pi-ai 目录里存在 `~owner/model`、`@cf/...`、`llama3:8b`、
+// `us.anthropic...-v1:0` 等合法形态；首字符放宽到 ~/@，敏感内容另做语义拒绝。
+const MODEL_ID_PATTERN = /^[A-Za-z0-9~@][A-Za-z0-9._:/@+~-]{0,199}$/;
+const URL_LIKE_PATTERNS = [
+	/:\/\//,
+	/^(?:https?|ftp|file|data|blob|javascript|mailto|ssh|git|ws|wss):/i,
+	/^\/\//,
+	/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:\/|$)/i,
+	/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,}(?::\d+)?\//i,
+	/^[a-z0-9.-]+:\d+\//i,
+];
+// 以点开头的配置/密钥目录与常见私钥文件名，避免把本地凭据路径写进统计。
+const SENSITIVE_PATH_PATTERN = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.env|\.npmrc|\.netrc|\.git-credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|credentials)(?:\/|$)/i;
+// 整段或是路径片段的常见密钥格式；按前缀与最小长度识别，避免误杀普通模型名。
+const SECRET_TOKEN_PATTERNS = [
+	/(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}/i,
+	/(?:^|[^A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/i,
+	/(?:^|[^A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{12,}/,
+	/(?:^|[^A-Za-z0-9])github_pat_[A-Za-z0-9_]{12,}/,
+	/(?:^|[^A-Za-z0-9])glpat-[A-Za-z0-9_-]{10,}/,
+	/(?:^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{8,}/i,
+	/(?:^|[^A-Za-z0-9])AIza[0-9A-Za-z_-]{16,}/,
+	/(?:^|[^A-Za-z0-9])(?:AKIA|ASIA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA)[0-9A-Z]{16}(?![0-9A-Z])/,
+	/(?:^|[^A-Za-z0-9])hf_[A-Za-z0-9]{16,}/,
+	/(?:^|[^A-Za-z0-9])xai-[A-Za-z0-9_-]{16,}/i,
+	/(?:^|[^A-Za-z0-9])(?:gsk_|nvapi-|csk-|fal_|r8_)[A-Za-z0-9_-]{12,}/i,
+	/(?:^|[^A-Za-z0-9])pplx-[A-Za-z0-9]{32,}(?![A-Za-z0-9])/,
+	/(?:^|[^A-Za-z0-9])(?:npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,})/i,
+	/(?:^|[^A-Za-z0-9])ya29\.[A-Za-z0-9_-]{16,}/,
+	/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+	/(?:^|[^A-Za-z0-9])SK[0-9a-fA-F]{32}(?![0-9A-Za-z])/,
+];
+
+/** 只允许 `@` 出现在路径段开头（@cf/... 作用域）或纯版本戳（model@20250101）。 */
+function hasCredentialUserinfo(value: string): boolean {
+	let from = 0;
+	while (true) {
+		const at = value.indexOf("@", from);
+		if (at === -1) return false;
+		from = at + 1;
+		const segmentStart = value.lastIndexOf("/", at - 1) + 1;
+		if (at === segmentStart) continue;
+		const before = value.slice(segmentStart, at);
+		const after = value.slice(at + 1).split("/")[0] ?? "";
+		if (!before.includes(":") && /^\d[\dA-Za-z._-]*$/.test(after)) continue;
+		return true;
+	}
+}
+
+function hasSensitiveModelData(value: string): boolean {
+	if (URL_LIKE_PATTERNS.some((pattern) => pattern.test(value))) return true;
+	if (value.startsWith("~/") || hasCredentialUserinfo(value)) return true;
+	if (value.split("/").some((segment) => segment === "." || segment === "..")) return true;
+	if (SENSITIVE_PATH_PATTERN.test(value)) return true;
+	return SECRET_TOKEN_PATTERNS.some((pattern) => pattern.test(value));
+}
 
 function emptyUsage(): CallUsage {
 	return {
@@ -64,11 +119,17 @@ function hasPositiveTokens(usage: unknown): boolean {
 		.some((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
 }
 
-/** provider 与模型名只保留安全字符；非法部分不把原始内容带进日志。 */
+/** provider 与模型名只保留安全且非敏感的值；非法部分不回显原始内容。 */
 export function normalizeLessonModelId(provider: unknown, id: unknown): string {
 	const safeProvider = typeof provider === "string" ? provider.trim() : "";
 	const safeId = typeof id === "string" ? id.trim() : "";
-	return `${PROVIDER_PATTERN.test(safeProvider) ? safeProvider : "unknown"}:${MODEL_ID_PATTERN.test(safeId) ? safeId : "unsafe-model"}`;
+	const providerPart = PROVIDER_PATTERN.test(safeProvider) && !hasSensitiveModelData(safeProvider)
+		? safeProvider
+		: "unknown";
+	const idPart = MODEL_ID_PATTERN.test(safeId) && !hasSensitiveModelData(safeId)
+		? safeId
+		: "unsafe-model";
+	return `${providerPart}:${idPart}`;
 }
 
 function terminalUsage(event: AssistantMessageEvent): CallUsage {

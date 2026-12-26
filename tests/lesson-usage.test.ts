@@ -196,6 +196,71 @@ test("终态 token 映射与聊天同口径；错误/中止/未准入/无终态�
 	assert.equal(fs.statSync(usageFile).mode & 0o777, 0o600);
 });
 
+test("模型 ID 允许真实 pi-ai 形态，拒绝 URL、凭据、密钥与敏感路径且不回显", () => {
+	const valid: Array<[string, string, string]> = [
+		["openai", "gpt-4o-mini", "openai:gpt-4o-mini"],
+		["anthropic", "claude-haiku-4-5-20251001", "anthropic:claude-haiku-4-5-20251001"],
+		["openrouter", "openai/gpt-4o-mini", "openrouter:openai/gpt-4o-mini"],
+		["openrouter", "anthropic/claude-3.5-sonnet:beta", "openrouter:anthropic/claude-3.5-sonnet:beta"],
+		["openrouter", "~anthropic/claude-sonnet-latest", "openrouter:~anthropic/claude-sonnet-latest"],
+		["openrouter", "vendor/model:free", "openrouter:vendor/model:free"],
+		["baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "baseten:deepseek-ai/DeepSeek-V4.1-Flash-1017"],
+		["cloudflare-workers-ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "cloudflare-workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+		["cloudflare-ai-gateway", "workers-ai/@cf/openai/gpt-oss-120b", "cloudflare-ai-gateway:workers-ai/@cf/openai/gpt-oss-120b"],
+		["amazon-bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0", "amazon-bedrock:us.anthropic.claude-haiku-4-5-20251001-v1:0"],
+		["google", "gemini-2.5-pro-preview-05-06", "google:gemini-2.5-pro-preview-05-06"],
+		["ollama", "llama3:8b", "ollama:llama3:8b"],
+		["custom", "qwen2.5:7b", "custom:qwen2.5:7b"],
+		["custom", "deepseek-r1:8b", "custom:deepseek-r1:8b"],
+		["custom", "model@20250101", "custom:model@20250101"],
+		["xai-subscription", "grok-4.1", "xai-subscription:grok-4.1"],
+	];
+	for (const [provider, id, expected] of valid) {
+		assert.equal(normalizeLessonModelId(provider, id), expected, `${provider}:${id} 不应被误杀`);
+	}
+	const unsafe = [
+		"https://host/foo",
+		"http://user:secret@host/foo",
+		"user:secret@host",
+		"user:secret@host/path",
+		"api.example.com/v1/models",
+		"localhost:11434/v1",
+		"users/alice/.ssh/id_rsa",
+		"home/alice/.aws/credentials",
+		"owner/sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX",
+		"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+		"sk-proj-abcdefghijklmnopqrstuvwxyz012345",
+		"ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+		"github_pat_abcdefghijklmnopqrstuvwxyz123456",
+		"AKIAIOSFODNN7EXAMPLE",
+		"AIzaSyA1234567890abcdefghijklmnopqrs",
+		"xoxb-1234567890-abcdefghijkl",
+		"hf_abcdefghijklmnopqrstuvwxyz",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuvwxyz",
+	];
+	for (const id of unsafe) {
+		assert.equal(normalizeLessonModelId("openai", id), "openai:unsafe-model", `应拒绝 ${id}`);
+	}
+	assert.equal(
+		normalizeLessonModelId("sk-proj-abcdefghijklmnopqrstuvwxyz", "gpt-4o-mini"),
+		"unknown:gpt-4o-mini",
+		"provider 中的密钥同样不得进入日志",
+	);
+
+	clearRows();
+	const secretModel = "sk-proj-SECRETMODELKEY0123456789";
+	const tracker = trackLessonUsage("practice_question", { provider: "openai", id: secretModel });
+	tracker.observe(doneEvent(assistantMessage(usage())));
+	tracker.finish();
+	const rows = readRows();
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0]!.model, "openai:unsafe-model");
+	const serialized = fs.readFileSync(usageFile, "utf8");
+	assert.equal(serialized.includes(secretModel), false);
+	assert.equal(serialized.includes("SECRETMODELKEY"), false);
+	clearRows();
+});
+
 test("日志保护权限与符号链接，统计失败不抛错且不修改链接目标", () => {
 	clearRows();
 	const first = trackLessonUsage("practice_question", { provider: "openai", id: "gpt-4o-mini" });
