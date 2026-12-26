@@ -244,7 +244,7 @@ test("24h 内重做记 repeat 不记独立，提示/看答案覆盖重做并继�
 	assert.equal(answer(q6!).attempt.assistance, "none");
 });
 
-test("第六天锁定、第七天交卷不算延迟复习，第七天独立作答才算", t => {
+test("第六天锁定、第七天交卷不算延迟复习，揭示答案满 24h 后独立作答才算", t => {
 	const store = withStore(t);
 	let now = start;
 	const run = commandRunner(store, () => now);
@@ -276,6 +276,8 @@ test("第六天锁定、第七天交卷不算延迟复习，第七天独立作�
 	assert.equal(attempt.kind, "practice");
 	assert.equal(store.topic(q1.topicId)!.stage, "transfer");
 	assert.equal(store.topic(q1.topicId)!.masteredAt, undefined);
+	// 交卷报告刚揭示答案，立即重做仍在 24h 重做窗口内；等窗口届满后才算独立作答。
+	now += DAY_MS;
 	const nextExam = run({ action: "exam-start", courseId }).exam!;
 	run({ action: "exam-save", examId: nextExam.id, questionId: q1.id, choice: q1.answer });
 	const review = run({ action: "exam-submit", examId: nextExam.id }).exam!.attempts![0]!;

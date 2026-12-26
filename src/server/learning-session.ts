@@ -35,10 +35,26 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 	// 考试锁定的题还没有分数，但从另一页再做同一题已经属于重做。
 	const courseId = store.topic(question.topicId)?.courseId;
 	const locked = courseId ? store.activeExam(courseId)?.answers.find(a => a.questionId === question.id) : undefined;
-	if (locked?.lockedAt !== undefined && now - locked.lockedAt < DAY_MS) {
+	if (locked?.lockedAt !== undefined && locked.lockedAt <= now && now - locked.lockedAt < DAY_MS) {
 		assistance = strongestAssistance(assistance, "repeat");
 	}
+	// 交卷报告会揭示已作答题目的答案，重做窗口从真实提交时间起算；未作答或未提交的题不参与。
+	if (courseId && assistance === "none") {
+		const revealedAt = store.latestExamRevealAt(courseId, question.id, now, DAY_MS);
+		if (revealedAt !== undefined) assistance = "repeat";
+	}
 	return assistance;
+}
+
+/** 会话内主动看过的提示或解答不随等待时间失效；其余推导值须按当刻证据重判。 */
+function sessionExplicitAssistance(session: StoredSession): GradedAttempt["assistance"] {
+	if (session.viewed === false) return "none";
+	return session.assistance === "hint" || session.assistance === "solution" ? session.assistance : "none";
+}
+
+function effectiveSessionAssistance(store: LearningLedger, question: StoredQuestion, session: StoredSession,
+	now: number, history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
+	return strongestAssistance(sessionExplicitAssistance(session), recentAssistance(store, question, now, history));
 }
 
 /** 交卷判分前继承同一题仍有效的提示、看答案或近期练过证据，不能借模拟考洗成独立作答。 */
@@ -46,8 +62,9 @@ export function inheritedAssistance(store: LearningLedger, question: StoredQuest
 	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
 	let assistance = recentAssistance(store, question, now, history);
 	const pending = store.openSession(question.id);
-	if (pending && now - pending.started < DAY_MS) {
-		assistance = strongestAssistance(assistance, pending.assistance);
+	// 未提交会话中的明确辅助不因超过 24h 失效；未来才产生的会话不能倒灌进过去。
+	if (pending && pending.started <= now) {
+		assistance = strongestAssistance(assistance, sessionExplicitAssistance(pending));
 	}
 	return assistance;
 }
@@ -55,11 +72,20 @@ export function inheritedAssistance(store: LearningLedger, question: StoredQuest
 /** 同一道题跨标签页复用未交卷的作答。刚看过解析再打开题目，不能清掉辅助标记。 */
 export function startPractice(store: LearningLedger, question: StoredQuestion, now: number): StoredSession {
 	const pending = store.openSession(question.id);
-	if (pending && now - pending.started < DAY_MS) return pending;
-	const assistance = recentAssistance(store, question, now);
+	if (pending && pending.started <= now && now - pending.started < DAY_MS) {
+		const assistance = effectiveSessionAssistance(store, question, pending, now);
+		if (assistance === pending.assistance) return pending;
+		const updated = { ...pending, assistance };
+		store.saveSession(updated);
+		return updated;
+	}
+	// 逾期的纯历史推导标记可以到期；但本次会话明确看过的提示/解答必须带入新的未交卷会话。
+	const explicit = pending && pending.started <= now ? sessionExplicitAssistance(pending) : "none";
+	const assistance = strongestAssistance(explicit, recentAssistance(store, question, now));
 	if (pending) store.expire(pending.id);
 	const session: StoredSession = {
 		id: randomUUID(), questionId: question.id, started: now, assistance,
+		viewed: explicit !== "none",
 	};
 	store.saveSession(session);
 	return session;
@@ -68,16 +94,19 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
 	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");
 	// 重新点提示不能把已展示的解答降为轻提示。按最近一次查看时间重新计时。
-	const assistance = action === "solution" || session.assistance === "solution" ? "solution" : "hint";
-	store.saveSession({ ...session, started: now, assistance });
+	const prior = effectiveSessionAssistance(store, question, session, now);
+	const assistance = action === "solution" || prior === "solution" ? "solution" : "hint";
+	store.saveSession({ ...session, started: now, assistance, viewed: true });
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
 }
 
-/** 查看已核对的原文定位等同于获得提示；保留更强的看解答记录，并沿用 24h 辅助窗口。 */
+/** 查看已核对的原文定位等同于获得提示；保留更强的看解答记录，且本会话内查看后不因等待失效。 */
 export function recordReference(store: LearningLedger, session: StoredSession,
 	materialRef: MaterialReference, now: number): LearningResult {
-	const assistance = strongestAssistance(session.assistance, "hint");
-	store.saveSession({ ...session, started: now, assistance });
+	const question = store.question(session.questionId);
+	const prior = question ? effectiveSessionAssistance(store, question, session, now) : sessionExplicitAssistance(session);
+	const assistance = strongestAssistance(prior, "hint");
+	store.saveSession({ ...session, started: now, assistance, viewed: true });
 	return { materialRef: { ...materialRef } };
 }
 
@@ -210,7 +239,7 @@ export function actOnSession(store: LearningLedger,
 	const session = required(store.session(input.sessionId), "这次练习已结束，请重新开始。");
 	const question = required(store.question(session.questionId), "练习题不存在。");
 	if (input.action === "answer") {
-		const assistance = strongestAssistance(session.assistance, recentAssistance(store, question, now));
+		const assistance = effectiveSessionAssistance(store, question, session, now);
 		return { attempt: submitPractice(store, { ...session, assistance }, question, input, now) };
 	}
 	return getHelp(store, session, question, input.action, now);

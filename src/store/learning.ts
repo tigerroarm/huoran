@@ -12,6 +12,8 @@ export type StoredSession = {
 	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
 	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
 	batch?: string;
+	/** 本次未交卷会话内主动查看过提示或解答；缺省的旧会话按保守保留处理。 */
+	viewed?: boolean;
 };
 /** 锁定时的证据只在服务端保存，公开试卷不暴露辅助情况。 */
 export type StoredExam = Omit<LearningExam, "answers"> & {
@@ -116,6 +118,18 @@ export class LearningLedger {
 	exam(id: string) { return this.#read<StoredExam>("SELECT body FROM exams WHERE id=?", id)[0]; }
 	activeExam(courseId: string) {
 		return this.#read<StoredExam>("SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1", courseId)[0];
+	}
+	/**
+	 * 限定窗口内最近一次已交卷且确实作答（报告会揭示答案）的提交时间。
+	 * 直接在 SQL 内检查已存 answers，不反序列化整卷；提交晚于 now 的记录不参与过去时点判断。
+	 */
+	latestExamRevealAt(courseId: string, questionId: string, now: number, windowMs: number): number | undefined {
+		const row = this.#db.prepare(`SELECT max(e.submitted_at) AS at FROM exams e
+			WHERE e.course_id=? AND e.submitted_at IS NOT NULL AND e.submitted_at <= ? AND e.submitted_at > ?
+				AND EXISTS (SELECT 1 FROM json_each(e.body,'$.answers') a
+					WHERE json_extract(a.value,'$.questionId') = ?)`)
+			.get(courseId, now, now - windowMs, questionId) as { at?: number | null } | undefined;
+		return typeof row?.at === "number" ? row.at : undefined;
 	}
 	/** 只读已交卷摘要；在 SQL 内聚合计数，不把题干、作答、思路或尝试明细读入或返回。 */
 	submittedExamSummaries(courseId: string, offset: number, limit: number): SubmittedExamSummary[] {
