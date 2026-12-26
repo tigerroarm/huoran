@@ -1,6 +1,6 @@
 # 豁然 Huoran
 
-豁然是一个开源、本地优先的**学习 harness**：把 AI 知识点讲解、追问、刷题、学习记忆、资料检索和讲义串成一套可以持续使用的学习流程。它同时提供桌面客户端和网页版，既能当个人 AI 学习工具，也能自托管为 AI 教学项目或教学平台的基础。
+豁然是一个开源、本地优先的**学习 harness**：把 AI 知识点讲解、追问、刷题、学习记忆、资料检索和讲义放进同一套学习流程。它同时提供桌面客户端和网页版，既能当个人 AI 学习工具，也能自托管为 AI 教学项目或教学平台的基础。
 
 harness 是围绕模型搭好的整套学习环境。它保存资料、卡点和学习记录，让下一轮能接着上次继续讲。
 
@@ -24,7 +24,7 @@ npm run plugins:setup
 npm run desktop:dev
 ```
 
-桌面版会启动本机服务并打开独立窗口，学习数据保存在系统的应用数据目录里。制作 macOS 安装包用 `npm run desktop:dist`，正式分发还需要 Apple Developer ID 签名和公证，步骤见 [桌面版构建与发布](docs/desktop-release.md)。
+桌面版会启动本机服务并打开独立窗口，学习数据保存在系统的应用数据目录里。本地验收可以运行 `npm run desktop:pack` 生成免签名安装包；正式分发用 `npm run desktop:dist`，并完成 Apple Developer ID 签名和公证。步骤见 [桌面版构建与发布](docs/desktop-release.md)。
 
 ### 网页版
 
@@ -67,7 +67,7 @@ npm run dev
 - **AI 教学项目**：提示词、工具、插件 API 和本地数据结构都在仓库里，可以继续开发成自己的教学流程。
 - **教学平台自托管**：用 Docker 或 Node 运行在自己的服务器、NAS 或电脑上，学习记录留在自己的存储里。
 
-可以用这些关键词找到或介绍它：AI 学习、AI 知识点讲解、AI 教学项目、教学平台、learning harness、AI tutor、AI study assistant、open-source learning platform。界面、讲解语言和例子会跟随用户使用。
+搜索或介绍它时，可以用这些词：AI 学习、AI 知识点讲解、AI 教学项目、教学平台、learning harness、AI tutor、AI study assistant、open-source learning platform。
 
 ## 数据和部署
 

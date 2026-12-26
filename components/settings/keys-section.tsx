@@ -142,10 +142,11 @@ export function classifyKeys(
 }
 
 /** A key row names its credential, not whichever provider sorts first.
- * Pi exposes Zen and Go separately but both read OPENCODE_API_KEY. */
+ * Pi exposes Zen and Go separately but both read OPENCODE_API_KEY; this app's
+ * default setup binds OpenCode Go, so the shared row names Go explicitly. */
 export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo[] | undefined): string | undefined {
 	const matches = providers?.filter((p) => p.envVar === id);
-	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode (Zen / Go)";
+	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode Go（与 Zen 共用 Key）";
 	if (providers?.some((p) => p.legacyEnvVar === id)) {
 		if (id === "QWEN_TOKEN_PLAN_API_KEY") return "Qwen Token Plan";
 		if (id === "QWEN_TOKEN_PLAN_CN_API_KEY") return "Qwen Token Plan CN";

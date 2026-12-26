@@ -18,6 +18,7 @@ import { HuoranThemeToggle } from "./theme-toggle";
 import { SetupDialog } from "@/components/setup-dialog";
 import { selectedModelUnavailable, useModelSetup, ZeroKeysPill } from "@/components/setup-cta";
 import { SessionStarter } from "@/components/start-session";
+import { prettyModel } from "@/components/usage-format";
 import {
 	HOME_IMAGE_MAX_COUNT,
 	readHomeImageFile,
@@ -67,12 +68,19 @@ export function HuoranHome({
 		&& dashboard.counts.stuckCount === 0
 		&& dashboard.counts.handbookCount === 0;
 
-	const strongModelId = catalog?.slots.strong?.model.id;
+	const strongModel = catalog?.slots.strong?.model;
+	const strongModelLabel = useMemo(() => {
+		if (!strongModel) return undefined;
+		const entry = catalog?.models.find(
+			(model) => model.provider === strongModel.provider && model.id === strongModel.id,
+		);
+		return entry?.name ?? prettyModel(strongModel.id);
+	}, [catalog?.models, strongModel]);
 	const modelBadgeLabel = useMemo(() => {
 		if (zeroKeys) return "未配置密钥";
 		if (!configured) return "选择模型";
-		return strongModelId ? strongModelId : "主力模型已就绪";
-	}, [configured, strongModelId, zeroKeys]);
+		return strongModelLabel ?? "主力模型已就绪";
+	}, [configured, strongModelLabel, zeroKeys]);
 
 	const subtitleText = useMemo(() => {
 		const { totalSessions, stuckCount, handbookCount } = dashboard.counts;
@@ -357,7 +365,7 @@ export function HuoranHome({
 									>
 										<CpuIcon className="size-3.5 shrink-0" />
 										<span className="lh-tabular max-w-[170px] truncate font-ui">
-											{strongModelId ?? "主力模型"}
+											{strongModelLabel ?? "主力模型"}
 										</span>
 									</button>
 								)}

@@ -48,7 +48,7 @@ For an unsigned local acceptance build on Apple Silicon, use:
 npm run desktop:pack
 ```
 
-This produces `dist/mac-arm64/Huoran.app` without signing or notarization. It is suitable for local verification and must not be presented as a distributable production installer.
+This produces `dist/mac-arm64/Huoran.app` without signing or notarization. It uses the prebuilt `build/icon.icns` instead of compiling `build/icon.icon`, so it also works on machines that only have Command Line Tools rather than Xcode 26. The result is suitable for local verification and must not be presented as a distributable production installer.
 
 For Windows/Linux, perform steps 1–6 on that OS, then:
 

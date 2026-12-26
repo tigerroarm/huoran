@@ -631,7 +631,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 												onClick={() => setOpenMenu(openMenu?.slot === slot && openMenu.kind === "model" ? null : { slot, kind: "model" })}
 												className="flex h-10 min-w-40 w-full items-center gap-2 rounded-lg border border-border bg-card px-3 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 											>
-												<span className="min-w-0 flex-1 truncate">{entry ? prettyModel(entry.id) : "选择模型…"}</span>
+												<span className="min-w-0 flex-1 truncate">{entry ? metadata?.name ?? prettyModel(entry.id) : "选择模型…"}</span>
 												<span aria-hidden className="text-muted-foreground">
 													▾
 												</span>

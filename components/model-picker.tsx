@@ -121,6 +121,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	const entry = catalog?.models.find(
 		(m) => m.id === effectiveId && m.provider === effectiveProvider,
 	);
+	const displayModel = effectiveId ? entry?.name ?? prettyModel(effectiveId) : "—";
 	const levels = entry?.supportedLevels ?? [];
 	// Legacy display (chunk 2 item 4, owner): a record with a model but no
 	// stored level shows the RESOLVED level — the ordering's first supported
@@ -293,10 +294,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			>
 				<ModelPickerPill
 					data-testid="stats-model"
-					aria-label={effectiveId ? `选择模型，当前为 ${prettyModel(effectiveId)}` : "选择模型"}
+					aria-label={effectiveId ? `选择模型，当前为 ${displayModel}` : "选择模型"}
 					onClick={() => openMenu("model")}
 					aria-expanded={open === "model"}
-				>{effectiveId ? prettyModel(effectiveId) : "—"}</ModelPickerPill>
+				>{displayModel}</ModelPickerPill>
 			</Hint>
 			<Hint
 				// "Thinking" + its real shortcut via the registry (owner interlude
@@ -355,7 +356,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 						levels={catalog ? levels : []}
 						effectiveLevel={effectiveLevel}
 						onPick={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level as ThinkingLevel)}
-						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} 不支持调整思考强度。` : "请先选择模型。") : "加载中…"}
+						empty={catalog ? (effectiveId ? `${displayModel} 不支持调整思考强度。` : "请先选择模型。") : "加载中…"}
 						footer="仅显示该模型支持的思考强度"
 					/>
 					{error && <div className="mt-1 text-destructive">{error}</div>}

@@ -22,6 +22,8 @@ directories:
 #         hand-packed full-res build/icon.icns (pre-Tahoe keeps 16→1024).
 #         Requires actool ≥ 26: desktop:dist injects DEVELOPER_DIR locally;
 #         the release workflow's mac job runs setup-xcode.
+#         desktop:pack overrides mac.icon with build/icon.icns so unsigned
+#         local acceptance builds also work with only Command Line Tools.
 #   win   build/icon.ico  — generated (16→256) from the flat design by
 #         scripts/make-icons.mjs.
 #   linux build/icon.png  — 512×512, same script. Rounded squircle with
