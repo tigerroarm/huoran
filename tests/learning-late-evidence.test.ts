@@ -107,6 +107,100 @@ test("同知识点多题锁定时间乱序时按锁定时间回放类别和变�
 	]);
 });
 
+test("考试批次跨锁定时间穿插普通练习时按锁定时间回放顺序与类别", t => {
+	const { store, run, setNow } = withRunner(t);
+	const courseId = run({ action: "import", pack: coursePack("穿插课程", ["题一", "题二", "题三"]) }).courseId!;
+	const [q1, q2, q3] = store.questions(courseId).map(question => store.question(question.id)!);
+	const exam = run({ action: "exam-start", courseId }, start).exam!;
+
+	// 模拟批次锁定：先锁题一，期间普通练习题二，最后锁题三，交卷时再统一回放。
+	run({ action: "exam-save", examId: exam.id, questionId: q1!.id, choice: q1!.answer }, start + 1000);
+	setNow(start + 2000);
+	const practiceSession = run({ action: "start", questionId: q2!.id }).sessionId!;
+	const practice = run({ action: "answer", sessionId: practiceSession, choice: q2!.answer }).attempt!;
+	run({ action: "exam-save", examId: exam.id, questionId: q3!.id, choice: q3!.answer }, start + 3000);
+	setNow(start + 4000);
+	const report = run({ action: "exam-submit", examId: exam.id }).exam!;
+
+	const topic = store.topic(q1!.topicId)!;
+	assert.equal(topic.stage, "transfer");
+	assert.equal(topic.transferAt, practice.at);
+	assert.equal(topic.dueAt, practice.at + 7 * DAY_MS);
+	assert.deepEqual(store.attempts(topic.id).map(a => [a.questionId, a.kind, a.at]), [
+		[q1!.id, "practice", start + 1000],
+		[q2!.id, "variant", start + 2000],
+		[q3!.id, "variant", start + 3000],
+	]);
+	assert.deepEqual(report.attempts?.map(a => [a.questionId, a.kind, a.at]), [
+		[q1!.id, "practice", start + 1000],
+		[q3!.id, "variant", start + 3000],
+	]);
+});
+
+test("考试批次跨时间穿插普通练习时，批次中间假掌握不落首掌握标记", t => {
+	const { store, run, setNow } = withRunner(t);
+	const courseId = run({ action: "import", pack: coursePack("穿插掌握课程", ["题一", "题二"]) }).courseId!;
+	const [q1, q2] = store.questions(courseId).map(question => store.question(question.id)!);
+	const answer = (question: StoredQuestion, at: number) => {
+		setNow(at);
+		const sessionId = run({ action: "start", questionId: question.id }).sessionId!;
+		return run({ action: "answer", sessionId, choice: question.answer }).attempt!;
+	};
+	answer(q1!, start);
+	const variant = answer(q2!, start + 1000);
+	assert.equal(store.topic(q1!.topicId)!.transferAt, variant.at);
+
+	const lockedAt = variant.at + 7 * DAY_MS;
+	setNow(lockedAt);
+	const exam = run({ action: "exam-start", courseId }).exam!;
+	run({ action: "exam-save", examId: exam.id, questionId: q1!.id, choice: q1!.answer });
+	// 锁定延迟复习后先穿插普通练习（真实时间在两次锁定之间），再锁定同批次错题。
+	answer(q2!, lockedAt + DAY_MS);
+	run({ action: "exam-save", examId: exam.id, questionId: q2!.id, choice: (q2!.answer + 1) % 3 }, lockedAt + 2 * DAY_MS);
+	run({ action: "exam-submit", examId: exam.id }, lockedAt + 3 * DAY_MS);
+
+	const topic = store.topic(q1!.topicId)!;
+	assert.equal(topic.stage, "guided");
+	assert.equal(topic.masteredAt, undefined);
+	assert.equal(topic.activeErrors, 1);
+	assert.deepEqual(store.firstMasteries(), []);
+	assert.deepEqual(store.attempts(topic.id).map(a => [a.questionId, a.kind, a.at]), [
+		[q1!.id, "practice", start],
+		[q2!.id, "variant", start + 1000],
+		[q1!.id, "review", lockedAt],
+		[q2!.id, "practice", lockedAt + DAY_MS],
+		[q2!.id, "practice", lockedAt + 2 * DAY_MS],
+	]);
+});
+
+test("迟交重放校正历史作答类别后，读取旧试卷报告同步修正内嵌副本", t => {
+	const { store, run, setNow } = withRunner(t);
+	const courseId = run({ action: "import", pack: coursePack("副本课程", ["题一", "题二"]) }).courseId!;
+	const [q1, q2] = store.questions(courseId).map(question => store.question(question.id)!);
+
+	setNow(start);
+	const firstExam = run({ action: "exam-start", courseId }).exam!;
+	run({ action: "exam-save", examId: firstExam.id, questionId: q2!.id, choice: q2!.answer }, start + 1000);
+	setNow(start + 2000);
+	const firstReport = run({ action: "exam-submit", examId: firstExam.id }).exam!;
+	assert.equal(firstReport.attempts![0]!.kind, "practice");
+
+	// 后续迟交的历史作答插到旧考试之前，使旧考试里的独立题改为变式。
+	setNow(start + 3000);
+	const secondExam = run({ action: "exam-start", courseId }).exam!;
+	run({ action: "exam-save", examId: secondExam.id, questionId: q1!.id, choice: q1!.answer }, start + 500);
+	setNow(start + 4000);
+	run({ action: "exam-submit", examId: secondExam.id });
+
+	const stored = store.attempts(q1!.topicId);
+	assert.deepEqual(stored.map(a => [a.questionId, a.kind, a.at]), [
+		[q1!.id, "practice", start + 500],
+		[q2!.id, "variant", start + 1000],
+	]);
+	assert.equal(run({ action: "exam-get", examId: firstExam.id }).exam!.attempts![0]!.kind, "variant");
+	assert.equal(run({ action: "exam-submit", examId: firstExam.id }).exam!.attempts![0]!.kind, "variant");
+});
+
 test("同一次交卷先延迟复习正确后答错，不留下中间掌握标记且最终统计一致", t => {
 	const { store, run, setNow } = withRunner(t);
 	const courseId = run({ action: "import", pack: coursePack("中间态课程", ["题一", "题二"]) }).courseId!;

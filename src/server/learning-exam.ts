@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { GradedAttempt, LearningCommand, LearningExam, LearningResult } from "../core/learning.ts";
 import type { LearningLedger, StoredExam } from "../store/learning.ts";
-import { attemptFor, inheritedAssistance, LearningError, replayTopic, required } from "./learning-session.ts";
+import { buildAttempt, inheritedAssistance, LearningError, replayTopic, required } from "./learning-session.ts";
 
 type ExamSaveInput = Extract<LearningCommand, { action: "exam-save" }>;
 
@@ -26,6 +26,19 @@ function examView(exam: LearningExam): LearningExam {
 
 function examResult(exam: LearningExam): LearningResult {
 	return { exam: examView(exam) };
+}
+
+/** 迟交重放可能校正历史作答类别；读取已交卷报告时以作答表为准，修正考试内嵌副本。 */
+function reconcileExam(store: LearningLedger, exam: StoredExam): StoredExam {
+	if (!exam.attempts?.length) return exam;
+	let changed = false;
+	const attempts = exam.attempts.map(snapshot => {
+		const current = store.attempt(snapshot.id);
+		if (!current || current.kind === snapshot.kind) return snapshot;
+		changed = true;
+		return { ...snapshot, kind: current.kind };
+	});
+	return changed ? { ...exam, attempts } : exam;
 }
 
 /** 同一课程存在未交卷试卷时恢复同一份，否则按题库原始顺序冻结题目列表。 */
@@ -70,13 +83,13 @@ export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput, now:
 }
 
 export function getExam(store: LearningLedger, examId: string): LearningResult {
-	return examResult(required(store.exam(examId), "找不到这场模拟考试。"));
+	return examResult(reconcileExam(store, required(store.exam(examId), "找不到这场模拟考试。")));
 }
 
 /** 交卷只触发批改。按锁定时间记分，同毫秒按卷面题序，避免拖延交卷换来延迟复习。 */
 export function submitExam(store: LearningLedger, examId: string, now: number): LearningResult {
 	const exam = required(store.exam(examId), "找不到这场模拟考试。");
-	if (exam.submittedAt !== undefined) return examResult(exam);
+	if (exam.submittedAt !== undefined) return examResult(reconcileExam(store, exam));
 	const answers = new Map(exam.answers.map(answer => [answer.questionId, answer]));
 	if (!exam.questionIds.some(questionId => answers.has(questionId))) {
 		throw new LearningError("请至少作答一道题后再交卷。");
@@ -84,6 +97,16 @@ export function submitExam(store: LearningLedger, examId: string, now: number): 
 	const attempts: GradedAttempt[] = [];
 	const affectedTopics = new Set<string>();
 	const lockedAt = (id: string) => answers.get(id)?.lockedAt ?? exam.startedAt;
+	// 缺少历史辅助快照的旧试卷才需要题史，同一 topic 最多读一次。
+	const histories = new Map<string, GradedAttempt[]>();
+	const historyFor = (topicId: string) => {
+		let history = histories.get(topicId);
+		if (!history) {
+			history = store.attempts(topicId);
+			histories.set(topicId, history);
+		}
+		return history;
+	};
 	for (const questionId of [...exam.questionIds].sort((a, b) => lockedAt(a) - lockedAt(b))) {
 		const answer = answers.get(questionId);
 		if (!answer) continue;
@@ -92,18 +115,15 @@ export function submitExam(store: LearningLedger, examId: string, now: number): 
 		const at = lockedAt(questionId);
 		const session = {
 			id: randomUUID(), questionId, started: at,
-			assistance: answer.assistance ?? inheritedAssistance(store, question, at),
+			assistance: answer.assistance ?? inheritedAssistance(store, question, at, historyFor(topic.id)),
 			batch: exam.id,
 		};
 		// 使用独立已关闭会话，既复用原判题/调度机制，也不占用普通练习的未交卷会话槽位。
 		store.saveClosedSession(session);
-		const history = store.attempts(topic.id);
-		const late = history.length > 0 && history.at(-1)!.at > at;
-		const attempt = attemptFor(topic, history, session, question, answer, at);
-		// 交卷内的中间态不直接落掌握标记；全部批改完再按最终时序统一重算。
+		// 先写占位类别；全部作答落库后每 topic 只按锁定时间单次重放，统一校正类别与首掌握。
+		const attempt = buildAttempt(topic, session, question, answer, at, "practice");
 		store.submit(attempt, false);
 		affectedTopics.add(topic.id);
-		if (late) replayTopic(store, topic.id, { deferBatch: exam.id });
 		attempts.push(attempt);
 	}
 	for (const topicId of affectedTopics) replayTopic(store, topicId);

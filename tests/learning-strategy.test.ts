@@ -116,6 +116,17 @@ describe("assessLearning", () => {
 		assert.equal(transfer.masteredAt, undefined);
 	});
 
+	it("keeps caller-supplied practice kinds instead of reclassifying distinct practices as variants", () => {
+		const topic = makeTopic();
+		const result = assessLearning(topic, [
+			makeAttempt({ at: 1, questionId: "q1", kind: "practice" }),
+			makeAttempt({ at: 2, questionId: "q2", kind: "practice" }),
+		]);
+		assert.equal(result.stage, "transfer");
+		assert.equal(result.transferAt, undefined);
+		assert.equal(result.masteredAt, undefined);
+	});
+
 	it("recomputes evidence in real chronological order and ignores other topics", () => {
 		const topic = makeTopic();
 		const history = [

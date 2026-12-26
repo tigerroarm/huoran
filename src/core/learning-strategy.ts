@@ -48,109 +48,153 @@ function chronologically<T extends { at: number }>(attempts: T[]): T[] {
 		.map((entry) => entry.attempt);
 }
 
+const DELAYED_REVIEW_MS = LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
+
+/**
+ * 单遍学习状态累积器：只接收按时间排好序的事件，避免为每个前缀重复排序与重算。
+ * 外部传入的事件按自带 kind 累积；服务端要先调用 classify 按当前证据定类再 append。
+ */
+export class LearningAccumulator {
+	readonly #topic: LearningTopic;
+	#stage: LearningStage = "new";
+	#independentCorrect = 0;
+	#masteredAt: number | undefined;
+	#hadCorrect = false;
+	#mastered = false;
+	#attempts = 0;
+	#lastAt: number | undefined;
+	#lastCorrect: boolean | undefined;
+	#lastAssistance: GradedAttempt["assistance"] | undefined;
+	#lastIndependentAt: number | undefined;
+	#transferAt: number | undefined;
+	readonly #openErrors = new Set<string>();
+	// 只统计“最近一次失误之后”的独立通过，之前的迁移证据不能沿用。
+	readonly #independentQuestions = new Set<string>();
+
+	constructor(topic: LearningTopic) {
+		this.#topic = topic;
+	}
+
+	get stage(): LearningStage {
+		return this.#stage;
+	}
+
+	get transferAt(): number | undefined {
+		return this.#transferAt;
+	}
+
+	/** 仅按此前的证据判定类别，不修改累积状态；只有服务端按锁定时序调用。 */
+	classify(questionId: string, at: number): GradedAttempt["kind"] {
+		if (this.#lastIndependentAt === undefined) return "practice";
+		if (this.#stage === "transfer" && at - (this.#transferAt ?? this.#lastIndependentAt) >= DELAYED_REVIEW_MS) return "review";
+		if (this.#stage === "mastered" && at - this.#lastIndependentAt >= DELAYED_REVIEW_MS) return "review";
+		return this.#independentQuestions.size > 0 && !this.#independentQuestions.has(questionId) ? "variant" : "practice";
+	}
+
+	/** 累积一条事件；类别语义完全信任调用方传入的 attempt.kind。 */
+	append(attempt: GradedAttempt): void {
+		this.#attempts += 1;
+		this.#lastAt = attempt.at;
+		this.#lastCorrect = attempt.correct;
+		this.#lastAssistance = attempt.assistance;
+		const independent = attempt.correct && attempt.assistance === "none";
+		if (!attempt.correct) {
+			this.#openErrors.add(attempt.questionId);
+			this.#independentQuestions.clear();
+			this.#transferAt = undefined;
+			this.#mastered = false;
+			this.#masteredAt = undefined;
+			// 失误回退：有学习基础退到“引导下完成”，否则只算“开始理解”。
+			this.#stage = this.#hadCorrect ? "guided" : "exploring";
+			return;
+		}
+		this.#hadCorrect = true;
+		if (!independent) {
+			// 提示、看答案都不算独立；但也不能把已经独立通过的状态降级。
+			if (!this.#mastered && this.#independentQuestions.size === 0) this.#stage = "guided";
+			return;
+		}
+
+		this.#independentCorrect += 1;
+		this.#lastIndependentAt = attempt.at;
+		this.#openErrors.delete(attempt.questionId);
+		const distinctBefore = this.#independentQuestions.size;
+		const isNewQuestion = !this.#independentQuestions.has(attempt.questionId);
+		this.#independentQuestions.add(attempt.questionId);
+		// 变式必须在至少一次独立通过之后出现，才算迁移证据。
+		if (attempt.kind === "variant" && distinctBefore >= 1 && isNewQuestion) this.#transferAt ??= attempt.at;
+		const delayedReview = attempt.kind === "review"
+			&& this.#transferAt !== undefined
+			&& attempt.at - this.#transferAt >= DELAYED_REVIEW_MS;
+
+		if (this.#mastered) return;
+		// 其他题的通过不能替学生订正还没有独立做对的原题。
+		if (delayedReview && this.#independentQuestions.size >= 2 && this.#openErrors.size === 0) {
+			this.#mastered = true;
+			this.#masteredAt = attempt.at;
+			this.#stage = "mastered";
+		} else if (this.#independentQuestions.size >= 2) {
+			// 必须是无提示的不同题独立通过，同一题重复答对不算变式迁移。
+			this.#stage = "transfer";
+		} else {
+			this.#stage = "independent";
+		}
+	}
+
+	snapshot(): LearningTopic {
+		const activeErrors = this.#openErrors.size;
+		let reason: string;
+		if (this.#attempts === 0) {
+			reason = "还没有作答记录，尚未开始学习";
+		} else if (this.#stage === "mastered") {
+			reason = "已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握";
+		} else {
+			const parts: string[] = [];
+			if (activeErrors > 0) parts.push(`有 ${activeErrors} 道错题待独立订正`);
+			if (this.#stage === "transfer") {
+				parts.push(this.#transferAt !== undefined
+					? "已独立答对不同题目和变式，等待至少7天后的独立延迟复习"
+					: "已独立答对不同题目，下一步用变式题验证迁移");
+			} else if (this.#stage === "independent") {
+				parts.push("已独立答对，下一步用不同题目或变式验证迁移");
+			} else if (this.#stage === "guided") {
+				parts.push(this.#lastAssistance === "repeat" ? "重做原题答对，尚未独立通过" : "在提示或答案帮助下答对，尚未独立通过");
+			} else {
+				parts.push("已开始作答，尚未通过检查");
+			}
+			if (this.#lastCorrect && this.#lastAssistance === "repeat") {
+				parts.push("24 小时内重做同题，不计入独立证据");
+			} else if (this.#lastCorrect && this.#lastAssistance !== "none") {
+				parts.push("最近一次使用了提示或答案，不计入独立证据");
+			} else if (this.#lastCorrect === false) {
+				parts.push("最近一次作答答错，错题已重新打开");
+			}
+			reason = parts.join("；");
+		}
+
+		return {
+			...this.#topic,
+			stage: this.#stage,
+			lastAt: this.#lastAt,
+			transferAt: this.#transferAt,
+			masteredAt: this.#masteredAt,
+			attempts: this.#attempts,
+			independentCorrect: this.#independentCorrect,
+			activeErrors,
+			reason,
+		};
+	}
+}
+
 /**
  * 按真实时序从单个知识点的全部历史重算证据状态。
  * dueAt 由外部的间隔复习算法维护，这里原样保留，只重算掌握证据。
  */
 export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]): LearningTopic {
 	const ordered = chronologically(attempts.filter((attempt) => attempt.topicId === topic.id));
-
-	let stage: LearningStage = "new";
-	let independentCorrect = 0;
-	let masteredAt: number | undefined;
-	let hadCorrect = false;
-	let mastered = false;
-	const openErrors = new Set<string>();
-	// 只统计“最近一次失误之后”的独立通过，之前的迁移证据不能沿用。
-	const independentQuestions = new Set<string>();
-	let transferAt: number | undefined;
-
-	for (const attempt of ordered) {
-		const independent = attempt.correct && attempt.assistance === "none";
-		if (!attempt.correct) {
-			openErrors.add(attempt.questionId);
-			independentQuestions.clear();
-			transferAt = undefined;
-			mastered = false;
-			masteredAt = undefined;
-			// 失误回退：有学习基础退到“引导下完成”，否则只算“开始理解”。
-			stage = hadCorrect ? "guided" : "exploring";
-			continue;
-		}
-		hadCorrect = true;
-		if (!independent) {
-			// 提示、看答案都不算独立；但也不能把已经独立通过的状态降级。
-			if (!mastered && independentQuestions.size === 0) stage = "guided";
-			continue;
-		}
-
-		independentCorrect += 1;
-		openErrors.delete(attempt.questionId);
-		const distinctBefore = independentQuestions.size;
-		const isNewQuestion = !independentQuestions.has(attempt.questionId);
-		independentQuestions.add(attempt.questionId);
-		// 变式必须在至少一次独立通过之后出现，才算迁移证据。
-		if (attempt.kind === "variant" && distinctBefore >= 1 && isNewQuestion) transferAt ??= attempt.at;
-		const delayedReview = attempt.kind === "review"
-			&& transferAt !== undefined
-			&& attempt.at - transferAt >= LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
-
-		if (mastered) continue;
-		// 其他题的通过不能替学生订正还没有独立做对的原题。
-		if (delayedReview && independentQuestions.size >= 2 && openErrors.size === 0) {
-			mastered = true;
-			masteredAt = attempt.at;
-			stage = "mastered";
-		} else if (independentQuestions.size >= 2) {
-			// 必须是无提示的不同题独立通过，同一题重复答对不算变式迁移。
-			stage = "transfer";
-		} else {
-			stage = "independent";
-		}
-	}
-
-	const activeErrors = openErrors.size;
-	const last = ordered[ordered.length - 1];
-	let reason: string;
-	if (ordered.length === 0) {
-		reason = "还没有作答记录，尚未开始学习";
-	} else if (stage === "mastered") {
-		reason = "已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握";
-	} else {
-		const parts: string[] = [];
-		if (activeErrors > 0) parts.push(`有 ${activeErrors} 道错题待独立订正`);
-		if (stage === "transfer") {
-			parts.push(transferAt !== undefined
-				? "已独立答对不同题目和变式，等待至少7天后的独立延迟复习"
-				: "已独立答对不同题目，下一步用变式题验证迁移");
-		} else if (stage === "independent") {
-			parts.push("已独立答对，下一步用不同题目或变式验证迁移");
-		} else if (stage === "guided") {
-			parts.push(last?.assistance === "repeat" ? "重做原题答对，尚未独立通过" : "在提示或答案帮助下答对，尚未独立通过");
-		} else {
-			parts.push("已开始作答，尚未通过检查");
-		}
-		if (last?.correct && last.assistance === "repeat") {
-			parts.push("24 小时内重做同题，不计入独立证据");
-		} else if (last && last.correct && last.assistance !== "none") {
-			parts.push("最近一次使用了提示或答案，不计入独立证据");
-		} else if (last && !last.correct) {
-			parts.push("最近一次作答答错，错题已重新打开");
-		}
-		reason = parts.join("；");
-	}
-
-	return {
-		...topic,
-		stage,
-		lastAt: last?.at,
-		transferAt,
-		masteredAt,
-		attempts: ordered.length,
-		independentCorrect,
-		activeErrors,
-		reason,
-	};
+	const accumulator = new LearningAccumulator(topic);
+	for (const attempt of ordered) accumulator.append(attempt);
+	return accumulator.snapshot();
 }
 
 function dateStamp(date: string): number | undefined {

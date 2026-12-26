@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import scheduler from "../../plugins/flashcards/src/scheduler.cjs";
 import type { GradedAttempt, LearningCommand, LearningResult, LearningTopic } from "../core/learning.ts";
-import { assessLearning, LEARNING_DELAYED_REVIEW_DAYS } from "../core/learning-strategy.ts";
+import { LearningAccumulator, LEARNING_DELAYED_REVIEW_DAYS } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
 
@@ -25,9 +25,10 @@ function strongestAssistance(a: GradedAttempt["assistance"], b: GradedAttempt["a
 }
 
 /** 24h 内重做记 repeat；已有提示或看答案的证据不能降级为普通重做。 */
-function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number): GradedAttempt["assistance"] {
+function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number,
+	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
 	let assistance: GradedAttempt["assistance"] = "none";
-	for (const attempt of store.attempts(question.topicId)) {
+	for (const attempt of history ?? store.attempts(question.topicId)) {
 		if (attempt.questionId !== question.id || attempt.at > now || now - attempt.at >= DAY_MS) continue;
 		assistance = strongestAssistance(assistance, attempt.assistance === "none" ? "repeat" : attempt.assistance);
 	}
@@ -41,8 +42,9 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 }
 
 /** 交卷判分前继承同一题仍有效的提示、看答案或近期练过证据，不能借模拟考洗成独立作答。 */
-export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number): GradedAttempt["assistance"] {
-	let assistance = recentAssistance(store, question, now);
+export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number,
+	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
+	let assistance = recentAssistance(store, question, now, history);
 	const pending = store.openSession(question.id);
 	if (pending && now - pending.started < DAY_MS) {
 		assistance = strongestAssistance(assistance, pending.assistance);
@@ -71,39 +73,38 @@ export function getHelp(store: LearningLedger, session: StoredSession, question:
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
 }
 
-function classify(history: GradedAttempt[], questionId: string, now: number, topic: LearningTopic): GradedAttempt["kind"] {
-	const last = history.findLast(a => a.assistance === "none" && a.correct);
-	if (!last) return "practice";
-	if (topic.stage === "transfer" && now - (topic.transferAt ?? last.at) >= delayedMs) return "review";
-	if (topic.stage === "mastered" && now - last.at >= delayedMs) return "review";
-	// 不能把同一道题的重试算成迁移，也不能在最近一次失误后沿用失误前的证据。
-	const sinceError = history.slice(history.findLastIndex(a => !a.correct) + 1);
-	const independent = sinceError.filter(a => a.correct && a.assistance === "none");
-	if (independent.length && !independent.some(a => a.questionId === questionId)) return "variant";
-	return "practice";
-}
-
-/** 只按作答时间此前已有的证据判定类别，不读取任何更晚的作答。 */
-export function attemptFor(topic: LearningTopic, history: GradedAttempt[], session: StoredSession, question: StoredQuestion,
-	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number): GradedAttempt {
+/** 生成一条判题记录；类别由调用方按服务端时序判定，或先写入占位类别等待统一重放。 */
+export function buildAttempt(topic: LearningTopic, session: StoredSession, question: StoredQuestion,
+	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number,
+	kind: GradedAttempt["kind"]): GradedAttempt {
 	if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= question.options.length) {
 		throw new LearningError("请选择这道题中的一个选项。");
 	}
-	const before = history.filter(attempt => attempt.at <= at);
-	const atAnswer = assessLearning(topic, before);
 	const correct = input.choice === question.answer;
 	return {
 		id: session.id, topicId: topic.id, questionId: question.id, at,
 		choice: input.choice, answer: question.answer, correct,
-		assistance: session.assistance, kind: classify(before, question.id, at, atAnswer),
+		assistance: session.assistance, kind,
 		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
 		explanation: question.explanation,
 		...(!correct ? { error: question.errors?.[input.choice] || "所选答案与题目给出的解法不符。" } : {}),
 	};
 }
 
+/** 只按作答时间此前已有的证据判定类别，不读取任何更晚的作答。 */
+export function attemptFor(topic: LearningTopic, history: GradedAttempt[], session: StoredSession, question: StoredQuestion,
+	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number): GradedAttempt {
+	const accumulator = new LearningAccumulator(topic);
+	const before = history
+		.filter(attempt => attempt.topicId === topic.id && attempt.at <= at)
+		.sort((a, b) => a.at - b.at);
+	for (const attempt of before) accumulator.append(attempt);
+	return buildAttempt(topic, session, question, input, at, accumulator.classify(question.id, at));
+}
+
 /**
  * 按作答时序重建单个知识点的派生状态：迟交插入会改变后续题的类别、证据、掌握标记和 FSRS 排期。
+ * 输入已由数据库按 at,rowid 排序；单遍完成分类、评估、有效首掌握和 FSRS，不重复排序或扫前缀。
  * 只重写发生变化的类别与掌握标记；每次作答的选择、答案、时间、辅助强度和解析保持原样。
  */
 export function replayTopic(store: LearningLedger, topicId: string, options: { deferBatch?: string } = {}): LearningTopic {
@@ -111,56 +112,50 @@ export function replayTopic(store: LearningLedger, topicId: string, options: { d
 	const stored = store.attempts(topicId);
 	if (stored.length === 0) return topic;
 
-	const attempts: GradedAttempt[] = [];
-	for (const original of stored) {
-		const before = assessLearning(topic, attempts);
-		const kind = classify(attempts, original.questionId, original.at, before);
-		const attempt = kind === original.kind ? original : { ...original, kind };
-		if (attempt !== original) store.updateAttempt(attempt);
-		attempts.push(attempt);
-	}
-
 	// 一次交卷的作答作为原子批次：中间先对后错不能留下临时的首次掌握标记。
 	const batches = store.attemptBatches(topicId);
 	const batchOf = (attempt: GradedAttempt) => batches.get(attempt.id) ?? `attempt:${attempt.id}`;
 	const lastByBatch = new Map<string, number>();
-	attempts.forEach((attempt, index) => lastByBatch.set(batchOf(attempt), index));
+	stored.forEach((attempt, index) => lastByBatch.set(batchOf(attempt), index));
 	const candidates = new Map<string, string>();
 	const mastered = new Set<string>();
-	const prefix: GradedAttempt[] = [];
-	let state = assessLearning(topic, []);
-	attempts.forEach((attempt, index) => {
-		const batch = batchOf(attempt);
-		const before = state;
-		prefix.push(attempt);
-		state = assessLearning(topic, prefix);
-		if (state.stage === "mastered" && before.stage !== "mastered") candidates.set(batch, attempt.id);
-		if (lastByBatch.get(batch) === index) {
-			const candidate = candidates.get(batch);
-			if (candidate && state.stage === "mastered" && batch !== options.deferBatch) mastered.add(candidate);
-			candidates.delete(batch);
-		}
-	});
-	store.syncMastered(topicId, mastered);
 
-	// 按锁定/作答时间推进 FSRS，使迟交新增掌握得到面向下一次复习的到期时间。
-	let schedule = scheduler.createSchedule(attempts[0]!.at);
+	// 初始去掉旧 dueAt，由单遍重放按真实时序重新推进 FSRS。
 	const initial: LearningTopic = { ...topic };
 	delete initial.dueAt;
-	let current = initial;
-	const replayPrefix: GradedAttempt[] = [];
-	for (const attempt of attempts) {
-		const beforeDue = current.dueAt;
-		const next = assessLearning(current, [...replayPrefix, attempt]);
+	const accumulator = new LearningAccumulator(initial);
+	let schedule = scheduler.createSchedule(stored[0]!.at);
+	let dueAt: number | undefined;
+
+	stored.forEach((original, index) => {
+		const batch = batchOf(original);
+		const wasMastered = accumulator.stage === "mastered";
+		const kind = accumulator.classify(original.questionId, original.at);
+		const attempt = kind === original.kind ? original : { ...original, kind };
+		if (attempt !== original) store.updateAttempt(attempt);
+		const beforeDue = dueAt;
+		accumulator.append(attempt);
+
+		if (accumulator.stage === "mastered" && !wasMastered) candidates.set(batch, attempt.id);
+		if (lastByBatch.get(batch) === index) {
+			const candidate = candidates.get(batch);
+			if (candidate && accumulator.stage === "mastered" && batch !== options.deferBatch) mastered.add(candidate);
+			candidates.delete(batch);
+		}
+
 		if (!attempt.correct || attempt.assistance === "none" || beforeDue === undefined) {
 			const rating = !attempt.correct ? 1 : attempt.assistance === "none" ? 3 : 2;
 			schedule = scheduler.rate(schedule, rating, attempt.at);
-			next.dueAt = next.stage === "transfer" ? (next.transferAt ?? attempt.at) + delayedMs : schedule.due;
+			dueAt = accumulator.stage === "transfer"
+				? (accumulator.transferAt ?? attempt.at) + delayedMs
+				: schedule.due;
 		}
-		current = next;
-		replayPrefix.push(attempt);
-	}
+	});
+
+	store.syncMastered(topicId, mastered);
 	store.saveSchedule(topicId, schedule);
+	const current = accumulator.snapshot();
+	if (dueAt !== undefined) current.dueAt = dueAt;
 	store.saveTopic(current);
 	return current;
 }
@@ -172,13 +167,17 @@ export function submitPractice(store: LearningLedger, session: StoredSession, qu
 	const history = store.attempts(topic.id);
 	// 允许学生在保存试卷后继续练习。迟交的答案只按当时已有的证据判定。
 	const late = history.length > 0 && history.at(-1)!.at > now;
-	const attempt = attemptFor(topic, history, session, question, input, now);
 	if (late) {
+		const attempt = attemptFor(topic, history, session, question, input, now);
 		store.submit(attempt, false);
 		replayTopic(store, topic.id);
 		return store.attempt(attempt.id) ?? attempt;
 	}
-	const next = assessLearning(topic, [...history, attempt]);
+	const accumulator = new LearningAccumulator(topic);
+	for (const previous of history) accumulator.append(previous);
+	const attempt = buildAttempt(topic, session, question, input, now, accumulator.classify(question.id, now));
+	accumulator.append(attempt);
+	const next = accumulator.snapshot();
 	const justMastered = next.stage === "mastered" && topic.stage !== "mastered";
 	store.submit(attempt, justMastered);
 	const previous = store.schedule(topic.id) ?? scheduler.createSchedule(now);
