@@ -1,9 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { calculusCourse, parseCoursePack, type CoursePack, type PackQuestion } from "../core/course-pack.ts";
 import { createKbIndex, searchKbIndex } from "../core/kb-search.ts";
 import type { LearningCourse, LearningCourseInput, LearningTopic, MaterialReference, PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
-import { readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
+import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
 import { LearningError, required } from "./learning-session.ts";
 
 const PAGE_MARKER = /^\s*---\s*Page\s+(\d+)\s*---\s*$/i;
@@ -29,12 +29,6 @@ export function materialLinePages(lines: readonly string[]): Array<number | unde
 		}
 		return current;
 	});
-}
-
-export function materialRevision(material: LearningMaterial, text: string): string {
-	if (material.revision) return material.revision;
-	const digest = createHash("sha256").update(material.id).update("\0").update(text).digest("hex").slice(0, 24);
-	return `rev_${digest}`;
 }
 
 export function isMaterialAnchorLine(raw: string): boolean {
@@ -77,6 +71,9 @@ function topicMaterialReferences(
 	const lines = splitMaterialLines(text);
 	const pages = materialLinePages(lines);
 	const revision = materialRevision(material, text);
+	if (input.sourceRevision !== undefined && input.sourceRevision !== revision) {
+		throw new LearningError("资料已更新，请重新生成提纲后再建课。", 409);
+	}
 	const references = new Array<MaterialReference | undefined>(input.topics.length);
 	const anchors = Array.isArray(input.topicAnchors) ? input.topicAnchors : [];
 	const anchorsByTitle = new Map<string, unknown[]>();
@@ -144,6 +141,7 @@ export function addPracticeQuestion(store: LearningLedger, topicId: string,
 
 export function createLearningCourse(store: LearningLedger, input: LearningCourseInput, now: number, pack?: CoursePack): LearningCourse {
 	let references: Array<MaterialReference | undefined> = [];
+	if (input.sourceRevision && !input.sourceId) throw new LearningError("请指定这份提纲对应的资料。");
 	if (input.sourceId) {
 		const record = readLearningMaterial(input.sourceId);
 		if (!record) throw new LearningError("找不到指定资料。", 404);

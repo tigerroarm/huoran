@@ -8,12 +8,11 @@ import {
 	isMaterialAnchorLine,
 	isMaterialPageMarker,
 	materialLinePages,
-	materialRevision,
 	splitMaterialLines,
 } from "./learning-courses.ts";
 import { extractMaterialSections } from "./learning-material-parse.ts";
 import { LearningError } from "./learning-session.ts";
-import { readLearningMaterial } from "./learning-materials.ts";
+import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const instruction = [

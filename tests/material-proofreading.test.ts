@@ -69,6 +69,7 @@ interface PublicMaterial {
 }
 
 interface MaterialResponse {
+	sourceRevision?: string;
 	material?: PublicMaterial;
 	text?: string;
 	error?: string;
@@ -175,6 +176,7 @@ it("图片校对：返回媒体元数据，PATCH 只去结构化提示行，保�
 	assert.equal(detail.response.status, 200);
 	assert.equal(detail.body.material?.kind, "image");
 	assert.equal(detail.body.material?.revision, initialRevision);
+	assert.equal(detail.body.sourceRevision, initialRevision);
 	assert.equal(detail.body.material?.needsReview, true);
 	assert.equal(detail.body.text, initialText);
 
@@ -274,6 +276,9 @@ it("视频仅本机转写需要核对；内嵌字幕与校对后为 false，非�
 	const markdown = await importLearningMaterial(new File([new TextEncoder().encode("# 笔记\n\n正文。")], "笔记.md"));
 	assert.deepEqual(Object.keys(markdown).sort(), ["id", "sections", "size", "title"]);
 	const markdownDetail = await getDetail(markdown.id);
+	const localOutline = await generateMaterialOutline({ sourceId: markdown.id, mode: "local" });
+	assert.match(markdownDetail.body.sourceRevision ?? "", /^rev_[a-f0-9]{24}$/);
+	assert.equal(localOutline.sourceRevision, markdownDetail.body.sourceRevision);
 	assert.deepEqual(Object.keys(markdownDetail.body.material ?? {}).sort(), ["id", "sections", "size", "title"]);
 	const refused = await callPatch({ id: markdown.id, revision: "rev_any", text: "不应允许" });
 	assert.equal(refused.response.status, 400);

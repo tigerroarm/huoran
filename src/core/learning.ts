@@ -131,6 +131,8 @@ export interface LearningCourseInput {
 	minutes?: number;
 	topics: string[];
 	sourceId?: string;
+	/** 从提纲建课时，确认章节行号仍指向同一版原文。 */
+	sourceRevision?: string;
 	/** 仅绑定资料的新课可从提纲带入原始标题/行号；服务端会重新核对。 */
 	topicAnchors?: { title: string; line: number }[];
 }

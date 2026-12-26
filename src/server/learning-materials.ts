@@ -49,6 +49,13 @@ export interface LearningMaterial {
 	needsReview?: boolean;
 }
 
+/** 文档正文只读，引用按内容标识。媒体校对已有独立修订号，继续沿用。 */
+export function materialRevision(material: LearningMaterial, text: string): string {
+	if (material.revision) return material.revision;
+	const digest = createHash("sha256").update(material.id).update("\0").update(text).digest("hex").slice(0, 24);
+	return "rev_" + digest;
+}
+
 interface StoredLearningMaterial {
 	version: 1;
 	id: string;

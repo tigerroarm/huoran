@@ -28,13 +28,14 @@ globalThis.fetch = async () => {
 const {
 	deleteLearningMaterial,
 	importLearningMaterial,
+	materialRevision,
 	proofreadLearningMaterial,
 	readLearningMaterial,
 } = await import("../src/server/learning-materials.ts");
 const { learningPost } = await import("../src/server/learning-http.ts");
 const { runLearningCommand } = await import("../src/server/learning-service.ts");
 const { questionSource } = await import("../src/server/learning-generation.ts");
-const { exportCourse, materialRevision } = await import("../src/server/learning-courses.ts");
+const { exportCourse } = await import("../src/server/learning-courses.ts");
 const { learningSnapshot } = await import("../src/server/learning-snapshot.ts");
 const { LearningLedger, learningFile } = await import("../src/store/learning.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
@@ -157,6 +158,28 @@ function generateSettings() {
 		models: { strong: { model: { provider: "openai", id: "gpt-4o-mini" }, thinkingLevel: "minimal" } },
 	});
 }
+
+test("提纲和原文版本不符时建课返回冲突，更新提纲后指向当前原文", async () => {
+	const image = seedImage("# 平均速度\n原来的内容");
+	const course = { title: "运动学", topics: ["平均速度"], sourceId: image.id,
+		sourceRevision: image.revision, topicAnchors: [{ title: "平均速度", line: 1 }] };
+	const revised = proofreadLearningMaterial({ id: image.id, revision: image.revision,
+		text: "# 运动学\n## 平均速度\n一段时间内的位移与时间之比。" });
+	const stale = await postCourse(course);
+	assert.equal(stale.status, 409);
+	assert.match(stale.body.error ?? "", /资料已更新/);
+	const ledger = new LearningLedger(learningFile());
+	try {
+		assert.deepEqual(ledger.courses(), []);
+	} finally {
+		ledger.close();
+	}
+	const current = await postCourse({ ...course, sourceRevision: revised.material.revision,
+		topicAnchors: [{ title: "平均速度", line: 2 }] });
+	assert.equal(current.status, 200, current.body.error);
+	assert.deepEqual(storedCourse(current.body.courseId!).topics[0]?.materialRef,
+		{ id: image.id, revision: revised.material.revision, line: 2 });
+});
 
 test("绑定课程只接受唯一合法提纲定位，忽略伪造元数据，手写知识点共用书内检索", async () => {
 	const material = await addMaterial("定位笔记.md", [

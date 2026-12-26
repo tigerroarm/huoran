@@ -21,7 +21,7 @@ const scope = z.enum(["active", "archived", "all"]);
 const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("create"), course: z.strictObject({ title, goal: goal.optional(), examDate,
 		minutes: minutes.optional(), topics: z.array(title).min(1).max(MAX_COURSE_TOPICS), sourceId: id.optional(),
-		topicAnchors: z.array(anchor).max(MAX_COURSE_TOPICS).optional() }) }),
+		sourceRevision: id.optional(), topicAnchors: z.array(anchor).max(MAX_COURSE_TOPICS).optional() }) }),
 	z.strictObject({ action: z.literal("update"), courseId: id, title, goal, examDate, minutes }),
 	z.strictObject({ action: z.literal("archive"), courseId: id, archived: z.boolean() }),
 	z.strictObject({ action: z.literal("start"), questionId: id }),

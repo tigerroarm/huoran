@@ -17,6 +17,7 @@ import {
 	isPublicDemo,
 	isValidLearningMaterialId,
 	listLearningMaterials,
+	materialRevision,
 	proofreadLearningMaterial,
 	readBoundedJson,
 	readLearningMaterial,
@@ -78,7 +79,7 @@ export async function GET(request: Request) {
 	}
 	const record = readLearningMaterial(id);
 	if (!record) return errorJson("没有找到这份资料。", 404);
-	return Response.json(record);
+	return Response.json({ ...record, sourceRevision: materialRevision(record.material, record.text) });
 }
 
 export async function POST(request: Request) {

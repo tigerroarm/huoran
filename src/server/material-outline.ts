@@ -20,7 +20,7 @@ import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { tokenizeQuery } from "../core/kb-search.ts";
 import type { LearningMaterial } from "./learning-materials.ts";
-import { readLearningMaterial } from "./learning-materials.ts";
+import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 
@@ -39,6 +39,7 @@ export interface MaterialOutlineTopic {
 }
 
 export interface MaterialOutline {
+	sourceRevision?: string;
 	title: string;
 	topics: MaterialOutlineTopic[];
 	mode: MaterialOutlineMode;
@@ -1026,12 +1027,13 @@ export async function generateMaterialOutline(
 		throw new MaterialOutlineError("请先核对这份资料的识别文字，再生成模型大纲。", 409);
 	}
 	const scan = scanMaterial(record.text);
+	const sourceRevision = materialRevision(record.material, record.text);
 	if (!hasUsableText(scan)) throw new MaterialOutlineError("资料中没有可提取的正文。", 422);
 
 	if (request.mode === "local") {
 		const outline = buildLocalOutline(record.material, scan, signal);
 		throwIfAborted(signal);
-		return outline;
+		return { ...outline, sourceRevision };
 	}
 
 	const strong = deps.resolveStrong();
@@ -1064,6 +1066,7 @@ export async function generateMaterialOutline(
 
 	const parsed = parseModelOutline(raw, record.material, scan, sentLines);
 	return {
+		sourceRevision,
 		title: parsed.title,
 		topics: parsed.topics,
 		mode: "model",
