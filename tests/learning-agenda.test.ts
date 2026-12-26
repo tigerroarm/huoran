@@ -70,11 +70,13 @@ test("备考纯函数：今日临时预算、未来日常时长、真实到期�
 		makeTopic({ id: "blocked", title: "缺前置课", stage: "new", prerequisites: ["missing"] }),
 	];
 	const questions = topics.filter((topic) => topic.id !== "blocked").map((topic) => makeQuestion(`q-${topic.id}`, topic.id));
+	questions.push(makeQuestion("q-other", "variant"));
 	const input = {
 		course,
 		topics,
 		questions,
-		attempts: [],
+		attempts: [{ topicId: "variant", questionId: "q-variant", at: now - 60_000,
+			correct: true, assistance: "none" as const, kind: "practice" as const }],
 		now,
 		timeZone: "Asia/Shanghai",
 		minutes: 10,
@@ -112,6 +114,7 @@ test("备考纯函数：今日临时预算、未来日常时长、真实到期�
 	assert.equal(byTopic.get("repair")?.item.kind, "repair");
 	assert.equal(byTopic.get("repair")?.date, "2027-01-05", "错题订正可提前安排在下一可用日");
 	assert.equal(byTopic.get("variant")?.item.kind, "variant");
+	assert.equal(byTopic.get("variant")?.item.questionId, "q-other");
 	assert.equal(byTopic.get("prereq")?.item.kind, "learn");
 	assert.equal(byTopic.get("future-mastered")?.date, "2027-01-06");
 	assert.equal(byTopic.get("future-mastered")?.item.kind, "review");
@@ -132,6 +135,26 @@ test("备考纯函数：今日临时预算、未来日常时长、真实到期�
 	assert.deepEqual(agenda.unplaced.map((entry) => entry.topicId), ["blocked"]);
 	assert.match(agenda.unplaced[0]!.reason, /缺少前置知识点/);
 	assert.equal(JSON.stringify(agenda).includes("题干"), false);
+});
+
+test("短时练习提醒不顶替订正与独立检查，考后才到期的已掌握项不占考前计划", () => {
+	const now = Date.parse("2027-01-04T04:00:00Z");
+	const topics = [
+		makeTopic({ id: "review", stage: "transfer", dueAt: now }),
+		makeTopic({ id: "mistake", stage: "guided", activeErrors: 1, dueAt: now - 120_000 }),
+		makeTopic({ id: "only", stage: "independent", dueAt: now - 60_000 }),
+		makeTopic({ id: "stable", stage: "mastered", dueAt: Date.parse("2027-01-11T00:00:00Z") }),
+	];
+	const agenda = planExamAgenda({
+		course: makeCourse(), topics, questions: topics.map(t => makeQuestion("q-" + t.id, t.id)),
+		attempts: [{ topicId: "only", questionId: "q-only", at: now - 120_000,
+			correct: true, assistance: "none", kind: "practice" }],
+		now, timeZone: "Asia/Shanghai", minutes: 5,
+	});
+	assert.deepEqual(agenda.days[0]!.items.map(t => t.kind), ["review"]);
+	assert.deepEqual(agenda.days.slice(1).flatMap(day => day.items.map(t => [t.topicId, t.kind])),
+		[["mistake", "repair"], ["only", "check"]]);
+	assert.deepEqual(agenda.unplaced, []);
 });
 
 test("备考纯函数：跨年、DST、31 天边界、超窗和过期目标都按当地自然日诚实处理", () => {

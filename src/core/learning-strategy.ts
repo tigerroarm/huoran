@@ -4,6 +4,7 @@
  */
 import {
 	LEARNING_STAGE_LABEL,
+	isLearningReviewDue,
 	type GradedAttempt,
 	type LearningCourse,
 	type LearningStage,
@@ -489,14 +490,10 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 		let kind: StudyTask["kind"] | undefined;
 		let rank = 0;
-		const reviewDue = topic.dueAt !== undefined && topic.dueAt <= input.now
-			&& (topic.stage === "transfer" || topic.stage === "mastered");
-		// FSRS 的学习步骤会让刚答错/首次独立答对的 dueAt 很快到期，
-		// 但只有真正进入迁移或已掌握后的到期才应覆盖错题、变式与检查。
 		if (topic.activeErrors > 0) {
 			kind = "repair";
 			rank = 1;
-		} else if (reviewDue) {
+		} else if (isLearningReviewDue(topic, input.now)) {
 			kind = "review";
 			rank = 0;
 		} else if (topic.stage === "transfer" && topic.dueAt !== undefined) {

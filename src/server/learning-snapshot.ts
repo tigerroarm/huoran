@@ -1,3 +1,4 @@
+import { isLearningReviewDue } from "../core/learning.ts";
 import { planLearning } from "../core/learning-strategy.ts";
 import { createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
 import type { HomeLearningSnapshot, LearningMistake, LearningSnapshot, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
@@ -102,7 +103,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		stats: {
 			masteredToday: first.filter(item => day(item.at) === date).length,
 			masteredWeek: first.length, correctedToday,
-			due: topics.filter(t => t.dueAt !== undefined && t.dueAt <= now).length,
+			due: activeTopics.filter(t => isLearningReviewDue(t, now)).length,
 			openErrors, delayedCorrect, delayedTotal,
 		},
 	};

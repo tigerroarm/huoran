@@ -53,6 +53,17 @@ export interface LearningTopic {
 	materialRef?: MaterialReference;
 }
 
+/** FSRS 也会为初学阶段安排短时练习。学生看到的复习日期只对应变式通过后的复习。 */
+export function scheduledReviewAt(topic: Pick<LearningTopic, "stage" | "dueAt" | "activeErrors">): number | undefined {
+	if (topic.activeErrors > 0 || (topic.stage !== "transfer" && topic.stage !== "mastered")) return undefined;
+	return Number.isFinite(topic.dueAt) ? topic.dueAt : undefined;
+}
+
+export function isLearningReviewDue(topic: Pick<LearningTopic, "stage" | "dueAt" | "activeErrors">, now: number): boolean {
+	const at = scheduledReviewAt(topic);
+	return at !== undefined && at <= now;
+}
+
 export interface PracticeQuestion {
 	id: string;
 	topicId: string;

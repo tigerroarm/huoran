@@ -52,6 +52,9 @@ test("学生订正、独立变式和延迟复习写入个人档案，重启后�
 	assert.equal(stage(), "guided");
 	assert.equal(snapshot().stats.correctedToday, 0);
 	now += DAY_MS;
+	assert.ok(snapshot().topics[0]!.dueAt! <= now, "短时练习已经到期");
+	assert.equal(snapshot().stats.due, 0, "错题要订正，尚未开始延迟复习");
+	assert.equal(snapshot().plan.find(item => item.topicId === topic.id)?.kind, "repair");
 	assert.ok(run({ action: "hint", sessionId: open(1) }).hint);
 	assert.equal(submit(1).assistance, "hint");
 	assert.equal(stage(), "guided");

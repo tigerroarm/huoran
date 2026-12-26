@@ -4,7 +4,6 @@ import { planExamAgenda } from "../core/exam-agenda.ts";
 import { validStudyDate } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { LearningError } from "./learning-session.ts";
-import { homeLearningSnapshot } from "./learning-snapshot.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -47,7 +46,7 @@ export function learningAgendaGet(request: Request): Response {
 				throw new LearningError("这门课程还没有有效的考试日期。", 409);
 			}
 			const policy = store.policy();
-			const snapshot = homeLearningSnapshot(store, { now, timeZone, minutes, courseId });
+			// 只读这门课程的一份索引。planExamAgenda 与首页使用相同的排课器和预算。
 			return planExamAgenda({
 				course,
 				topics: store.topics(courseId),
@@ -56,7 +55,6 @@ export function learningAgendaGet(request: Request): Response {
 				now,
 				timeZone,
 				minutes,
-				todayPlan: snapshot.plan,
 			}, policy);
 		});
 		return Response.json(result, { headers });

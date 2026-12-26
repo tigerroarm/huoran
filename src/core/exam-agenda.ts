@@ -2,6 +2,7 @@
  * 备考日历的纯逻辑层：把当前学习证据投影到今天到考试日的有限窗口。
  * 不读写存储、不依赖当前时间；只复排尚未处理的知识点，不推演尚未发生的通过。
  */
+import { scheduledReviewAt } from "./learning.ts";
 import type { LearningCourse, LearningTopic, PlanningAttempt, PlanningQuestion, StudyTask } from "./learning.ts";
 import { planLearning, type LearningPolicy } from "./learning-strategy.ts";
 import { DAY_MS, createDayKeyer, validStudyDate } from "./study-stats.ts";
@@ -102,18 +103,12 @@ function itemFromTask(task: StudyTask, conditionalOn: string[]): ExamAgendaItem 
 }
 
 function classifyTopic(topic: LearningTopic, now: number, dayKey: (ms: number) => string): PendingStep | undefined {
-	const dueAt = topic.dueAt;
-	const dueDay = dueAt !== undefined && Number.isFinite(dueAt) ? dayKey(dueAt) || undefined : undefined;
-	if (topic.stage === "mastered" && dueAt === undefined) return undefined;
-	// 已到期的复习优先于阶段动作，与 planLearning 的当日顺序一致。
-	if (dueAt !== undefined && dueAt <= now) return { kind: "review", overdue: true, ...(dueDay ? { dueDay } : {}) };
 	if (topic.activeErrors > 0) return { kind: "repair" };
-	// 变式/稳定掌握在真实到期日前不排虚假复习，只把真实 dueAt 映射到当地自然日。
-	if (topic.stage === "transfer" && dueAt !== undefined) return { kind: "review", overdue: false, ...(dueDay ? { dueDay } : {}) };
+	const dueAt = scheduledReviewAt(topic);
+	if (dueAt !== undefined) return { kind: "review", overdue: dueAt <= now, dueDay: dayKey(dueAt) };
 	if (topic.stage === "independent") return { kind: "variant" };
 	if (topic.stage === "new") return { kind: "learn" };
 	if (topic.stage === "exploring" || topic.stage === "guided" || topic.stage === "transfer") return { kind: "check" };
-	if (topic.stage === "mastered") return { kind: "review", overdue: false, ...(dueDay ? { dueDay } : {}) };
 	return undefined;
 }
 
@@ -259,6 +254,8 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 	for (const topic of topics) {
 		if (plannedToday.has(topic.id)) continue;
 		const step = classifyTopic(topic, input.now, dayKey);
+		// 已稳定掌握、考后才复习的知识点无需挤占考前时间，也不构成计划缺口。
+		if (step?.kind === "review" && topic.stage === "mastered" && step.dueDay && step.dueDay > examDate) continue;
 		if (step) pending.set(topic.id, step);
 	}
 
