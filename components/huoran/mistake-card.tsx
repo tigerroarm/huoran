@@ -1,0 +1,394 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import {
+	AlertCircleIcon,
+	BookOpenIcon,
+	CheckCircle2Icon,
+	ChevronDownIcon,
+	ChevronUpIcon,
+	HistoryIcon,
+	Loader2Icon,
+	PlayIcon,
+	SparklesIcon,
+	XCircleIcon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/ui/status-badge";
+import type { GradedAttempt, PracticeQuestion } from "@/src/core";
+import { cn } from "@/lib/utils";
+import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
+import { ReviewPracticeCard } from "./review-practice-card";
+import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
+
+export interface MistakeCardProps {
+	item: MistakeViewItem;
+	/** 点击“生成变式”后由父组件先 POST generate 并刷新快照，返回生成的新题目供立即作答。 */
+	onGenerateVariant: (question: PracticeQuestion) => Promise<PracticeQuestion | null>;
+	/** 重练或变式提交成功后通知父组件刷新错题本快照（例如自动更新“已解决”状态）。 */
+	onPracticeAnswered: (attempt: GradedAttempt) => void;
+	fetchImpl?: typeof fetch;
+}
+
+/**
+ * 错题本单条卡片。
+ * 防泄题约束（关键）：
+ * - 默认状态下（detailsOpen=false, historyOpen=false），DOM 中严禁输出标准答案标识、正确解法正文、
+ *   可能含答案的错因诊断以及含答对记录的复习历史；
+ * - 只有用户主动点击“展开错因与解法”或“复习历史”后才渲染对应区域；
+ * - 点击“立即重练”时自动收起已展开的解法，防止重练时泄题；重练复用 ReviewPracticeCard，已有题目零密钥可答。
+ */
+export function MistakeCard({
+	item,
+	onGenerateVariant,
+	onPracticeAnswered,
+	fetchImpl,
+}: MistakeCardProps) {
+	const { mistake, topicTitle, courseTitle, stageLabel, resolved, orderedHistory } = item;
+	const { question, attempt } = mistake;
+
+	// 防泄题：默认不展开正确解法、错因与复习历史
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const [historyOpen, setHistoryOpen] = useState(false);
+
+	// 行内重练 / 变式作答状态
+	const [activePractice, setActivePractice] = useState<{
+		kind: "retry" | "variant";
+		question: PracticeQuestion;
+		runKey: number;
+	} | null>(null);
+	const [generatingVariant, setGeneratingVariant] = useState(false);
+	const [variantError, setVariantError] = useState<string | null>(null);
+
+	const handleStartRetry = () => {
+		// 进入重练前自动收起解析与历史，避免界面上方泄题
+		setDetailsOpen(false);
+		setHistoryOpen(false);
+		setVariantError(null);
+		setActivePractice((prev) => ({
+			kind: "retry",
+			question,
+			runKey: (prev?.runKey ?? 0) + 1,
+		}));
+	};
+
+	const handleTriggerVariant = async () => {
+		setGeneratingVariant(true);
+		setVariantError(null);
+		try {
+			const created = await onGenerateVariant(question);
+			if (!created) return;
+			setDetailsOpen(false);
+			setHistoryOpen(false);
+			setActivePractice((prev) => ({
+				kind: "variant",
+				question: created,
+				runKey: (prev?.runKey ?? 0) + 1,
+			}));
+		} catch (error) {
+			setVariantError(error instanceof Error ? error.message : "生成变式题失败，请稍后重试。");
+		} finally {
+			setGeneratingVariant(false);
+		}
+	};
+
+	const myChoiceLetter = formatOptionLetter(attempt.choice);
+	const myChoiceText = question.options[attempt.choice] ?? "";
+	const correctLetter = formatOptionLetter(attempt.answer);
+	const correctText = question.options[attempt.answer] ?? "";
+
+	return (
+		<article
+			data-testid={`mistake-card-${question.id}`}
+			data-resolved={resolved ? "true" : "false"}
+			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6"
+		>
+			{/* 顶部状态与对应知识点 */}
+			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3.5">
+				<div className="flex min-w-0 flex-wrap items-center gap-2">
+					{resolved ? (
+						<span
+							data-testid={`mistake-status-${question.id}`}
+							className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-mastered-bg)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-mastered)]"
+						>
+							<CheckCircle2Icon className="size-3.5" />
+							已解决
+							{mistake.resolvedAt ? ` · ${formatTimestamp(mistake.resolvedAt)}` : ""}
+						</span>
+					) : (
+						<span
+							data-testid={`mistake-status-${question.id}`}
+							className="inline-flex items-center gap-1 rounded-md bg-[var(--semantic-stuck-bg)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-stuck)]"
+						>
+							<AlertCircleIcon className="size-3.5" />
+							待解决
+						</span>
+					)}
+
+					<Link
+						href={`/review?topic=${encodeURIComponent(question.topicId)}`}
+						data-testid={`mistake-topic-link-${question.id}`}
+						className="truncate text-sm font-semibold text-[var(--text-primary)] underline-offset-4 hover:text-[var(--accent-primary)] hover:underline"
+					>
+						{topicTitle}
+					</Link>
+					{courseTitle && (
+						<span className="text-xs text-[var(--text-muted)]">· {courseTitle}</span>
+					)}
+					{stageLabel && <StatusBadge text={stageLabel} />}
+				</div>
+
+				<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+					记录于 {formatTimestamp(attempt.at)}
+				</span>
+			</div>
+
+			{/* 原题区：未展开前绝不高亮正确答案 */}
+			<div className="mt-4">
+				<p
+					data-testid={`mistake-prompt-${question.id}`}
+					className="lh-prose text-base text-[var(--text-primary)]"
+				>
+					{question.prompt}
+				</p>
+				{question.citation && (
+					<p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+						<BookOpenIcon className="size-3.5 shrink-0" />
+						<span>出处：{question.citation}</span>
+					</p>
+				)}
+
+				<ul className="mt-3 space-y-1.5" aria-label="原题选项">
+					{question.options.map((optionText, idx) => (
+						<li
+							key={`${question.id}-preview-${idx}`}
+							className="flex items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-sm text-[var(--text-primary)]"
+						>
+							<span className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-secondary)]">
+								{formatOptionLetter(idx)}.
+							</span>
+							<span className="min-w-0 flex-1 leading-relaxed">{optionText}</span>
+						</li>
+					))}
+				</ul>
+			</div>
+
+			{/* 未展开前的防泄题提示 */}
+			{!detailsOpen && !historyOpen && (
+				<p
+					data-testid={`mistake-spoiler-guard-${question.id}`}
+					className="mt-3 text-xs text-[var(--text-muted)]"
+				>
+					已默认隐藏你的上次作答、错因、正确解法与复习历史，避免重练前泄题；可先直接重练，或按需展开复盘。
+				</p>
+			)}
+
+			{/* 操作栏：立即重练、变式、展开错因与解法、复习历史 */}
+			<div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-4">
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						type="button"
+						size="sm"
+						data-testid={`mistake-retry-btn-${question.id}`}
+						className="min-h-11 sm:min-h-9"
+						onClick={handleStartRetry}
+					>
+						<PlayIcon className="size-3.5" /> 立即重练
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						data-testid={`mistake-variant-btn-${question.id}`}
+						className="min-h-11 sm:min-h-9"
+						disabled={generatingVariant}
+						onClick={() => void handleTriggerVariant()}
+					>
+						{generatingVariant ? (
+							<Loader2Icon className="size-3.5 animate-spin" />
+						) : (
+							<SparklesIcon className="size-3.5" />
+						)}
+						练一道变式
+					</Button>
+					<Button asChild variant="ghost" size="sm" className="min-h-11 text-[var(--text-secondary)] sm:min-h-9">
+						<Link href={`/review?question=${encodeURIComponent(question.id)}`}>去复习页专练</Link>
+					</Button>
+				</div>
+
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						aria-expanded={detailsOpen}
+						data-testid={`mistake-toggle-solution-${question.id}`}
+						className="min-h-11 sm:min-h-9"
+						onClick={() => setDetailsOpen((open) => !open)}
+					>
+						{detailsOpen ? <ChevronUpIcon className="size-3.5" /> : <ChevronDownIcon className="size-3.5" />}
+						{detailsOpen ? "收起错因与解法" : "展开错因与解法"}
+					</Button>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						aria-expanded={historyOpen}
+						data-testid={`mistake-toggle-history-${question.id}`}
+						className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
+						onClick={() => setHistoryOpen((open) => !open)}
+					>
+						<HistoryIcon className="size-3.5" />
+						复习历史（{orderedHistory.length}）
+					</Button>
+				</div>
+			</div>
+
+			{variantError && (
+				<div
+					role="alert"
+					data-testid={`mistake-variant-error-${question.id}`}
+					className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2.5 text-sm text-[var(--semantic-stuck)]"
+				>
+					<span>{variantError}</span>
+					<Link href="/settings" className="text-xs font-medium underline underline-offset-4">
+						检查模型配置
+					</Link>
+				</div>
+			)}
+
+			{/* 主动展开后的完整复盘区：我的答案/思路、错误原因、正确解法 */}
+			{detailsOpen && (
+				<section
+					data-testid={`mistake-solution-panel-${question.id}`}
+					aria-label="错因与正确解法"
+					className="mt-4 space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-sm"
+				>
+					<div>
+						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
+						<p className="mt-1 text-[var(--text-primary)]">
+							上次选择：
+							<span className="font-mono font-semibold text-[var(--semantic-stuck)]">
+								{myChoiceLetter}
+							</span>
+							{myChoiceText ? ` · ${myChoiceText}` : ""}
+							<span className="ml-2 text-xs text-[var(--text-muted)]">
+								（{ASSISTANCE_LABEL[attempt.assistance]}）
+							</span>
+						</p>
+						<p className="mt-1 leading-relaxed text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
+							{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
+						</p>
+					</div>
+
+					<div className="border-t border-[var(--border-hairline)] pt-3">
+						<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">错误原因</h3>
+						<p className="mt-1 leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+							{attempt.error || "与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。"}
+						</p>
+					</div>
+
+					<div className="border-t border-[var(--border-hairline)] pt-3">
+						<h3 className="text-xs font-semibold text-[var(--semantic-mastered)]">正确解法</h3>
+						<p className="mt-1 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
+							正确答案：
+							<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
+								{correctLetter}
+							</span>
+							{correctText ? ` · ${correctText}` : ""}
+						</p>
+						<p className="mt-1.5 leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
+							{attempt.explanation}
+						</p>
+					</div>
+				</section>
+			)}
+
+			{/* 主动展开后的复习历史时间线 */}
+			{historyOpen && (
+				<section
+					data-testid={`mistake-history-panel-${question.id}`}
+					aria-label="复习历史"
+					className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
+				>
+					<h3 className="text-xs font-semibold text-[var(--text-secondary)]">
+						复习历史（共 {orderedHistory.length} 次记录）
+					</h3>
+					{orderedHistory.length === 0 ? (
+						<p className="mt-2 text-xs text-[var(--text-muted)]">暂无历史记录。</p>
+					) : (
+						<ol className="mt-3 space-y-2.5">
+							{orderedHistory.map((entry) => (
+								<li
+									key={entry.id}
+									className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
+								>
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div className="flex items-center gap-2">
+											{entry.correct ? (
+												<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-mastered)]">
+													<CheckCircle2Icon className="size-3.5" /> 答对
+												</span>
+											) : (
+												<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-stuck)]">
+													<XCircleIcon className="size-3.5" /> 答错
+												</span>
+											)}
+											<span className="text-[var(--text-secondary)]">{ATTEMPT_KIND_LABEL[entry.kind]}</span>
+											<span className="text-[var(--text-muted)]">· {ASSISTANCE_LABEL[entry.assistance]}</span>
+										</div>
+										<span className="lh-tabular font-mono text-[var(--text-muted)]">
+											{formatTimestamp(entry.at)}
+										</span>
+									</div>
+									<p className="mt-1.5 text-[var(--text-primary)]">
+										选择 <span className="font-mono font-semibold">{formatOptionLetter(entry.choice)}</span>
+										{entry.reasoning ? ` · 思路：${entry.reasoning}` : ""}
+									</p>
+									{!entry.correct && entry.error && (
+										<p className="mt-1 text-[var(--semantic-stuck)]">错因：{entry.error}</p>
+									)}
+								</li>
+							))}
+						</ol>
+					)}
+				</section>
+			)}
+
+			{/* 页内重练 / 变式练习区（复用真实 start/hint/solution/answer 卡片） */}
+			{activePractice && (
+				<div
+					data-testid={`mistake-inline-practice-${question.id}`}
+					className={cn("mt-4 border-t border-[var(--border-hairline)] pt-4")}
+				>
+					<div className="mb-3 flex items-center justify-between gap-2">
+						<span className="text-xs font-semibold text-[var(--text-secondary)]">
+							{activePractice.kind === "variant" ? "变式题即时检验" : "原题立即重练"}
+						</span>
+						<Button
+							type="button"
+							variant="ghost"
+							size="xs"
+							onClick={() => setActivePractice(null)}
+						>
+							收起练习区
+						</Button>
+					</div>
+					<ReviewPracticeCard
+						key={`${activePractice.question.id}-${activePractice.runKey}`}
+						question={activePractice.question}
+						topicTitle={topicTitle}
+						courseTitle={courseTitle}
+						stageLabel={stageLabel}
+						taskLabel={activePractice.kind === "variant" ? "变式练习" : "错题重练"}
+						onAnswered={(nextAttempt) => onPracticeAnswered(nextAttempt)}
+						onContinue={() => setActivePractice(null)}
+						continueLabel="完成并收起"
+						fetchImpl={fetchImpl}
+					/>
+				</div>
+			)}
+		</article>
+	);
+}
