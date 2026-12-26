@@ -25,9 +25,12 @@ import {
 	filterMistakeItems,
 	type MistakeFilterState,
 	type MistakeStatusFilter,
+	type MistakeViewItem,
 } from "./mistake-model";
 import { MistakeCard } from "./mistake-card";
 import { OpenQuestionReview } from "./open-question-review";
+import { formatLocalCalendarDate } from "./home-state";
+import { useLearningLiveRefresh, type LearningLiveRefreshController } from "./use-learning-live-refresh";
 
 export interface MistakeBookProps {
 	initialFilter?: Partial<MistakeFilterState>;
@@ -66,6 +69,17 @@ export function MistakeBook({
 	const [loading, setLoading] = useState<boolean>(!initialSnapshot);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const snapshotSeqRef = useRef(0);
+	const foregroundAbortRef = useRef<AbortController | null>(null);
+	const backgroundAbortRef = useRef<AbortController | null>(null);
+	const initialLoadInFlightRef = useRef<boolean>(!initialSnapshot);
+	const foregroundInFlightRef = useRef<boolean>(false);
+	const syncedLocalDateRef = useRef<string | null>(null);
+	const liveRefreshRef = useRef<LearningLiveRefreshController | null>(null);
+	// 记录正在重练、查看答案反馈或已展开解法/历史的卡片，防止后台刷新把它从当前列表撤掉。
+	const pinnedIdsRef = useRef<Set<string>>(new Set());
+	const pinnedFallbackRef = useRef<Map<string, MistakeViewItem>>(new Map());
+	const visibleItemsRef = useRef<MistakeViewItem[]>([]);
+	const [retainedIds, setRetainedIds] = useState<ReadonlySet<string>>(() => new Set());
 
 	const [filter, setFilter] = useState<MistakeFilterState>({
 		status: initialFilter.status ?? "all",
@@ -81,31 +95,139 @@ export function MistakeBook({
 		setView(next);
 	};
 
-	const loadSnapshot = useCallback(async () => {
+	/** 更新快照前锁定当前可见且处于交互态的卡片，确保状态变化后不卸载重练或反馈区域。 */
+	const preservePinnedBeforeRefresh = useCallback(() => {
+		if (pinnedIdsRef.current.size === 0) return;
+		const visibleMap = new Map(
+			visibleItemsRef.current.map((item) => [item.mistake.question.id, item] as const),
+		);
+		const nextRetained: string[] = [];
+		for (const id of pinnedIdsRef.current) {
+			const current = visibleMap.get(id) ?? pinnedFallbackRef.current.get(id);
+			if (!current) continue;
+			pinnedFallbackRef.current.set(id, current);
+			nextRetained.push(id);
+		}
+		if (nextRetained.length === 0) return;
+		setRetainedIds((prev) => {
+			let changed = false;
+			for (const id of nextRetained) {
+				if (!prev.has(id)) {
+					changed = true;
+					break;
+				}
+			}
+			if (!changed) return prev;
+			const next = new Set(prev);
+			for (const id of nextRetained) next.add(id);
+			return next;
+		});
+	}, []);
+
+	const loadSnapshot = useCallback(async (options?: { silent?: boolean; isInitialMount?: boolean }) => {
+		const silent = options?.silent ?? false;
+		const isInitialMount = options?.isInitialMount ?? false;
+		foregroundAbortRef.current?.abort();
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		foregroundAbortRef.current = controller;
 		const seq = ++snapshotSeqRef.current;
-		setLoading(true);
-		setLoadError(null);
+		foregroundInFlightRef.current = true;
+		if (isInitialMount) initialLoadInFlightRef.current = true;
+		if (!silent) {
+			setLoading(true);
+			setLoadError(null);
+		}
 		try {
 			const data = await fetchLearningSnapshot({
 				timeZone,
 				minutes: 10,
+				signal: controller.signal,
 				fetchImpl,
 			});
-			if (seq !== snapshotSeqRef.current) return null;
+			if (controller.signal.aborted || seq !== snapshotSeqRef.current) return null;
+			preservePinnedBeforeRefresh();
+			const today = formatLocalCalendarDate();
+			syncedLocalDateRef.current = today;
+			liveRefreshRef.current?.markSyncedDate(today);
 			setSnapshot(data);
+			setLoadError(null);
 			return data;
 		} catch (error) {
-			if (seq !== snapshotSeqRef.current) return null;
-			setLoadError(error instanceof Error ? error.message : "无法读取错题本，请稍后重试。");
+			if (
+				controller.signal.aborted
+				|| seq !== snapshotSeqRef.current
+				|| (error instanceof Error && error.name === "AbortError")
+			) {
+				return null;
+			}
+			if (!silent) {
+				setLoadError(error instanceof Error ? error.message : "无法读取错题本，请稍后重试。");
+			}
 			return null;
 		} finally {
-			if (seq === snapshotSeqRef.current) setLoading(false);
+			if (seq === snapshotSeqRef.current) {
+				foregroundInFlightRef.current = false;
+				initialLoadInFlightRef.current = false;
+				if (!silent && !controller.signal.aborted) setLoading(false);
+				liveRefreshRef.current?.notifySettled();
+			}
 		}
-	}, [timeZone, fetchImpl]);
+	}, [timeZone, fetchImpl, preservePinnedBeforeRefresh]);
+
+	/**
+	 * 收到 learning-changed / 断线重连 / 跨本地日 / 本页提交后的安静后台刷新：
+	 * - 不切 loading、不报错误、失败静默保持当前数据；
+	 * - 通过单调 seq 丢弃迟到响应；
+	 * - 更新前保留正在重练或已展开反馈的卡片不卸载。
+	 */
+	const refreshSnapshotInBackground = useCallback(async (): Promise<boolean> => {
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		backgroundAbortRef.current = controller;
+		const seq = ++snapshotSeqRef.current;
+		try {
+			const fresh = await fetchLearningSnapshot({
+				timeZone,
+				minutes: 10,
+				signal: controller.signal,
+				fetchImpl,
+			});
+			if (controller.signal.aborted || seq !== snapshotSeqRef.current) return false;
+			preservePinnedBeforeRefresh();
+			const today = formatLocalCalendarDate();
+			syncedLocalDateRef.current = today;
+			liveRefreshRef.current?.markSyncedDate(today);
+			setSnapshot(fresh);
+			setLoadError(null);
+			return true;
+		} catch {
+			// 背景刷新失败静默保留当前数据，避免打断重练或弹出错误条。
+			return false;
+		}
+	}, [timeZone, fetchImpl, preservePinnedBeforeRefresh]);
+
+	const liveRefresh = useLearningLiveRefresh({
+		onRefresh: refreshSnapshotInBackground,
+		initialLoadInFlightRef,
+		isDeferred: () => foregroundInFlightRef.current,
+		getSyncedLocalDate: () => syncedLocalDateRef.current,
+	});
+	liveRefreshRef.current = liveRefresh;
 
 	useEffect(() => {
-		if (initialSnapshot) return;
-		void loadSnapshot();
+		if (initialSnapshot) {
+			initialLoadInFlightRef.current = false;
+			return () => {
+				foregroundAbortRef.current?.abort();
+				backgroundAbortRef.current?.abort();
+			};
+		}
+		void loadSnapshot({ isInitialMount: true });
+		return () => {
+			foregroundAbortRef.current?.abort();
+			backgroundAbortRef.current?.abort();
+		};
 		// 仅首次挂载拉取，避免重复请求
 	}, []);
 
@@ -118,6 +240,53 @@ export function MistakeBook({
 		() => filterMistakeItems(allItems, filter),
 		[allItems, filter],
 	);
+
+	// 合并被后台刷新钉住的活跃卡片：优先使用最新快照中的该题数据，若已不在新快照则回退缓存项。
+	const visibleItems = useMemo(() => {
+		if (retainedIds.size === 0) return filteredItems;
+		const filteredIds = new Set(filteredItems.map((item) => item.mistake.question.id));
+		const next: MistakeViewItem[] = [];
+		const included = new Set<string>();
+		for (const item of allItems) {
+			const id = item.mistake.question.id;
+			if (!filteredIds.has(id) && !retainedIds.has(id)) continue;
+			next.push(item);
+			included.add(id);
+		}
+		for (const id of retainedIds) {
+			if (included.has(id)) continue;
+			const fallback = pinnedFallbackRef.current.get(id);
+			if (fallback) {
+				next.push(fallback);
+				included.add(id);
+			}
+		}
+		return next;
+	}, [allItems, filteredItems, retainedIds]);
+	visibleItemsRef.current = visibleItems;
+
+	const handlePinnedChange = useCallback((questionId: string, pinned: boolean) => {
+		if (pinned) {
+			pinnedIdsRef.current.add(questionId);
+			const current = visibleItemsRef.current.find((item) => item.mistake.question.id === questionId);
+			if (current) pinnedFallbackRef.current.set(questionId, current);
+			return;
+		}
+		pinnedIdsRef.current.delete(questionId);
+		pinnedFallbackRef.current.delete(questionId);
+		setRetainedIds((prev) => {
+			if (!prev.has(questionId)) return prev;
+			const next = new Set(prev);
+			next.delete(questionId);
+			return next;
+		});
+	}, []);
+
+	const updateFilter = useCallback((updater: (prev: MistakeFilterState) => MistakeFilterState) => {
+		// 用户主动修改筛选条件时，以最新筛选为准，不再保留上轮后台刷新滞留项。
+		setRetainedIds((prev) => (prev.size === 0 ? prev : new Set()));
+		setFilter(updater);
+	}, []);
 
 	// 仅展示当前课程范围内有错题记录的知识点，减少无效噪音
 	const availableTopics = useMemo(() => {
@@ -139,41 +308,40 @@ export function MistakeBook({
 	const handleGenerateVariant = async (
 		question: PracticeQuestion,
 	): Promise<PracticeQuestion | null> => {
-		const result = await sendLearningCommand(
-			{
-				action: "generate",
-				topicId: question.topicId,
-				variantOf: question.id,
-			},
-			fetchImpl,
-		);
-		if (!result.questionId) {
-			throw new Error("服务端未返回新变式题编号，请重试。");
+		pinnedIdsRef.current.add(question.id);
+		foregroundInFlightRef.current = true;
+		try {
+			const result = await sendLearningCommand(
+				{
+					action: "generate",
+					topicId: question.topicId,
+					variantOf: question.id,
+				},
+				fetchImpl,
+			);
+			if (!result.questionId) {
+				throw new Error("服务端未返回新变式题编号，请重试。");
+			}
+			const fresh = await loadSnapshot({ silent: true });
+			if (!fresh) return null;
+			const created = fresh.questions.find((q) => q.id === result.questionId);
+			if (!created) {
+				throw new Error("已生成变式题，但未能从最新题库读到题干，请刷新后重试。");
+			}
+			return created;
+		} finally {
+			foregroundInFlightRef.current = false;
+			liveRefreshRef.current?.notifySettled();
 		}
-		const fresh = await loadSnapshot();
-		if (!fresh) return null;
-		const created = fresh.questions.find((q) => q.id === result.questionId);
-		if (!created) {
-			throw new Error("已生成变式题，但未能从最新题库读到题干，请刷新后重试。");
-		}
-		return created;
 	};
 
 	const handlePracticeAnswered = () => {
-		// 重练或变式作答后后台刷新快照，实时同步三态与复习历史；迟到响应不覆盖更新的快照。
-		const seq = ++snapshotSeqRef.current;
-		void fetchLearningSnapshot({ timeZone, minutes: 10, fetchImpl })
-			.then((fresh) => {
-				if (seq !== snapshotSeqRef.current) return;
-				setSnapshot(fresh);
-			})
-			.catch(() => {
-				// 主作答已落库，静默忽略后台刷新失败
-			});
+		// 复用共享合并刷新通道：立即同步三态与复习历史，同时与 SSE learning-changed 合并防重复。
+		liveRefreshRef.current?.requestRefresh({ immediate: true });
 	};
 
 	const resetFilters = () =>
-		setFilter({ status: "all", courseId: "", topicId: "", query: "" });
+		updateFilter(() => ({ status: "all", courseId: "", topicId: "", query: "" }));
 
 	const viewSwitch = (
 		<div
@@ -225,7 +393,7 @@ export function MistakeBook({
 				</Button>
 			</div>
 		);
-	} else if (snapshot && isTrulyEmptySnapshot(snapshot)) {
+	} else if (snapshot && isTrulyEmptySnapshot(snapshot) && visibleItems.length === 0) {
 		// 真空态下仍保留视图切换，普通错题为空也能进入开放题回顾
 		mistakesContent = (
 			<section data-testid="mistakes-empty-state" className="max-w-xl py-6">
@@ -261,14 +429,14 @@ export function MistakeBook({
 							data-testid="mistakes-search-input"
 							placeholder="搜索原题、知识点或错因…"
 							onChange={(event) =>
-								setFilter((prev) => ({ ...prev, query: event.target.value }))
+								updateFilter((prev) => ({ ...prev, query: event.target.value }))
 							}
 							className="min-h-11 pl-9 sm:min-h-9"
 						/>
 					</div>
 					<p className="lh-tabular text-xs text-[var(--text-secondary)]">
-						显示 <span className="font-mono font-semibold text-[var(--text-primary)]">{filteredItems.length}</span> /{" "}
-						<span className="font-mono">{allItems.length}</span> 条
+						显示 <span className="font-mono font-semibold text-[var(--text-primary)]">{visibleItems.length}</span> /{" "}
+						<span className="font-mono">{Math.max(allItems.length, visibleItems.length)}</span> 条
 					</p>
 				</div>
 
@@ -285,7 +453,7 @@ export function MistakeBook({
 								type="button"
 								aria-pressed={active}
 								data-testid={`mistakes-filter-${tab.key}`}
-								onClick={() => setFilter((prev) => ({ ...prev, status: tab.key }))}
+								onClick={() => updateFilter((prev) => ({ ...prev, status: tab.key }))}
 								className={cn(
 									"inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-8",
 									active
@@ -306,7 +474,7 @@ export function MistakeBook({
 			<div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
 				{/* 主区：错题卡片流；桌面端在右，手机上先于课程/知识点筛选出现 */}
 				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
-					{allItems.length === 0 ? (
+					{allItems.length === 0 && visibleItems.length === 0 ? (
 						<div data-testid="mistakes-none-yet" className="py-8">
 							<h2 className="font-ui text-lg font-semibold text-[var(--text-primary)]">
 								还没有错题
@@ -318,7 +486,7 @@ export function MistakeBook({
 								<Link href="/review">去今日复习</Link>
 							</Button>
 						</div>
-					) : filteredItems.length === 0 ? (
+					) : visibleItems.length === 0 ? (
 						<div data-testid="mistakes-filtered-empty" className="py-8">
 							<p className="text-sm text-[var(--text-secondary)]">当前筛选没有匹配的错题。</p>
 							<Button
@@ -332,12 +500,13 @@ export function MistakeBook({
 						</div>
 					) : (
 						<div className="space-y-4" data-testid="mistakes-list">
-							{filteredItems.map((item) => (
+							{visibleItems.map((item) => (
 								<MistakeCard
 									key={item.mistake.question.id}
 									item={item}
 									onGenerateVariant={handleGenerateVariant}
 									onPracticeAnswered={handlePracticeAnswered}
+									onPinnedChange={handlePinnedChange}
 									fetchImpl={fetchImpl}
 								/>
 							))}
@@ -361,7 +530,7 @@ export function MistakeBook({
 									data-testid="mistakes-course-select"
 									value={filter.courseId}
 									onChange={(event) =>
-										setFilter((prev) => ({
+										updateFilter((prev) => ({
 											...prev,
 											courseId: event.target.value,
 											topicId: "",
@@ -386,7 +555,7 @@ export function MistakeBook({
 									<button
 										type="button"
 										aria-pressed={filter.topicId === ""}
-										onClick={() => setFilter((prev) => ({ ...prev, topicId: "" }))}
+										onClick={() => updateFilter((prev) => ({ ...prev, topicId: "" }))}
 										className={cn(
 											"flex min-h-11 w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
 											filter.topicId === ""
@@ -407,7 +576,7 @@ export function MistakeBook({
 												type="button"
 												aria-pressed={active}
 												data-testid={`mistakes-topic-filter-${topic.id}`}
-												onClick={() => setFilter((prev) => ({ ...prev, topicId: topic.id }))}
+												onClick={() => updateFilter((prev) => ({ ...prev, topicId: topic.id }))}
 												className={cn(
 													"flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors sm:min-h-9",
 													active

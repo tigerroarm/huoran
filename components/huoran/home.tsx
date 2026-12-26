@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -52,6 +53,7 @@ import {
 	detectLocalTimeZone,
 	detectSpeechSupport,
 	examSimulationHref,
+	formatLocalCalendarDate,
 	mapSpeechErrorMessage,
 	parseDashboardRefreshPayload,
 	parseHomeLearningSnapshot,
@@ -59,13 +61,16 @@ import {
 	reviewPlanHref,
 	reviewTaskHref,
 	reviewTopicHref,
+	selectActiveExam,
 	snapshotNeedsExamScope,
 	SPEECH_LANG,
 	type BrowserSpeechRecognition,
 	type BrowserSpeechRecognitionCtor,
+	type HomeLearningSnapshot,
 	type LearningFetchState,
 	type SpeechMode,
 } from "./home-state";
+import { useLearningLiveRefresh, type LearningLiveRefreshController } from "./use-learning-live-refresh";
 import { cn } from "@/lib/utils";
 import { DEMO_LESSON_TITLE } from "./demo-lesson-data";
 import { useFirstLessonOpened } from "./first-lesson-record-panel";
@@ -155,12 +160,29 @@ export function HuoranHome({
 	const starter = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const materialInputRef = useRef<HTMLInputElement>(null);
+	const composerInputRef = useRef<HTMLTextAreaElement>(null);
 	const importingMaterialRef = useRef(false);
 	const dragDepthRef = useRef(0);
 	const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
 	const speechCtorRef = useRef<BrowserSpeechRecognitionCtor | null>(null);
 	const speechBaseRef = useRef("");
 	const learningAbortRef = useRef<AbortController | null>(null);
+	const backgroundAbortRef = useRef<AbortController | null>(null);
+	const dashboardAbortRef = useRef<AbortController | null>(null);
+	const learningReqSeqRef = useRef(0);
+	const dashboardSeqRef = useRef(0);
+	const initialLoadInFlightRef = useRef(true);
+	const foregroundInFlightRef = useRef(false);
+	const busyRef = useRef(false);
+	busyRef.current = busy;
+	const composingRef = useRef(false);
+	const selectedMinutesRef = useRef<number | null>(null);
+	// 仅在用户显式点击时间预算按钮后记录，背景刷新必须保留用户手选时长。
+	const userSelectedMinutesRef = useRef<number | null>(null);
+	const syncedLocalDateRef = useRef<string | null>(null);
+	const liveRefreshRef = useRef<LearningLiveRefreshController | null>(null);
+	// 模式因实时刷新切换时，记录切换前输入框的光标选区以便无缝还原焦点。
+	const pendingFocusRestoreRef = useRef<{ start: number | null; end: number | null } | null>(null);
 	const localTimeZoneRef = useRef<string | null>(null);
 	// 记录已按课程触发过范围刷新的考试课程，防止接口异常仍返回全量快照时反复请求。
 	const examScopeRequestedRef = useRef<string | null>(null);
@@ -171,16 +193,53 @@ export function HuoranHome({
 		setProfileName(initialProfileName);
 	}, [initialDashboard, initialProfileName]);
 
-	// 拉取首页精简学习快照（view=home）：支持本地 IANA 时区、时间预算与考试态 courseId 范围，
-	// 兼容旧版全量响应但归一化丢弃题库/错题明细。
+	/** 静默刷新首页看板（7 日活跃与最近对话），迟到响应丢弃，失败保留当前看板。 */
+	const refreshDashboardSilently = useCallback((tz: string | null) => {
+		if (!tz) return;
+		dashboardAbortRef.current?.abort();
+		const controller = new AbortController();
+		dashboardAbortRef.current = controller;
+		const seq = ++dashboardSeqRef.current;
+		void fetch(buildDashboardApiUrl(tz), { cache: "no-store", signal: controller.signal })
+			.then((res) => (res.ok ? res.json() : null))
+			.then((raw: unknown) => {
+				if (controller.signal.aborted || seq !== dashboardSeqRef.current) return;
+				const parsed = parseDashboardRefreshPayload(raw);
+				if (!parsed) return;
+				setDashboard(parsed.dashboard);
+				if (parsed.profileName !== undefined) setProfileName(parsed.profileName);
+			})
+			.catch(() => {
+				/* 接口尚未启用或网络波动时保留当前 dashboard，不误报。 */
+			});
+	}, []);
+
+	/** 提交新快照前，若焦点位于主输入框，暂存光标位置以防三态切换导致失焦。 */
+	const captureComposerFocus = useCallback(() => {
+		const el = composerInputRef.current;
+		if (!el || typeof document === "undefined" || document.activeElement !== el) return;
+		pendingFocusRestoreRef.current = {
+			start: el.selectionStart,
+			end: el.selectionEnd,
+		};
+	}, []);
+
+	// 拉取首页精简学习快照（view=home）：用于首屏加载、手动切时长、考试首屏限定和手动重试。
+	// 兼容旧版全量响应但归一化丢弃题库/错题明细；前台请求优先于在途后台刷新，防止迟到覆盖。
 	const fetchLearningSnapshot = useCallback(async (
 		minutes: number | null,
 		preserveExisting: boolean,
 		courseId?: string | null,
+		isUserBudgetSelection = false,
+		isInitialMount = false,
 	) => {
 		learningAbortRef.current?.abort();
+		backgroundAbortRef.current?.abort();
 		const controller = new AbortController();
 		learningAbortRef.current = controller;
+		const seq = ++learningReqSeqRef.current;
+		foregroundInFlightRef.current = true;
+		if (isInitialMount) initialLoadInFlightRef.current = true;
 		setPlanRefreshError(null);
 		if (preserveExisting) {
 			setRefreshingMinutes(true);
@@ -199,7 +258,7 @@ export function HuoranHome({
 				cache: "no-store",
 				signal: controller.signal,
 			});
-			if (controller.signal.aborted) return;
+			if (controller.signal.aborted || seq !== learningReqSeqRef.current) return;
 			if (!res.ok) {
 				if (preserveExisting) {
 					setPlanRefreshError(scopedPreserveMessage);
@@ -210,7 +269,7 @@ export function HuoranHome({
 				return;
 			}
 			const data: unknown = await res.json();
-			if (controller.signal.aborted) return;
+			if (controller.signal.aborted || seq !== learningReqSeqRef.current) return;
 			const snapshot = parseHomeLearningSnapshot(data);
 			if (!snapshot) {
 				if (preserveExisting) {
@@ -221,11 +280,25 @@ export function HuoranHome({
 				}
 				return;
 			}
+			captureComposerFocus();
+			if (isUserBudgetSelection) {
+				userSelectedMinutesRef.current = snapshot.minutes;
+			}
+			const nextMinutes = userSelectedMinutesRef.current ?? snapshot.minutes;
+			selectedMinutesRef.current = nextMinutes;
+			syncedLocalDateRef.current = formatLocalCalendarDate();
+			liveRefreshRef.current?.markSyncedDate(syncedLocalDateRef.current);
 			setLearning({ status: "ready", snapshot });
-			setSelectedMinutes(snapshot.minutes);
+			setSelectedMinutes(nextMinutes);
 			setScopeError(null);
 		} catch (err) {
-			if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+			if (
+				controller.signal.aborted
+				|| seq !== learningReqSeqRef.current
+				|| (err instanceof Error && err.name === "AbortError")
+			) {
+				return;
+			}
 			if (preserveExisting) {
 				setPlanRefreshError(courseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
 				if (courseId) setScopeError("网络异常，未能读取本课程统计。");
@@ -233,39 +306,122 @@ export function HuoranHome({
 				setLearning({ status: "error", message: "暂时无法读取学习计划，请检查连接后重试。" });
 			}
 		} finally {
-			if (!controller.signal.aborted) {
-				setRefreshingMinutes(false);
+			if (seq === learningReqSeqRef.current) {
+				foregroundInFlightRef.current = false;
+				initialLoadInFlightRef.current = false;
+				if (!controller.signal.aborted) {
+					setRefreshingMinutes(false);
+				}
+				liveRefreshRef.current?.notifySettled();
 			}
 		}
-	}, []);
+	}, [captureComposerFocus]);
+
+	/**
+	 * 收到 learning-changed / 断线重连 / 跨本地日时的安静后台刷新：
+	 * 1. 先请求全局 view=home（不带旧 courseId），避免原考试课程归档或取消考试日期后被旧范围卡住；
+	 * 2. 若最新全局快照存在未过期考试且含其他课程，在同一刷新流程内立刻按新考试课程重新限定后再原子提交，
+	 *    防止其他课程统计污染考试态或陷入重复限定循环；
+	 * 3. 背景失败静默保留当前数据，不切 loading、不报切换时段错误，不丢失用户输入与手选时长。
+	 */
+	const refreshHomeInBackground = useCallback(async (): Promise<boolean> => {
+		const tz = localTimeZoneRef.current ?? detectLocalTimeZone();
+		localTimeZoneRef.current = tz;
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		backgroundAbortRef.current = controller;
+		const seq = ++learningReqSeqRef.current;
+		// 仅在用户显式手选过时长时透传 minutes，避免旧默认值压过服务端最新默认排期。
+		const requestMinutes = userSelectedMinutesRef.current;
+
+		refreshDashboardSilently(tz);
+
+		const readHomeSnapshot = async (courseId?: string | null): Promise<HomeLearningSnapshot | null> => {
+			try {
+				const res = await fetch(buildLearningApiUrl(tz, requestMinutes, courseId), {
+					cache: "no-store",
+					signal: controller.signal,
+				});
+				if (controller.signal.aborted || seq !== learningReqSeqRef.current || !res.ok) return null;
+				const data: unknown = await res.json();
+				if (controller.signal.aborted || seq !== learningReqSeqRef.current) return null;
+				return parseHomeLearningSnapshot(data);
+			} catch {
+				return null;
+			}
+		};
+
+		const globalSnapshot = await readHomeSnapshot(null);
+		if (!globalSnapshot || controller.signal.aborted || seq !== learningReqSeqRef.current) {
+			return false;
+		}
+
+		const nextExam = selectActiveExam(globalSnapshot);
+		let finalSnapshot: HomeLearningSnapshot = globalSnapshot;
+		if (nextExam && snapshotNeedsExamScope(globalSnapshot, nextExam)) {
+			const scopedSnapshot = await readHomeSnapshot(nextExam.course.id);
+			if (!scopedSnapshot || controller.signal.aborted || seq !== learningReqSeqRef.current) {
+				// 范围限定未成功时保留当前已渲染数据，绝不用未限定全局快照污染考试态统计。
+				return false;
+			}
+			const scopedExam = selectActiveExam(scopedSnapshot);
+			if (scopedExam && snapshotNeedsExamScope(scopedSnapshot, scopedExam)) {
+				// 防守：服务端异常仍返回多课快照时拒绝污染当前统计，并记录已尝试范围避免请求循环。
+				examScopeRequestedRef.current = nextExam.course.id;
+				return false;
+			}
+			examScopeRequestedRef.current = nextExam.course.id;
+			finalSnapshot = scopedSnapshot;
+		} else {
+			examScopeRequestedRef.current = nextExam ? nextExam.course.id : null;
+		}
+
+		captureComposerFocus();
+		const nextMinutes = userSelectedMinutesRef.current ?? finalSnapshot.minutes;
+		selectedMinutesRef.current = nextMinutes;
+		const today = formatLocalCalendarDate();
+		syncedLocalDateRef.current = today;
+		liveRefreshRef.current?.markSyncedDate(today);
+		setSuggestionRotation(Math.floor(Date.now() / (24 * 60 * 60 * 1000)));
+		setLearning({ status: "ready", snapshot: finalSnapshot });
+		setSelectedMinutes(nextMinutes);
+		setPlanRefreshError(null);
+		setScopeError(null);
+		return true;
+	}, [captureComposerFocus, refreshDashboardSilently]);
+
+	const liveRefresh = useLearningLiveRefresh({
+		onRefresh: refreshHomeInBackground,
+		initialLoadInFlightRef,
+		isDeferred: () =>
+			foregroundInFlightRef.current
+			|| busyRef.current
+			|| composingRef.current
+			|| importingMaterialRef.current,
+		getSyncedLocalDate: () => syncedLocalDateRef.current,
+	});
+	liveRefreshRef.current = liveRefresh;
 
 	// 客户端挂载后同步本地时区的 learning 快照与可选 dashboard 刷新。
 	useEffect(() => {
 		const tz = detectLocalTimeZone();
 		localTimeZoneRef.current = tz;
-		void fetchLearningSnapshot(null, false);
-
-		const dashController = new AbortController();
-		if (tz) {
-			void fetch(buildDashboardApiUrl(tz), { cache: "no-store", signal: dashController.signal })
-				.then((res) => (res.ok ? res.json() : null))
-				.then((raw: unknown) => {
-					if (dashController.signal.aborted) return;
-					const parsed = parseDashboardRefreshPayload(raw);
-					if (!parsed) return;
-					setDashboard(parsed.dashboard);
-					if (parsed.profileName !== undefined) setProfileName(parsed.profileName);
-				})
-				.catch(() => {
-					/* 接口尚未启用或网络波动时保留服务端首屏 dashboard，不误报。 */
-				});
-		}
+		void fetchLearningSnapshot(null, false, null, false, true);
+		refreshDashboardSilently(tz);
 
 		return () => {
 			learningAbortRef.current?.abort();
-			dashController.abort();
+			backgroundAbortRef.current?.abort();
+			dashboardAbortRef.current?.abort();
 		};
-	}, [fetchLearningSnapshot]);
+	}, [fetchLearningSnapshot, refreshDashboardSilently]);
+
+	// 会话提交结束（例如失败回落）后，立即补刷提交期间延后的事件。
+	useEffect(() => {
+		if (!busy) {
+			liveRefreshRef.current?.notifySettled();
+		}
+	}, [busy]);
 
 	// 语音能力探测：首页只使用浏览器原生识别，不探测也不暗示任何服务端转写
 	// （服务端 Deepgram 听写只在会话页实现，首页没有对应流程，展示入口会是空承诺）。
@@ -317,6 +473,23 @@ export function HuoranHome({
 		[dashboard, learning],
 	);
 
+	// 当后台刷新引起首页三态切换（如首次 -> 回访/考试）时，在新输入框挂载后还原焦点与光标选区。
+	useLayoutEffect(() => {
+		const saved = pendingFocusRestoreRef.current;
+		if (!saved) return;
+		pendingFocusRestoreRef.current = null;
+		const el = composerInputRef.current;
+		if (!el || typeof document === "undefined" || document.activeElement === el) return;
+		el.focus();
+		if (saved.start !== null && saved.end !== null && typeof el.setSelectionRange === "function") {
+			try {
+				el.setSelectionRange(saved.start, saved.end);
+			} catch {
+				/* 极简测试 DOM 不支持选区设置时仅恢复焦点。 */
+			}
+		}
+	}, [view.mode, learning]);
+
 	const activeMinutes = selectedMinutes
 		?? (learning.status === "ready" ? learning.snapshot.minutes : null);
 	const examCourseId = view.mode === "exam" && view.activeExam ? view.activeExam.course.id : null;
@@ -341,7 +514,7 @@ export function HuoranHome({
 
 	const handleSelectMinutes = (minutes: number) => {
 		if (minutes === activeMinutes && learning.status === "ready") return;
-		void fetchLearningSnapshot(minutes, learning.status === "ready", examCourseId);
+		void fetchLearningSnapshot(minutes, learning.status === "ready", examCourseId, true);
 	};
 
 	const addImageFiles = async (files: readonly File[]) => {
@@ -432,6 +605,7 @@ export function HuoranHome({
 		} finally {
 			importingMaterialRef.current = false;
 			setImportingMaterialName(null);
+			liveRefreshRef.current?.notifySettled();
 		}
 	};
 
@@ -806,11 +980,19 @@ export function HuoranHome({
 
 			{/* 主输入框 */}
 			<textarea
+				ref={composerInputRef}
 				value={topic}
 				onChange={(event) => {
 					setTopic(event.target.value);
 					if (error) setError(null);
 					if (draftNotice) setDraftNotice(null);
+				}}
+				onCompositionStart={() => {
+					composingRef.current = true;
+				}}
+				onCompositionEnd={() => {
+					composingRef.current = false;
+					liveRefreshRef.current?.notifySettled();
 				}}
 				onPaste={onPaste}
 				onKeyDown={(event) => {

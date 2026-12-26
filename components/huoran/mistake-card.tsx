@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -31,6 +31,11 @@ export interface MistakeCardProps {
 	onGenerateVariant: (question: PracticeQuestion) => Promise<PracticeQuestion | null>;
 	/** 重练或变式提交成功后通知父组件刷新错题本快照（例如自动更新“已解决”状态）。 */
 	onPracticeAnswered: (attempt: GradedAttempt) => void;
+	/**
+	 * 卡片是否处于需要受实时刷新保护的活跃态（正在重练/查看答案反馈/生成变式/已展开解法或历史）。
+	 * 父组件据此在后台刷新期间保留该卡片不卸载，避免撤掉重练草稿或已展开反馈。
+	 */
+	onPinnedChange?: (questionId: string, pinned: boolean) => void;
 	fetchImpl?: typeof fetch;
 }
 
@@ -46,6 +51,7 @@ export function MistakeCard({
 	item,
 	onGenerateVariant,
 	onPracticeAnswered,
+	onPinnedChange,
 	fetchImpl,
 }: MistakeCardProps) {
 	const { mistake, topicTitle, courseTitle, stageLabel, status, resolved, repeatedErrorCount, orderedHistory } = item;
@@ -63,6 +69,19 @@ export function MistakeCard({
 	} | null>(null);
 	const [generatingVariant, setGeneratingVariant] = useState(false);
 	const [variantError, setVariantError] = useState<string | null>(null);
+
+	const onPinnedChangeRef = useRef(onPinnedChange);
+	onPinnedChangeRef.current = onPinnedChange;
+	// 只要正在重练/看提交后反馈、生成变式，或主动展开了解法/历史，后台刷新都不得撤掉此卡片。
+	const pinned = activePractice !== null || generatingVariant || detailsOpen || historyOpen;
+	useEffect(() => {
+		onPinnedChangeRef.current?.(question.id, pinned);
+	}, [question.id, pinned]);
+	useEffect(() => {
+		return () => {
+			onPinnedChangeRef.current?.(question.id, false);
+		};
+	}, [question.id]);
 
 	const handleStartRetry = () => {
 		// 进入重练前自动收起解析与历史，避免界面上方泄题
