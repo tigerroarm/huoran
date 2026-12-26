@@ -54,6 +54,16 @@ async function withEnv<T>(values: Record<string, string | undefined>, work: () =
 	}
 }
 
+async function rejectMedia(promise: Promise<unknown>) {
+	try {
+		await promise;
+	} catch (error) {
+		const failure = error as Error & { status?: number; code?: string };
+		return { message: failure.message, status: failure.status, code: failure.code };
+	}
+	assert.fail("expected media operation to fail");
+}
+
 interface FakeWord {
 	text: string;
 	conf: number;
@@ -347,6 +357,9 @@ if (config.mode === "layout-hang" && layout) {
   process.stdout.write("x".repeat(config.largeBytes || 4096));
 } else if (config.mode === "layout-malformed" && layout) {
   process.stdout.write(${JSON.stringify(`${TSV_HEADER}\n5\t1\t1\t1\t1\t1\t10\t10\t20\t20\t90\t漏网\n正文\n`)});
+} else if (config.mode === "second-hang" && layout) {
+  if (layoutCallIndex === 0) process.stdout.write(config.firstLayout);
+  else setInterval(() => {}, 1000);
 } else if (config.mode === "second-fail" && layout) {
   if (layoutCallIndex === 0) process.stdout.write(config.firstLayout);
   else process.exit(1);
@@ -426,7 +439,7 @@ it("格式合法但无低置信度大字行时只识别一次并剥离 TSV", { s
 	assert.equal(entries[0]!.layout, true);
 });
 
-it("布局输出格式不明、输出过大或超时时回退原图普通 OCR 且不泄露 TSV", { skip: unsupportedShebang, timeout: 15000 }, async () => {
+it("布局输出格式不明或输出过大时回退原图普通 OCR，布局超时耗尽预算则失败且不泄露 TSV", { skip: unsupportedShebang, timeout: 15000 }, async () => {
 	const malformed = fakeTesseract("enhance-malformed", { mode: "layout-malformed", plainText: "正常原图识别\n" });
 	await withEnv({ LH_TESSERACT_CMD: malformed.tool }, async () => {
 		const result = await media.recognizeMaterialImage(LARGE_PNG, "png");
@@ -455,19 +468,85 @@ it("布局输出格式不明、输出过大或超时时回退原图普通 OCR �
 	assert.equal(entries[0]!.layout, true);
 	assert.equal(entries[1]!.layout, false);
 
-	const hanging = fakeTesseract("enhance-hanging", { mode: "layout-hang", plainText: "超时后回退\n" });
+	const hanging = fakeTesseract("enhance-hanging", { mode: "layout-hang", plainText: "超时后不应再回退\n" });
 	const started = Date.now();
-	await withEnv({ LH_TESSERACT_CMD: hanging.tool }, async () => {
-		const result = await media.recognizeMaterialImage(LARGE_PNG, "png", { timeoutMs: 800 });
-		assert.equal(result.text, "超时后回退");
-	});
-	assert.ok(Date.now() - started < 5000);
+	const timedOut = await withEnv({ LH_TESSERACT_CMD: hanging.tool }, () =>
+		rejectMedia(media.recognizeMaterialImage(LARGE_PNG, "png", { timeoutMs: 800 })),
+	);
+	assert.equal(timedOut.status, 400);
+	assert.equal(timedOut.code, "timeout");
+	assert.match(timedOut.message, /超时/);
+	assert.ok(Date.now() - started < 2500, "布局超时后不得再占用第二份预算");
 	entries = readMarker(hanging.marker);
-	assert.equal(entries.length, 2);
+	assert.equal(entries.length, 1, "总预算耗尽后不得再启动回退 OCR");
 	assert.equal(entries[0]!.layout, true);
-	assert.equal(entries[1]!.layout, false);
 	assert.throws(() => process.kill(entries[0]!.pid as number, 0), /ESRCH/);
 	assert.equal(fs.existsSync(entries[0]!.cwd as string), false);
+});
+
+it("OCR 重试与总时长共享同一预算，取消时终止重试子进程并清理临时目录", { skip: unsupportedShebang, timeout: 15000 }, async () => {
+	const budget = fakeTesseract("enhance-retry-budget", {
+		mode: "second-hang",
+		firstLayout: firstLayout(),
+		plainText: "不应走普通流程\n",
+	});
+	await withEnv({ LH_TESSERACT_CMD: budget.tool }, async () => {
+		const started = Date.now();
+		const result = await media.recognizeMaterialImage(LARGE_PNG, "png", { timeoutMs: 2000 });
+		assert.equal(result.text, "旧词\n\n普通行", "重试耗尽预算时保留已识别的原图 OCR");
+		assert.ok(Date.now() - started < 3200, "总时长不能按单次重试累加为两倍预算");
+	});
+	let entries = readMarker(budget.marker);
+	assert.equal(entries.length, 2);
+	assert.ok(entries.every((entry) => entry.layout === true));
+	assert.throws(() => process.kill(entries[1]!.pid as number, 0), /ESRCH/);
+	assert.equal(fs.existsSync(entries[0]!.cwd as string), false);
+
+	const retryCancel = fakeTesseract("enhance-retry-cancel", {
+		mode: "second-hang",
+		firstLayout: firstLayout(),
+		plainText: "不应走普通流程\n",
+	});
+	await withEnv({ LH_TESSERACT_CMD: retryCancel.tool }, async () => {
+		const controller = new AbortController();
+		const reason = new Error("cancel retry");
+		const pending = media.recognizeMaterialImage(LARGE_PNG, "png", {
+			timeoutMs: 8000,
+			signal: controller.signal,
+		});
+		try {
+			const deadline = Date.now() + 5000;
+			while (readMarker(retryCancel.marker).length < 2 && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+			assert.equal(readMarker(retryCancel.marker).length, 2, "二次识别应已启动");
+			controller.abort(reason);
+			await assert.rejects(pending, (error) => error === reason);
+		} finally {
+			controller.abort(reason);
+			await pending.catch(() => undefined);
+		}
+	});
+	entries = readMarker(retryCancel.marker);
+	assert.equal(entries.length, 2, "取消后不得再启动新进程");
+	assert.throws(() => process.kill(entries[1]!.pid as number, 0), /ESRCH/);
+	assert.equal(fs.existsSync(entries[0]!.cwd as string), false);
+
+	const preAbort = fakeTesseract("enhance-pre-abort", {
+		mode: "success",
+		firstLayout: firstLayout(),
+		plainText: "不应启动进程\n",
+	});
+	const preController = new AbortController();
+	const preReason = new Error("pre cancelled");
+	preController.abort(preReason);
+	await withEnv({ LH_TESSERACT_CMD: preAbort.tool }, async () => {
+		await assert.rejects(
+			media.recognizeMaterialImage(LARGE_PNG, "png", { signal: preController.signal }),
+			(error) => error === preReason,
+		);
+	});
+	assert.equal(readMarker(preAbort.marker).length, 0);
 });
 
 it("二次布局识别失败或格式异常时保留原图 OCR 结果", { skip: unsupportedShebang, timeout: 15000 }, async () => {

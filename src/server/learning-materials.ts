@@ -400,23 +400,36 @@ export function readLearningMaterialOriginal(id: string): { fileName: string; by
 	}
 }
 
-export async function importLearningMaterial(file: File): Promise<LearningMaterial> {
+export interface ImportLearningMaterialOptions {
+	/** 可选取消信号；取消后不继续本机识别、重试或写入资料目录。 */
+	signal?: AbortSignal;
+}
+
+export async function importLearningMaterial(
+	file: File,
+	options: ImportLearningMaterialOptions = {},
+): Promise<LearningMaterial> {
+	const signal = options.signal;
+	signal?.throwIfAborted();
 	if (file.size > MAX_MATERIAL_FILE_BYTES) {
 		throw new LearningMaterialError("文件过大，最大 25 MiB。", 413);
 	}
 	const bytes = new Uint8Array(await file.arrayBuffer());
+	signal?.throwIfAborted();
 	if (bytes.byteLength === 0) throw new LearningMaterialError("文件是空的。");
 	if (bytes.byteLength > MAX_MATERIAL_FILE_BYTES) {
 		throw new LearningMaterialError("文件过大，最大 25 MiB。", 413);
 	}
 	const fileName = safeUploadName(file.name || "未命名资料");
-	const parsed = await parseLearningMaterialFile(fileName, bytes);
+	const parsed = await parseLearningMaterialFile(fileName, bytes, { signal });
+	signal?.throwIfAborted();
 	const title = deriveMaterialTitle(fileName, parsed.text, parsed.title);
 	const sections = extractMaterialSections(parsed.text).map((section) => ({
 		title: section.title || title,
 		line: section.line,
 		...(section.page === undefined ? {} : { page: section.page }),
 	}));
+	signal?.throwIfAborted();
 
 	fs.mkdirSync(DIR, { recursive: true });
 	let id = "";
@@ -426,6 +439,7 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 		directory = materialDirectory(id);
 		if (!fs.existsSync(directory)) break;
 	}
+	signal?.throwIfAborted();
 	const proofreadable = isMediaKind(parsed.kind) || parsed.pdfOcr !== undefined;
 	const revision = proofreadable ? newRevision() : undefined;
 	const record: StoredLearningMaterial = {
@@ -442,6 +456,7 @@ export async function importLearningMaterial(file: File): Promise<LearningMateri
 	};
 	const temp = path.join(DIR, `.tmp-${id}`);
 	try {
+		signal?.throwIfAborted();
 		fs.mkdirSync(temp, { recursive: true });
 		fs.writeFileSync(path.join(temp, ORIGINAL_FILE), bytes);
 		writeFileAtomicSync(path.join(temp, TEXT_FILE), parsed.text, { allowInPlaceFallback: true });

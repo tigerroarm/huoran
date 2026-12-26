@@ -149,6 +149,23 @@ function readMarker(marker: string): Array<Record<string, unknown>> {
 		.map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+async function waitForMarker(marker: string, count = 1, timeoutMs = 5000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (readMarker(marker).length < count && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	assert.ok(readMarker(marker).length >= count, "假工具应已启动并写入标记");
+}
+
+function materialEntries(): string[] {
+	const dir = path.join(dataDir, "huoran", "materials");
+	try {
+		return fs.readdirSync(dir).sort();
+	} catch {
+		return [];
+	}
+}
+
 function snapshotSource(marker: string): string {
 	return `
 const fs = require("node:fs");
@@ -319,7 +336,7 @@ if (isSubtitle) {
 	return writeFakeTool(name, source);
 }
 
-function whisperTool(name: string, mode: "success" | "missing-output" | "large" | "error", marker: string): string {
+function whisperTool(name: string, mode: "success" | "missing-output" | "large" | "error" | "hang", marker: string): string {
 	const source = `${snapshotSource(marker)}
 const mode = ${JSON.stringify(mode)};
 function option(name) {
@@ -345,11 +362,15 @@ if (mode === "error") {
   process.stderr.write("failed to load model\\n");
   process.exit(1);
 }
-const outBase = option("-of") || "transcript";
-if (mode === "large") {
-  fs.writeFileSync(outBase + ".srt", "1\\n00:00:01,000 --> 00:00:02,000\\n" + "x".repeat(4096));
+if (mode === "hang") {
+  setInterval(() => {}, 1000);
 } else {
-  fs.writeFileSync(outBase + ".srt", "1\\n00:00:01,000 --> 00:00:02,000\\n老师讲解极限\\n\\n2\\n00:00:03,000 --> 00:00:04,000\\n导数与变化率\\n");
+  const outBase = option("-of") || "transcript";
+  if (mode === "large") {
+    fs.writeFileSync(outBase + ".srt", "1\\n00:00:01,000 --> 00:00:02,000\\n" + "x".repeat(4096));
+  } else {
+    fs.writeFileSync(outBase + ".srt", "1\\n00:00:01,000 --> 00:00:02,000\\n老师讲解极限\\n\\n2\\n00:00:03,000 --> 00:00:04,000\\n导数与变化率\\n");
+  }
 }
 `;
 	return writeFakeTool(name, source);
@@ -525,6 +546,146 @@ it("OCR 超时、输出过大与并发上限受控，超时子进程和临时目
 			if (fulfilled.length !== 2) throw new Error("并发测试子进程未正常结束");
 		}
 	});
+});
+
+it("本机图片 OCR 预取消不启动工具，运行中取消终止子进程、清理临时目录且不落半件资料", { skip: unsupportedShebang, timeout: 15000 }, async () => {
+	const preMarker = markerFor("tesseract-pre-cancel");
+	const preTool = tesseractTool("tesseract-pre-cancel", "success", preMarker);
+	const ffmpegPreMarker = markerFor("ffmpeg-pre-cancel");
+	const ffmpegPre = ffmpegTool("ffmpeg-pre-cancel", { subtitle: "srt" }, ffmpegPreMarker);
+	const modelPath = path.join(fixtureDir, "pre-cancel-model.bin");
+	fs.writeFileSync(modelPath, "model");
+	try {
+		await withEnv({
+			LH_TESSERACT_CMD: preTool,
+			LH_FFMPEG_CMD: ffmpegPre,
+			LH_WHISPER_MODEL: modelPath,
+		}, async () => {
+			const before = materialEntries();
+			const controller = new AbortController();
+			const reason = new Error("pre cancelled import");
+			controller.abort(reason);
+			await assert.rejects(media.recognizeMaterialImage(PNG, "png", { signal: controller.signal }), (error) => error === reason);
+			await assert.rejects(media.extractMaterialVideo(MP4, "mp4", { signal: controller.signal }), (error) => error === reason);
+			await assert.rejects(
+				importLearningMaterial(new File([new Uint8Array(PNG)], "预取消.png"), { signal: controller.signal }),
+				(error) => error === reason,
+			);
+			await assert.rejects(
+				importLearningMaterial(new File([new Uint8Array(MP4)], "预取消.mp4"), { signal: controller.signal }),
+				(error) => error === reason,
+			);
+			assert.equal(fs.existsSync(preMarker), false, "预取消不应启动 OCR 工具");
+			assert.equal(fs.existsSync(ffmpegPreMarker), false, "预取消不应启动视频工具");
+			assert.deepEqual(materialEntries(), before, "预取消不得创建资料目录或临时目录");
+		});
+	} finally {
+		fs.rmSync(modelPath, { force: true });
+	}
+
+	const directMarker = markerFor("tesseract-cancel-direct");
+	const directTool = tesseractTool("tesseract-cancel-direct", "hang", directMarker);
+	await withEnv({ LH_TESSERACT_CMD: directTool }, async () => {
+		const controller = new AbortController();
+		const reason = new Error("cancel active OCR");
+		const pending = media.recognizeMaterialImage(PNG, "png", { timeoutMs: 8000, signal: controller.signal });
+		await waitForMarker(directMarker);
+		controller.abort(reason);
+		await assert.rejects(pending, (error) => error === reason);
+		const entry = readMarker(directMarker).at(-1)!;
+		assert.throws(() => process.kill(entry.pid as number, 0), /ESRCH/, "取消后活动子进程应被终止");
+		assert.equal(fs.existsSync(entry.cwd as string), false, "取消后临时目录应清理");
+	});
+
+	const importMarker = markerFor("tesseract-cancel-import");
+	const importTool = tesseractTool("tesseract-cancel-import", "hang", importMarker);
+	await withEnv({ LH_TESSERACT_CMD: importTool }, async () => {
+		const before = materialEntries();
+		const controller = new AbortController();
+		const reason = new Error("cancel import image");
+		const pending = importLearningMaterial(new File([new Uint8Array(PNG)], "取消导入.png"), {
+			signal: controller.signal,
+		});
+		await waitForMarker(importMarker);
+		controller.abort(reason);
+		await assert.rejects(pending, (error) => error === reason);
+		const entry = readMarker(importMarker).at(-1)!;
+		assert.throws(() => process.kill(entry.pid as number, 0), /ESRCH/);
+		assert.equal(fs.existsSync(entry.cwd as string), false);
+		assert.deepEqual(materialEntries(), before, "运行中取消不得写入半份资料或残留临时目录");
+	});
+});
+
+it("视频导入运行中取消终止字幕/音频/whisper 子进程，不再回退或写入资料", { skip: unsupportedShebang, timeout: 20000 }, async () => {
+	const subtitleMarker = markerFor("ffmpeg-cancel-subtitle");
+	const subtitleHang = ffmpegTool("ffmpeg-cancel-subtitle", { subtitle: "hang" }, subtitleMarker);
+	const unusedWhisperMarker = markerFor("whisper-cancel-unused");
+	const unusedWhisper = whisperTool("whisper-cancel-unused", "success", unusedWhisperMarker);
+	const modelPath = path.join(fixtureDir, "cancel-model.bin");
+	fs.writeFileSync(modelPath, "model");
+	try {
+		await withEnv({
+			LH_FFMPEG_CMD: subtitleHang,
+			LH_WHISPER_CMD: unusedWhisper,
+			LH_WHISPER_MODEL: modelPath,
+		}, async () => {
+			const controller = new AbortController();
+			const reason = new Error("cancel subtitle");
+			const pending = media.extractMaterialVideo(MP4, "mp4", { timeoutMs: 8000, signal: controller.signal });
+			await waitForMarker(subtitleMarker);
+			controller.abort(reason);
+			await assert.rejects(pending, (error) => error === reason);
+			const entry = readMarker(subtitleMarker).at(-1)!;
+			assert.throws(() => process.kill(entry.pid as number, 0), /ESRCH/);
+			assert.equal(fs.existsSync(entry.cwd as string), false);
+			assert.equal(fs.existsSync(unusedWhisperMarker), false, "取消后不得回退 whisper");
+		});
+
+		const ffmpegMarker = markerFor("ffmpeg-cancel-whisper");
+		const ffmpeg = ffmpegTool("ffmpeg-cancel-whisper", { subtitle: "no-track", audio: "wav", audioSeconds: 0.5 }, ffmpegMarker);
+		const whisperMarker = markerFor("whisper-cancel-hang");
+		const whisper = whisperTool("whisper-cancel-hang", "hang", whisperMarker);
+		await withEnv({
+			LH_FFMPEG_CMD: ffmpeg,
+			LH_WHISPER_CMD: whisper,
+			LH_WHISPER_MODEL: modelPath,
+		}, async () => {
+			const controller = new AbortController();
+			const reason = new Error("cancel whisper");
+			const pending = media.extractMaterialVideo(MP4, "mp4", { timeoutMs: 8000, signal: controller.signal });
+			await waitForMarker(whisperMarker);
+			controller.abort(reason);
+			await assert.rejects(pending, (error) => error === reason);
+			const whisperEntry = readMarker(whisperMarker).at(-1)!;
+			assert.throws(() => process.kill(whisperEntry.pid as number, 0), /ESRCH/);
+			assert.equal(fs.existsSync(whisperEntry.cwd as string), false);
+			const ffmpegEntries = readMarker(ffmpegMarker);
+			assert.equal(ffmpegEntries.length, 2);
+			for (const entry of ffmpegEntries) {
+				assert.equal(fs.existsSync(entry.cwd as string), false, "字幕/音频临时目录应清理");
+			}
+		});
+
+		const importFfmpegMarker = markerFor("ffmpeg-cancel-import");
+		const importFfmpeg = ffmpegTool("ffmpeg-cancel-import", { subtitle: "hang" }, importFfmpegMarker);
+		await withEnv({ LH_FFMPEG_CMD: importFfmpeg }, async () => {
+			const before = materialEntries();
+			const controller = new AbortController();
+			const reason = new Error("cancel video import");
+			const pending = importLearningMaterial(new File([new Uint8Array(MP4)], "取消视频.mp4"), {
+				signal: controller.signal,
+			});
+			await waitForMarker(importFfmpegMarker);
+			controller.abort(reason);
+			await assert.rejects(pending, (error) => error === reason);
+			const entry = readMarker(importFfmpegMarker).at(-1)!;
+			assert.throws(() => process.kill(entry.pid as number, 0), /ESRCH/);
+			assert.equal(fs.existsSync(entry.cwd as string), false);
+			assert.deepEqual(materialEntries(), before);
+		});
+	} finally {
+		fs.rmSync(modelPath, { force: true });
+	}
 });
 
 it("公开示范课模式拒绝本机 OCR/视频工具且不 spawn 任何子进程", { skip: unsupportedShebang }, async () => {

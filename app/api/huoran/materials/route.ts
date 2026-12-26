@@ -82,14 +82,20 @@ export async function GET(request: Request) {
 	return Response.json({ ...record, sourceRevision: materialRevision(record.material, record.text) });
 }
 
+const IMPORT_ABORTED_MESSAGE = "导入已中止，未保存任何资料。";
+
 export async function POST(request: Request) {
+	const signal = request.signal;
+	if (signal.aborted) return errorJson(IMPORT_ABORTED_MESSAGE, 499);
 	let form: FormData;
 	try {
-		form = await readBoundedFormData(request, MAX_MATERIAL_BODY_BYTES);
+		form = await readBoundedFormData(request, MAX_MATERIAL_BODY_BYTES, signal);
 	} catch (error) {
+		if (signal.aborted) return errorJson(IMPORT_ABORTED_MESSAGE, 499);
 		if (error instanceof FormBodyLimitError) return errorJson("上传内容过大，最大 25 MiB。", 413);
 		return errorJson("无法读取上传内容，请重新选择文件。");
 	}
+	if (signal.aborted) return errorJson(IMPORT_ABORTED_MESSAGE, 499);
 	const files = form.getAll("file");
 	if (files.length !== 1 || !(files[0] instanceof File)) {
 		return errorJson("请通过 file 字段上传一个文件。");
@@ -97,9 +103,15 @@ export async function POST(request: Request) {
 	const file = files[0]!;
 	if (file.size > MAX_MATERIAL_FILE_BYTES) return errorJson("文件过大，最大 25 MiB。", 413);
 	try {
-		const material = await importLearningMaterial(file);
+		const material = await importLearningMaterial(file, { signal });
+		if (signal.aborted) {
+			// 响应结束前已取消：不能留下调用方收不到回执的资料。
+			try { deleteLearningMaterial(material.id); } catch { /* 清理失败不覆盖取消结果 */ }
+			return errorJson(IMPORT_ABORTED_MESSAGE, 499);
+		}
 		return Response.json({ material });
 	} catch (error) {
+		if (signal.aborted) return errorJson(IMPORT_ABORTED_MESSAGE, 499);
 		if (error instanceof LearningMaterialError) return errorJson(error.message, error.status);
 		return errorJson("导入资料失败。", 500);
 	}

@@ -89,12 +89,14 @@ export class MaterialMediaError extends Error {
 	}
 }
 
-/** 仅供调用方（含测试）收紧单次限制；超出默认值的请求会被夹回默认上限。 */
+/** 仅供调用方（含测试）收紧单次限制；超出默认值的请求会被夹回默认上限。
+ * signal 取消后立即停止后续 OCR/转写/重试并终止活动子进程，不写入资料。 */
 export interface MaterialMediaOptions {
 	timeoutMs?: number;
 	maxOutputBytes?: number;
 	maxAudioBytes?: number;
 	maxDurationSeconds?: number;
+	signal?: AbortSignal;
 }
 
 function clampLimit(value: number | undefined, fallback: number): number {
@@ -193,7 +195,8 @@ function writeSecureFile(filePath: string, data: Uint8Array | string): void {
 
 let activeMediaTasks = 0;
 
-async function withMediaSlot<T>(work: () => Promise<T>): Promise<T> {
+async function withMediaSlot<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+	signal?.throwIfAborted();
 	if (activeMediaTasks >= MAX_MEDIA_CONCURRENCY) {
 		throw new MaterialMediaError(
 			"本机媒体识别任务正忙，请稍后重试，或直接导入 SRT/VTT/TXT 文件。",
@@ -203,6 +206,7 @@ async function withMediaSlot<T>(work: () => Promise<T>): Promise<T> {
 	}
 	activeMediaTasks++;
 	try {
+		signal?.throwIfAborted();
 		return await work();
 	} finally {
 		activeMediaTasks--;
@@ -237,10 +241,17 @@ interface ProcessRequest {
 	stdin?: Uint8Array;
 	/** 需要以继承 fd 3 传给子进程的输入文件（FFmpeg 用 fd: 协议读取）。 */
 	inputFilePath?: string;
+	/** 外部取消信号：取消即终止子进程并等待 close，再以原始取消原因结束。 */
+	signal?: AbortSignal;
 }
 
 function runProcess(request: ProcessRequest): Promise<{ stdout: Buffer; stderr: string }> {
+	const signal = request.signal;
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(signal.reason);
+			return;
+		}
 		let inputFd: number | undefined;
 		let child: ChildProcess;
 		try {
@@ -274,6 +285,7 @@ function runProcess(request: ProcessRequest): Promise<{ stdout: Buffer; stderr: 
 		}
 
 		let settled = false;
+		let aborted = false;
 		let timedOut = false;
 		let stdoutExceeded = false;
 		let stdoutBytes = 0;
@@ -284,16 +296,22 @@ function runProcess(request: ProcessRequest): Promise<{ stdout: Buffer; stderr: 
 		const kill = (): void => {
 			try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
 		};
+		const onAbort = (): void => {
+			if (settled || aborted) return;
+			aborted = true;
+			kill();
+		};
 		const finish = (settle: () => void): void => {
 			if (settled) return;
 			settled = true;
 			if (timer) clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
 			try { child.stdin?.destroy(); } catch { /* ignore */ }
 			settle();
 		};
 
 		child.stdout?.on("data", (chunk: Buffer) => {
-			if (settled || stdoutExceeded) return;
+			if (settled || aborted || stdoutExceeded) return;
 			stdoutBytes += chunk.length;
 			if (stdoutBytes > request.maxStdoutBytes) {
 				stdoutExceeded = true;
@@ -303,7 +321,7 @@ function runProcess(request: ProcessRequest): Promise<{ stdout: Buffer; stderr: 
 			stdoutChunks.push(chunk);
 		});
 		child.stderr?.on("data", (chunk: Buffer) => {
-			if (settled) return;
+			if (settled || aborted) return;
 			if (chunk.length >= MAX_STDERR_BYTES) {
 				stderrBuffer = chunk.subarray(chunk.length - MAX_STDERR_BYTES);
 				return;
@@ -314,29 +332,35 @@ function runProcess(request: ProcessRequest): Promise<{ stdout: Buffer; stderr: 
 				: combined;
 		});
 		child.on("error", (error: NodeJS.ErrnoException) => {
-			finish(() => reject(new ProcessFailure(
-				"spawn", null, null, Buffer.alloc(0), stderrBuffer.toString("utf8"), error.code ?? null,
-			)));
+			finish(() => reject(signal?.aborted
+				? signal.reason
+				: new ProcessFailure(
+					"spawn", null, null, Buffer.alloc(0), stderrBuffer.toString("utf8"), error.code ?? null,
+				)));
 		});
-		child.on("close", (code, signal) => {
+		child.on("close", (code, childSignal) => {
 			if (settled) return;
 			const stdout = Buffer.concat(stdoutChunks);
 			const stderr = stderrBuffer.toString("utf8");
-			if (timedOut) {
-				finish(() => reject(new ProcessFailure("timeout", code, signal, stdout, stderr)));
+			if (aborted || signal?.aborted) {
+				finish(() => reject(signal?.reason));
+			} else if (timedOut) {
+				finish(() => reject(new ProcessFailure("timeout", code, childSignal, stdout, stderr)));
 			} else if (stdoutExceeded) {
-				finish(() => reject(new ProcessFailure("stdout-limit", code, signal, stdout, stderr)));
+				finish(() => reject(new ProcessFailure("stdout-limit", code, childSignal, stdout, stderr)));
 			} else if (code !== 0) {
-				finish(() => reject(new ProcessFailure("exit", code, signal, stdout, stderr)));
+				finish(() => reject(new ProcessFailure("exit", code, childSignal, stdout, stderr)));
 			} else {
 				finish(() => resolve({ stdout, stderr }));
 			}
 		});
 		timer = setTimeout(() => {
-			if (settled || timedOut) return;
+			if (settled || timedOut || aborted) return;
 			timedOut = true;
 			kill();
 		}, request.timeoutMs);
+		signal?.addEventListener("abort", onAbort, { once: true });
+		if (signal?.aborted) onAbort();
 		if (request.stdin !== undefined && child.stdin) {
 			child.stdin.on("error", () => { /* 子进程提前退出时忽略 EPIPE */ });
 			child.stdin.end(Buffer.from(request.stdin.buffer, request.stdin.byteOffset, request.stdin.byteLength));
@@ -486,29 +510,53 @@ export async function recognizeMaterialImage(
 	format: MaterialImageFormat,
 	options: MaterialMediaOptions = {},
 ): Promise<{ text: string }> {
+	const signal = options.signal;
+	signal?.throwIfAborted();
 	assertLocalMediaAllowed();
 	if (bytes.byteLength === 0) throw new MaterialMediaError("图片文件是空的。", 400, "invalid-media");
 	if (detectImageFormat(bytes) !== format) {
 		throw new MaterialMediaError("图片格式与扩展名不符，仅支持 PNG、JPG/JPEG 和 WEBP。", 400, "invalid-media");
 	}
 	const config = readTesseractConfig();
+	signal?.throwIfAborted();
 	return withMediaSlot(async () => {
 		const scratch = createScratchDir();
 		try {
+			signal?.throwIfAborted();
 			const timeoutMs = clampLimit(options.timeoutMs, DEFAULT_OCR_TIMEOUT_MS);
 			const maxStdoutBytes = clampLimit(options.maxOutputBytes, MAX_OCR_OUTPUT_BYTES);
-			// 最多两次独立 OCR（布局原图 + 一次回退或缩放重试），总等待有硬上限。
-			const deadline = Date.now() + timeoutMs * 2;
+			// timeoutMs 是整次识别（含布局回退与缩放重试）的总预算，不是单次进程预算。
+			const deadline = Date.now() + timeoutMs;
+			const remainingMs = () => deadline - Date.now();
+			const timeoutError = () => new MaterialMediaError(
+				"本机 OCR 识别超时。请尝试裁剪或压缩图片后重试，也可以把板书文字整理为 TXT/Markdown 导入。",
+				400,
+				"timeout",
+			);
+			const throwIfAborted = () => signal?.throwIfAborted();
 			const env = toolEnvironment(scratch);
-			const run = (args: string[], stdin: Uint8Array) => runProcess({
-				command: config.command,
-				args,
-				cwd: scratch,
-				env,
-				timeoutMs: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
-				maxStdoutBytes,
-				stdin,
-			});
+			const run = async (args: string[], stdin: Uint8Array): Promise<{ stdout: Buffer; stderr: string }> => {
+				throwIfAborted();
+				const remaining = remainingMs();
+				if (remaining <= 0) throw timeoutError();
+				try {
+					const result = await runProcess({
+						command: config.command,
+						args,
+						cwd: scratch,
+						env,
+						timeoutMs: Math.max(1, Math.min(timeoutMs, remaining)),
+						maxStdoutBytes,
+						stdin,
+						signal,
+					});
+					throwIfAborted();
+					return result;
+				} catch (error) {
+					throwIfAborted();
+					throw error;
+				}
+			};
 			const decodeOutput = (stdout: Buffer): string => {
 				try {
 					return new TextDecoder("utf-8", { fatal: true }).decode(stdout);
@@ -536,8 +584,10 @@ export async function recognizeMaterialImage(
 				try {
 					result = await run(buildOcrArgs(config, false), bytes);
 				} catch (error) {
+					throwIfAborted();
 					throw mapOcrFailure(error, config.lang);
 				}
+				throwIfAborted();
 				// Tesseract 在缺少某个语言包时可能仍以退出码 0 用剩余语言继续输出，
 				// 不能把这种静默降级当成功；中文缺失时直接给出可操作提示。
 				const languageError = missingLanguageError(config.lang, result.stderr);
@@ -551,8 +601,13 @@ export async function recognizeMaterialImage(
 			let layoutResult: { stdout: Buffer; stderr: string };
 			try {
 				layoutResult = await run(buildOcrArgs(config, true), bytes);
-			} catch {
-				// 布局模式不可用、超时或输出过大时回到原图普通 OCR。
+			} catch (error) {
+				throwIfAborted();
+				// 布局进程超时已耗尽整次识别预算，直接按超时失败，不再启动回退 OCR。
+				if (error instanceof ProcessFailure && error.reason === "timeout") throw mapOcrFailure(error, config.lang);
+				if (error instanceof MaterialMediaError) throw error;
+				if (remainingMs() <= 0) throw timeoutError();
+				// 布局模式不可用、输出过大或退出失败时回到原图普通 OCR。
 				return await runPlain();
 			}
 			const languageError = missingLanguageError(config.lang, layoutResult.stderr);
@@ -568,7 +623,10 @@ export async function recognizeMaterialImage(
 			let raw = layout.rawText;
 			if (hasLowConfidenceLargeLine(layout)) {
 				try {
+					throwIfAborted();
+					if (remainingMs() <= 0) return finishText(raw);
 					const resized = await resizeOcrImage(bytes, geometry);
+					throwIfAborted();
 					if (resized) {
 						const retry = await run(buildOcrArgs(config, true), resized.bytes);
 						const retryLayout = missingLanguageError(config.lang, retry.stderr)
@@ -580,14 +638,16 @@ export async function recognizeMaterialImage(
 						}
 					}
 				} catch {
-					// 缩放/二次识别失败（含格式不明、超时、输出超限）时保留原图 OCR。
+					// 取消必须向上传播；仅重试失败（含预算耗尽、格式不明、输出超限）保留原图 OCR。
+					throwIfAborted();
 				}
 			}
+			throwIfAborted();
 			return finishText(raw);
 		} finally {
 			removeScratchDir(scratch);
 		}
-	});
+	}, signal);
 }
 
 // ─── 视频字幕 / whisper.cpp ────────────────────────────────────────────────
@@ -884,10 +944,13 @@ interface WhisperContext {
 
 async function transcribeWithWhisper(context: WhisperContext): Promise<{ srt: string; origin: "whisper" }> {
 	const { scratch, inputPath, demuxer, ffmpegCommand, env, options } = context;
+	const signal = options.signal;
+	signal?.throwIfAborted();
 	const modelPath = resolveWhisperModel();
 	const whisperCommand = resolveToolCommand(process.env.LH_WHISPER_CMD, "whisper-cli");
 	const maxDuration = clampLimit(options.maxDurationSeconds, MAX_WHISPER_DURATION_SECONDS);
 	const maxAudioBytes = clampLimit(options.maxAudioBytes, MAX_WHISPER_AUDIO_BYTES);
+	signal?.throwIfAborted();
 
 	let audioResult: { stdout: Buffer; stderr: string };
 	try {
@@ -916,10 +979,13 @@ async function transcribeWithWhisper(context: WhisperContext): Promise<{ srt: st
 			timeoutMs: clampLimit(options.timeoutMs, DEFAULT_FFMPEG_AUDIO_TIMEOUT_MS),
 			maxStdoutBytes: maxAudioBytes,
 			inputFilePath: inputPath,
+			signal,
 		});
 	} catch (error) {
+		signal?.throwIfAborted();
 		throw mapFfmpegAudioFailure(error);
 	}
+	signal?.throwIfAborted();
 
 	let pcm: Buffer;
 	try {
@@ -946,9 +1012,11 @@ async function transcribeWithWhisper(context: WhisperContext): Promise<{ srt: st
 			"duration-limit",
 		);
 	}
+	signal?.throwIfAborted();
 
 	const audioPath = path.join(scratch, "audio.wav");
 	writeSecureFile(audioPath, buildPcmWav(pcm));
+	signal?.throwIfAborted();
 
 	const whisperOutputLimit = clampLimit(options.maxOutputBytes, MAX_SUBTITLE_OUTPUT_BYTES);
 	try {
@@ -959,10 +1027,13 @@ async function transcribeWithWhisper(context: WhisperContext): Promise<{ srt: st
 			env,
 			timeoutMs: clampLimit(options.timeoutMs, DEFAULT_WHISPER_TIMEOUT_MS),
 			maxStdoutBytes: whisperOutputLimit,
+			signal,
 		});
 	} catch (error) {
+		signal?.throwIfAborted();
 		throw mapWhisperFailure(error);
 	}
+	signal?.throwIfAborted();
 
 	const srtPath = path.join(scratch, "transcript.srt");
 	let stat: fs.Stats;
@@ -1004,6 +1075,7 @@ async function transcribeWithWhisper(context: WhisperContext): Promise<{ srt: st
 			"tool-failed",
 		);
 	}
+	signal?.throwIfAborted();
 	return { srt, origin: "whisper" };
 }
 
@@ -1016,6 +1088,8 @@ export async function extractMaterialVideo(
 	format: MaterialVideoFormat,
 	options: MaterialMediaOptions = {},
 ): Promise<{ srt: string; origin: "embedded-subtitle" | "whisper" }> {
+	const signal = options.signal;
+	signal?.throwIfAborted();
 	assertLocalMediaAllowed();
 	if (bytes.byteLength === 0 || !isSupportedVideoSignature(format, bytes)) {
 		throw new MaterialMediaError(
@@ -1024,14 +1098,17 @@ export async function extractMaterialVideo(
 			"invalid-media",
 		);
 	}
+	signal?.throwIfAborted();
 	return withMediaSlot(async () => {
 		const scratch = createScratchDir();
 		try {
+			signal?.throwIfAborted();
 			const inputPath = path.join(scratch, `input.${format}`);
 			writeSecureFile(inputPath, bytes);
 			const env = toolEnvironment(scratch);
 			const ffmpegCommand = resolveToolCommand(process.env.LH_FFMPEG_CMD, "ffmpeg");
 			const demuxer = VIDEO_DEMUXER[format];
+			signal?.throwIfAborted();
 
 			let subtitleAttempt: SubtitleAttempt;
 			try {
@@ -1054,19 +1131,24 @@ export async function extractMaterialVideo(
 					timeoutMs: clampLimit(options.timeoutMs, DEFAULT_FFMPEG_SUBTITLE_TIMEOUT_MS),
 					maxStdoutBytes: clampLimit(options.maxOutputBytes, MAX_SUBTITLE_OUTPUT_BYTES),
 					inputFilePath: inputPath,
+					signal,
 				});
+				signal?.throwIfAborted();
 				const decoded = decodeUtf8Strict(result.stdout, "提取出的视频字幕");
 				subtitleAttempt = hasSubtitleCues(decoded)
 					? { kind: "ok", srt: stripBom(decoded) }
 					: { kind: "no-usable" };
 			} catch (error) {
+				signal?.throwIfAborted();
 				subtitleAttempt = mapFfmpegSubtitleFailure(error);
 			}
+			signal?.throwIfAborted();
 
 			if (subtitleAttempt.kind === "ok") {
 				return { srt: subtitleAttempt.srt, origin: "embedded-subtitle" };
 			}
 			if (subtitleAttempt.kind === "fatal") throw subtitleAttempt.error;
+			signal?.throwIfAborted();
 			return await transcribeWithWhisper({
 				scratch,
 				inputPath,
@@ -1078,5 +1160,5 @@ export async function extractMaterialVideo(
 		} finally {
 			removeScratchDir(scratch);
 		}
-	});
+	}, signal);
 }

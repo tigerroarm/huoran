@@ -112,6 +112,8 @@ fs.appendFileSync(markerPath, JSON.stringify({
   args,
   stdinLength: input.length,
   png: isPng ? { width: input.readUInt32BE(16), height: input.readUInt32BE(20) } : null,
+  pid: process.pid,
+  cwd: process.cwd(),
 }) + "\\n");
 if (layout) process.exit(1);
 const output = outputs[Math.min(plainIndex, outputs.length - 1)];
@@ -119,7 +121,10 @@ if (output === null || output === undefined) {
   process.stderr.write("synthetic OCR failure\\n");
   process.exit(1);
 }
-if (output === "__EMPTY__") {
+if (output === "__HANG__") {
+  process.stderr.write("synthetic-secret-stderr /private/tool-path/should-not-leak\\n");
+  setInterval(() => {}, 1000);
+} else if (output === "__EMPTY__") {
   process.stdout.write("   \\n\\f\\n");
 } else {
   process.stdout.write(output + "\\n");
@@ -136,6 +141,8 @@ function readMarker(marker: string): Array<{
 	args: string[];
 	stdinLength: number;
 	png: { width: number; height: number } | null;
+	pid: number;
+	cwd: string;
 }> {
 	if (!fs.existsSync(marker)) return [];
 	return fs.readFileSync(marker, "utf8")
@@ -147,7 +154,26 @@ function readMarker(marker: string): Array<{
 			args: string[];
 			stdinLength: number;
 			png: { width: number; height: number } | null;
+			pid: number;
+			cwd: string;
 		});
+}
+
+async function waitForMarker(marker: string, count: number, timeoutMs = 5000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (readMarker(marker).length < count && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	assert.ok(readMarker(marker).length >= count, "假 OCR 应已启动并写入标记");
+}
+
+function materialEntries(): string[] {
+	const dir = path.join(dataDir, "huoran", "materials");
+	try {
+		return fs.readdirSync(dir).sort();
+	} catch {
+		return [];
+	}
 }
 
 interface PublicMaterial {
@@ -167,10 +193,14 @@ interface MaterialDetail {
 	error?: string;
 }
 
-async function upload(name: string, bytes: Uint8Array) {
+async function upload(name: string, bytes: Uint8Array, signal?: AbortSignal) {
 	const form = new FormData();
 	form.append("file", new File([new Uint8Array(bytes)], name));
-	const response = await POST(new Request("http://localhost/api/huoran/materials", { method: "POST", body: form }));
+	const response = await POST(new Request("http://localhost/api/huoran/materials", {
+		method: "POST",
+		body: form,
+		...(signal ? { signal } : {}),
+	}));
 	const body = await response.json() as { material?: PublicMaterial; error?: string };
 	return { response, body };
 }
@@ -498,6 +528,43 @@ it("扫描 PDF 缺失配置给出可解决提示，显式启用缺工具失败�
 		assert.match(rejected.body.error ?? "", new RegExp(`${MAX_PDF_OCR_PAGES}`));
 	});
 	assert.deepEqual(await listMaterialIds(), beforeFailure);
+});
+
+it("扫描 PDF 上传预取消不启动工具，运行中取消终止 OCR 子进程、不落半件且不泄露路径或 stderr", { skip: unsupportedShebang, timeout: 20000 }, async () => {
+	const pdf = tinyPdf([{ image: true }, { image: true }]);
+	const { tool: unusedTool, marker: unusedMarker } = writeFakeTesseract("cancel-unused", ["不应启动"]);
+	const before = materialEntries();
+	const preController = new AbortController();
+	const preReason = new Error("pre cancelled upload /private/pre-path");
+	preController.abort(preReason);
+	await withEnv({ LH_TESSERACT_CMD: unusedTool }, async () => {
+		const { response, body } = await upload("预取消扫描.pdf", pdf, preController.signal);
+		assert.equal(response.status, 499);
+		assert.match(body.error ?? "", /中止/);
+		assert.doesNotMatch(body.error ?? "", /private\/pre-path|不能泄露/);
+	});
+	assert.equal(readMarker(unusedMarker).length, 0);
+	assert.deepEqual(materialEntries(), before);
+
+	const { tool, marker } = writeFakeTesseract("cancel-scan", ["第一页已识别", "__HANG__"]);
+	await withEnv({ LH_TESSERACT_CMD: tool }, async () => {
+		const controller = new AbortController();
+		const reason = new Error("cancel active scan /private/tool-path/should-not-leak");
+		const pending = upload("取消扫描.pdf", pdf, controller.signal);
+		await waitForMarker(marker, 2);
+		controller.abort(reason);
+		const { response, body } = await pending;
+		assert.equal(response.status, 499);
+		assert.match(body.error ?? "", /中止/);
+		assert.doesNotMatch(body.error ?? "", /private\/tool-path|synthetic-secret-stderr|synthetic OCR/);
+		const entries = readMarker(marker);
+		assert.equal(entries.length, 2, "取消后不得继续识别后续页面");
+		for (const entry of entries) {
+			assert.throws(() => process.kill(entry.pid, 0), /ESRCH/, "取消后 OCR 子进程应被终止");
+			assert.equal(fs.existsSync(entry.cwd), false, "取消后临时目录应清理");
+		}
+	});
+	assert.deepEqual(materialEntries(), before, "运行中取消不得写入资料目录或临时目录");
 });
 
 it("整个 PDF OCR 测试过程未发起任何网络请求", () => {

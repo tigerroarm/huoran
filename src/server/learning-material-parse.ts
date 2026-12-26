@@ -61,6 +61,11 @@ export interface ParsedLearningMaterial {
 	pdfOcr?: PdfOcrMetadata;
 }
 
+export interface ParseLearningMaterialOptions {
+	/** 可选取消信号；取消后停止本机工具、重试并释放资源，不返回半成品。 */
+	signal?: AbortSignal;
+}
+
 export class LearningMaterialError extends Error {
 	constructor(message: string, public readonly status = 400) {
 		super(message);
@@ -785,7 +790,9 @@ function composePdfOcrText(
 async function ocrPdfPages(
 	bytes: Uint8Array,
 	pageNumbers: readonly number[],
+	externalSignal?: AbortSignal,
 ): Promise<Map<number, string>> {
+	externalSignal?.throwIfAborted();
 	const results = new Map<number, string>();
 	const controller = new AbortController();
 	const timeoutError = () => new LearningMaterialError(
@@ -794,7 +801,12 @@ async function ocrPdfPages(
 	);
 	const timer = setTimeout(() => controller.abort(timeoutError()), PDF_OCR_TIMEOUT_MS);
 	timer.unref?.();
-	const throwIfTimedOut = () => {
+	const onExternalAbort = () => controller.abort(externalSignal?.reason);
+	externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+	if (externalSignal?.aborted) onExternalAbort();
+	const throwIfAborted = () => {
+		// 调用方取消优先于文档超时，保留调用方的取消原因。
+		externalSignal?.throwIfAborted();
 		if (!controller.signal.aborted) return;
 		const reason = controller.signal.reason;
 		throw reason instanceof LearningMaterialError ? reason : timeoutError();
@@ -806,33 +818,35 @@ async function ocrPdfPages(
 		try {
 			opened = await openPdfBytes(bytes.slice(), controller.signal);
 		} catch {
-			throwIfTimedOut();
+			throwIfAborted();
 			throw new LearningMaterialError("无法读取这份 PDF，文件可能已损坏或加密。", 400);
 		}
+		throwIfAborted();
 		if (!opened) throw new LearningMaterialError("无法读取这份 PDF，文件可能已损坏或加密。", 400);
 		const document = opened.doc;
 		for (const pageNumber of pageNumbers) {
-			throwIfTimedOut();
+			throwIfAborted();
 			if (remainingMs() <= 0) throw timeoutError();
 			let page: Awaited<ReturnType<typeof document.getPage>>;
 			try {
 				page = await document.getPage(pageNumber);
 			} catch {
-				throwIfTimedOut();
+				throwIfAborted();
 				throw new LearningMaterialError(`扫描版 PDF 第 ${pageNumber} 页读取失败，无法完成本机 OCR。请检查文件是否完整，或拆分后重试。`, 400);
 			}
+			throwIfAborted();
 			let png: Buffer;
 			try {
-				throwIfTimedOut();
+				throwIfAborted();
 				png = await renderOpenPdfPage(
 					page,
 					{ dpi: PDF_OCR_DPI, fitLongSide: PDF_OCR_MAX_PAGE_SIDE },
 					controller.signal,
 				);
-				throwIfTimedOut();
+				throwIfAborted();
 			} catch (error) {
+				throwIfAborted();
 				if (error instanceof LearningMaterialError) throw error;
-				throwIfTimedOut();
 				throw new LearningMaterialError(`扫描版 PDF 第 ${pageNumber} 页渲染失败，无法完成本机 OCR。请检查文件是否完整，或拆分后重试。`, 400);
 			} finally {
 				try { page.cleanup(); } catch { /* 页面已失效时仍继续释放文档 */ }
@@ -840,14 +854,19 @@ async function ocrPdfPages(
 			const remaining = remainingMs();
 			if (remaining <= 0) throw timeoutError();
 			try {
-				// 单页超时不超过文档剩余预算；识别器只允许收紧上限。
-				const { text } = await recognizeMaterialImage(png, "png", { timeoutMs: remaining });
-				throwIfTimedOut();
+				// 单页识别预算不超过文档剩余总预算；识别器内部重试也只能在总预算内。
+				const { text } = await recognizeMaterialImage(png, "png", {
+					timeoutMs: remaining,
+					signal: controller.signal,
+				});
+				throwIfAborted();
 				results.set(pageNumber, text);
 			} catch (error) {
+				throwIfAborted();
+				if (remainingMs() <= 0) throw timeoutError();
 				if (error instanceof LearningMaterialError) throw error;
-				throwIfTimedOut();
 				if (error instanceof MaterialMediaError) {
+					if (error.code === "timeout") throw timeoutError();
 					// 空白页或照片中确实没有文字：保留页码并明确标记未识别，不编造内容；
 					// 工具缺失/超时/输出超限等请求级失败仍会中止整次导入，不落半份数据。
 					if (error.code === "no-text") continue;
@@ -862,10 +881,11 @@ async function ocrPdfPages(
 				);
 			}
 		}
-		throwIfTimedOut();
+		throwIfAborted();
 		return results;
 	} finally {
 		clearTimeout(timer);
+		externalSignal?.removeEventListener("abort", onExternalAbort);
 		if (opened) {
 			try {
 				await opened.task.destroy();
@@ -879,7 +899,9 @@ async function ocrPdfPages(
 async function parsePdfWithOcr(
 	bytes: Uint8Array,
 	pages: readonly PdfPage[],
+	signal?: AbortSignal,
 ): Promise<{ text: string; recognized: number }> {
+	signal?.throwIfAborted();
 	const pending = pages.filter((page) => page.kind !== "text" || !page.markdown.trim());
 	const ocrPages = pending.filter((page) => page.kind === "image-only").map((page) => page.number);
 	if (ocrPages.length > MAX_PDF_OCR_PAGES) {
@@ -888,20 +910,24 @@ async function parsePdfWithOcr(
 			400,
 		);
 	}
-	const ocrTexts = await ocrPdfPages(bytes, ocrPages);
+	const ocrTexts = await ocrPdfPages(bytes, ocrPages, signal);
+	signal?.throwIfAborted();
 	const text = composePdfOcrText(pages, ocrTexts);
 	if (text.length > MAX_SELECTED_TEXT_CHARS) fail("提取出的文本过长，无法保存在本地资料库中。", 413);
 	return { text, recognized: ocrTexts.size };
 }
 
-async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+async function parsePdf(bytes: Uint8Array, signal?: AbortSignal): Promise<ParsedLearningMaterial> {
+	signal?.throwIfAborted();
 	let converted: Awaited<ReturnType<typeof convertPdf>>;
 	try {
 		// pdfjs 会接管并清空传入的字节缓冲；原件还要原样落盘，必须交给它一份副本。
-		converted = await convertPdf(bytes.slice(), MAX_PDF_PAGES);
-	} catch {
+		converted = await convertPdf(bytes.slice(), MAX_PDF_PAGES, { signal });
+	} catch (error) {
+		signal?.throwIfAborted();
 		return fail("无法读取这份 PDF。");
 	}
+	signal?.throwIfAborted();
 	if (converted.kind === "unreadable") return fail("无法读取这份 PDF，文件可能已损坏或加密。");
 	if (converted.kind === "too-long") return fail("PDF 页数过多，最多支持 1,000 页。");
 	const pages = converted.pages;
@@ -911,7 +937,8 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
 		if (!hasImageOnly) return fail("这份 PDF 没有可提取的文字。");
 		// 纯扫描件优先本机逐页识别；未配置本机 Tesseract 且未显式开启时给出可解决的配置提示。
 		if (!pdfOcrExplicitlyEnabled() && !pdfOcrConfiguredLocally()) return fail(pdfOcrMissingConfigMessage());
-		const result = await parsePdfWithOcr(bytes, pages);
+		const result = await parsePdfWithOcr(bytes, pages, signal);
+		signal?.throwIfAborted();
 		if (result.recognized === 0) {
 			return fail("没有从这份扫描版 PDF 中识别出可用文字。请检查扫描是否清晰完整，或把页面导出为图片、TXT/Markdown 后重试。");
 		}
@@ -919,11 +946,13 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedLearningMaterial> {
 	}
 	// 混排 PDF 仅在显式 LH_PDF_OCR=1 时补识别缺少文本的扫描页，不去碰已有文本页。
 	if (pdfOcrExplicitlyEnabled() && hasImageOnly) {
-		const result = await parsePdfWithOcr(bytes, pages);
+		const result = await parsePdfWithOcr(bytes, pages, signal);
+		signal?.throwIfAborted();
 		return { kind: "pdf", text: result.text, pdfOcr: { pageCount: pages.length } };
 	}
 	const text = joinPages(pages);
 	if (text.length > MAX_SELECTED_TEXT_CHARS) fail("提取出的文本过长，无法保存在本地资料库中。", 413);
+	signal?.throwIfAborted();
 	return { kind: "pdf", text };
 }
 
@@ -946,37 +975,54 @@ function failMediaError(error: unknown): never {
 	throw error;
 }
 
-async function parseImage(format: Parameters<typeof recognizeMaterialImage>[1], bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+async function parseImage(
+	format: Parameters<typeof recognizeMaterialImage>[1],
+	bytes: Uint8Array,
+	signal?: AbortSignal,
+): Promise<ParsedLearningMaterial> {
+	signal?.throwIfAborted();
 	try {
-		const { text } = await recognizeMaterialImage(bytes, format);
+		const { text } = await recognizeMaterialImage(bytes, format, { signal });
+		signal?.throwIfAborted();
 		return { kind: "image", text: `${OCR_REVIEW_NOTICE}\n\n${text}` };
 	} catch (error) {
+		signal?.throwIfAborted();
 		return failMediaError(error);
 	}
 }
 
-async function parseVideo(format: MaterialVideoFormat, bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+async function parseVideo(format: MaterialVideoFormat, bytes: Uint8Array, signal?: AbortSignal): Promise<ParsedLearningMaterial> {
+	signal?.throwIfAborted();
 	try {
-		const extracted = await extractMaterialVideo(bytes, format);
+		const extracted = await extractMaterialVideo(bytes, format, { signal });
+		signal?.throwIfAborted();
 		const cues = parseSubtitleCues(extracted.srt, "srt");
 		if (cues.length === 0) fail("视频中没有找到可提取的字幕内容。请导入 SRT/VTT 字幕文件（长视频建议直接导入 SRT/VTT）。");
 		const body = cues.join("\n\n");
 		// 只有本机语音转写需要待核对；内嵌文本字幕是原文提取，不额外标注。
 		const text = extracted.origin === "whisper" ? `${TRANSCRIPT_REVIEW_NOTICE}\n\n${body}` : body;
+		signal?.throwIfAborted();
 		return { kind: "video", text };
 	} catch (error) {
+		signal?.throwIfAborted();
 		return failMediaError(error);
 	}
 }
 
 /** 按字节头 + 扩展名识别并提取资料，所有转换都在本机进程内完成。 */
-export async function parseLearningMaterialFile(fileName: string, bytes: Uint8Array): Promise<ParsedLearningMaterial> {
+export async function parseLearningMaterialFile(
+	fileName: string,
+	bytes: Uint8Array,
+	options: ParseLearningMaterialOptions = {},
+): Promise<ParsedLearningMaterial> {
+	const signal = options.signal;
+	signal?.throwIfAborted();
 	if (bytes.byteLength === 0) fail("文件是空的。");
 	if (bytes.byteLength > MAX_MATERIAL_FILE_BYTES) fail("文件过大，最大 25 MiB。", 413);
 	const ext = fileExtension(fileName);
 	const isPdf = bytes.length >= 5
 		&& bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
-	if (isPdf || ext === ".pdf") return parsePdf(bytes);
+	if (isPdf || ext === ".pdf") return parsePdf(bytes, signal);
 	if (ext === ".docx") return parseDocx(bytes);
 	if (ext === ".pptx") return parsePptx(bytes);
 	if (ext === ".html" || ext === ".htm") return parseHtml(bytes);
@@ -990,10 +1036,10 @@ export async function parseLearningMaterialFile(fileName: string, bytes: Uint8Ar
 		if (!isSupportedVideoSignature(videoFormat, bytes)) {
 			fail("不是有效的 MP4/MOV/WebM/MKV 视频，或扩展名与文件内容不符。");
 		}
-		return parseVideo(videoFormat, bytes);
+		return parseVideo(videoFormat, bytes, signal);
 	}
 	const imageFormat = detectImageFormat(bytes);
-	if (imageFormat) return parseImage(imageFormat, bytes);
+	if (imageFormat) return parseImage(imageFormat, bytes, signal);
 	if (IMAGE_EXTENSIONS.has(ext)) fail("图片文件格式无效或已损坏，仅支持 PNG、JPG/JPEG 和 WEBP。");
 	return fail("不支持这种文件格式。支持 PDF、Markdown、TXT、SRT、VTT、HTML、DOCX、PPTX、PNG/JPG/JPEG/WEBP 图片及 MP4/MOV/WebM/MKV 视频。");
 }
