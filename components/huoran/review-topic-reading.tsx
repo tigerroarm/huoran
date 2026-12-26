@@ -25,6 +25,8 @@ import {
 
 const EXCERPT_LINE_LIMIT = 160;
 const EXCERPT_MAX_LINES = 3;
+/** 标题行与首段之间允许跳过的排版空行上限，避免跨大段空白抓到无关内容。 */
+const HEADING_LEAD_BLANK_LIMIT = 3;
 
 interface ExcerptLine {
 	lineNo: number;
@@ -37,6 +39,8 @@ interface Excerpt {
 	sectionTitle?: string;
 	lines: ExcerptLine[];
 	truncated: boolean;
+	/** 锚点只是章节标题且本节没抓到正文时，不能仅凭标题就允许记录“已理解”。 */
+	headingOnly: boolean;
 }
 
 type ReadingState =
@@ -64,14 +68,15 @@ function truncateExcerptLine(content: string): { text: string; truncated: boolea
 }
 
 /**
- * 只截取锚点所在的一个短段：从引用行开始，遇到空行、下一页标记或下一节标题即停，
- * 并限制行数与单行显示长度，避免把下一节内容串进摘录。
+ * 只截取锚点所在的一个短段：正文锚点从引用行开始，遇到空行、下一页标记或下一节标题即停；
+ * 标题锚点先保留标题，跳过标题后合理有限的空行抓到本节首段，但同样不跨页、不进入下一节。
+ * 限制行数与单行显示长度，避免把下一节内容串进摘录。
  */
 function buildExcerpt(
 	sections: readonly MaterialSection[],
 	parsed: ParsedMaterialDocument,
 	anchorLine: number,
-): { lines: ExcerptLine[]; truncated: boolean } {
+): { lines: ExcerptLine[]; truncated: boolean; headingOnly: boolean } {
 	const nextSectionLine = sections
 		.map((section) => section.line)
 		.filter((line) => Number.isInteger(line) && line > anchorLine)
@@ -80,20 +85,42 @@ function buildExcerpt(
 		parsed.totalLines,
 		nextSectionLine !== undefined ? Math.max(anchorLine, nextSectionLine - 1) : parsed.totalLines,
 	);
+	const headingAnchor = sections.some(
+		(section) => section.line === anchorLine && section.title.trim().length > 0,
+	);
 	const lines: ExcerptLine[] = [];
 	let truncated = false;
-	for (let lineNo = anchorLine; lineNo <= endLimit && lines.length < EXCERPT_MAX_LINES; lineNo += 1) {
+	const pushLine = (lineNo: number, raw: string) => {
+		const display = truncateExcerptLine(raw);
+		if (display.truncated) truncated = true;
+		lines.push({ lineNo, content: display.text });
+	};
+
+	let cursor = anchorLine;
+	if (headingAnchor) {
+		const headingRaw = parsed.lines[anchorLine - 1] ?? "";
+		if (headingRaw.trim() !== "") pushLine(anchorLine, headingRaw);
+		cursor = anchorLine + 1;
+		let skippedBlanks = 0;
+		while (cursor <= endLimit && skippedBlanks < HEADING_LEAD_BLANK_LIMIT) {
+			if (parsed.pageBreakAtLine.has(cursor)) break;
+			if ((parsed.lines[cursor - 1] ?? "").trim() !== "") break;
+			skippedBlanks += 1;
+			cursor += 1;
+		}
+	}
+
+	for (let lineNo = cursor; lineNo <= endLimit && lines.length < EXCERPT_MAX_LINES; lineNo += 1) {
 		if (parsed.pageBreakAtLine.has(lineNo)) {
 			if (lines.length > 0) break;
 			continue;
 		}
 		const raw = parsed.lines[lineNo - 1] ?? "";
 		if (raw.trim() === "") break;
-		const display = truncateExcerptLine(raw);
-		if (display.truncated) truncated = true;
-		lines.push({ lineNo, content: display.text });
+		pushLine(lineNo, raw);
 	}
-	return { lines, truncated };
+	const headingOnly = headingAnchor && !lines.some((line) => line.lineNo !== anchorLine);
+	return { lines, truncated, headingOnly };
 }
 
 export interface ReviewTopicReadingProps {
@@ -216,6 +243,7 @@ export function ReviewTopicReading({
 					...(section?.title ? { sectionTitle: section.title } : {}),
 					lines: built.lines,
 					truncated: built.truncated,
+					headingOnly: built.headingOnly,
 				},
 			});
 		} catch {
@@ -232,6 +260,8 @@ export function ReviewTopicReading({
 
 	const handleUnderstood = async () => {
 		if (understoodInFlightRef.current || generating) return;
+		// 只读到标题（本章节没有正文）时不能记录“已理解”。
+		if (reading.status !== "ready" || reading.excerpt.headingOnly) return;
 		const seq = ++understoodSeqRef.current;
 		understoodInFlightRef.current = true;
 		setUnderstood({ status: "saving" });
@@ -305,35 +335,41 @@ export function ReviewTopicReading({
 						)}
 					</div>
 				</div>
-				<div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-					<p className="min-w-0 text-xs leading-relaxed text-[var(--text-secondary)]">
-						看完这一节后，可记录为「开始理解」：只保存学习进度，不计掌握、不增加分数。
+				{excerpt.headingOnly ? (
+					<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+						这一节目前只有标题，没有可读正文；不会仅凭标题记录「开始理解」，请查看完整原文后再决定是否自测。
 					</p>
-					{understood.status === "saved" ? (
-						<p
-							role="status"
-							data-testid="review-understood-status"
-							className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--semantic-mastered)]"
-						>
-							<CheckCircle2Icon className="size-3.5" /> 已记录「开始理解」，可以生成练习题自测。
+				) : (
+					<div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+						<p className="min-w-0 text-xs leading-relaxed text-[var(--text-secondary)]">
+							看完这一节后，可记录为「开始理解」：只保存学习进度，不计掌握、不增加分数。
 						</p>
-					) : (
-						<Button
-							type="button"
-							data-testid="review-understood-btn"
-							className="min-h-11 sm:min-h-9"
-							disabled={understood.status === "saving" || generating}
-							onClick={() => void handleUnderstood()}
-						>
-							{understood.status === "saving" ? (
-								<Loader2Icon className="size-4 animate-spin" />
-							) : (
-								<CheckCircle2Icon className="size-4" />
-							)}
-							我已理解，准备自测
-						</Button>
-					)}
-				</div>
+						{understood.status === "saved" ? (
+							<p
+								role="status"
+								data-testid="review-understood-status"
+								className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--semantic-mastered)]"
+							>
+								<CheckCircle2Icon className="size-3.5" /> 已记录「开始理解」，可以生成练习题自测。
+							</p>
+						) : (
+							<Button
+								type="button"
+								data-testid="review-understood-btn"
+								className="min-h-11 sm:min-h-9"
+								disabled={understood.status === "saving" || generating}
+								onClick={() => void handleUnderstood()}
+							>
+								{understood.status === "saving" ? (
+									<Loader2Icon className="size-4 animate-spin" />
+								) : (
+									<CheckCircle2Icon className="size-4" />
+								)}
+								我已理解，准备自测
+							</Button>
+						)}
+					</div>
+				)}
 				{understood.status === "error" && (
 					<p
 						role="alert"

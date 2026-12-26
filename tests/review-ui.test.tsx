@@ -896,6 +896,258 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		assert.equal(materialGets.length, 1, "保存进度不重复拉取资料");
 	});
 
+	it("真实教材的章节标题锚点跳过空行抓本节首段，不串入下一节", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-linalg", line: 3, revision: "rev_linalg_1" },
+		});
+		const text = [
+			"# 线性代数入门",
+			"",
+			"## 矩阵乘法",
+			"",
+			"若矩阵 A 的列数等于矩阵 B 的行数，则 AB 的第 i 行第 j 列等于 A 的第 i 行与 B 的第 j 列对应元素乘积之和。",
+			"",
+			"## 矩阵转置",
+			"",
+			"把矩阵的行与列互换得到转置矩阵，这一段不能串入上一节摘录。",
+		].join("\n");
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: {
+							id: "mat-linalg",
+							title: "线性代数入门",
+							sections: [
+								{ title: "线性代数入门", line: 1 },
+								{ title: "矩阵乘法", line: 3 },
+								{ title: "矩阵转置", line: 7 },
+							],
+							size: 512,
+						},
+						text,
+						sourceRevision: "rev_linalg_1",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			commands.push(JSON.parse(String(init.body)) as TestLearningCommand);
+			return Response.json({ courseId: "c1" });
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		const reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /矩阵乘法/);
+		assert.match(reading.textContent ?? "", /若矩阵 A 的列数等于矩阵 B 的行数/);
+		const headingLine = document.querySelector('[data-testid="review-reading-line-3"]');
+		assert.ok(headingLine, "保留章节标题行");
+		assert.match(headingLine.className, /ring-1/, "高亮章节锚点行");
+		assert.ok(document.querySelector('[data-testid="review-reading-line-5"]'), "跳过空行抓到本节首段正文");
+		assert.equal(document.querySelector('[data-testid="review-reading-line-7"]'), null, "不得串入下一节标题");
+		assert.ok(!(reading.textContent ?? "").includes("把矩阵的行与列互换"), "不得串入下一节正文");
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink);
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-linalg&line=3&revision=rev_linalg_1");
+		assert.ok(document.querySelector('[data-testid="review-understood-btn"]'), "看到本节正文后才提供已理解");
+		await click('[data-testid="review-understood-btn"]');
+		assert.deepEqual(commands, [{ action: "understood", topicId: "t4" }]);
+	});
+
+	it("章节标题独占且邻节无正文时只展示标题与全文入口，不提供已理解", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-heading-only", line: 3, revision: "rev_heading_1" },
+		});
+		const text = [
+			"# 线性代数入门",
+			"",
+			"## 矩阵乘法",
+			"",
+			"## 矩阵转置",
+			"",
+			"把矩阵的行与列互换，邻节正文不应展示。",
+		].join("\n");
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: {
+							id: "mat-heading-only",
+							title: "线性代数入门",
+							sections: [
+								{ title: "线性代数入门", line: 1 },
+								{ title: "矩阵乘法", line: 3 },
+								{ title: "矩阵转置", line: 5 },
+							],
+							size: 256,
+						},
+						text,
+						sourceRevision: "rev_heading_1",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			commands.push(JSON.parse(String(init.body)) as TestLearningCommand);
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		const reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.match(reading.textContent ?? "", /矩阵乘法/);
+		assert.match(reading.textContent ?? "", /只有标题/);
+		assert.ok(document.querySelector('[data-testid="review-reading-line-3"]'));
+		assert.equal(document.querySelector('[data-testid="review-reading-line-5"]'), null, "不得串入下一节标题");
+		assert.ok(!(reading.textContent ?? "").includes("把矩阵的行与列互换"));
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null, "不能只读标题就记已理解");
+		assert.equal(document.querySelector('[data-testid="review-understood-status"]'), null);
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink, "标题独占且无内容时仍有完整原文入口");
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-heading-only&line=3&revision=rev_heading_1");
+		assert.equal(commands.length, 0);
+	});
+
+	it("章节标题后遇下一页标记或过多空行时不跨页抓正文", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-page-break", line: 3, revision: "rev_page_1" },
+		});
+		const text = [
+			"# 线性代数入门",
+			"",
+			"## 矩阵乘法",
+			"",
+			"--- Page 2 ---",
+			"",
+			"若矩阵 A 的列数等于矩阵 B 的行数，下一页正文不应展示。",
+			"",
+			"## 矩阵转置",
+		].join("\n");
+		let materialText = text;
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: {
+							id: "mat-page-break",
+							title: "线性代数入门",
+							sections: [
+								{ title: "线性代数入门", line: 1 },
+								{ title: "矩阵乘法", line: 3 },
+								{ title: "矩阵转置", line: 9 },
+							],
+							size: 256,
+						},
+						text: materialText,
+						sourceRevision: "rev_page_1",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		let reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.ok(document.querySelector('[data-testid="review-reading-line-3"]'));
+		assert.equal(document.querySelector('[data-testid="review-reading-line-7"]'), null, "不得跨过下一页标记抓正文");
+		assert.ok(!(reading.textContent ?? "").includes("下一页正文不应展示"));
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+		assert.ok(document.querySelector('[data-testid="review-reading-full-link"]'));
+
+		materialText = [
+			"# 线性代数入门",
+			"",
+			"## 矩阵乘法",
+			"",
+			"",
+			"",
+			"",
+			"",
+			"若矩阵 A 的列数等于矩阵 B 的行数，空行过多时不应继续向前抓取。",
+			"",
+			"## 矩阵转置",
+		].join("\n");
+		await act(async () => {
+			root?.unmount();
+		});
+		root = undefined;
+		host?.remove();
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		reading = document.querySelector('[data-testid="review-topic-reading"]');
+		assert.ok(reading);
+		assert.ok(document.querySelector('[data-testid="review-reading-line-3"]'));
+		assert.ok(!(reading.textContent ?? "").includes("空行过多时不应继续向前抓取"));
+		assert.equal(document.querySelector('[data-testid="review-understood-btn"]'), null);
+	});
+
+	it("纯正文行锚点仍从引用行直接摘录并可记录理解", async () => {
+		const snapshot = makeRichSnapshot();
+		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
+			materialRef: { id: "mat-body-line", line: 5, revision: "rev_body_1" },
+		});
+		const text = [
+			"# 线性代数入门",
+			"",
+			"## 矩阵乘法",
+			"",
+			"若矩阵 A 的列数等于矩阵 B 的行数，则 AB 可以相乘。",
+			"",
+			"## 矩阵转置",
+		].join("\n");
+		const commands: TestLearningCommand[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			const url = String(input);
+			if (!init?.method || init.method === "GET") {
+				if (url.startsWith("/api/huoran/materials")) {
+					return Response.json({
+						material: {
+							id: "mat-body-line",
+							title: "线性代数入门",
+							sections: [
+								{ title: "线性代数入门", line: 1 },
+								{ title: "矩阵乘法", line: 3 },
+								{ title: "矩阵转置", line: 7 },
+							],
+							size: 256,
+						},
+						text,
+						sourceRevision: "rev_body_1",
+					});
+				}
+				return Response.json(snapshot);
+			}
+			commands.push(JSON.parse(String(init.body)) as TestLearningCommand);
+			return Response.json({});
+		};
+
+		await mount(<ReviewWorkspace initialQuery={{ topic: "t4" }} fetchImpl={fetchMock} />);
+		await click('[data-testid="review-read-section-btn"]');
+		const line5 = document.querySelector('[data-testid="review-reading-line-5"]');
+		assert.ok(line5);
+		assert.match(line5.className, /ring-1/, "高亮正文锚点行");
+		assert.match(line5.textContent ?? "", /若矩阵 A 的列数等于矩阵 B 的行数/);
+		assert.equal(document.querySelector('[data-testid="review-reading-line-3"]'), null, "正文锚点不反向展示标题行");
+		assert.equal(document.querySelector('[data-testid="review-reading-line-7"]'), null, "不串入下一节");
+		const fullLink = document.querySelector<HTMLAnchorElement>('[data-testid="review-reading-full-link"]');
+		assert.ok(fullLink);
+		assert.equal(fullLink.getAttribute("href"), "/materials?id=mat-body-line&line=5&revision=rev_body_1");
+		await click('[data-testid="review-understood-btn"]');
+		assert.deepEqual(commands, [{ action: "understood", topicId: "t4" }]);
+	});
+
 	it("教材摘录使用详情顶层版本校验，遇下一节或空行即停并截断长行", async () => {
 		const snapshot = makeRichSnapshot();
 		Object.assign(snapshot.topics.find((topic) => topic.id === "t4")!, {
