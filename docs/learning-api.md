@@ -54,9 +54,13 @@ await app.setPolicy({
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
 | 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷。`exam-refresh` 仅刷新未交卷且尚未锁定答案的试卷 |
 
-模拟考保留原有冻结题序。空白未交卷试卷可用 `exam-refresh`（SDK 为 `refreshExam(examId)`）按最新题库刷新：同一 `examId` 只在末尾追加新增题，保留原题号、原题序和开始时间；题库没有变化时原样返回（幂等）。已有锁定答案或已交卷时请求刷新返回 HTTP 409 和 `code: "exam_changed"`。
+课程包可为单选题提供 `errorPatterns`，与 `options` 逐项对应。正确项和无法判断错因的选项填空字符串，其他项用不超过 60 个字符的中文短语，如“漏乘内层导数”。只有答错后，作答记录才会返回所选项的 `errorPattern`。这个标签描述选项可能对应的误区，不能证明学生一定这样想过。
 
-`exam-save` 和 `exam-submit` 可选的 `expectedQuestionCount` 是请求方当前看到的试卷题目数量（SDK 分别通过 `saveExamAnswer` 的输入字段和 `submitExam` 的选项传入）。请求给了且与服务端试卷不一致时返回 HTTP 409 和 `code: "exam_changed"`；不传时保持历史行为。旧窗口看到该错误后应重新 `exam-get` 或 `exam-refresh` 取得最新卷面再操作。刷新本身不产生作答证据、统计或分数，交卷前仍不返回答案、解析与分数。
+主动指定 `variantOf` 时，出题器会把原题最近一次尚未独立订正的错误标签随题干发给所选模型，不附带作答历史或私人思路。新错项没有标签时不沿用旧标签。借提示答对后仍可针对上次的错因练习。
+
+还没锁定任何答案时，可用 `exam-refresh`（SDK 为 `refreshExam(examId)`）更新试卷。服务端将新题追加在末尾，保留原来的 `examId`、题号、顺序和开始时间。题库没有变化时原样返回。已有锁定答案或已交卷时，刷新请求返回 HTTP 409 和 `code: "exam_changed"`。
+
+`exam-save` 和 `exam-submit` 可带上当前窗口看到的题数 `expectedQuestionCount`。SDK 分别通过 `saveExamAnswer` 的输入字段和 `submitExam` 的选项传入。题数变化时返回 HTTP 409 和 `code: "exam_changed"`。保留本地草稿，用 `exam-get` 重取试卷，核对后再提交。刷新不产生作答证据或分数，交卷前也不会显示批改结果。
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。
 

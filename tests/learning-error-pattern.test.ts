@@ -281,7 +281,7 @@ test("答前快照、HTTP 投影、试卷与开始视图不泄露错因标签、
 test("定向变式只发送目标题最近未订正标签：更新、跨题隔离、提示不消除、独立订正后失效且不泄露隐私", async () => {
 	modelSettings();
 	const pack = makePack("定向变式", [
-		makeQuestion("目标原题题干", ["正确答案", "错误一", "错误二"], 0, ["", "旧错因标签", "新错因标签"]),
+		makeQuestion("目标原题题干", ["正确答案", "错误一", "错误二", "未知错因"], 0, ["", "旧错因标签", "新错因标签", ""]),
 		makeQuestion("别题原题题干", ["别题正确", "别题错误"], 0, ["", "别题错因标签"]),
 	]);
 	const courseId = localCommand({ action: "import", pack }, T0).courseId!;
@@ -362,4 +362,12 @@ test("定向变式只发送目标题最近未订正标签：更新、跨题隔�
 	assert.doesNotMatch(cleared.userText, /新错因标签|旧错因标签/);
 	const legacyStored = withFileLedger(store => store.question(cleared.questionId)!);
 	assert.equal("errorPatterns" in legacyStored, false, "模型沿用旧格式时仍能入库");
+
+	assert.equal(answerWrong(target.id, 1, correctedAt + 1000).errorPattern, "旧错因标签");
+	assert.equal(answerWrong(target.id, 3, correctedAt + 2000).errorPattern, undefined);
+	const unlabeled = await generate(
+		{ action: "generate", topicId, variantOf: target.id },
+		modelJson("没有标注的变式题六"),
+	);
+	assert.doesNotMatch(unlabeled.userText, /errorPattern|旧错因标签|新错因标签/, "最新错误没有标签时不能借用更早的错因");
 });

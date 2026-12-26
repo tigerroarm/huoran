@@ -122,8 +122,8 @@ function uncorrectedErrorPattern(store: LearningLedger, question: StoredQuestion
 	for (const attempt of store.attempts(question.topicId)) {
 		if (attempt.questionId !== question.id) continue;
 		if (!attempt.correct) {
-			const label = attempt.errorPattern?.trim();
-			if (label) pattern = label;
+			// 新选错的项未标注时，旧标签不足以解释这次选择。
+			pattern = attempt.errorPattern?.trim() || undefined;
 		} else if (attempt.assistance === "none") {
 			pattern = undefined;
 		}
