@@ -108,7 +108,9 @@ export function composeInstructions(kind: AgentKind, switches?: Record<string, b
 		.filter(Boolean)
 		.join("\n\n---\n\n");
 	if (!direct) return body;
-	return body + "\n\n## 直接答疑\n学生选择了问答。马上回答当前问题，接着他给出的步骤往下讲。缺少关键信息时只用一句话问清。不要启动入学诊断、制订课程计划或追加测验。学生主动要题时可用图文讲解里的自测题。";
+	return body + "\n\n## 直接答疑\n学生选择了问答。先看学生本轮允许讲到哪一步，明确的限制优先于所有默认讲解方式。"
+		+ "只要提示时，整条回复限一句简短的行动建议，只点出一个切入点，句号后立即结束。不写变形结果、代入、答案、追问或结束语，也不配图。"
+		+ "其他情况接着学生给出的步骤直接回答，缺少关键信息时只用一句话问清。不要启动入学诊断、制订课程计划或追加测验。学生主动要题时可用图文讲解里的自测题。";
 }
 
 // The switch-free source composition, cached per kind on first use. With
