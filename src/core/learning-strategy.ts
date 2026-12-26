@@ -256,7 +256,6 @@ function pickQuestion(
 interface QuestionActivity {
 	at: number;
 	correct: boolean;
-	assistance: PlanningAttempt["assistance"];
 }
 
 interface SelectedQuestion {
@@ -296,7 +295,7 @@ function planReason(
 			}
 			if (!openErrors.includes(question.id)) {
 				if (openErrors.some((id) => recentQuestionIds.has(id))) {
-					return `有 ${count} 道未解决的错题，原题须相隔至少 24 小时再独立订正；本次先加练同一知识点，不计独立${suffix}`;
+					return `先加练同一知识点。原题间隔 24 小时后再独立订正${suffix}`;
 				}
 				if (recent?.correct) {
 					return `有 ${count} 道未解决的错题，所选题目 24 小时内已答对，重做不计独立；满 24 小时后再做${suffix}`;
@@ -417,7 +416,6 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 			latestByQuestion.set(attempt.questionId, {
 				at: attempt.at,
 				correct: attempt.correct,
-				assistance: attempt.assistance,
 			});
 		}
 	}

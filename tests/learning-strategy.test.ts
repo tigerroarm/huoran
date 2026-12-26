@@ -391,7 +391,8 @@ describe("planLearning", () => {
 		assert.equal(before[0]?.kind, "repair");
 		assert.match(before[0]?.reason ?? "", /同一知识点/);
 		assert.match(before[0]?.reason ?? "", /24 小时/);
-		assert.match(before[0]?.reason ?? "", /不计独立/);
+		assert.match(before[0]?.reason ?? "", /原题.*再独立订正/);
+		assert.doesNotMatch(before[0]?.reason ?? "", /不计独立/);
 		assert.doesNotMatch(before[0]?.reason ?? "", /先独立订正/);
 
 		for (const now of [wrongAt + DAY, wrongAt + DAY + 1]) {
@@ -481,6 +482,7 @@ describe("planLearning", () => {
 		];
 		const secondTopic = assessLearning(makeTopic(), secondHistory);
 		assert.equal(secondTopic.activeErrors, 1);
+		assert.equal(secondTopic.independentCorrect, 1, "新题独立答对算一次证据，不能代替原题订正");
 		const second = planLearning({
 			courses, topics: [secondTopic], questions, attempts: secondHistory,
 			minutes: 5, now: wrongAt + 3 * 3_600_000, date: "2026-01-01",
@@ -501,6 +503,20 @@ describe("planLearning", () => {
 		assert.equal(third[0]?.questionId, "wrong");
 		assert.match(third[0]?.reason ?? "", /刚答错/);
 		assert.match(third[0]?.reason ?? "", /不计独立/);
+
+		const nextDay = planLearning({
+			courses, topics: [thirdTopic], questions, attempts: thirdHistory,
+			minutes: 5, now: wrongAt + DAY, date: "2026-01-02",
+		});
+		assert.equal(nextDay[0]?.questionId, "wrong");
+		assert.match(nextDay[0]?.reason ?? "", /独立订正原错题/);
+		for (const assistance of ["hint", "solution", "repeat", "none"] as const) {
+			const result = assessLearning(makeTopic(), [
+				...thirdHistory,
+				makeAttempt({ at: wrongAt + DAY, questionId: "wrong", correct: true, assistance }),
+			]);
+			assert.equal(result.activeErrors, assistance === "none" ? 0 : 1);
+		}
 	});
 
 	it("只有同一道题时不谎称变式，刚答对且无新证据时让位给其他主题", () => {
