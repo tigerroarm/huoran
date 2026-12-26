@@ -83,6 +83,10 @@ NEXT_PUBLIC_SITE_URL=https://huoran.example.com
 
 图片识别使用 Tesseract，默认加载 `chi_sim+eng`。`LH_TESSERACT_CMD` 指定可执行文件，`LH_TESSDATA_DIR` 指定语言包目录，`LH_TESSERACT_LANG` 可修改识别语言。
 
+在「我的资料」导入纯扫描版 PDF 时，设置过 `LH_TESSERACT_CMD` 或 `LH_TESSDATA_DIR` 就会启用本机识别。若 Tesseract 已经在系统路径中，也可以直接设置 `LH_PDF_OCR=1`。这一开关还会对混排 PDF 中只有图像的页面补做识别，保留已有文字页。默认只提取混排文档的文字页。
+
+一次最多识别 20 个扫描页，渲染长边上限为 2000 像素，整份文档的识别限时 120 秒。扫描页多或超时时请分批导入。核对前请保留全部页码行，确认后才能搜索、整理大纲和建课。知识地图里的旧笔记导入仍只提取文字。
+
 视频先用 FFmpeg 提取文字字幕。需要语音转写时，设置 `LH_WHISPER_CMD` 指向 whisper.cpp 的 `whisper-cli`，并将 `LH_WHISPER_MODEL` 指向已下载的多语言模型文件。应用不会代为下载。容器部署时工具和语言包需要在容器内可用。也可以导入 SRT 或 VTT 字幕。
 
 ## 桌面版
