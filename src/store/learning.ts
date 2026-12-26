@@ -352,9 +352,9 @@ export class LearningLedger {
 		return courseId === undefined ? this.attempts() : this.#read<GradedAttempt>(
 			"SELECT body FROM attempts WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?) ORDER BY at, rowid", courseId);
 	}
+	/** 暂停只改变练习资格，已经发生的作答仍是当天的真实学习活动。 */
 	activitySince(since: number) {
-		return this.#db.prepare(`SELECT at FROM attempts WHERE at>=?
-			AND question_id NOT IN (SELECT question_id FROM paused_questions) ORDER BY at`)
+		return this.#db.prepare("SELECT at FROM attempts WHERE at>=? ORDER BY at")
 			.all(since).map(row => Number(row.at));
 	}
 	submit(attempt: GradedAttempt, newlyMastered: boolean) {

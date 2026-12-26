@@ -321,7 +321,7 @@ function inspectPausedQuestions(db, schemaVersion) {
 		const pausedAt = row.paused_at;
 		if (typeof questionId !== "string" || questionId.trim().length === 0
 			|| typeof pausedAt !== "number" || !Number.isSafeInteger(pausedAt)
-			|| pausedAt <= 0 || pausedAt > 8.64e15) {
+			|| pausedAt < 0 || pausedAt > 8.64e15) {
 			return { ok: false, issueCode: "invalid_paused_questions_rows" };
 		}
 		ids.add(questionId);

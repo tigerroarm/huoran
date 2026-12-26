@@ -143,12 +143,16 @@ test("八天旧错题暂停后退出排课/错题/统计与 FSRS，恢复按真�
 	assert.equal(store.schedule(topicBefore.id) !== undefined, true);
 
 	const pauseAt = T0 + 8 * DAY_MS;
+	const activity = store.activitySince(T0);
+	assert.deepEqual(activity, [T0]);
 	const snapshotBefore = learningSnapshot(store, { now: pauseAt - 1, timeZone: "Asia/Shanghai", minutes: 10 });
 	assert.equal(snapshotBefore.stats.openErrors, 1);
 	assert.equal(snapshotBefore.plan.some((task) => task.questionId === question.id && task.kind === "repair"), true);
 
 	const paused = run({ action: "pause-question", questionId: question.id, paused: true }, pauseAt);
 	assert.deepEqual(paused, { questionId: question.id, paused: true });
+	assert.deepEqual(store.activitySince(T0), activity, "暂停不能抹去真实答题日");
+	assert.deepEqual(store.activitySince(pauseAt), [], "点击暂停不计为学习活动");
 	const resetTopic = store.topic(question.topicId)!;
 	assert.equal(resetTopic.stage, "new");
 	assert.equal(resetTopic.attempts, 0);
@@ -188,6 +192,7 @@ test("八天旧错题暂停后退出排课/错题/统计与 FSRS，恢复按真�
 		paused: false,
 	});
 	assert.deepEqual(store.topic(topicBefore.id), topicBefore, "恢复按原时间重放回完全相同的知识点状态");
+	assert.deepEqual(store.activitySince(T0), activity, "恢复不产生新的学习活动");
 	assert.equal(store.schedule(topicBefore.id) !== undefined, true);
 	assert.equal(store.attempts(topicBefore.id).length, 1, "恢复不伪造或新增作答证据");
 	assert.equal(store.question(question.id)!.pausedAt, undefined);

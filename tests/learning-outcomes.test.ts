@@ -465,7 +465,7 @@ describe("v6 暂停题排除与真实 schema 兼容", () => {
 		createLearningDb(data, {
 			version: 6,
 			pausedQuestions: [
-				{ questionId: "q_paused_1", pausedAt: INSIDE_DEC23 },
+				{ questionId: "q_paused_1", pausedAt: 0 },
 				{ questionId: "q_paused_2", pausedAt: INSIDE_DEC27 },
 			],
 			attempts: [
