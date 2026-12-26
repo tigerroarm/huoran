@@ -11,6 +11,8 @@
  * 删除条目或清空记忆会连同 history 一起删掉，不保留隐私数据。
  */
 
+import type { LearningStage, LearningTopic } from "./learning.ts";
+
 export const MEMORY_VERSION = 1 as const;
 
 export type LearnerMemoryKind =
@@ -70,6 +72,15 @@ export interface LearnerMemoryRevision {
 	reason?: LearnerMemoryRevisionReason;
 }
 
+export interface LearnerMemoryPracticeSupersession {
+	/** 结构化练习知识点 id；只有按 conceptId 或唯一精确标题关联时才填写。 */
+	topicId: string;
+	stage: LearningStage;
+	/** 最近一次练习证据时间（Unix 毫秒，与 LearningTopic.lastAt 一致）。 */
+	at: number;
+	reason: string;
+}
+
 export interface LearnerMemoryEntry {
 	id: string;
 	kind: LearnerMemoryKind;
@@ -89,6 +100,12 @@ export interface LearnerMemoryEntry {
 	evidence?: LearnerMemoryEvidence;
 	/** 被替换掉的历史结论；仅审计用，不代表当前状态。 */
 	history?: LearnerMemoryRevision[];
+	/**
+	 * 只读视图派生：该结论已被更新的结构化练习证据推翻。
+	 * 只在服务端读取视图时计算，不写入 memory.json，也不能由 HTTP 请求指定；
+	 * 旧记录仍保留在 entries 里，学生仍可查看、修改或删除。
+	 */
+	supersededByPractice?: LearnerMemoryPracticeSupersession;
 }
 
 export interface LearnerProfile {
@@ -313,6 +330,72 @@ export function isVerifiedMastery(
 	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
 ): boolean {
 	return entry.kind === "strength" && isVerifiedMemoryEntry(entry);
+}
+
+function practiceSupersessionFor(
+	entry: LearnerMemoryEntry,
+	topic: LearningTopic,
+): LearnerMemoryPracticeSupersession | undefined {
+	const lastAt = topic.lastAt;
+	if (!lastAt || topic.attempts <= 0) return undefined;
+	// 学习者在练习证据之后亲手确认/修改的内容优先，不标成被练习推翻。
+	const confirmedByLearner = entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
+	if (confirmedByLearner) {
+		const updatedAt = Date.parse(entry.updatedAt);
+		if (Number.isFinite(updatedAt) && updatedAt > lastAt) return undefined;
+	}
+	const superseded = entry.kind === "strength"
+		? topic.stage !== "mastered"
+		: isStuckMemoryKind(entry.kind)
+			? topic.stage === "mastered" || topic.stage === "transfer" || topic.stage === "independent"
+			: false;
+	if (!superseded) return undefined;
+	return {
+		topicId: topic.id,
+		stage: topic.stage,
+		at: lastAt,
+		reason: text(topic.reason, 300) ?? "结构化练习证据已更新该知识点的掌握状态。",
+	};
+}
+
+/**
+ * 只读视图派生：为与结构化练习冲突的当前结论加 supersededByPractice 标记，
+ * 并为“标题与唯一知识点精确一致但缺 conceptId”的旧记忆补上可复用 conceptId。
+ * 只按 conceptId 或精确规范化标题唯一匹配，不语义猜测、不跨课程混用。
+ */
+export function annotateLearnerMemory(memory: LearnerMemory, topics: readonly LearningTopic[]): LearnerMemory {
+	const byConceptId = new Map<string, LearningTopic>();
+	const byTitle = new Map<string, LearningTopic[]>();
+	for (const topic of topics) {
+		const conceptKey = conceptIdKey(topic.id);
+		if (!byConceptId.has(conceptKey)) byConceptId.set(conceptKey, topic);
+		const title = normalizeMemoryTitle(topic.title);
+		if (!title) continue;
+		const list = byTitle.get(title);
+		if (list) list.push(topic);
+		else byTitle.set(title, [topic]);
+	}
+	const entries = memory.entries.map((entry): LearnerMemoryEntry => {
+		const { supersededByPractice: _ignored, ...base } = entry;
+		if (topics.length === 0) return base;
+		const conceptTopic = base.conceptId ? byConceptId.get(conceptIdKey(base.conceptId)) : undefined;
+		const titleMatches = byTitle.get(titleKey(base));
+		// 同名知识点出现在多个课程/条目时保持不确定，不能按标题猜着跨课程混合。
+		const titleTopic = titleMatches?.length === 1 ? titleMatches[0] : undefined;
+		const topic = conceptTopic ?? titleTopic;
+		if (!topic) return base;
+		const next: LearnerMemoryEntry = base.conceptId ? { ...base } : { ...base, conceptId: topic.id };
+		const supersession = practiceSupersessionFor(next, topic);
+		if (supersession) next.supersededByPractice = supersession;
+		return next;
+	});
+	return { ...memory, entries };
+}
+
+function withoutPracticeMarker(entry: LearnerMemoryEntry): LearnerMemoryEntry {
+	if (!entry.supersededByPractice) return entry;
+	const { supersededByPractice: _ignored, ...rest } = entry;
+	return rest;
 }
 
 function evidenceRank(entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "evidence" | "source">): number {
@@ -622,10 +705,11 @@ export function upsertMemoryEntry(
 ): LearnerMemory {
 	const entry = buildEntry(incoming, now);
 	// 更新同一概念时保留稳定 id 与 createdAt 在 merge 内处理。
+	// 写入结果始终是持久化形态，不携带服务端只读视图派生标记。
 	const entries = sortEntriesNewestFirst(mergeIntoEntries(memory.entries, entry, {
 		eventAt: now,
 		archiveIgnored: false,
-	}));
+	})).map(withoutPracticeMarker);
 	return {
 		...memory,
 		updatedAt: now,
@@ -660,7 +744,7 @@ export function removeLearnerMemoryEntry(
 	return {
 		...memory,
 		updatedAt: now,
-		entries: memory.entries.filter((entry) => entry.id !== id),
+		entries: memory.entries.filter((entry) => entry.id !== id).map(withoutPracticeMarker),
 	};
 }
 
@@ -742,7 +826,8 @@ interface ScoredEntry {
 }
 
 function selectContextEntries(memory: LearnerMemory, query: string): ScoredEntry[] {
-	const eligible = memory.entries.filter((entry) => entry.confidence >= 0.35);
+	// 模型/讲义提示词不消费被结构化练习证据推翻的旧结论。
+	const eligible = memory.entries.filter((entry) => entry.confidence >= 0.35 && !entry.supersededByPractice);
 	const queryTokens = tokenizeMemoryText(query);
 	if (queryTokens.length === 0) {
 		const selected: ScoredEntry[] = [];
@@ -811,7 +896,8 @@ function truncateLine(line: string, max: number): string {
  * 时保持按类型优先级的稳定摘要。
  */
 export function learnerMemoryContext(memory: LearnerMemory, query = ""): string {
-	if (memory.entries.length === 0 && Object.keys(memory.profile).length === 0) return "";
+	const activeEntries = memory.entries.filter((entry) => !entry.supersededByPractice);
+	if (activeEntries.length === 0 && Object.keys(memory.profile).length === 0) return "";
 	const titleLine = "# 学习记忆（只用来调整讲法，不要逐条复述给学生）";
 	const profile = [
 		memory.profile.name ? `称呼：${memory.profile.name}` : "",
@@ -823,7 +909,8 @@ export function learnerMemoryContext(memory: LearnerMemory, query = ""): string 
 	const principles =
 		"使用原则：先补记忆里明确记过的易错点，但不要因为记过某条就把学生当成已经掌握；" +
 		"来源标记“学习者确认”或“答题证据”优先于“模型观察”，模型观察和模型自报不能当作已验证掌握。" +
-		"更新同一知识点时复用条目里的概念标识（conceptId）；没有概念标识时按原题标题精确更新，不要新建近义重复条目。" +
+		"更新同一知识点时复用条目里的概念标识（conceptId），即使这次换了标题也不要新建重复条目；" +
+		"没有概念标识时按原题标题精确更新，不要新建近义重复条目或跨课程猜合并。" +
 		"如果学生这次的说法和记忆冲突，以这次为准并调用 remember_learner 更新；旧记录保留在审计历史中，不再作为当前状态。";
 
 	const fixedLength = [titleLine, profileLine, principles].filter(Boolean).join("\n\n").length + 100;

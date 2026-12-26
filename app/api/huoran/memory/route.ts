@@ -20,6 +20,7 @@ import {
 	clearLearnerMemory,
 	deleteLearnerMemoryEntry,
 	readLearnerMemory,
+	viewLearnerMemory,
 	writeLearnerMemory,
 } from "@/src/server";
 
@@ -55,6 +56,7 @@ export async function POST(request: Request) {
 		? body.tags.filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0).map((tag) => tag.trim())
 		: undefined;
 
+	// 读取视图补全可复用的 conceptId，写入 normalize 会丢弃视图标记。
 	const current = readLearnerMemory();
 	// 这个 HTTP 入口代表学习者本人的手动添加/确认，和模型工具自报区分开。
 	const next = upsertMemoryEntry(current, {
@@ -69,8 +71,9 @@ export async function POST(request: Request) {
 		confirmedByLearner: true,
 	});
 	const saved = writeLearnerMemory(next);
-	const entry = findMemoryEntry(saved, { conceptId, title }) ?? saved.entries[0];
-	return Response.json({ ok: true, entry, memory: saved }, { status: 201 });
+	const memory = viewLearnerMemory(saved);
+	const entry = findMemoryEntry(memory, { conceptId, title }) ?? memory.entries[0];
+	return Response.json({ ok: true, entry, memory }, { status: 201 });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -98,21 +101,29 @@ export async function PUT(request: Request) {
 		return Response.json({ error: "entries 必须是数组。" }, { status: 400 });
 	}
 	const now = new Date().toISOString();
-	const current = readLearnerMemory();
+	const current = readLearnerMemory({ raw: true });
+	// 用带派生 conceptId 的视图做“有没有真改动”比较，避免把服务端补全误当成学生编辑；
+	// 真正写入时仍保留持久化字段，且 normalize 会剥掉任何请求伪造的视图标记。
+	const currentView = viewLearnerMemory(current);
 	const profile = isRecord(body.profile)
 		? body.profile as Record<string, unknown>
 		: current.profile as unknown as Record<string, unknown>;
 	const byId = new Map(current.entries.map((entry) => [entry.id, entry]));
+	const viewById = new Map(currentView.entries.map((entry) => [entry.id, entry]));
 	let entries: unknown[] = current.entries;
 	if (Array.isArray(body.entries)) {
-		entries = body.entries.map((raw) => {
+		const suppliedIds = new Set<string>();
+		const processed = body.entries.map((raw) => {
 			if (!isRecord(raw)) return raw;
-			const existing = typeof raw.id === "string" ? byId.get(raw.id) : undefined;
-			if (!existing) {
+			const id = typeof raw.id === "string" ? raw.id : undefined;
+			const existing = id ? byId.get(id) : undefined;
+			const existingView = id ? viewById.get(id) : undefined;
+			if (!existing || !existingView) {
 				// 新条目来自学生手工添加，视为学习者确认。
 				return { ...raw, source: "learner", confirmedByLearner: true, history: undefined };
 			}
-			if (!entryChanged(existing, raw)) return existing;
+			suppliedIds.add(existing.id);
+			if (!entryChanged(existingView, raw)) return existing;
 			// 改内容时旧状态进入审计历史，新状态标记为学习者确认。
 			return {
 				...existing,
@@ -130,14 +141,19 @@ export async function PUT(request: Request) {
 				],
 			};
 		});
+		// 请求没带回的已存记录（包括模型/首页不消费的旧记录）原样保留，避免一次局部编辑把它们抹掉。
+		entries = [
+			...processed,
+			...current.entries.filter((entry) => !suppliedIds.has(entry.id)),
+		];
 	}
-	const next = writeLearnerMemory({
+	const saved = writeLearnerMemory({
 		...current,
 		profile,
 		entries: entries as LearnerMemoryEntry[],
 		updatedAt: now,
 	});
-	return Response.json({ memory: next });
+	return Response.json({ memory: viewLearnerMemory(saved) });
 }
 
 export async function DELETE(request: Request) {

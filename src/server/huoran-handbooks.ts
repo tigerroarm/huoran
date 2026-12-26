@@ -348,7 +348,8 @@ export async function createHandbook(input: {
 	audience?: string;
 }): Promise<HandbookRecord> {
 	const topic = input.topic.trim().slice(0, 300);
-	const memory = readLearnerMemory();
+	// 讲义只消费当前有效记忆，不把已被结构化练习推翻的旧结论带进提示词。
+	const memory = readLearnerMemory({ includeSuperseded: false });
 	const now = new Date().toISOString();
 
 	let title = `${topic}：从看懂到会做`;
@@ -415,7 +416,7 @@ export async function generateNextChapter(id: string): Promise<{ record: Handboo
 	try {
 		const index = record.chapters.length;
 		const item = record.outline[index]!;
-		const memory = readLearnerMemory();
+		const memory = readLearnerMemory({ includeSuperseded: false });
 		const existing = record.chapters.map((chapter) => `第${chapter.index + 1}章 ${chapter.title}`).join("\n");
 		const completion = await completeText(
 			CHAPTER_SYSTEM,
