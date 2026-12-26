@@ -2,12 +2,12 @@
  * 公开示范部署下私有 Next.js 页面 SSR 安全门禁测试。
  *
  * 覆盖目标：
- * 1. 验证 `@/app/_lib/public-demo-guard` 与 `@/src/server` 的 `isPublicDemo()` 契约；
- * 2. 公开模式（`isPublicDemo() === true`）：全部 9 个私有页面及 `app/handbooks/[id]` 的
+ * 1. 验证 `@/app/_lib/public-demo-guard` 直接接入 `@/src/server` 的 `isPublicDemo()`，并由真实环境变量驱动；
+ * 2. 公开模式（`LH_PUBLIC_DEMO=1`）：全部 13 个私有页面（含新增 4 页）及 `app/handbooks/[id]` 的
  *    `generateMetadata` 都在读取任何私有文件、解析动态参数或生成动态元数据前统一 `redirect("/demo")`；
- * 3. 私有模式（`isPublicDemo() === false`）：全部 9 个页面完整保留原 metadata、参数解析、
- *    数据加载、notFound 与 `/settings -> /?settings=1` 行为；
- * 4. 静态边界回归：客户端组件不得引用服务端门禁或 `@/src/server`。
+ * 3. 私有模式（未设置公开示范环境变量）：全部 13 个页面完整保留原 metadata、参数解析、
+ *    数据加载、notFound、真实导航字面量与 `/settings -> /?settings=1` 行为；
+ * 4. 静态边界回归：客户端组件不得引用服务端门禁或 `@/src/server`，服务端门禁与四页不含过渡覆写或断言。
  */
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
@@ -25,13 +25,11 @@ process.env.LH_DATA_DIR = TMP_DATA;
 
 const {
 	PUBLIC_DEMO_REDIRECT_PATH,
-	isPublicDemoMode,
 	redirectIfPublicDemo,
-	resolvePublicDemo,
-	setPublicDemoCheckerForTest,
 } = await import("../app/_lib/public-demo-guard.ts");
 
 const {
+	isPublicDemo,
 	writeHandbook,
 	writeLearnerMemory,
 	writeSettingsRecord,
@@ -46,9 +44,39 @@ const newChatPageMod = await import("../app/chat/new/page.tsx");
 const chatDetailPageMod = await import("../app/chat/[id]/page.tsx");
 const settingsPageMod = await import("../app/settings/page.tsx");
 const pluginPageMod = await import("../app/plugins/[pluginId]/[viewId]/page.tsx");
+const coursesPageMod = await import("../app/courses/page.tsx");
+const reviewPageMod = await import("../app/review/page.tsx");
+const mistakesPageMod = await import("../app/mistakes/page.tsx");
+const materialsPageMod = await import("../app/materials/page.tsx");
 
 const SAMPLE_HANDBOOK_ID = "hb_guard001";
 const SAMPLE_CHAT_ID = "chat_guard_001";
+const PUBLIC_DEMO_ENV_KEYS = ["LH_PUBLIC_DEMO", "VERCEL", "VERCEL_ENV"] as const;
+
+/**
+ * 隔离真实公开示范环境变量并在结束时无条件还原，防止宿主机环境或用例间状态串扰。
+ * 未显式指定的键默认清除，确保测试精准验证 `process.env.LH_PUBLIC_DEMO` 等真实开关。
+ */
+async function withPublicDemoEnv<T>(
+	overrides: Partial<Record<(typeof PUBLIC_DEMO_ENV_KEYS)[number], string | undefined>>,
+	run: () => Promise<T> | T,
+): Promise<T> {
+	const saved = new Map<string, string | undefined>();
+	for (const key of PUBLIC_DEMO_ENV_KEYS) {
+		saved.set(key, process.env[key]);
+		const next = key in overrides ? overrides[key] : undefined;
+		if (next === undefined) delete process.env[key];
+		else process.env[key] = next;
+	}
+	try {
+		return await run();
+	} finally {
+		for (const [key, prev] of saved) {
+			if (prev === undefined) delete process.env[key];
+			else process.env[key] = prev;
+		}
+	}
+}
 
 function seedPrivateFixture(): void {
 	const now = new Date().toISOString();
@@ -158,28 +186,27 @@ async function trackPrivateDataReads<T>(run: () => Promise<T> | T): Promise<{ re
 		}
 	};
 
-	const mutableFs = fs as unknown as Record<string, unknown>;
 	const origReadFileSync = fs.readFileSync;
 	const origReaddirSync = fs.readdirSync;
 	const origExistsSync = fs.existsSync;
 	const origStatSync = fs.statSync;
 
-	mutableFs.readFileSync = (file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+	Reflect.set(fs, "readFileSync", (file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
 		recordIfPrivate(file);
-		return (origReadFileSync as (...all: unknown[]) => unknown).call(fs, file, ...args);
-	};
-	mutableFs.readdirSync = (dir: fs.PathLike, ...args: unknown[]) => {
+		return Reflect.apply(origReadFileSync, fs, [file, ...args]);
+	});
+	Reflect.set(fs, "readdirSync", (dir: fs.PathLike, ...args: unknown[]) => {
 		recordIfPrivate(dir);
-		return (origReaddirSync as (...all: unknown[]) => unknown).call(fs, dir, ...args);
-	};
-	mutableFs.existsSync = (target: fs.PathLike) => {
+		return Reflect.apply(origReaddirSync, fs, [dir, ...args]);
+	});
+	Reflect.set(fs, "existsSync", (target: fs.PathLike) => {
 		recordIfPrivate(target);
 		return origExistsSync.call(fs, target);
-	};
-	mutableFs.statSync = (target: fs.PathLike, ...args: unknown[]) => {
+	});
+	Reflect.set(fs, "statSync", (target: fs.PathLike, ...args: unknown[]) => {
 		recordIfPrivate(target);
-		return (origStatSync as (...all: unknown[]) => unknown).call(fs, target, ...args);
-	};
+		return Reflect.apply(origStatSync, fs, [target, ...args]);
+	});
 	// 同步到所有 `import * as fs from "node:fs"` 的 ESM 命名空间绑定，避免只拦到 default 导出导致假阴性。
 	syncBuiltinESMExports();
 
@@ -189,10 +216,10 @@ async function trackPrivateDataReads<T>(run: () => Promise<T> | T): Promise<{ re
 	} catch (error) {
 		return { reads, error };
 	} finally {
-		mutableFs.readFileSync = origReadFileSync;
-		mutableFs.readdirSync = origReaddirSync;
-		mutableFs.existsSync = origExistsSync;
-		mutableFs.statSync = origStatSync;
+		Reflect.set(fs, "readFileSync", origReadFileSync);
+		Reflect.set(fs, "readdirSync", origReaddirSync);
+		Reflect.set(fs, "existsSync", origExistsSync);
+		Reflect.set(fs, "statSync", origStatSync);
 		syncBuiltinESMExports();
 	}
 }
@@ -217,54 +244,49 @@ function createGuardedPromise<T>(value: T): { promise: Promise<T>; wasAwaited: (
 }
 
 describe("public-demo-guard server contract", () => {
-	it("delegates directly to @/src/server isPublicDemo() when exported and defaults false when absent", () => {
-		let calls = 0;
-		assert.equal(
-			resolvePublicDemo({
-				isPublicDemo: () => {
-					calls += 1;
-					return true;
-				},
-			}),
-			true,
-		);
-		assert.equal(calls, 1);
-		assert.equal(resolvePublicDemo({ isPublicDemo: () => false }), false);
-		assert.equal(resolvePublicDemo({}), false);
-	});
-
-	it("redirects to /demo when public demo mode is active and allows through when inactive", () => {
-		const restoreTrue = setPublicDemoCheckerForTest(() => true);
-		try {
-			assert.equal(isPublicDemoMode(), true);
+	it("redirects to /demo via real @/src/server isPublicDemo() driven by process.env.LH_PUBLIC_DEMO", async () => {
+		await withPublicDemoEnv({ LH_PUBLIC_DEMO: "1" }, () => {
+			assert.equal(isPublicDemo(), true);
 			assert.throws(() => redirectIfPublicDemo(), (error) => {
 				assertRedirectError(error, PUBLIC_DEMO_REDIRECT_PATH);
 				return true;
 			});
-		} finally {
-			restoreTrue();
+		});
+
+		// 反例：未开启或非 "1" 值不得误判为公开示范模式。
+		for (const envCase of [{}, { LH_PUBLIC_DEMO: "0" }, { LH_PUBLIC_DEMO: "true" }] as const) {
+			await withPublicDemoEnv(envCase, () => {
+				assert.equal(isPublicDemo(), false);
+				assert.doesNotThrow(() => redirectIfPublicDemo());
+			});
 		}
 
-		const restoreFalse = setPublicDemoCheckerForTest(() => false);
-		try {
-			assert.equal(isPublicDemoMode(), false);
-			assert.doesNotThrow(() => redirectIfPublicDemo());
-		} finally {
-			restoreFalse();
+		// Vercel 部署环境也由真实 isPublicDemo() 统一拦截。
+		for (const envCase of [{ VERCEL: "1" }, { VERCEL_ENV: "production" }] as const) {
+			await withPublicDemoEnv(envCase, () => {
+				assert.equal(isPublicDemo(), true);
+				assert.throws(() => redirectIfPublicDemo(), (error) => {
+					assertRedirectError(error, PUBLIC_DEMO_REDIRECT_PATH);
+					return true;
+				});
+			});
 		}
 	});
 });
 
 describe("public demo mode redirects all private pages before reading private data or metadata", () => {
-	it("intercepts all 9 private page entrypoints and handbook generateMetadata with zero private fs reads", async () => {
-		const restore = setPublicDemoCheckerForTest(() => true);
-		try {
+	it("intercepts all 13 private page entrypoints and handbook generateMetadata with zero private fs reads", async () => {
+		await withPublicDemoEnv({ LH_PUBLIC_DEMO: "1" }, async () => {
 			const handbookMetaParams = createGuardedPromise({ id: SAMPLE_HANDBOOK_ID });
 			const handbookPageParams = createGuardedPromise({ id: SAMPLE_HANDBOOK_ID });
 			const newChatSearch = createGuardedPromise({ mode: "practice" });
 			const chatParams = createGuardedPromise({ id: SAMPLE_CHAT_ID });
 			const chatSearch = createGuardedPromise({ prompt: "secret prompt" });
 			const pluginParams = createGuardedPromise({ pluginId: "flashcards", viewId: "deck" });
+			const coursesSearch = createGuardedPromise({ id: "course-secret" });
+			const reviewSearch = createGuardedPromise({ mode: "exam", course: "course-secret" });
+			const mistakesSearch = createGuardedPromise({ status: "open", course: "course-secret" });
+			const materialsSearch = createGuardedPromise({ id: "mat-secret", line: "12" });
 
 			const cases: Array<{ name: string; run: () => Promise<unknown> | unknown; guarded?: Array<() => boolean> }> = [
 				{ name: "app/page.tsx", run: () => homePageMod.default() },
@@ -297,6 +319,26 @@ describe("public demo mode redirects all private pages before reading private da
 					run: () => pluginPageMod.default({ params: pluginParams.promise }),
 					guarded: [pluginParams.wasAwaited],
 				},
+				{
+					name: "app/courses/page.tsx",
+					run: () => coursesPageMod.default({ searchParams: coursesSearch.promise }),
+					guarded: [coursesSearch.wasAwaited],
+				},
+				{
+					name: "app/review/page.tsx",
+					run: () => reviewPageMod.default({ searchParams: reviewSearch.promise }),
+					guarded: [reviewSearch.wasAwaited],
+				},
+				{
+					name: "app/mistakes/page.tsx",
+					run: () => mistakesPageMod.default({ searchParams: mistakesSearch.promise }),
+					guarded: [mistakesSearch.wasAwaited],
+				},
+				{
+					name: "app/materials/page.tsx",
+					run: () => materialsPageMod.default({ searchParams: materialsSearch.promise }),
+					guarded: [materialsSearch.wasAwaited],
+				},
 			];
 
 			for (const entry of cases) {
@@ -307,14 +349,12 @@ describe("public demo mode redirects all private pages before reading private da
 					assert.equal(wasAwaited(), false, `${entry.name} 应在消费路由 params/searchParams 之前重定向`);
 				}
 			}
-		} finally {
-			restore();
-		}
+		});
 	});
 });
 
 describe("private mode preserves original metadata, dynamic rendering, params and page behavior", () => {
-	it("keeps force-dynamic and static metadata exports intact on all private pages", () => {
+	it("keeps force-dynamic and static metadata exports intact on all 13 private pages", () => {
 		for (const [name, mod] of [
 			["app/page.tsx", homePageMod],
 			["app/atlas/page.tsx", atlasPageMod],
@@ -325,6 +365,10 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			["app/chat/[id]/page.tsx", chatDetailPageMod],
 			["app/settings/page.tsx", settingsPageMod],
 			["app/plugins/[pluginId]/[viewId]/page.tsx", pluginPageMod],
+			["app/courses/page.tsx", coursesPageMod],
+			["app/review/page.tsx", reviewPageMod],
+			["app/mistakes/page.tsx", mistakesPageMod],
+			["app/materials/page.tsx", materialsPageMod],
 		] as const) {
 			assert.equal(mod.dynamic, "force-dynamic", `${name} 必须声明 force-dynamic 避免预渲染绕过门禁`);
 		}
@@ -334,11 +378,14 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 		assert.equal(atlasPageMod.metadata.title, "知识地图");
 		assert.equal(handbooksPageMod.metadata.title, "智能讲义");
 		assert.equal(memoryPageMod.metadata.title, "学习记忆");
+		assert.equal(coursesPageMod.metadata.title, "课程");
+		assert.equal(reviewPageMod.metadata.title, "今日复习");
+		assert.equal(mistakesPageMod.metadata.title, "错题本");
+		assert.equal(materialsPageMod.metadata.title, "学习资料");
 	});
 
-	it("renders every private page and dynamic metadata identically when isPublicDemo() is false", async () => {
-		const restore = setPublicDemoCheckerForTest(() => false);
-		try {
+	it("renders every private page and dynamic metadata identically when LH_PUBLIC_DEMO is unset", async () => {
+		await withPublicDemoEnv({}, async () => {
 			// 1. 首页：保留 JSON-LD 与 HuoranHome props
 			const homeEl = homePageMod.default();
 			assert.ok(React.isValidElement(homeEl));
@@ -443,13 +490,72 @@ describe("private mode preserves original metadata, dynamic rendering, params an
 			})) as React.ReactElement<{ pluginId: string; viewId: string }>;
 			assert.equal(pluginEl.props.pluginId, "flashcards");
 			assert.equal(pluginEl.props.viewId, "deck");
-		} finally {
-			restore();
-		}
+
+			// 10. 课程页：直接传 /courses 字面量并透传 id（含数组参数）
+			const coursesEl = await coursesPageMod.default({
+				searchParams: Promise.resolve({ id: ["course-b", "course-ignored"] }),
+			});
+			assert.equal((coursesEl.props as { active?: string }).active, "/courses");
+			const courseWorkspaceEl = (coursesEl.props as { children: React.ReactElement<{ initialCourseId?: string }> }).children;
+			assert.equal(courseWorkspaceEl.props.initialCourseId, "course-b");
+
+			// 11. 今日复习页：直接传 /review 字面量并透传解析后的 initialQuery
+			const reviewEl = await reviewPageMod.default({
+				searchParams: Promise.resolve({ mode: "exam", course: "c1", minutes: "5" }),
+			});
+			assert.equal((reviewEl.props as { active?: string }).active, "/review");
+			const reviewChildren = React.Children.toArray((reviewEl.props as { children: React.ReactNode }).children);
+			const reviewWorkspaceEl = reviewChildren[1] as React.ReactElement<{ initialQuery?: Record<string, unknown> }>;
+			assert.deepEqual(reviewWorkspaceEl.props.initialQuery, {
+				topic: undefined,
+				question: undefined,
+				mode: "exam",
+				course: "c1",
+				minutes: 5,
+			});
+
+			// 12. 错题本页：直接传 /mistakes 字面量并透传解析后的 initialFilter
+			const mistakesEl = await mistakesPageMod.default({
+				searchParams: Promise.resolve({ status: "open", course: "c1", topic: "t1", q: "保号" }),
+			});
+			assert.equal((mistakesEl.props as { active?: string }).active, "/mistakes");
+			const mistakesChildren = React.Children.toArray((mistakesEl.props as { children: React.ReactNode }).children);
+			const mistakeBookEl = mistakesChildren[1] as React.ReactElement<{ initialFilter?: Record<string, unknown> }>;
+			assert.deepEqual(mistakeBookEl.props.initialFilter, {
+				status: "open",
+				courseId: "c1",
+				topicId: "t1",
+				query: "保号",
+			});
+
+			// 13. 学习资料页：直接传 /materials 字面量、解析定位参数并自证读取私有设置
+			const materialsRun = await trackPrivateDataReads(() =>
+				materialsPageMod.default({
+					searchParams: Promise.resolve({ id: "mat-calc", line: "6", page: "2", q: "中值定理" }),
+				}),
+			);
+			assert.equal(materialsRun.error, undefined);
+			assert.ok(materialsRun.reads.length > 0, "私有模式下 MaterialsPage 应实际读取本地设置文件");
+			const materialsEl = materialsRun.result;
+			assert.ok(React.isValidElement(materialsEl));
+			assert.equal((materialsEl.props as { active?: string }).active, "/materials");
+			const materialsChildren = React.Children.toArray((materialsEl.props as { children: React.ReactNode }).children);
+			const materialsWorkspaceEl = materialsChildren[1] as React.ReactElement<{
+				initialConfigured: boolean;
+				initialLocation: Record<string, unknown>;
+			}>;
+			assert.equal(materialsWorkspaceEl.props.initialConfigured, true);
+			assert.deepEqual(materialsWorkspaceEl.props.initialLocation, {
+				id: "mat-calc",
+				line: 6,
+				page: 2,
+				q: "中值定理",
+			});
+		});
 	});
 });
 
-describe("client/server boundary static check", () => {
+describe("client/server boundary and cleanup static check", () => {
 	function walkCodeFiles(dir: string): string[] {
 		const out: string[] = [];
 		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -460,10 +566,28 @@ describe("client/server boundary static check", () => {
 		return out;
 	}
 
-	it("ensures the guard helper is server-only and never imported from any client component", () => {
+	it("ensures the guard helper is server-only, free of test overrides/fallbacks, and never imported from client components", () => {
 		const root = path.resolve(import.meta.dirname, "..");
 		const guardSource = fs.readFileSync(path.join(root, "app/_lib/public-demo-guard.ts"), "utf-8");
 		assert.doesNotMatch(guardSource, /^\s*["']use client["']/m);
+		assert.match(guardSource, /import\s*\{\s*isPublicDemo\s*\}\s*from\s*["']@\/src\/server["']/);
+		assert.doesNotMatch(guardSource, /setPublicDemoCheckerForTest|Override|as unknown as|LH_PUBLIC_DEMO/);
+
+		// 新增 4 页均直接接入门禁并向 HuoranPageShell 传入真实路由字面量，不保留过渡类型断言。
+		for (const [relPath, expectedActive] of [
+			["app/courses/page.tsx", "/courses"],
+			["app/review/page.tsx", "/review"],
+			["app/mistakes/page.tsx", "/mistakes"],
+			["app/materials/page.tsx", "/materials"],
+		] as const) {
+			const pageSource = fs.readFileSync(path.join(root, relPath), "utf-8");
+			assert.match(pageSource, /redirectIfPublicDemo\(\)/, `${relPath} 必须在 SSR 入口调用 redirectIfPublicDemo()`);
+			assert.ok(
+				pageSource.includes(`<HuoranPageShell active="${expectedActive}">`),
+				`${relPath} 必须直接传入真实路由字面量 active="${expectedActive}"`,
+			);
+			assert.doesNotMatch(pageSource, /as unknown as|as Parameters</, `${relPath} 不得保留过渡类型断言`);
+		}
 
 		for (const dir of [path.join(root, "components"), path.join(root, "app")]) {
 			for (const file of walkCodeFiles(dir)) {

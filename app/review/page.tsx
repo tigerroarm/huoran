@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { Button } from "@/components/ui/button";
 import { parseReviewQuery } from "@/components/huoran/review-model";
@@ -11,20 +12,18 @@ export const metadata = {
 	description: "按真实间隔安排复习与本课模拟考试，已有题目零密钥即可作答。",
 };
 
-// 另一同事正在并行扩展 HuoranPageShell 的 active 联合类型，本分支不改动外壳文件，
-// 使用向后兼容断言确保合并前与合并后均可无错通过 tsc --noEmit。
-const REVIEW_SHELL_ACTIVE = "/review" as unknown as Parameters<typeof HuoranPageShell>[0]["active"];
-
 export default async function ReviewPage({
 	searchParams,
 }: {
 	searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+	// 公开示范模式下先于参数解析与页面渲染重定向到 /demo。
+	redirectIfPublicDemo();
 	const resolvedSearch = await searchParams;
 	const initialQuery = parseReviewQuery(resolvedSearch);
 
 	return (
-		<HuoranPageShell active={REVIEW_SHELL_ACTIVE}>
+		<HuoranPageShell active="/review">
 			<HuoranPageHeader
 				kicker="复习与检验"
 				title="把会忘和容易错的题，按今天的时间练实"

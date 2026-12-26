@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { Button } from "@/components/ui/button";
 import { parseMistakeQuery } from "@/components/huoran/mistake-model";
@@ -11,20 +12,18 @@ export const metadata = {
 	description: "集中沉淀答错的题目、思路、错因与复习历史，默认防泄题并支持立即重练与变式。",
 };
 
-// 另一同事正在并行扩展 HuoranPageShell 的 active 联合类型，本分支不改动外壳文件，
-// 使用向后兼容断言确保合并前与合并后均可无错通过 tsc --noEmit。
-const MISTAKES_SHELL_ACTIVE = "/mistakes" as unknown as Parameters<typeof HuoranPageShell>[0]["active"];
-
 export default async function MistakesPage({
 	searchParams,
 }: {
 	searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+	// 公开示范模式下先于参数解析与页面渲染重定向到 /demo。
+	redirectIfPublicDemo();
 	const resolvedSearch = await searchParams;
 	const initialFilter = parseMistakeQuery(resolvedSearch);
 
 	return (
-		<HuoranPageShell active={MISTAKES_SHELL_ACTIVE}>
+		<HuoranPageShell active="/mistakes">
 			<HuoranPageHeader
 				kicker="错题沉淀"
 				title="每道错题都留着当时的思路和卡点"

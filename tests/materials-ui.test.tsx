@@ -188,11 +188,11 @@ async function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: 
 	const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
 	await act(async () => {
 		el.focus();
-		const tracker = (el as unknown as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker;
+		const tracker = Reflect.get(el, "_valueTracker") as { setValue?: (v: string) => void } | undefined;
 		const prev = el.value;
 		if (setter) setter.call(el, value);
 		else el.value = value;
-		if (tracker) tracker.setValue(prev);
+		tracker?.setValue?.(prev);
 		el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 	});
 }
@@ -781,21 +781,59 @@ describe("MaterialWorkspace 端到端交互与边界测试", () => {
 		assert.equal(replacedUrls.at(-1), "/materials?id=mat-calc&line=3");
 	});
 
-	it("app/materials/page.tsx 向 HuoranPageShell 传入 active=/materials 并透传 URL 定位参数", async () => {
-		const element = await MaterialsPage({
-			searchParams: Promise.resolve({ id: "mat-calc", line: "6", q: "中值定理" }),
-		});
-		assert.equal((element.props as { active?: string }).active, "/materials");
-		const children = React.Children.toArray((element.props as { children?: React.ReactNode }).children);
-		const workspaceEl = children.find(
-			(child) => React.isValidElement(child) && "initialLocation" in (child.props as Record<string, unknown>),
-		) as React.ReactElement<{ initialLocation?: { id?: string; line?: number; q?: string } }> | undefined;
-		assert.ok(workspaceEl, "页面应渲染 MaterialWorkspacePageClient");
-		assert.deepEqual(workspaceEl.props.initialLocation, {
-			id: "mat-calc",
-			line: 6,
-			page: undefined,
-			q: "中值定理",
-		});
+	it("app/materials/page.tsx 向 HuoranPageShell 传入 active=/materials 并透传 URL 定位参数，公开模式重定向 /demo", async () => {
+		const saved = {
+			LH_PUBLIC_DEMO: process.env.LH_PUBLIC_DEMO,
+			VERCEL: process.env.VERCEL,
+			VERCEL_ENV: process.env.VERCEL_ENV,
+		};
+		try {
+			// 私有模式：透传真实路由字面量 "/materials" 与定位参数
+			delete process.env.LH_PUBLIC_DEMO;
+			delete process.env.VERCEL;
+			delete process.env.VERCEL_ENV;
+
+			const element = await MaterialsPage({
+				searchParams: Promise.resolve({ id: "mat-calc", line: "6", q: "中值定理" }),
+			});
+			assert.equal((element.props as { active?: string }).active, "/materials");
+			const children = React.Children.toArray((element.props as { children?: React.ReactNode }).children);
+			const workspaceEl = children.find(
+				(child) => React.isValidElement(child) && "initialLocation" in (child.props as Record<string, unknown>),
+			) as React.ReactElement<{ initialLocation?: { id?: string; line?: number; q?: string } }> | undefined;
+			assert.ok(workspaceEl, "页面应渲染 MaterialWorkspacePageClient");
+			assert.deepEqual(workspaceEl.props.initialLocation, {
+				id: "mat-calc",
+				line: 6,
+				page: undefined,
+				q: "中值定理",
+			});
+
+			// 公开示范模式：在消费 searchParams 与本地设置前统一重定向到 /demo
+			process.env.LH_PUBLIC_DEMO = "1";
+			let awaited = false;
+			const guardedSearch = new Proxy(Promise.resolve({ id: "mat-calc", line: "6" }), {
+				get(target, prop, receiver) {
+					if (prop === "then") awaited = true;
+					const member = Reflect.get(target, prop, receiver);
+					return typeof member === "function" ? member.bind(target) : member;
+				},
+			});
+			await assert.rejects(
+				() => MaterialsPage({ searchParams: guardedSearch }),
+				(error: unknown) => {
+					assert.ok(error instanceof Error);
+					assert.equal(error.message, "NEXT_REDIRECT");
+					assert.equal((error as Error & { digest?: string }).digest, "NEXT_REDIRECT;replace;/demo;307;");
+					return true;
+				},
+			);
+			assert.equal(awaited, false, "公开示范模式下应在解析 searchParams 之前拦截重定向");
+		} finally {
+			for (const [key, prev] of Object.entries(saved)) {
+				if (prev === undefined) delete process.env[key];
+				else process.env[key] = prev;
+			}
+		}
 	});
 });

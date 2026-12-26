@@ -331,14 +331,59 @@ describe("course-helpers pure contract", () => {
 	});
 });
 
+async function withPublicDemoEnv<T>(enabled: boolean, run: () => Promise<T>): Promise<T> {
+	const saved = {
+		LH_PUBLIC_DEMO: process.env.LH_PUBLIC_DEMO,
+		VERCEL: process.env.VERCEL,
+		VERCEL_ENV: process.env.VERCEL_ENV,
+	};
+	delete process.env.VERCEL;
+	delete process.env.VERCEL_ENV;
+	if (enabled) process.env.LH_PUBLIC_DEMO = "1";
+	else delete process.env.LH_PUBLIC_DEMO;
+	try {
+		return await run();
+	} finally {
+		for (const [key, prev] of Object.entries(saved)) {
+			if (prev === undefined) delete process.env[key];
+			else process.env[key] = prev;
+		}
+	}
+}
+
 describe("CoursesPage server route contract", () => {
 	test("使用 HuoranPageShell active=/courses 并透传 /courses?id=xxx 给 CourseWorkspace", async () => {
-		const element = await CoursesPage({
-			searchParams: Promise.resolve({ id: "course-b" }),
+		await withPublicDemoEnv(false, async () => {
+			const element = await CoursesPage({
+				searchParams: Promise.resolve({ id: "course-b" }),
+			});
+			assert.equal(element.props.active, "/courses");
+			const child = element.props.children as React.ReactElement<{ initialCourseId?: string }>;
+			assert.equal(child.props.initialCourseId, "course-b");
 		});
-		assert.equal(element.props.active, "/courses");
-		const child = element.props.children as React.ReactElement<{ initialCourseId?: string }>;
-		assert.equal(child.props.initialCourseId, "course-b");
+	});
+
+	test("公开示范模式下（LH_PUBLIC_DEMO=1）在读取 searchParams 前重定向到 /demo", async () => {
+		await withPublicDemoEnv(true, async () => {
+			let awaited = false;
+			const guardedSearch = new Proxy(Promise.resolve({ id: "course-b" }), {
+				get(target, prop, receiver) {
+					if (prop === "then") awaited = true;
+					const member = Reflect.get(target, prop, receiver);
+					return typeof member === "function" ? member.bind(target) : member;
+				},
+			});
+			await assert.rejects(
+				() => CoursesPage({ searchParams: guardedSearch }),
+				(error: unknown) => {
+					assert.ok(error instanceof Error);
+					assert.equal(error.message, "NEXT_REDIRECT");
+					assert.equal((error as Error & { digest?: string }).digest, "NEXT_REDIRECT;replace;/demo;307;");
+					return true;
+				},
+			);
+			assert.equal(awaited, false, "公开示范模式下应在解析 searchParams 之前拦截重定向");
+		});
 	});
 });
 

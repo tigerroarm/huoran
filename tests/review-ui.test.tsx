@@ -27,6 +27,7 @@ Object.assign(globalThis, {
 });
 
 const { createRoot } = await import("react-dom/client");
+const { default: ReviewPage } = await import("../app/review/page.tsx");
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -584,5 +585,62 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		const genIdx = trace.lastIndexOf("generate");
 		const startIdx = trace.lastIndexOf("start");
 		assert.ok(genIdx >= 0 && startIdx > genIdx, `期望先 generate 再 start，实际: ${trace.join(" -> ")}`);
+	});
+});
+
+describe("ReviewPage server route contract", () => {
+	it("私有模式向 HuoranPageShell 传入 active=/review 并透传查询参数；公开模式重定向 /demo", async () => {
+		const saved = {
+			LH_PUBLIC_DEMO: process.env.LH_PUBLIC_DEMO,
+			VERCEL: process.env.VERCEL,
+			VERCEL_ENV: process.env.VERCEL_ENV,
+		};
+		try {
+			delete process.env.LH_PUBLIC_DEMO;
+			delete process.env.VERCEL;
+			delete process.env.VERCEL_ENV;
+
+			const element = await ReviewPage({
+				searchParams: Promise.resolve({ mode: "exam", course: "c1", minutes: "5" }),
+			});
+			assert.equal((element.props as { active?: string }).active, "/review");
+			const children = React.Children.toArray((element.props as { children?: React.ReactNode }).children);
+			const workspaceEl = children.find(
+				(child) => React.isValidElement(child) && "initialQuery" in (child.props as Record<string, unknown>),
+			) as React.ReactElement<{ initialQuery?: Record<string, unknown> }> | undefined;
+			assert.ok(workspaceEl, "页面应渲染 ReviewWorkspace");
+			assert.deepEqual(workspaceEl.props.initialQuery, {
+				topic: undefined,
+				question: undefined,
+				mode: "exam",
+				course: "c1",
+				minutes: 5,
+			});
+
+			process.env.LH_PUBLIC_DEMO = "1";
+			let awaited = false;
+			const guardedSearch = new Proxy(Promise.resolve({ mode: "exam" }), {
+				get(target, prop, receiver) {
+					if (prop === "then") awaited = true;
+					const member = Reflect.get(target, prop, receiver);
+					return typeof member === "function" ? member.bind(target) : member;
+				},
+			});
+			await assert.rejects(
+				() => ReviewPage({ searchParams: guardedSearch }),
+				(error: unknown) => {
+					assert.ok(error instanceof Error);
+					assert.equal(error.message, "NEXT_REDIRECT");
+					assert.equal((error as Error & { digest?: string }).digest, "NEXT_REDIRECT;replace;/demo;307;");
+					return true;
+				},
+			);
+			assert.equal(awaited, false, "公开示范模式下应在解析 searchParams 之前拦截重定向");
+		} finally {
+			for (const [key, prev] of Object.entries(saved)) {
+				if (prev === undefined) delete process.env[key];
+				else process.env[key] = prev;
+			}
+		}
 	});
 });

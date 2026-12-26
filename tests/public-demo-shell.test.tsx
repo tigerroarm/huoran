@@ -392,12 +392,12 @@ describe("app/layout.tsx 公开/私有隔离边界约束", () => {
 	it("公开分支先于 readThemeBoot 返回且不挂载任何个人上下文，私有分支保持原样", () => {
 		const source = fs.readFileSync(path.resolve(process.cwd(), "app/layout.tsx"), "utf8");
 
-		// 对接主代理提供的 @/src/server isPublicDemo 契约。
-		assert.match(source, /@\/src\/server/);
-		assert.match(source, /isPublicDemo/);
+		// 直接从 @/src/server 导入真实 isPublicDemo 与 readThemeBoot，无过渡包装或环境回退。
+		assert.match(source, /import\s*\{\s*isPublicDemo\s*,\s*readThemeBoot\s*\}\s*from\s*["']@\/src\/server["']/);
+		assert.doesNotMatch(source, /PublicDemoServerSurface|isPublicDemoMode|LH_PUBLIC_DEMO|as unknown as/);
 
-		const publicBranchStart = source.indexOf("if (isPublicDemoMode())");
-		const privateThemeBoot = source.indexOf("serverSurface.readThemeBoot()");
+		const publicBranchStart = source.indexOf("if (isPublicDemo())");
+		const privateThemeBoot = source.indexOf("readThemeBoot();");
 		assert.ok(publicBranchStart > 0, "app/layout.tsx 必须包含公开示范模式隔离分支");
 		assert.ok(privateThemeBoot > publicBranchStart, "公开分支必须在 readThemeBoot() 之前返回");
 

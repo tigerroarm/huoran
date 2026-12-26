@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { parseMaterialLocationParams } from "@/components/huoran/material-types";
 import { MaterialWorkspacePageClient } from "@/components/huoran/material-workspace";
@@ -15,8 +16,8 @@ export const metadata = {
  * `/materials` 页面入口。
  *
  * 关键约束：
- * - Next.js 16 的 `searchParams` 为 Promise，需 `await` 解析 `?id=&line=&page=&q=` 实现引用直达；
- * - 同事分支将扩展 `HuoranPageShell` 的 `active` 联合类型加入 `"/materials"`，此处仅作窄类型断言以保证当前独立分支 `tsc --noEmit` 通过且运行时精确传入 `"/materials"`。
+ * - 公开示范模式下必须先于 `searchParams` 解析与本地设置读取重定向到 `/demo`；
+ * - Next.js 16 的 `searchParams` 为 Promise，需 `await` 解析 `?id=&line=&page=&q=` 实现引用直达。
  */
 export default async function MaterialsPage({
 	searchParams,
@@ -28,13 +29,13 @@ export default async function MaterialsPage({
 		q?: string | string[];
 	}>;
 }) {
+	redirectIfPublicDemo();
 	const rawParams = await searchParams;
 	const initialLocation = parseMaterialLocationParams(rawParams);
 	const initialConfigured = slotsConfigured(readSettingsRecord()?.models);
-	const activeRoute = "/materials" as Parameters<typeof HuoranPageShell>[0]["active"];
 
 	return (
-		<HuoranPageShell active={activeRoute}>
+		<HuoranPageShell active="/materials">
 			<HuoranPageHeader
 				kicker="资料库"
 				title="学习资料"
