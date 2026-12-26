@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { MemoryBoard } from "@/components/huoran/memory-board";
 import { readLearnerMemory } from "@/src/server";
@@ -10,6 +11,8 @@ export const metadata = {
 };
 
 export default function MemoryPage() {
+	// 公开示范模式下先于读取个人学习记忆重定向到 /demo。
+	redirectIfPublicDemo();
 	const memory = readLearnerMemory();
 	const weak = memory.entries.filter((entry) => entry.kind === "weakness" || entry.kind === "misconception").length;
 	return (

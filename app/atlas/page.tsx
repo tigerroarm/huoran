@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { Home } from "@/components/home";
 import { readSettingsRecord } from "@/src/server";
 import { resolveSettings, slotsConfigured } from "@/src/core";
@@ -11,6 +12,8 @@ export const metadata = {
 };
 
 export default function AtlasPage() {
+	// 公开示范模式下先于本地设置与图谱渲染配置读取重定向到 /demo。
+	redirectIfPublicDemo();
 	const record = readSettingsRecord();
 	const rendering = resolveSettings(record ?? null).graph.rendering;
 	return (

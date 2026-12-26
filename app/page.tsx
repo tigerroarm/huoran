@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranHome } from "@/components/huoran/home";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL, slotsConfigured } from "@/src/core";
 import { loadHomeDashboard, readSettingsRecord } from "@/src/server";
@@ -13,6 +14,8 @@ export const metadata = {
 };
 
 export default function HomePage() {
+	// 公开示范模式下先于本地设置与看板读取重定向到 /demo。
+	redirectIfPublicDemo();
 	const record = readSettingsRecord();
 	const { dashboard, profileName } = loadHomeDashboard();
 	const structuredData = JSON.stringify({
