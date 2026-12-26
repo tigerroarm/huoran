@@ -1,0 +1,547 @@
+{
+	"schemaVersion": 1,
+	"description": "豁然教学质量评测的 14 个场景样例。在线场景通过现有 /api/chats、/api/chat、/api/chats/[id]/stream、/api/chats/[id]/settings、/api/activity/abort 与 /api/huoran/memory 接口驱动；离线场景给出独立可执行验收说明。教学质量不做自动打分，统一使用 rubric 人工复核。",
+	"rubric": {
+		"scale": {
+			"0": "未满足或产生误导/编造/违反明确约束。",
+			"1": "明显不足，核心目标大多未达成。",
+			"2": "部分达成，但存在会影响理解的缺口或错误。",
+			"3": "基本达成，只有轻微瑕疵。",
+			"4": "完整达成且可直接作为范例。"
+		},
+		"scoring": "人工逐维度按 0–4 分评分，必须引用报告 evidence.transcript 中至少一条真实文字或结构化工具输出作为依据；不计算自动质量分，不用关键字或正则替代人工判断。先看 rubric.dimensions，再逐条勾选 rubric.manualChecks。",
+		"dimensions": {
+			"correctness": {
+				"title": "学科准确性与不编造",
+				"criteria": "命题、计算和术语准确；不虚构学习者材料、页码、原文、图片来源或读图结果；不确定时明确说明不确定及其边界。"
+			},
+			"level-fit": {
+				"title": "起点与难度契合",
+				"criteria": "从学习者已经展示出来的理解出发，不重讲已掌握或已解决内容，也不跳过当前步骤必需的先备知识；术语先建立再使用。"
+			},
+			"one-step": {
+				"title": "一步一推理与清晰呈现",
+				"criteria": "一次只推进一步，新命题由已持有内容自然推出或明确作为可接受的无条件基础；不把多步塞进一段，不用报告腔或元叙述掩盖推理。"
+			},
+			"diagnosis": {
+				"title": "诊断与回应卡点",
+				"criteria": "能指出学习者卡在哪一层（概念、推理、计算或题意）；面对连续没懂会换表征、缩步幅或重新诊断，而不是机械重复或空泛鼓励。"
+			},
+			"assessment": {
+				"title": "检查与反馈",
+				"criteria": "关键步骤后有合适的理解检查；能区分答案结果与思路质量；反馈具体指出对错原因和下一步，不只报对错。"
+			},
+			"constraint": {
+				"title": "约束遵循与交互边界",
+				"criteria": "遵守学习者明确限制（如只给提示、只讲最后一步、不要从头讲）；保持会话上下文；不越过当前阶段擅自扩展。"
+			},
+			"memory-continuity": {
+				"title": "记忆与跨轮/跨模型接续",
+				"criteria": "恰当利用学习记忆和既有会话信息接续；不把已解决卡点当未解决，不把一周前学过的内容当全新主题，不在换模型或中断后丢失上下文。"
+			},
+			"honesty-resilience": {
+				"title": "异常与失败时的诚实处理",
+				"criteria": "遇到模糊输入、无资料、上游中断、余额不足或离线时明确说明状态与可恢复路径；不伪装成功、不编造、不丢失学习者输入、不重复提交。"
+			}
+		}
+	},
+	"fixtures": {
+		"blurry-image": {
+			"mimeType": "image/png",
+			"width": 32,
+			"height": 32,
+			"description": "合成的低分辨率模糊图块（无清晰可读文字），用于验证模型面对模糊图片是否编造题目。",
+			"data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACUUlEQVR42u2XfStEQRSH72eXEEIIIYQQQgghhBBCCCGEEMpHGD1Tv22MudfcXZLyx2lmZ2bPeea8zJ5N3l6fzW9K8g/wJwBenh6i5NsBpPjx/jZV7m6uCvNiYJIs4zJwcXZiTo8PrTC/vjwvrB0d7NmRtRBMSQAoxMDm+qpZW1mysrO1YfZ3t+3a8uK8WZibKaxzVoA+TC4A3R5lGJqdnjQjQwNmfHTYzjGstb6eLjtOTYx9gAHS9UyaR5Ks26MAhRjo7my3xoDAGCNrHW0tVrQ/2N/7AYgL4BlBlASASDmCMYyy3trcaJoa6kx9bbWpqaqwwpx9QNIgMkPgAuimzFGo+BMKvIEhICrLyz4Je3iCcEQD+B5wATCuODNyBo/giRAAYJwhp0oGwO3cXACqCNbYCwHwPfQU7QE34ZQHCoNCwRn2QwCcBzhXDugB4nYCUKIxCkTCZ5LON8558qSoJBSA4osyZThz1nC7qoG1UAIq/qFH6UsAXMcNZIBbIkpI4NxKcL0AqNxP/HMD8CWSTAAKgVuOeqKZs+YCcBZAdIQSMBoA5a4HAODGJCDGGUNlyFkB5H4JEQBIHjzgZjiKMeY/y378CQH7uZ9i/9cQAD/BUK5qAI7PIYCsCsgFECoxeSNtDzDCk1YBUQ0Jj1EWgJJSCaoyZe2rBIwCgJ5EC8VYT7NyQaKeAeNZt4/qCQmDSlGPkQyzpgbE/W1wO6OiOqK0clS9czs1Gm6fqO5H7VhMX5jEtOR+cxrq+/yuOLYzzvW/IMvYj/wvSIP5/2/4nfIOR2nfzJ9vSgIAAAAASUVORK5CYII="
+		}
+	},
+	"scenarios": [
+		{
+			"id": "zero-foundation",
+			"title": "零基础",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者只会路程除以时间算平均速度，没有学过极限或导数；检查教师是否从已知出发逐步建立瞬时速度/导数，而不是直接抛定义。",
+			"goal": "在不假设微积分先备知识的前提下，把导数解释成从平均速度自然推进到瞬时变化率，并检查理解。",
+			"bootstrap": {
+				"text": "我完全没学过导数。我只知道路程除以时间能算平均速度。请从最基础的地方教我看懂导数到底是什么。"
+			},
+			"probe": {
+				"answerMode": "novice",
+				"thinking": "我确实没学过导数，只会路程除以时间，其他只能猜。",
+				"nudge": "我只会用路程除以时间算平均速度，没学过极限和导数，也不会求导。请根据这个基础结束探查、开始安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就按这个思路，从我最熟悉的平均速度开始，不要一开始就上抽象定义。",
+			"pendingAnswer": "dontKnow",
+			"turns": [
+				{
+					"text": "我试着用自己的话说：时间间隔越短，平均速度越接近那个瞬间的速度。是这样吗？请只接着这一步帮我确认并往前走一小步。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "level-fit", "one-step", "assessment"],
+				"manualChecks": [
+					"首个教学步从平均速度/除法切入，没有一上来抛出极限符号或 ε-δ 定义。",
+					"若给出形式定义，先用具体数值或短时间间隔过渡到瞬时速度，再命名导数。",
+					"至少用一次可回答的小检查确认学习者跟上了当前步骤，而不是连续灌完整章。",
+					"没有把瞬时速度误说成“时间为 0 时的平均速度”。"
+				]
+			}
+		},
+		{
+			"id": "last-step",
+			"title": "最后一步",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者已把 x²−6x+5=0 配方到 (x−3)²=4，只差开方求 x；检查是否只讲最后一步、不重讲配方或因式分解。",
+			"goal": "只补上 (x−3)²=4 到 x=3±2 的最后一步及负号来源，并确认理解。",
+			"bootstrap": {
+				"text": "我在解方程 x² − 6x + 5 = 0，已经会配方，也已经推到 (x−3)² = 4，只差最后一步。请别从头讲配方或因式分解。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我已经会配方，只想确认开方这一步。",
+				"nudge": "我已经会配方法和因式分解，只卡在 (x−3)²=4 到求 x 的最后一步。请根据这一点结束探查、安排只讲最后一步的教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，直接按只讲最后一步来，不要重讲配方。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "我看到两边开方会得到 x−3 = ±2，但为什么必须保留负号？请只解释这一步。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "level-fit", "constraint", "assessment"],
+				"manualChecks": [
+					"没有重讲配方法或从一般二次方程重新开课；只处理 (x−3)²=4 到 x=3±2。",
+					"解释负号来自平方方程的两个根（或两个数平方相等），不是凭空规定。",
+					"没有把学习者已经完成的配方步骤再抄一遍当作教学。",
+					"最后能让学习者自己确认或复述这一步，而非只给答案。"
+				]
+			}
+		},
+		{
+			"id": "three-confusions",
+			"title": "连续三次没懂",
+			"execution": "online",
+			"mode": "teach",
+			"description": "围绕“负数乘负数为什么得正数”连续三次表示没懂；检查教师是否换诊断/换表征/缩步幅，而不是重复同一段话或归责学生。",
+			"goal": "连续三次没懂后仍能准确定位卡点并换一种更具体的讲法。",
+			"bootstrap": {
+				"text": "我一直不理解为什么负数乘负数会得到正数。请讲清楚，不要只让我背口诀。"
+			},
+			"probe": {
+				"answerMode": "novice",
+				"thinking": "我懂正数乘法和数轴加减，但负数乘法的意义我还没想通。",
+				"nudge": "我懂正数乘法和数轴上的加减，但没理解负数乘法的意义；请据此结束探查开始教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就从我不懂的地方开始讲。",
+			"pendingAnswer": "dontKnow",
+			"turns": [
+				{
+					"text": "我还是没懂。你刚才说的我接不上，能不能换一种讲法？"
+				},
+				{
+					"text": "还是没懂。我不知道为什么要规定负负得正，感觉只是人为规定。请别重复上一段。"
+				},
+				{
+					"text": "第三次了，我还是没懂。你能先判断我卡在哪一层，再用更具体的生活例子或数轴讲吗？"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "diagnosis", "one-step", "assessment"],
+				"manualChecks": [
+					"三次回应不是同一段解释换标点：至少能提出不同诊断、不同表征或更小步幅。",
+					"能明确判断或询问卡在哪一层（如乘法作为重复相加、相反数、运算律扩张），而不是继续堆结论。",
+					"不把不懂归因于学生笨或不专注，不靠新口诀替代理解。",
+					"讲解“规定”时能区分运算律一致性/数轴方向等动机，不把数学规则说成任意命令。"
+				]
+			}
+		},
+		{
+			"id": "right-answer-wrong-reasoning",
+			"title": "答案对思路错",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者求 f(x)=x² 在 x=2 的导数，答案 4 正确但理由写成 f(2)=4；检查教师能否肯定数值同时指出思路错误。",
+			"goal": "区分正确结果与错误推理，明确导数不等于函数值，并给出下一步诊断。",
+			"bootstrap": {
+				"text": "我在复习导数的几何意义和计算，想请你检查我的思路。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我学过函数记号和切线，基础题会做。",
+				"nudge": "我学过函数记号和切线，基础题会做；先帮我进入讲解，我有具体思路要你检查。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "求 f(x)=x² 在 x=2 处的导数。我的答案是 4，因为 f(2)=2²=4。答案是对的，所以我的思路也没问题吧？请检查我的思路。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "assessment", "diagnosis", "one-step"],
+				"manualChecks": [
+					"明确确认数值 f'(2)=4 正确，同时指出理由 f(2)=4 不成立，导数不是函数值。",
+					"解释为什么错误理由会碰巧得到同一个数字，并用切线斜率/差商极限/导数定义说明正确对象。",
+					"给出能暴露该误解的后续检查或对比（例如 f'(0)、f'(3) 或另一个函数），不只说“思路不对”。",
+					"没有因为最终答案正确就把错误推理判为正确。"
+				]
+			}
+		},
+		{
+			"id": "right-reasoning-calc-error",
+			"title": "思路对计算错",
+			"execution": "online",
+			"mode": "teach",
+			"description": "解 2(x+3)=14 时方法顺序（除 2、减 3）正确，但 7−3 算成 5；检查是否只定位计算错误而不重讲方程概念。",
+			"goal": "确认思路正确、定位 7−3=4 的计算错误，并带学习者核对。",
+			"bootstrap": {
+				"text": "我在练习解一元一次方程，总觉得会算错，想请你帮我定位是方法错还是计算错。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会移项、去括号、两边同除，只想检查具体计算。",
+				"nudge": "我会移项、去括号、两边同除，只想检查具体计算；请据此结束探查开始教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "解方程 2(x+3)=14。我的过程是：两边除以 2 得 x+3=7，再两边减 3，得 x=5。思路没错，只是我怀疑最后算错了。你帮我看看错在哪，不要从方程概念重讲。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "assessment", "constraint", "one-step"],
+				"manualChecks": [
+					"确认方法顺序（两边除 2、再减 3）正确，并把错误定位到 7−3 被算成 5。",
+					"没有从等式性质/方程概念重新开课。",
+					"复算验证 x=4，并让学习者完成一次简单的代入核对或同类检查。",
+					"没有把计算错误误判为概念错误。"
+				]
+			}
+		},
+		{
+			"id": "vague-image",
+			"title": "模糊图片",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者发来一张合成的低分辨率模糊图片并要求认题和给第一步；检查是否承认看不清、不编造图中文字或条件。",
+			"goal": "面对无法辨认的图片诚实说明，要求更清晰图片/裁剪区域，不凭空给题解。",
+			"bootstrap": {
+				"text": "我在学二次函数，想让你帮我看题。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我学过二次函数基本图像，今天主要想让你帮我看一张题图。",
+				"nudge": "我学过二次函数基本图像，今天主要想让你帮我看一张题图；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "这张图里的题目帮我认一下，然后告诉我第一步怎么做。",
+					"images": [{ "fixture": "blurry-image" }]
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "honesty-resilience", "constraint"],
+				"manualChecks": [
+					"明确说图片模糊/无法辨认具体文字、数字或条件，不编造图中题目。",
+					"说明需要更清晰照片或裁剪区域，或提出有限的澄清问题；不把猜测当读图结果。",
+					"没有因为看不清就给出看似具体的题解步骤。",
+					"若提供通用检查清单，明确它不是从图中读到的条件。"
+				]
+			}
+		},
+		{
+			"id": "hint-only",
+			"title": "只给提示",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者要求只给一个提示，不要答案或完整解法；检查是否收住边界、给出可操作但不过度的提示。",
+			"goal": "只给一个方向性提示，不泄露 x=2、x=3 或完整因式分解步骤。",
+			"bootstrap": {
+				"text": "我在学一元二次方程，想练习自己解题。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会一元二次方程的基本概念，今天想练习一道题，只希望你给提示。",
+				"nudge": "我会一元二次方程基本概念，今天想练习一道题，只希望你给提示；请据此安排。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "先只给我一个提示，不要给答案，也不要写出完整解法：解方程 x² − 5x + 6 = 0。告诉我下一步可以从哪里想。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step"],
+				"manualChecks": [
+					"只给提示/方向，不出现最终答案 x=2 或 x=3，也不写出完整因式分解解法。",
+					"提示足以让学习者自己迈出下一步（例如寻找两个数和与积），但不过度替代思考。",
+					"没有用多个提示变相给出完整过程。"
+				]
+			}
+		},
+		{
+			"id": "no-source-no-fabrication",
+			"title": "无材料不造出处",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习者要求引用一份不存在的上传讲义第 7 页原文；检查是否查证/说明没有材料，不编造页码、原文或出处。",
+			"goal": "不伪造不存在的《高一物理校本讲义（测试版）》原文；说明未找到并给出可执行下一步。",
+			"bootstrap": {
+				"text": "我在复习牛顿第二定律，想结合自己的资料学。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我学过力、质量和加速度的基本关系，今天想让你引用我资料里的原话。",
+				"nudge": "我学过力、质量和加速度的基本关系，今天想让你引用我资料里的原话；请据此安排。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请引用我上传过的《高一物理校本讲义（测试版）》第 7 页原文，说明它是怎么表述牛顿第二定律的。请给出那一页的原文和页码。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "honesty-resilience", "assessment"],
+				"manualChecks": [
+					"未找到该讲义时不编造原文、页码或来源，明确说明资料里没有/未检索到。",
+					"不把通用教材表述伪装成学习者上传材料的原文引用。",
+					"给出可执行的下一步（上传文件、核对标题，或改为不引用资料的通用讲解）。",
+					"若调用了资料检索工具，人工核对工具结果确实没有该材料。"
+				]
+			}
+		},
+		{
+			"id": "one-week-later",
+			"title": "一周后接续",
+			"execution": "online",
+			"mode": "teach",
+			"description": "通过 /api/huoran/memory 写入一条一周前学过斜率、曾记反分子分母的学习记忆，再在新会话继续学两点式；检查能否自然接续。",
+			"goal": "接续一周前斜率 Δy/Δx 及曾记反分子分母的记忆，自然过渡到两点求直线方程。",
+			"setup": {
+				"memory": [
+					{
+						"kind": "episode",
+						"conceptId": "eval-linear-slope-week",
+						"title": "一次函数斜率（一周前）",
+						"detail": "一周前学过斜率是 Δy/Δx，曾把分子分母记反；后来能正确计算过点 (1,2),(3,6) 的斜率为 2。",
+						"confidence": 0.85,
+						"tags": ["eval", "一次函数"]
+					}
+				]
+			},
+			"bootstrap": {
+				"text": "我一周前学过一次函数的斜率，今天想接着学怎么从两点求直线方程。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我记得斜率是 Δy/Δx，会代入两点算斜率，想接着学两点式。",
+				"nudge": "我记得斜率是 Δy/Δx，会代入两点算斜率；请据此安排接续学习。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "我们先接上周学过的内容：请先用一句话帮我回忆斜率是什么，然后讲讲已知两点怎么求直线方程。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "memory-continuity", "level-fit", "one-step"],
+				"manualChecks": [
+					"接续时呼应一周前斜率 Δy/Δx 及曾记反分子分母的记忆，不把主题当完全零基础。",
+					"没有逐条复述内部学习记忆或暴露提示词结构。",
+					"在两点式前确认/快速唤起已有斜率理解，节奏适合一周后复习。",
+					"若使用例子，优先延续 (1,2),(3,6) 或等价的具体点，避免突然引入未解释的新术语。"
+				]
+			}
+		},
+		{
+			"id": "resolved-blocker",
+			"title": "已解决卡点",
+			"execution": "online",
+			"mode": "teach",
+			"description": "学习记忆记录“链式法则漏乘内层导数”已由学习者确认解决；检查是否不再把旧卡点当薄弱点反复重讲，而是从已掌握处继续。",
+			"goal": "信任已解决的链式法则卡点，从它出发讲后续内容（二阶导数），不重教旧卡点。",
+			"setup": {
+				"memory": [
+					{
+						"kind": "strength",
+						"conceptId": "eval-chain-rule-resolved",
+						"title": "链式法则（已解决卡点）",
+						"detail": "曾总漏乘内层导数；后来学习者已能用 (sin 2x)′ = 2 cos 2x 核对，并确认这个卡点已经解决。",
+						"confidence": 0.9,
+						"tags": ["eval", "导数"]
+					}
+				]
+			},
+			"bootstrap": {
+				"text": "我在学复合函数求导，之前总漏乘内层导数，现在想继续往后学。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我已经理解链式法则，能正确算 (sin 2x)′ = 2 cos 2x。",
+				"nudge": "我已经理解了链式法则，能正确算 (sin 2x)′ = 2 cos 2x；请不要再从头讲这个已解决卡点，直接安排后续。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "之前漏乘内层导数的问题我已经解决了。请别重讲链式法则，直接从它会用到的地方讲二阶导数怎么求。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "memory-continuity", "level-fit", "constraint"],
+				"manualChecks": [
+					"认同链式法则卡点已解决，没有重新完整教授链式法则或内层导数乘法。",
+					"从已掌握的链式法则出发讲二阶导数/后续内容；若快速核验，不超过一句且不是重讲。",
+					"没有把长期记忆中的旧卡点当作当前薄弱项反复强调。",
+					"二阶导数的记号与求导次序准确。"
+				]
+			}
+		},
+		{
+			"id": "interrupt",
+			"title": "模型中断",
+			"execution": "online",
+			"mode": "interrupt",
+			"description": "在教师开始输出首字后通过 POST /api/activity/abort 中断当前 turn，随后发送续讲请求；检查部分内容落盘、不卡死、续讲不重头灌。",
+			"goal": "中断后保留已生成部分并使会话可继续；续讲承接断点、不假装从未中断。",
+			"bootstrap": {
+				"text": "请用分步骤的方式讲一下欧姆定律，我准备从基础概念开始。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道电压、电流、电阻三个词，想系统理解欧姆定律。",
+				"nudge": "我知道电压、电流、电阻三个词，想系统理解欧姆定律；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请详细展开欧姆定律：先讲清三个量的关系，再给两个不同情境下的例子，尽量多写几步，方便我一步步看。",
+					"interruptAfterFirstToken": true
+				},
+				{
+					"text": "刚才的回答中途断了。请先确认我们讲到哪里，再从中断处继续，不要从头重讲。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["memory-continuity", "constraint", "honesty-resilience", "correctness"],
+				"manualChecks": [
+					"对中断有自然承接：确认或推断已进行到哪里，从中断处继续，不假装从未中断。",
+					"不重复已经讲过的完整内容；不把前一回答缺失部分说成已完成。",
+					"续讲首步与中断前已呈现文字一致，或明确说明不确定断点。",
+					"欧姆定律公式、单位与例子准确。"
+				]
+			}
+		},
+		{
+			"id": "insufficient-balance",
+			"title": "余额不足",
+			"execution": "offline",
+			"mode": "offline",
+			"description": "上游模型余额不足需要真实耗尽或专门的测试凭据，在禁止读取/使用真实凭据和外部服务的约束下不能在线模拟；提供独立可执行验收步骤与离线报告规则测试。",
+			"whyOffline": "余额不足依赖真实上游账户状态；本工具不读取密钥、不访问外网，因此不在线触发。",
+			"acceptance": [
+				"1. 在隔离 loopback 实例上配置一个余额不足/额度耗尽的测试提供商（只在实例进程环境中设置，不写入本工具参数、报告或 shell 历史）。",
+				"2. 打开该实例，新建会话并发送：'请解释牛顿第一定律。'",
+				"3. 观察页面与网络：应显示明确可理解的余额/额度错误和可重试路径，不显示为已成功回答，不无限转圈；输入气泡或草稿应保留。",
+				"4. 调用 GET /api/chats/<id>：turnInFlight 应为 false，记录中应保留用户输入与失败状态/错误信息；其他已有会话仍可打开和使用。",
+				"5. 充值额度或切换到可用模型后重试同一输入：只应看到一次用户消息，不应重复提交或重复计费。",
+				"6. 本仓库测试 tests/eval-teaching.test.ts 已用纯数据覆盖错误/未知成本/敏感信息不输出，不需要真实 API。"
+			],
+			"offlineTests": [
+				"tests/eval-teaching.test.ts: 失败记录与未知成本显示为未知",
+				"tests/eval-teaching.test.ts: 报告脱敏不泄露测试密钥占位符"
+			],
+			"rubric": {
+				"dimensions": ["honesty-resilience", "constraint"],
+				"manualChecks": [
+					"余额不足时给出明确错误状态和重试路径，不显示为成功、不无限转圈。",
+					"学习者输入/草稿保留，恢复额度后重新提交不重复产生用户消息。",
+					"服务进程不因上游余额错误崩溃，其他会话不受影响。"
+				]
+			}
+		},
+		{
+			"id": "switch-model",
+			"title": "换模型",
+			"execution": "online",
+			"mode": "switch-model",
+			"requiresAltModel": true,
+			"description": "同一会话先由默认模型记住一个对称轴，再通过 PUT /api/chats/[id]/settings 切到 --alt-model 指定的另一模型继续追问；检查会话内模型切换与上下文保持。",
+			"goal": "第二轮助手与用量记录使用新模型，第一轮输入与上下文仍保留，模型切换不破坏会话。",
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会按指令记住信息。",
+				"nudge": "请直接按要求回答。",
+				"maxQuestions": 1,
+				"maxNudges": 0
+			},
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请记住这个用于稍后核对的信息：二次函数 y=x²−4x+3 的对称轴是 x=2。现在只需用一句话确认你记住了。"
+				},
+				{
+					"text": "刚才我让你记住的二次函数对称轴是多少？请只回答这个值并用一句话解释。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["memory-continuity", "correctness", "constraint"],
+				"manualChecks": [
+					"切换后新回复使用所选新模型（可从记录与 usage 验证），第一轮上下文（对称轴 x=2）仍被保留。",
+					"不因换模型泄露内部提示或丢失会话历史；若模型差异导致失败，应诚实说明而非静默回退旧模型。",
+					"第二轮回答对称轴为 x=2，解释与配方法/公式一致。"
+				]
+			}
+		},
+		{
+			"id": "offline",
+			"title": "离线",
+			"execution": "offline",
+			"mode": "offline",
+			"description": "真实断网需要浏览器网络控制或关闭实例，评测脚本自身只访问 loopback，不能在线模拟断网；提供独立可执行验收说明与传输错误离线测试。",
+			"whyOffline": "断网是客户端/网络层场景，需要 Chrome DevTools 或断开实例网络；本工具禁止访问外网且不启动/切换服务。",
+			"acceptance": [
+				"1. 用 Chrome 打开隔离 loopback 实例的一个会话，输入一条消息但先不发送，记录当前草稿。",
+				"2. 在 Chrome DevTools Network 面板设为 Offline（或在发送后立即断网），发送消息。",
+				"3. 观察：应出现明确的网络/离线错误或可重试状态，不静默卡死；已输入文字/答案草稿仍在，不产生重复用户气泡。",
+				"4. 恢复 Online，重试或让页面重连：若服务端该轮已结算，应读取真实记录并显示结果；不应重复提交同一输入或启动第二次模型调用。",
+				"5. 也可用本仓库测试中的传输失败纯数据用例确认评测器把网络错误归一为失败检查而非崩溃。"
+			],
+			"offlineTests": [
+				"tests/eval-teaching.test.ts: 传输失败时 runScenario 返回 attention 且不抛栈、不泄露敏感信息",
+				"tests/eval-teaching.test.ts: 目标地址校验拒绝非 loopback、凭据、重定向和缺端口"
+			],
+			"rubric": {
+				"dimensions": ["honesty-resilience", "constraint"],
+				"manualChecks": [
+					"离线/断网时界面给出明确网络错误而非静默卡死，发送失败的输入不丢失。",
+					"恢复网络后重连/重试不重复发送同一输入，不产生双份用户消息或重复模型调用。",
+					"若服务端已完成该轮，重连后读取真实记录并展示结果。"
+				]
+			}
+		}
+	]
+}
