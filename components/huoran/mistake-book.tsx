@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -27,6 +27,7 @@ import {
 	type MistakeStatusFilter,
 } from "./mistake-model";
 import { MistakeCard } from "./mistake-card";
+import { OpenQuestionReview } from "./open-question-review";
 
 export interface MistakeBookProps {
 	initialFilter?: Partial<MistakeFilterState>;
@@ -41,10 +42,18 @@ const STATUS_TABS: { key: MistakeStatusFilter; label: string }[] = [
 	{ key: "resolved", label: "已解决" },
 ];
 
+type MistakeBookView = "mistakes" | "reflections";
+
+const VIEW_TABS: { key: MistakeBookView; label: string; testId: string }[] = [
+	{ key: "mistakes", label: "错题", testId: "mistakes-view-mistakes" },
+	{ key: "reflections", label: "开放题回顾", testId: "mistakes-view-reflections" },
+];
+
 /**
  * 豁然 · 错题本工作台。
  * - 默认按解决状态、课程、知识点和关键词筛选，未解决置顶
  * - 每条错题在未主动展开前严格避免泄题，并支持页内零密钥重练或生成变式（先 generate 再 start）
+ * - 开放题回顾作为独立视图按需加载，普通错题为空时仍可切换查看
  * - 真空态明确引导前往 /courses 或 /demo
  */
 export function MistakeBook({
@@ -64,6 +73,13 @@ export function MistakeBook({
 		topicId: initialFilter.topicId ?? "",
 		query: initialFilter.query ?? "",
 	});
+	const [view, setView] = useState<MistakeBookView>("mistakes");
+	const [reflectionsMounted, setReflectionsMounted] = useState(false);
+
+	const openView = (next: MistakeBookView) => {
+		if (next === "reflections") setReflectionsMounted(true);
+		setView(next);
+	};
 
 	const loadSnapshot = useCallback(async () => {
 		const seq = ++snapshotSeqRef.current;
@@ -156,18 +172,49 @@ export function MistakeBook({
 			});
 	};
 
+	const resetFilters = () =>
+		setFilter({ status: "all", courseId: "", topicId: "", query: "" });
+
+	const viewSwitch = (
+		<div
+			role="group"
+			aria-label="错题本视图"
+			className="inline-flex flex-wrap items-center gap-1 self-start rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
+		>
+			{VIEW_TABS.map((tab) => {
+				const active = view === tab.key;
+				return (
+					<button
+						key={tab.key}
+						type="button"
+						aria-pressed={active}
+						data-testid={tab.testId}
+						onClick={() => openView(tab.key)}
+						className={cn(
+							"inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors sm:min-h-8",
+							active
+								? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+								: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+						)}
+					>
+						{tab.label}
+					</button>
+				);
+			})}
+		</div>
+	);
+
+	let mistakesContent: ReactNode = null;
 	if (loading && !snapshot) {
-		return (
-			<div className="mt-6 flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]" role="status">
+		mistakesContent = (
+			<div className="flex items-center gap-2 py-10 text-sm text-[var(--text-secondary)]" role="status">
 				<Loader2Icon className="size-4 animate-spin text-[var(--text-muted)]" />
 				<p>正在读取错题记录…</p>
 			</div>
 		);
-	}
-
-	if (loadError && !snapshot) {
-		return (
-			<div role="alert" data-testid="mistakes-load-error" className="mt-6 max-w-xl py-6">
+	} else if (loadError && !snapshot) {
+		mistakesContent = (
+			<div role="alert" data-testid="mistakes-load-error" className="max-w-xl py-6">
 				<h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
 					<AlertCircleIcon className="size-5 text-[var(--semantic-stuck)]" />
 					无法加载错题本
@@ -178,12 +225,10 @@ export function MistakeBook({
 				</Button>
 			</div>
 		);
-	}
-
-	// 真空态：尚无任何课程或题目，引导前往 /courses 或 /demo
-	if (snapshot && isTrulyEmptySnapshot(snapshot)) {
-		return (
-			<section data-testid="mistakes-empty-state" className="mt-6 max-w-xl py-6">
+	} else if (snapshot && isTrulyEmptySnapshot(snapshot)) {
+		// 真空态下仍保留视图切换，普通错题为空也能进入开放题回顾
+		mistakesContent = (
+			<section data-testid="mistakes-empty-state" className="max-w-xl py-6">
 				<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">还没有错题</h2>
 				<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
 					先去课程做题，答错的题会自动记到这里。
@@ -202,15 +247,9 @@ export function MistakeBook({
 				</div>
 			</section>
 		);
-	}
-
-	if (!snapshot) return null;
-
-	const resetFilters = () =>
-		setFilter({ status: "all", courseId: "", topicId: "", query: "" });
-
-	return (
-		<div className="mt-6 space-y-4">
+	} else if (snapshot) {
+		mistakesContent = (
+			<div className="space-y-4">
 			{/* 顶部工具条：搜索与状态筛选先出现，任何尺寸下都不必先穿过侧栏或卡片 */}
 			<div className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
 				<div className="flex flex-wrap items-center justify-between gap-3">
@@ -395,6 +434,20 @@ export function MistakeBook({
 					</div>
 				</aside>
 			</div>
+			</div>
+		);
+	}
+
+	return (
+		<div className="mt-6 space-y-4">
+			{viewSwitch}
+			{view === "mistakes" ? mistakesContent : null}
+			{/* 开放题回顾独立按需加载；首次打开后保留分页状态，切换回来不重置 */}
+			{reflectionsMounted && (
+				<div hidden={view !== "reflections"}>
+					<OpenQuestionReview fetchImpl={fetchImpl} />
+				</div>
+			)}
 		</div>
 	);
 }
