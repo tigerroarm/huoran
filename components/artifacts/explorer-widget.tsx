@@ -113,14 +113,15 @@ function FluxInductionExplorer({ block }: { block: StudyUiBlock }) {
 		};
 	}, [playing]);
 
-	const W = 580;
-	const H = 262;
-	const P = { top: 28, right: 24, bottom: 42, left: 54 };
+	const W = 480;
+	const H = 200;
+	// 仅保留曲线与端点圆环的内边距；坐标轴刻度改为 HTML 12px 文本，避免窄屏等比缩至 5px 以下。
+	const P = { top: 14, right: 10, bottom: 14, left: 10 };
 	const pw = W - P.left - P.right;
 	const ph = H - P.top - P.bottom;
 	const xOf = (t: number) => P.left + (t / FLUX_TIME_MAX) * pw;
-	const yMax = 2.15;
-	const yOf = (v: number) => P.top + ph / 2 - (v / yMax) * (ph / 2 - 6);
+	const yMax = 2;
+	const yOf = (v: number) => P.top + ph / 2 - (v / yMax) * (ph / 2);
 
 	const fluxPath = useMemo(() => {
 		const pts: string[] = [];
@@ -174,7 +175,7 @@ function FluxInductionExplorer({ block }: { block: StudyUiBlock }) {
 								onClick={() => setOmega(w)}
 								className={cn(
 									EXPLORER_TOUCH,
-									"w-full min-w-0 whitespace-nowrap font-mono text-xs lh-tabular sm:w-auto",
+									"w-full min-w-0 whitespace-nowrap px-1.5 font-mono text-xs lh-tabular sm:w-auto sm:px-3",
 									active
 										? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]"
 										: "text-[var(--text-secondary)]",
@@ -187,73 +188,112 @@ function FluxInductionExplorer({ block }: { block: StudyUiBlock }) {
 				</div>
 			</div>
 
-			<div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-				<svg
-					viewBox={`0 0 ${W} ${H}`}
-					className="block h-auto w-full select-none"
-					role="img"
-					aria-label={`电磁感应双曲线：t = ${state.timeText}，ω = ${omega} rad/s，有符号外磁通 Φ 为 ${state.fluxText}，感应电动势 E 为 ${state.emfText}`}
+			{/* 按图表容器自身宽度（@sm = 384px）控制刻度密度，且用 HTML 12px 文本避免 320px 手机端缩放后字号过小或叠字裁切。 */}
+			<div
+				data-testid="flux-chart-card"
+				className="@container overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 @sm:p-3.5"
+			>
+				<div
+					data-testid="flux-axis-header"
+					className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-xs text-[var(--text-secondary)]"
 				>
-					<line x1={P.left} y1={yOf(0)} x2={P.left + pw} y2={yOf(0)} stroke="var(--border-strong)" strokeWidth="1.2" />
-					<line x1={P.left} y1={P.top} x2={P.left} y2={P.top + ph} stroke="var(--border-strong)" strokeWidth="1.2" />
-					{FLUX_Y_TICKS.map((v) => (
-						<g key={v}>
-							{v !== 0 && (
-								<line x1={P.left} y1={yOf(v)} x2={P.left + pw} y2={yOf(v)} stroke="var(--border-hairline)" strokeDasharray="3 4" />
-							)}
-							<text
-								x={P.left - 10}
-								y={yOf(v) + 4}
-								textAnchor="end"
-								fontSize="11.5"
-								fill="var(--text-muted)"
-								fontFamily="var(--font-jetbrains), ui-monospace, monospace"
-								className="lh-tabular"
-							>
-								{v}
-							</text>
-						</g>
-					))}
-					<text
-						x={P.left - 8}
-						y={P.top - 10}
-						textAnchor="start"
-						fontSize="11.5"
-						fill="var(--text-secondary)"
-						fontFamily="var(--font-jetbrains), ui-monospace, monospace"
+					<span>Φ (Wb) / E (V)</span>
+					<span>t (s)</span>
+				</div>
+				<div className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-stretch gap-x-1.5">
+					<div
+						data-testid="flux-y-ticks"
+						aria-hidden="true"
+						className="relative select-none font-mono text-xs leading-none text-[var(--text-muted)] lh-tabular"
 					>
-						Φ (Wb) / E (V)
-					</text>
-					{FLUX_X_TICKS.map((t) => (
-						<text
-							key={t}
-							x={xOf(t)}
-							y={P.top + ph + 19}
-							textAnchor="middle"
-							fontSize="11.5"
-							fill="var(--text-muted)"
-							fontFamily="var(--font-jetbrains), ui-monospace, monospace"
-							className="lh-tabular"
-						>
-							{t === 0 ? "0" : t.toFixed(2)}
-						</text>
-					))}
-					<text
-						x={P.left + pw}
-						y={P.top + ph + 35}
-						textAnchor="end"
-						fontSize="11.5"
-						fill="var(--text-secondary)"
-						fontFamily="var(--font-jetbrains), ui-monospace, monospace"
+						{FLUX_Y_TICKS.map((v) => {
+							const topPct = (yOf(v) / H) * 100;
+							// 窄容器绘图高度较矮，隐藏 ±1 仅留 2 / 0 / -2 避免纵向贴字；宽容器展示全部 5 个刻度。
+							const hideOnNarrow = Math.abs(v) === 1;
+							return (
+								<span
+									key={v}
+									style={{ top: `${topPct}%` }}
+									className={cn(
+										"absolute right-0 -translate-y-1/2 whitespace-nowrap",
+										hideOnNarrow && "hidden @sm:inline",
+									)}
+								>
+									{v}
+								</span>
+							);
+						})}
+					</div>
+					<svg
+						data-testid="flux-chart-svg"
+						viewBox={`0 0 ${W} ${H}`}
+						className="block h-auto w-full select-none"
+						role="img"
+						aria-label={`外磁通量与感应电动势随时间变化：t = ${state.timeText}，ω = ${omega} rad/s，有符号外磁通 Φ 为 ${state.fluxText}，感应电动势 E 为 ${state.emfText}`}
 					>
-						t (s)
-					</text>
-					<path d={fluxPath} fill="none" stroke="var(--accent-primary)" strokeWidth="2.2" strokeLinecap="round" />
-					<path d={emfPath} fill="none" stroke="var(--semantic-stuck)" strokeWidth="2.2" strokeDasharray="6 4" strokeLinecap="round" />
-					<line x1={cx} y1={P.top} x2={cx} y2={P.top + ph} stroke="var(--text-muted)" strokeWidth="1.2" strokeDasharray="3 3" />
-					<circle cx={cx} cy={yOf(state.flux)} r="5.5" fill="var(--accent-primary)" stroke="var(--bg-canvas)" strokeWidth="2" />
-					<circle cx={cx} cy={yOf(state.emf)} r="5.5" fill="var(--semantic-stuck)" stroke="var(--bg-canvas)" strokeWidth="2" />
-				</svg>
+						<line x1={P.left} y1={yOf(0)} x2={P.left + pw} y2={yOf(0)} stroke="var(--border-strong)" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+						<line x1={P.left} y1={P.top} x2={P.left} y2={P.top + ph} stroke="var(--border-strong)" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+						{FLUX_Y_TICKS.map((v) =>
+							v === 0 ? null : (
+								<line
+									key={v}
+									x1={P.left}
+									y1={yOf(v)}
+									x2={P.left + pw}
+									y2={yOf(v)}
+									stroke="var(--border-hairline)"
+									strokeDasharray="3 4"
+									vectorEffect="non-scaling-stroke"
+								/>
+							),
+						)}
+						{FLUX_X_TICKS.map((t) => (
+							<line
+								key={`xtick-${t}`}
+								x1={xOf(t)}
+								y1={P.top + ph - 4}
+								x2={xOf(t)}
+								y2={P.top + ph}
+								stroke="var(--border-strong)"
+								strokeWidth="1"
+								vectorEffect="non-scaling-stroke"
+							/>
+						))}
+						<path d={fluxPath} fill="none" stroke="var(--accent-primary)" strokeWidth="2.2" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+						<path d={emfPath} fill="none" stroke="var(--semantic-stuck)" strokeWidth="2.2" strokeDasharray="6 4" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+						<line x1={cx} y1={P.top} x2={cx} y2={P.top + ph} stroke="var(--text-muted)" strokeWidth="1.2" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+						<circle cx={cx} cy={yOf(state.flux)} r="5" fill="var(--accent-primary)" stroke="var(--bg-canvas)" strokeWidth="1.8" />
+						<circle cx={cx} cy={yOf(state.emf)} r="5" fill="var(--semantic-stuck)" stroke="var(--bg-canvas)" strokeWidth="1.8" />
+					</svg>
+					<div
+						data-testid="flux-x-ticks"
+						aria-hidden="true"
+						className="relative col-start-2 mt-1.5 h-4 select-none font-mono text-xs leading-none text-[var(--text-muted)] lh-tabular"
+					>
+						{FLUX_X_TICKS.map((t) => {
+							const leftPct = (xOf(t) / W) * 100;
+							const isFirst = t === 0;
+							const isLast = t === FLUX_TIME_MAX;
+							// 窄容器仅留 0 / 3.14 / 6.28，首尾贴边防止 320px 手机端横向叠字或裁切。
+							const hideOnNarrow = !isFirst && !isLast && t !== 3.14;
+							return (
+								<span
+									key={t}
+									style={isFirst || isLast ? undefined : { left: `${leftPct}%` }}
+									className={cn(
+										"absolute top-0 whitespace-nowrap",
+										isFirst && "left-0",
+										isLast && "right-0",
+										!isFirst && !isLast && "-translate-x-1/2",
+										hideOnNarrow && "hidden @sm:inline",
+									)}
+								>
+									{isFirst ? "0" : t.toFixed(2)}
+								</span>
+							);
+						})}
+					</div>
+				</div>
 			</div>
 
 			<div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
@@ -344,7 +384,7 @@ function FluxInductionExplorer({ block }: { block: StudyUiBlock }) {
 			>
 				<InfoIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 				<span>
-					模型约定：单匝固定闭合电阻回路（忽略自感），固定正法向 +n̂ 与右手正绕向；有符号外磁通 Φ(t) = cos(ωt) Wb，感应电动势 E(t) = −dΦ/dt = ω sin(ωt) V。方向由 dΦ/dt 相对正法向的正负直接决定，播放按真实时间推进。
+					条件：单匝固定闭合电阻回路（忽略自感），外磁场均匀且垂直回路平面；以固定正法向 +n̂ 与右手定则定正负，E = ω sin(ωt) V，按真实时间播放。
 				</span>
 			</p>
 
@@ -389,7 +429,7 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 						onClick={() => setScaled(false)}
 						className={cn(
 							EXPLORER_TOUCH,
-							"w-full min-w-0 whitespace-nowrap text-xs sm:w-auto",
+							"w-full min-w-0 whitespace-nowrap px-2 text-xs sm:w-auto sm:px-3",
 							!scaled
 								? "border-[var(--semantic-stuck)] bg-[var(--semantic-stuck-bg)] text-[var(--semantic-stuck)]"
 								: "text-[var(--text-secondary)]",
@@ -406,7 +446,7 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 						onClick={() => setScaled(true)}
 						className={cn(
 							EXPLORER_TOUCH,
-							"w-full min-w-0 whitespace-nowrap text-xs sm:w-auto",
+							"w-full min-w-0 whitespace-nowrap px-2 text-xs sm:w-auto sm:px-3",
 							scaled
 								? "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)] text-[var(--semantic-mastered)]"
 								: "text-[var(--text-secondary)]",
@@ -417,7 +457,11 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 				</div>
 			</div>
 
-			<div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+			{/* 按容器宽度（@sm = 384px）自适应，而不依赖视窗宽度：窄容器下词元/分数/权重与满宽轨道分行，宽容器保持紧凑单行；避免 flex-col 下 flex-1 压扁轨道高度。 */}
+			<div
+				data-testid="attention-bars-card"
+				className="@container space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+			>
 				<div
 					data-testid="attention-bars-header"
 					className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2 text-xs text-[var(--text-muted)]"
@@ -425,23 +469,20 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 					<span>词元 · 真实比例 Softmax 权重</span>
 					<span className="font-mono lh-tabular">{scoreColumnLabel} / 权重</span>
 				</div>
-				<div role="list" aria-label="各词元缩放对比分数与 Softmax 权重" className="space-y-2.5">
+				<div role="list" aria-label="各词元缩放对比分数与 Softmax 权重" className="space-y-3 @sm:space-y-2.5">
 					{state.rows.map((row, idx) => (
 						<div
 							key={row.token}
 							role="listitem"
 							data-testid={`attention-row-${idx}`}
 							aria-label={`${row.token}：${scoreColumnLabel} ${formatNum(row.activeScore, 2)}，权重 ${row.percentLabel}`}
-							className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3"
+							className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5 @sm:grid-cols-[3rem_minmax(0,1fr)_8rem] @sm:gap-x-3 @sm:gap-y-0"
 						>
-							<div className="flex items-baseline justify-between gap-2 sm:w-12 sm:shrink-0">
-								<span className="text-sm font-medium text-[var(--text-primary)]">{row.token}</span>
-								<div className="flex items-baseline gap-2 lh-tabular sm:hidden">
-									<span className="font-mono text-xs text-[var(--text-muted)]">{formatNum(row.activeScore, 2)}</span>
-									<span className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.percentLabel}</span>
-								</div>
-							</div>
-							<div className="h-5 w-full min-w-0 flex-1 overflow-hidden rounded-md bg-[var(--bg-elevated)]">
+							<span className="col-start-1 row-start-1 text-sm font-medium text-[var(--text-primary)]">{row.token}</span>
+							<div
+								data-testid={`attention-track-${idx}`}
+								className="col-start-1 col-end-3 row-start-2 h-5 w-full min-w-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] @sm:col-start-2 @sm:col-end-3 @sm:row-start-1"
+							>
 								<div
 									data-testid={`attention-bar-${idx}`}
 									data-weight-pct={row.barWidthPct.toFixed(6)}
@@ -454,13 +495,13 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 									style={{ width: `${row.barWidthPct}%` }}
 								/>
 							</div>
-							<div className="hidden items-baseline justify-end gap-2 lh-tabular sm:flex sm:w-32 sm:shrink-0">
+							<div className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-baseline justify-end gap-x-2 gap-y-0.5 lh-tabular @sm:col-start-3 @sm:flex-nowrap">
 								<span data-testid={`attention-score-${idx}`} className="font-mono text-xs text-[var(--text-muted)]">
 									{formatNum(row.activeScore, 2)}
 								</span>
 								<span
 									data-testid={`attention-weight-${idx}`}
-									className="min-w-16 text-right font-mono text-xs font-semibold text-[var(--text-primary)]"
+									className="text-right font-mono text-xs font-semibold text-[var(--text-primary)] @sm:min-w-16"
 								>
 									{row.percentLabel}
 								</span>
@@ -552,7 +593,7 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 			>
 				<InfoIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 				<span>
-					样例说明：本图使用教学构造的合成内积（假定未缩放分数随 √d_k 成比例放大），并非真实模型观测。因本例按 √d_k 构造内积，除以 √d_k 后缩放因子恰好抵消，故缩放模式下拖动 d_k 权重保持不变。有限分数下权重严格位于 (0, 1)、熵严格大于 0（上限 ln 4 ≈ 1.39 nat）；仅凭单个权重无法直接断定训练会出现“梯度消失”或“平滑可训”。
+					演示数据，并非真实模型观测：分数按 √d_k 构造，除以 √d_k 抵消，故缩放模式下拖动 d_k 权重保持不变。有限分数下权重恒在 (0, 1)、熵 &gt; 0（上限 ln 4 ≈ 1.39 nat）；单看权重不能断定梯度消失或是否好训。
 				</span>
 			</p>
 

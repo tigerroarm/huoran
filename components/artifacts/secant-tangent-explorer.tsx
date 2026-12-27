@@ -373,7 +373,8 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 							setPlaying(false);
 							commitDt(Number(e.target.value));
 						}}
-						className="lh-slider min-w-36 flex-1"
+						// 移动端保持 44px 触控高度，桌面端收敛为 24px，与其他实验滑块一致。
+						className="lh-slider min-h-11 min-w-36 flex-1 sm:min-h-6"
 					/>
 					<span
 						data-testid="explorer-dt-value"

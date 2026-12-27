@@ -334,7 +334,40 @@ describe("flux-induction and attention-weights interactive UI, accessibility, an
 			assert.equal(mounted.text("flux-time-value"), "t = 1.04 s");
 			assert.equal(mounted.button("flux-omega-1").getAttribute("aria-pressed"), "true");
 			assert.equal(mounted.button("flux-omega-2").getAttribute("aria-pressed"), "false");
-			assert.match(mounted.text("flux-model-note"), /单匝固定闭合电阻回路（忽略自感）/);
+			const fluxNote = mounted.text("flux-model-note");
+			assert.match(fluxNote, /单匝固定闭合电阻回路（忽略自感）/);
+			assert.match(fluxNote, /外磁场均匀且垂直回路平面/);
+			assert.ok(fluxNote.length <= 90, `磁通量条件文案应精简易读，当前 ${fluxNote.length} 字`);
+
+			// 图表无障碍描述不得再使用易误解的“电磁感应双曲线”，并采用容器查询 + HTML 12px 刻度避免窄屏缩放失真。
+			const fluxSvg = mounted.host.querySelector<SVGSVGElement>('[data-testid="flux-chart-svg"]');
+			assert.ok(fluxSvg, "missing flux-chart-svg");
+			const fluxAria = fluxSvg.getAttribute("aria-label") ?? "";
+			assert.match(fluxAria, /外磁通量与感应电动势随时间变化/);
+			assert.doesNotMatch(fluxAria, /电磁感应双曲线/);
+			assert.doesNotMatch(mounted.host.textContent ?? "", /电磁感应双曲线/);
+			// 反例：刻度与轴名必须脱离 SVG 等比缩放，避免 580px 画布缩到 196px 时字号跌破 5px。
+			assert.equal(fluxSvg.querySelectorAll("text").length, 0, "坐标轴刻度应由 HTML text-xs 承载而非随 SVG 缩小的 <text>");
+			const fluxCard = mounted.host.querySelector<HTMLElement>('[data-testid="flux-chart-card"]');
+			assert.ok(fluxCard?.className.split(/\s+/).includes("@container"), "磁通量图应按容器宽度自适应");
+			const yTicks = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="flux-y-ticks"] > span')];
+			assert.deepEqual(yTicks.map((el) => el.textContent?.trim()), ["-2", "-1", "0", "1", "2"]);
+			for (const el of yTicks) {
+				const label = el.textContent?.trim();
+				const tokens = el.className.split(/\s+/);
+				if (label === "-1" || label === "1") {
+					assert.ok(tokens.includes("hidden") && tokens.includes("@sm:inline"), `窄容器应隐藏中间刻度 ${label} 避免纵向贴字`);
+				} else {
+					assert.equal(tokens.includes("hidden"), false, `主刻度 ${label} 在窄容器也应保持可见`);
+				}
+			}
+			const xTicks = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="flux-x-ticks"] > span')];
+			assert.deepEqual(xTicks.map((el) => el.textContent?.trim()), ["0", "1.57", "3.14", "4.71", "6.28"]);
+			assert.ok(xTicks[0]!.className.split(/\s+/).includes("left-0"), "首刻度应左贴边防止裁切");
+			assert.ok(xTicks[4]!.className.split(/\s+/).includes("right-0"), "末刻度应右贴边防止裁切");
+			assert.ok(xTicks[1]!.className.split(/\s+/).includes("hidden") && xTicks[1]!.className.split(/\s+/).includes("@sm:inline"));
+			assert.ok(xTicks[3]!.className.split(/\s+/).includes("hidden") && xTicks[3]!.className.split(/\s+/).includes("@sm:inline"));
+			assert.equal(xTicks[2]!.className.split(/\s+/).includes("hidden"), false, "3.14 中点刻度在窄容器应可见");
 
 			// t = 0.04 s：读数非零，横幅标明接近极值但不为零。
 			await mounted.setRange(0.04);
@@ -425,8 +458,35 @@ describe("flux-induction and attention-weights interactive UI, accessibility, an
 			assert.equal(mounted.button("attention-mode-scaled").getAttribute("aria-pressed"), "true");
 			assert.match(mounted.text("attention-bars-header"), /缩放分数 s\/√d_k/);
 			assert.match(mounted.text("attention-entropy"), /1\.33 nat/);
-			assert.match(mounted.text("attention-model-note"), /并非真实模型观测/);
-			assert.match(mounted.text("attention-model-note"), /缩放模式下拖动 d_k 权重保持不变/);
+			const attnNote = mounted.text("attention-model-note");
+			assert.match(attnNote, /并非真实模型观测/);
+			assert.match(attnNote, /缩放模式下拖动 d_k 权重保持不变/);
+			assert.match(attnNote, /\(0, 1\)/);
+			assert.match(attnNote, /ln 4 ≈ 1\.39 nat/);
+			assert.match(attnNote, /梯度消失/);
+			assert.ok(attnNote.length <= 120, `注意力底部说明应精简避免手机端冗长复述，当前 ${attnNote.length} 字`);
+
+			// 窄容器（@container）分行展示满宽轨道，宽容器（@sm）保持紧凑单行；反例：轨道禁止带 flex-1（在 flex-col 下会压扁为 0px）。
+			const barsCard = mounted.host.querySelector<HTMLElement>('[data-testid="attention-bars-card"]');
+			assert.ok(barsCard?.className.split(/\s+/).includes("@container"), "注意力条卡片应按容器宽度而非视窗宽度自适应");
+			for (let i = 0; i < ATTN_TOKENS.length; i += 1) {
+				const row = mounted.host.querySelector<HTMLElement>(`[data-testid="attention-row-${i}"]`);
+				const track = mounted.host.querySelector<HTMLElement>(`[data-testid="attention-track-${i}"]`);
+				const score = mounted.host.querySelector<HTMLElement>(`[data-testid="attention-score-${i}"]`);
+				const weight = mounted.host.querySelector<HTMLElement>(`[data-testid="attention-weight-${i}"]`);
+				assert.ok(row && track && score && weight, `missing row/track/score/weight for index ${i}`);
+				const rowTokens = row.className.split(/\s+/);
+				assert.ok(rowTokens.includes("grid"), "注意力行应使用 Grid 分行/单行自适应");
+				assert.ok(rowTokens.some((token) => token.startsWith("@sm:grid-cols-")), "宽容器应切换为紧凑单行三列");
+				assert.equal(rowTokens.includes("flex-col"), false, "不得退回易导致轨道高度塌陷的 flex-col 写法");
+				const trackTokens = track.className.split(/\s+/);
+				assert.ok(trackTokens.includes("h-5") && trackTokens.includes("w-full"), "比例条轨道必须保持固定高度与满宽");
+				assert.ok(trackTokens.includes("col-start-1") && trackTokens.includes("col-end-3") && trackTokens.includes("row-start-2"));
+				assert.ok(trackTokens.includes("@sm:col-start-2") && trackTokens.includes("@sm:col-end-3") && trackTokens.includes("@sm:row-start-1"));
+				assert.equal(trackTokens.includes("flex-1"), false, "轨道不得携带 flex-1，防止纵向塌陷为 0 高度");
+				assert.equal(score.closest(".hidden"), null, "分数读数在窄容器与宽容器均应唯一且可见");
+				assert.equal(weight.closest(".hidden"), null, "权重读数在窄容器与宽容器均应唯一且可见");
+			}
 
 			// 切到 d_k = 512 且不缩放：验证去除 3% 下限、界限读数、熵单位、不宣告梯度消失/平滑可训。
 			await mounted.click("attention-dk-512");
