@@ -281,15 +281,18 @@ describe("欧姆定律用独立物理计算校验正确项与错误项", () => {
 		const q3 = questionAt(ohmsLawCourse, 3, 2);
 		const k = 0.025;
 		const rOhmic = 1 / k;
-		const rLamp1 = 2 / 0.2;
-		const rLamp2 = 4 / 0.3;
+		const rLamp1 = 3 / 0.25;
+		const rLamp2 = 6 / 0.3;
+		assert.ok(q3.prompt.includes("3.0 V 时 I = 0.25 A") && q3.prompt.includes("6.0 V 时 I = 0.30 A"));
+		assert.notEqual(rLamp1, rLow);
+		assert.notEqual(rLamp2, rHigh);
 		assert.equal(rOhmic, 40);
 		assert.equal(closeEnough(rLamp1, rLamp2), false);
 		assert.deepEqual(matchingOptionIndices(q3, [rOhmic, rLamp1, rLamp2]), [q3.answer]);
 		assert.ok(numbersIn(optionAt(q3, 0)).includes(k));
-		assert.ok(numbersIn(optionAt(q3, 1)).some((value) => closeEnough(value, 0.3 / 4)));
+		assert.ok(numbersIn(optionAt(q3, 1)).some((value) => closeEnough(value, 0.3 / 6)));
 		assert.ok(numbersIn(optionAt(q3, 3)).includes(k));
-		assert.equal(closeEnough(0.3 / 4, rLamp2), false);
+		assert.equal(closeEnough(0.3 / 6, rLamp2), false);
 	});
 });
 
