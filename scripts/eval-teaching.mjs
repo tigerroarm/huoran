@@ -1060,6 +1060,7 @@ function createRunState() {
 		pendingQuestionModes: [],
 		interrupts: [],
 		seededMemoryIds: [],
+		seededMemoryVersions: new Map(),
 		seededMemoryEntries: 0,
 		memoryCleanup: null,
 		memoryPrecondition: null,
@@ -1640,7 +1641,7 @@ async function seedMemory(ctx, client, scenario, options, prepared) {
 	if (!prepared?.ok) throw memoryPreconditionError(prepared?.reason ?? "未确认记忆写入安全，拒绝写入", { mode: prepared?.mode ?? "unknown" });
 	const entries = prepared.entries;
 	for (const entry of entries) {
-		const result = await client.requestJson("/api/huoran/memory", { method: "POST", body: entry, timeoutMs: options.timeoutMs });
+		const result = await client.requestJson("/api/huoran/memory", { method: "POST", body: { ...entry, createOnly: true }, timeoutMs: options.timeoutMs });
 		if (!result.ok) throw new Error(`seeding memory failed: ${httpFailureDetail(result)}`);
 		const id = result.body?.entry?.id;
 		if (typeof id !== "string" || !id) throw new Error("seeding memory failed: 响应缺少新条目 id");
@@ -1651,6 +1652,8 @@ async function seedMemory(ctx, client, scenario, options, prepared) {
 			});
 		}
 		ctx.seededMemoryIds.push(id);
+		const version = result.body.entry.updatedAt;
+		if (typeof version === "string" && version) ctx.seededMemoryVersions.set(id, version);
 	}
 	return entries.length;
 }
@@ -1661,7 +1664,10 @@ async function cleanupMemory(ctx, client, options) {
 	const failures = [];
 	for (const id of ctx.seededMemoryIds) {
 		try {
-			const result = await client.requestJson(`/api/huoran/memory?id=${encodeURIComponent(id)}`, {
+			const params = new URLSearchParams({ id });
+			const version = ctx.seededMemoryVersions.get(id);
+			if (version) params.set("updatedAt", version);
+			const result = await client.requestJson("/api/huoran/memory?" + params, {
 				method: "DELETE",
 				timeoutMs: Math.min(options.timeoutMs, 30_000),
 			});

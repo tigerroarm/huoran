@@ -5,6 +5,7 @@ import {
 	annotateLearnerMemory,
 	emptyLearnerMemory,
 	findMemoryEntry,
+	isLearnerMemoryEntryCurrent,
 	learnerMemoryContext,
 	nextLearnerMemoryTimestamp,
 	normalizeLearnerMemory,
@@ -174,7 +175,7 @@ export function readLearnerMemory(options: ReadLearnerMemoryOptions = {}): Learn
 	if (options.raw) return stored;
 	const view = viewLearnerMemory(stored, options.topics ?? learningOverview().topics);
 	if (options.includeSuperseded === false) {
-		return { ...view, entries: view.entries.filter((entry) => !entry.supersededByPractice) };
+		return { ...view, entries: view.entries.filter((entry) => isLearnerMemoryEntryCurrent(entry)) };
 	}
 	return view;
 }
@@ -185,6 +186,17 @@ export function writeLearnerMemory(memory: LearnerMemory): LearnerMemory {
 	const normalized = normalizeLearnerMemory(memory);
 	writeFileAtomicSync(MEMORY_FILE, JSON.stringify(normalized, null, "\t"), { allowInPlaceFallback: true });
 	return normalized;
+}
+
+/** 只确认本次明确复用的知识点编号，其他只读视图里补出的编号不随本次写入落盘。 */
+export function memoryForConceptUpdate(raw: LearnerMemory, conceptId?: string): LearnerMemory {
+	if (!conceptId) return raw;
+	const key = conceptKey(conceptId);
+	const matches = viewLearnerMemory(raw).entries.filter(entry => entry.conceptId && conceptKey(entry.conceptId) === key && !entry.pendingConflict);
+	if (matches.length !== 1) return raw;
+	const match = matches[0]!;
+	return { ...raw, entries: raw.entries.map(entry => entry.id === match.id && !entry.conceptId
+		? { ...entry, conceptId: match.conceptId } : entry) };
 }
 
 export function rememberLearnerFact(input: {
@@ -204,7 +216,7 @@ export function rememberLearnerFact(input: {
 		// 读取视图会为“标题精确匹配结构化知识点”的旧记忆补上 conceptId，
 		// 模型复用该 conceptId 更新（即使换了标题）时才能归并到同一条记录。
 		const raw = readLearnerMemory({ raw: true });
-		const current = viewLearnerMemory(raw);
+		const current = memoryForConceptUpdate(raw, input.conceptId);
 		const now = nextLearnerMemoryTimestamp(raw);
 		const next = upsertMemoryEntry(current, {
 			kind: input.kind,
@@ -218,8 +230,12 @@ export function rememberLearnerFact(input: {
 			confirmedByLearner: input.confirmedByLearner,
 			evidence: input.evidence,
 		}, now);
+		const entry = findMemoryEntry(next, input);
+		if (!entry) throw new LearnerMemoryStorageError("无法确认记忆归属，请核对知识点后重试。", 409);
 		const view = viewLearnerMemory(writeLearnerMemory(next));
-		return findMemoryEntry(view, { conceptId: input.conceptId, title: input.title }) ?? view.entries[0]!;
+		const saved = view.entries.find(item => item.id === entry.id);
+		if (!saved) throw new LearnerMemoryStorageError("记忆已更新，请核对最新记录。", 409);
+		return saved;
 	});
 }
 
@@ -345,5 +361,5 @@ export function learningMemoryPrompt(query = ""): string {
  */
 export function reconcileLearningEvidence(memory: LearnerMemory, topics: readonly LearningTopic[]): LearnerMemory {
 	const view = annotateLearnerMemory(memory, topics);
-	return { ...view, entries: view.entries.filter((entry) => !entry.supersededByPractice) };
+	return { ...view, entries: view.entries.filter((entry) => isLearnerMemoryEntryCurrent(entry)) };
 }
