@@ -176,7 +176,8 @@ export function submitExam(store: LearningLedger, examId: string, now: number, e
 		// 先写占位类别；全部作答落库后每 topic 只按锁定时间单次重放，统一校正类别与首掌握。
 		const attempt = buildAttempt(topic, session, question, answer, at, "practice");
 		store.submit(attempt, false);
-		affectedTopics.add(topic.id);
+		// 暂停题只留在卷面。恢复时会按本次锁定时间重放。
+		if (question.pausedAt === undefined) affectedTopics.add(topic.id);
 		attempts.push(attempt);
 	}
 	for (const topicId of affectedTopics) replayTopic(store, topicId);

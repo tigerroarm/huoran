@@ -154,22 +154,12 @@ export function attemptFor(topic: LearningTopic, history: GradedAttempt[], sessi
 	return buildAttempt(topic, session, question, input, at, accumulator.classify(question.id, at));
 }
 
-/** 暂停后若已无有效作答证据，清空派生状态与排期，只保留课程、标题、前置与资料定位。 */
+/** 暂停后没有有效答题记录时，保留讲解进度，去掉答题产生的掌握与排期。 */
 function resetTopicEvidence(store: LearningLedger, topic: LearningTopic): LearningTopic {
 	store.syncMastered(topic.id, new Set());
 	store.clearSchedule(topic.id);
-	const reset: LearningTopic = {
-		id: topic.id,
-		courseId: topic.courseId,
-		title: topic.title,
-		stage: "new",
-		attempts: 0,
-		independentCorrect: 0,
-		activeErrors: 0,
-		reason: "还没有作答记录，尚未开始学习",
-		prerequisites: [...topic.prerequisites],
-		...(topic.materialRef ? { materialRef: { ...topic.materialRef } } : {}),
-	};
+	const { dueAt: _dueAt, ...retained } = topic;
+	const reset = new LearningAccumulator(retained).snapshot();
 	store.saveTopic(reset);
 	return reset;
 }

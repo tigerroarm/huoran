@@ -49,6 +49,8 @@ export interface LearningTopic {
 	stage: LearningStage;
 	dueAt?: number;
 	lastAt?: number;
+	/** 学生明确标记看懂讲解的时间，独立于题目作答，不计入掌握。 */
+	understoodAt?: number;
 	/** 最近一次失误后，首次独立通过变式的时间。 */
 	transferAt?: number;
 	masteredAt?: number;

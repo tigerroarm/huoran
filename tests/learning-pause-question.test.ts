@@ -127,6 +127,61 @@ test("暂停/恢复命令幂等保留首次时间、只通知真实变化且未�
 	assert.ok(events.every((type) => type === "learning-changed"));
 });
 
+test("旧档案只在未作答的开始理解状态沿用看懂时间，不能将答错的时间当作看懂", t => {
+	const { store, run } = withStore(t);
+	const courseId = run({ action: "import", pack: coursePack("旧数据", [
+		{ title: "读过讲解", prompts: ["第一道题"] },
+		{ title: "只答错过", prompts: ["第二道题"] },
+	]) }, T0).courseId!;
+	const [first, other] = store.topics(courseId);
+	store.saveTopic({ ...first!, stage: "exploring", lastAt: T0, reason: "旧版看懂标记" });
+	for (const q of store.questions(courseId)) {
+		const sessionId = run({ action: "start", questionId: q.id }, T0 + 10).sessionId!;
+		run({ action: "answer", sessionId, choice: wrongChoice(q) }, T0 + 20);
+		run({ action: "pause-question", questionId: q.id, paused: true }, T0 + 30);
+	}
+	assert.equal(store.topic(first!.id)!.stage, "exploring");
+	assert.equal(store.topic(first!.id)!.understoodAt, T0);
+	assert.equal(store.topic(other!.id)!.stage, "new");
+	assert.equal(store.topic(other!.id)!.understoodAt, undefined);
+});
+
+for (const path of ["practice", "exam"] as const) {
+	test(path + " 暂停全部已答题时保留学生看懂讲解的记录，不能升级为掌握", t => {
+		const { store, run } = withStore(t);
+		const courseId = run({ action: "import", pack: coursePack("算术", [
+			{ title: "口算", prompts: ["第一题", "第二题"] },
+		]) }, T0).courseId!;
+		const [q, other] = store.questions(courseId);
+		const { id: questionId, topicId, answer: choice } = q!;
+		run({ action: "understood", topicId }, T0 + 1);
+		const before = store.topic(topicId)!;
+		assert.equal(before.stage, "exploring");
+		const pause = (paused: boolean, at: number) => run({ action: "pause-question", questionId, paused }, at);
+		if (path === "exam") {
+			const examId = run({ action: "exam-start", courseId }, T0 + 2).exam!.id;
+			run({ action: "exam-save", examId, questionId, choice }, T0 + 3);
+			pause(true, T0 + 4);
+			run({ action: "exam-submit", examId }, T0 + 5);
+		} else {
+			const sessionId = run({ action: "start", questionId }, T0 + 2).sessionId!;
+			run({ action: "answer", sessionId, choice }, T0 + 3);
+			pause(true, T0 + 4);
+		}
+		assert.deepEqual(store.topic(topicId), before);
+		const { plan, stats } = homeLearningSnapshot(store, { now: T0 + 6 });
+		assert.equal(plan[0]?.kind, "check");
+		assert.equal(plan[0]?.questionId, other!.id);
+		assert.equal(stats.masteredWeek, 0);
+		assert.equal(store.schedule(topicId), undefined);
+		pause(false, T0 + 7);
+		assert.equal(store.topic(topicId)?.stage, "independent");
+		pause(true, T0 + 8);
+		assert.deepEqual(store.topic(topicId), before);
+		assert.equal(store.attempts().length, 1);
+	});
+}
+
 test("全部暂停的知识点不占今日或考前预算，部分暂停和从未出题的知识点仍能安排", t => {
 	const { store, run } = withStore(t);
 	const pack = coursePack("可用时间", [

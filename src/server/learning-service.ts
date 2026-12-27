@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
-import { learningGuidance } from "../core/learning-strategy.ts";
+import { learningGuidance, markTopicUnderstood } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, emptyTopic, importCourse,
@@ -75,7 +75,7 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		case "continue-course": return continueBuiltinCourse(store, input.pack, now);
 		case "understood": {
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
-			if (topic.stage === "new") store.saveTopic({ ...topic, stage: "exploring", lastAt: now, reason: "已看懂讲解，下一步请独立试一道题。" });
+			if (topic.stage === "new") store.saveTopic(markTopicUnderstood(topic, now));
 			return { courseId: topic.courseId };
 		}
 		case "pause-question": {
