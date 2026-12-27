@@ -55,9 +55,20 @@ test("数值一致性单元校验：放行精确题、保留零与非零区分�
 	assert.doesNotThrow(() => verifyNumericConsistency(["1/2", "3/4", "1"], 1, "1/2 + 1/4"));
 	assert.doesNotThrow(() => verifyNumericConsistency(["-0", "1e-300", "1"], 0, "0"));
 	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1e-300", "2"], 0, "0"));
-	// 浮点舍入只容忍 1 ULP 的等价计算，不放宽到 0.333333 这类近似值。
+	// 精确有理数只接受真正相等的值，不放宽到 0.333333 这类近似值。
 	assert.doesNotThrow(() => verifyNumericConsistency(["0.1 + 0.2", "1/3", "2"], 0, "0.3"));
 	assert.doesNotThrow(() => verifyNumericConsistency(["1/3", "0.33", "1"], 0, "1/3"));
+	// 0 与精确非零微小数严格区分；0.1+0.2-0.3 精确为 0；0e-27 不是下溢。
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1", "2"], 0, "0.1 + 0.2 - 0.3"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1", "2"], 0, "0e-27"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1e-220 * 1e-220", "2"], 1, "1e-220 * 1e-220"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1e-320", "2"], 1, "1e-320"));
+	// 精确大整数中间量、科学计数、分数、负指数与 ** 乘方均按精确值核对。
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1", "2"], 1, "(10^16+1)-10^16"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "125", "2"], 1, "1.25e2"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1/4", "2"], 1, "-1/2 + 3/4"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "1/8", "2"], 1, "2^-3"));
+	assert.doesNotThrow(() => verifyNumericConsistency(["0", "8", "2"], 1, "2 ** 3"));
 	// 大数量级下的相邻精确整数必须保持可区分，不能按固定相对容差判重。
 	assert.doesNotThrow(() => verifyNumericConsistency(
 		["1000000000000000", "1000000000000001", "0"], 1, "1000000000000000 + 1",
@@ -71,9 +82,26 @@ test("数值一致性单元校验：放行精确题、保留零与非零区分�
 	expectNumericReject(() => verifyNumericConsistency(["0", "1", "2"], 0, "1e-300"), /唯一|不一致/);
 	expectNumericReject(() => verifyNumericConsistency(["1/2", "0.5", "3/4"], 0, "0.5"), /重复/);
 	expectNumericReject(() => verifyNumericConsistency(["0.1 + 0.2", "0.3", "1"], 0, "0.3"), /重复/);
+	// 原 ULP 判别漏过的精确差异必须拒绝。
+	expectNumericReject(() => verifyNumericConsistency(["0", "1", "2"], 0, "1e-220 * 1e-220"), /唯一|不一致/);
+	expectNumericReject(() => verifyNumericConsistency(["0", "1", "2"], 0, "(10^16+1)-10^16"), /唯一|不一致/);
+	expectNumericReject(() => verifyNumericConsistency(["0.3", "1", "2"], 0, "0.30000000000000004"), /唯一|不一致/);
+	expectNumericReject(() => verifyNumericConsistency(["0", "0e-27", "1"], 0, "0"), /重复/);
+	expectNumericReject(() => verifyNumericConsistency(["0", "0.1 + 0.2 - 0.3", "2"], 0, "0"), /重复/);
 	expectNumericReject(() => verifyNumericConsistency(["1/2", "3/4", "1"], 1, null), /计算式/);
 	expectNumericReject(() => verifyNumericConsistency(["1/2", "3/4", "1"], 1, "   "), /计算式/);
 	expectNumericReject(() => verifyNumericConsistency(["1/2", "", "1"], 0, "1/2"), /不能为空/);
+});
+
+test("数值一致性单元校验：拒绝时错误消息为可重试中文且不泄漏计算式", () => {
+	const calculation = "123456789 + 987654321";
+	assert.throws(
+		() => verifyNumericConsistency(["0", "1", "2"], 0, calculation),
+		(error: unknown) => error instanceof NumericConsistencyError
+			&& /重新生成/.test(error.message)
+			&& !error.message.includes(calculation)
+			&& !error.message.includes("123456789"),
+	);
 });
 
 test("数值一致性单元校验：拒绝不支持语法、非有限值、不安全大数和下溢歧义", () => {
@@ -93,6 +121,21 @@ test("数值一致性单元校验：拒绝不支持语法、非有限值、不�
 		[["1/2", "3/4", "1"], 1, "9007199254740992"],
 		[["1e-400", "0", "1"], 0, "0"],
 		[["1/2", "3/4", "1"], 1, "1e-400"],
+		[["1/2", "3/4", "1"], 1, "1e-321"],
+		[["1/2", "3/4", "1"], 1, "sqrt(4)"],
+		[["1/2", "3/4", "1"], 1, "sin(0)"],
+		[["1/2", "3/4", "1"], 1, "pi"],
+		[["1/2", "3/4", "1"], 1, "e"],
+		[["1/2", "3/4", "1"], 1, "pow(2, 3)"],
+		[["1/2", "3/4", "1"], 1, "abs(-1)"],
+		[["1/2", "3/4", "1"], 1, "2^33"],
+		[["1/2", "3/4", "1"], 1, "2^-33"],
+		[["1/2", "3/4", "1"], 1, "2^1.5"],
+		[["1/2", "3/4", "1"], 1, "((2^32)^32)^32"],
+		[["1/2", "3/4", "1"], 1, "0^-1"],
+		[["1/2", "3/4", "1"], 1, "10^16"],
+		[["sqrt(4)", "1", "2"], 0, "2"],
+		[["1/2", "3/4", "1"], 1, `1.${"1".repeat(65)}`],
 	] as Array<[string[], number, unknown]>) {
 		expectNumericReject(() => verifyNumericConsistency(options, answer, calculation));
 	}

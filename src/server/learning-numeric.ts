@@ -1,11 +1,13 @@
 /**
  * 自动生成题的本地数值一致性校验（纯函数）。
  *
- * 选项与模型显式给出的 calculation 都复用 calculateExpression 的受限语法独立求值；
- * 校验只发生在生成阶段，不返回或记录计算式/数值，错误消息也不暴露答案。
- * 浮点等价采用 ULP 判别，避免固定容差在大数量级或 0 附近误判。
+ * 选项与模型显式给出的 calculation 复用 calculateExpression 的受限词法与语法树，
+ * 只接受可由精确有理数表示的四则运算、整数乘方（|指数| <= 32）、分数与科学计数；
+ * 使用 fraction.js 做精确判别，不返回或记录计算式/数值，错误消息也不暴露答案。
+ * 只在服务端导入 fraction.js，避免进入浏览器包。
  */
-import { calculateExpression } from "../core/calculate.ts";
+import Fraction from "fraction.js";
+import { parseCalculationExpression, type Node } from "../core/calculate.ts";
 
 export class NumericConsistencyError extends Error {
 	constructor(message: string) {
@@ -14,107 +16,163 @@ export class NumericConsistencyError extends Error {
 	}
 }
 
-const FLOAT_VIEW = new DataView(new ArrayBuffer(8));
-const SIGN_BIT = 1n << 63n;
-const ALL_BITS = (1n << 64n) - 1n;
 const MAX_EXACT = Number.MAX_SAFE_INTEGER;
+const MAX_EXACT_BIGINT = BigInt(MAX_EXACT);
+// 资源限制：字面量有效数字、分数分子/分母位数、整数乘方指数与幂中间结果。
+const MAX_SIGNIFICANT_DIGITS = 64;
+const MAX_RATIONAL_BITS = 4096;
+const MAX_POWER_EXPONENT = 32n;
+const MIN_ABS_LITERAL = 1e-320;
+const LITERAL_PATTERN = /^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 
 const SYNTAX_MESSAGE = "模型给出的题目数值选项或计算式无法按受限语法核对，请重新生成。";
 const RANGE_MESSAGE = "模型给出的数值结果超出本地可精确核对的范围，请重新生成。";
 const DUPLICATE_MESSAGE = "模型给出的数值选项存在相同或数值近似等价的重复项，请重新生成。";
 const ANSWER_MESSAGE = "模型给出的数值计算式与正确选项不唯一对应或答案不一致，请重新生成。";
 
-function isDigit(ch: string | undefined): boolean {
-	return ch !== undefined && ch >= "0" && ch <= "9";
+function bitLength(value: bigint): number {
+	return value === 0n ? 0 : value.toString(2).length;
 }
 
-function isLetter(ch: string | undefined): boolean {
-	return ch !== undefined && ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z"));
-}
-
-/** 在求值前拒绝大数不安全整数与下溢成 0 的非零字面量，避免双精度舍入隐藏信息。 */
-function assertSafeLiterals(expression: string): void {
-	let index = 0;
-	while (index < expression.length) {
-		const ch = expression[index]!;
-		if (isDigit(ch) || (ch === "." && isDigit(expression[index + 1]))) {
-			let end = index;
-			while (isDigit(expression[end])) end++;
-			if (expression[end] === ".") {
-				end++;
-				while (isDigit(expression[end])) end++;
-			}
-			if (expression[end] === "e" || expression[end] === "E") {
-				let exponentEnd = end + 1;
-				if (expression[exponentEnd] === "+" || expression[exponentEnd] === "-") exponentEnd++;
-				if (isDigit(expression[exponentEnd])) {
-					while (isDigit(expression[exponentEnd])) exponentEnd++;
-					end = exponentEnd;
-				}
-			}
-			const raw = expression.slice(index, end);
-			const value = Number(raw);
-			if (Number.isFinite(value)) {
-				if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-					throw new NumericConsistencyError(RANGE_MESSAGE);
-				}
-				if (value === 0 && /[1-9]/.test(raw)) {
-					throw new NumericConsistencyError(RANGE_MESSAGE);
-				}
-			}
-			index = end;
-			continue;
-		}
-		if (isLetter(ch)) {
-			index++;
-			while (isLetter(expression[index]) || isDigit(expression[index])) index++;
-			continue;
-		}
-		index++;
-	}
-}
-
-function evaluate(expression: string, emptyMessage: string): number {
-	if (typeof expression !== "string" || expression.trim().length === 0) {
-		throw new NumericConsistencyError(emptyMessage);
-	}
-	assertSafeLiterals(expression);
-	let value: number;
-	try {
-		value = calculateExpression(expression);
-	} catch {
-		throw new NumericConsistencyError(SYNTAX_MESSAGE);
-	}
-	if (!Number.isFinite(value)) throw new NumericConsistencyError(SYNTAX_MESSAGE);
-	if (Math.abs(value) > MAX_EXACT || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
+function assertRationalRange(value: Fraction): Fraction {
+	if (bitLength(value.n) > MAX_RATIONAL_BITS || bitLength(value.d) > MAX_RATIONAL_BITS) {
 		throw new NumericConsistencyError(RANGE_MESSAGE);
 	}
 	return value;
 }
 
-function orderedBits(value: number): bigint {
-	FLOAT_VIEW.setFloat64(0, value);
-	const bits = FLOAT_VIEW.getBigUint64(0);
-	return (bits & SIGN_BIT) === 0n ? bits | SIGN_BIT : ALL_BITS ^ bits;
+/** 与旧约定一致：最终结果绝对值不得超过安全整数，避免超大数量级失去核对意义。 */
+function assertFinalRange(value: Fraction): Fraction {
+	assertRationalRange(value);
+	if (value.n > MAX_EXACT_BIGINT * value.d) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+	return value;
 }
 
 /**
- * 保守的数值等价判断：
- * - 0 与任何微小非零严格区分；
- * - 两个不同的精确整数不接受 ULP 近似，避免大数相邻整数被误判为重复；
- * - 其余只接受相邻 1 ULP 的计算舍入误差，不采用固定绝对/相对容差。
+ * 从已通过既有分词器的数字字面量构造精确分数。
+ * 零尾指数（如 0e-27）直接视为 0，不能因指数含非零数字误判成下溢。
  */
-function sameNumericValue(a: number, b: number): boolean {
-	if (a === b) return true;
-	if (a === 0 || b === 0) return false;
-	if (Number.isInteger(a) && Number.isInteger(b)) return false;
-	const distance = orderedBits(a) - orderedBits(b);
-	return (distance < 0n ? -distance : distance) <= 1n;
+function literalToFraction(raw: string): Fraction {
+	const match = LITERAL_PATTERN.exec(raw);
+	if (!match) throw new NumericConsistencyError(SYNTAX_MESSAGE);
+	const intPart = match[1] ?? "";
+	const fracPart = match[2] ?? "";
+	const exponentPart = match[3];
+	const mantissaDigits = (intPart + fracPart).replace(/^0+/, "");
+	if (mantissaDigits.length === 0) return new Fraction(0n, 1n);
+
+	const numeric = Number(raw);
+	if (!Number.isFinite(numeric)) throw new NumericConsistencyError(RANGE_MESSAGE);
+	if (numeric === 0 || Math.abs(numeric) < MIN_ABS_LITERAL) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+	if (Number.isInteger(numeric) && !Number.isSafeInteger(numeric)) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+	if (mantissaDigits.length > MAX_SIGNIFICANT_DIGITS) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+
+	const exponent = exponentPart === undefined ? 0 : Number(exponentPart);
+	if (!Number.isSafeInteger(exponent)) throw new NumericConsistencyError(RANGE_MESSAGE);
+	const scale = exponent - fracPart.length;
+	if (!Number.isSafeInteger(scale) || Math.abs(scale) > 1024) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+
+	let numerator = BigInt(mantissaDigits);
+	let denominator = 1n;
+	if (scale > 0) numerator *= 10n ** BigInt(scale);
+	else if (scale < 0) denominator *= 10n ** BigInt(-scale);
+
+	const value = assertRationalRange(new Fraction(numerator, denominator));
+	if (value.d === 1n && value.n > MAX_EXACT_BIGINT) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+	return value;
+}
+
+/** 幂指数只能是 |k| <= 32 的整数；先按下界估算位数，拒绝必然超限的中间结果。 */
+function evaluatePower(base: Fraction, exponent: Fraction): Fraction {
+	if (exponent.d !== 1n) throw new NumericConsistencyError(SYNTAX_MESSAGE);
+	const power = exponent.s * exponent.n;
+	if (power > MAX_POWER_EXPONENT || power < -MAX_POWER_EXPONENT) {
+		throw new NumericConsistencyError(RANGE_MESSAGE);
+	}
+	if (power < 0n && base.n === 0n) {
+		throw new NumericConsistencyError(SYNTAX_MESSAGE);
+	}
+	if (power === 0n) return new Fraction(1n, 1n);
+
+	const magnitude = power < 0n ? -power : power;
+	for (const part of [base.n, base.d]) {
+		const bits = bitLength(part);
+		// value >= 2^(bits-1)，因此 value^magnitude 的位数至少为 magnitude*(bits-1)+1。
+		if (bits > 0 && magnitude * BigInt(bits - 1) + 1n > BigInt(MAX_RATIONAL_BITS)) {
+			throw new NumericConsistencyError(RANGE_MESSAGE);
+		}
+	}
+	try {
+		return assertRationalRange(base.pow(power));
+	} catch (error) {
+		if (error instanceof NumericConsistencyError) throw error;
+		throw new NumericConsistencyError(SYNTAX_MESSAGE);
+	}
+}
+
+/** 精确有理数求值：只允许数字、+ - * /、括号与受限整数乘方。 */
+function evaluateExact(node: Node): Fraction {
+	switch (node.kind) {
+		case "number":
+			return literalToFraction(node.raw);
+		case "constant":
+		case "call":
+			throw new NumericConsistencyError(SYNTAX_MESSAGE);
+		case "unary": {
+			const value = evaluateExact(node.arg);
+			return node.op === "-" ? value.neg() : value;
+		}
+		case "binary": {
+			const left = evaluateExact(node.left);
+			const right = evaluateExact(node.right);
+			switch (node.op) {
+				case "+":
+					return assertRationalRange(left.add(right));
+				case "-":
+					return assertRationalRange(left.sub(right));
+				case "*":
+					return assertRationalRange(left.mul(right));
+				case "/":
+					if (right.n === 0n) throw new NumericConsistencyError(SYNTAX_MESSAGE);
+					return assertRationalRange(left.div(right));
+				case "^":
+					return evaluatePower(left, right);
+			}
+		}
+	}
+}
+
+function evaluate(expression: string, emptyMessage: string): Fraction {
+	if (typeof expression !== "string" || expression.trim().length === 0) {
+		throw new NumericConsistencyError(emptyMessage);
+	}
+	try {
+		return assertFinalRange(evaluateExact(parseCalculationExpression(expression)));
+	} catch (error) {
+		if (error instanceof NumericConsistencyError) throw error;
+		throw new NumericConsistencyError(SYNTAX_MESSAGE);
+	}
+}
+
+function sameNumericValue(a: Fraction, b: Fraction): boolean {
+	return a.s === b.s && a.n === b.n && a.d === b.d;
 }
 
 /**
  * 校验选项与解法计算式的数值一致性。
- * 显式提供 calculation 时，要求所有选项与 calculation 均可安全求值、选项数值互不重复、
+ * 显式提供 calculation 时，要求所有选项与 calculation 均可精确求值、选项数值互不重复、
  * calculation 唯一匹配某个选项且该选项正是 answer；不会修改选项或答案。
  */
 export function verifyNumericConsistency(
