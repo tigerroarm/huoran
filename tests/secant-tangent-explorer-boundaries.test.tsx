@@ -4,7 +4,7 @@ import React, { StrictMode, act } from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
-import { SecantTangentExplorer } from "../components/artifacts/secant-tangent-explorer.tsx";
+import { SECANT_PLOT_BOUNDS, SecantTangentExplorer } from "../components/artifacts/secant-tangent-explorer.tsx";
 import { DemoCarTrack } from "../components/huoran/demo-car-track.tsx";
 import { DemoLesson } from "../components/huoran/demo-lesson.tsx";
 import { secantRange } from "../lib/secant-range.ts";
@@ -273,14 +273,27 @@ describe("SecantTangentExplorer boundary, snapshot, and animation correctness", 
 				assert.equal(mounted.secantSlopeText(), (2 + expected.initial).toFixed(2));
 				assert.doesNotMatch(mounted.host.textContent ?? "", /NaN|Infinity|15\.00|17\.00/);
 
-				// Q 点圆心必须完整位于 SVG 绘图区（x: 52..552, y: 28..236）内，不再飞出画布。
+				// 坐标轴刻度移出 SVG 后，绘图区边界收紧至 SECANT_PLOT_BOUNDS（同时与 clipPath rect 一致）；
+				// 等强校验 P 与 Q 两点圆心都完整落在真实绘图区内，绝不飞出画布。
+				const clipRect = mounted.host.querySelector("svg clipPath rect");
+				assert.ok(clipRect, "missing SVG plot clipPath rect");
+				const clipX = Number(clipRect.getAttribute("x"));
+				const clipY = Number(clipRect.getAttribute("y"));
+				const clipW = Number(clipRect.getAttribute("width"));
+				const clipH = Number(clipRect.getAttribute("height"));
+				assert.equal(clipX, SECANT_PLOT_BOUNDS.xMin);
+				assert.equal(clipX + clipW, SECANT_PLOT_BOUNDS.xMax);
+				assert.equal(clipY, SECANT_PLOT_BOUNDS.yMin);
+				assert.equal(clipY + clipH, SECANT_PLOT_BOUNDS.yMax);
+
 				const circles = [...mounted.host.querySelectorAll("svg circle")];
 				assert.equal(circles.length, 2, "P 与 Q 两点均应渲染");
-				const qCircle = circles[0]!;
-				const qx = Number(qCircle.getAttribute("cx"));
-				const qy = Number(qCircle.getAttribute("cy"));
-				assert.ok(qx >= 52 && qx <= 552, `Q.cx=${qx} 必须落在绘图区横向边界内`);
-				assert.ok(qy >= 28 && qy <= 236, `Q.cy=${qy} 必须落在绘图区纵向边界内`);
+				for (const [label, circle] of [["Q", circles[0]!], ["P", circles[1]!]] as const) {
+					const cx = Number(circle.getAttribute("cx"));
+					const cy = Number(circle.getAttribute("cy"));
+					assert.ok(cx >= clipX && cx <= clipX + clipW, `${label}.cx=${cx} 必须落在绘图区横向边界 [${clipX}, ${clipX + clipW}] 内`);
+					assert.ok(cy >= clipY && cy <= clipY + clipH, `${label}.cy=${cy} 必须落在绘图区纵向边界 [${clipY}, ${clipY + clipH}] 内`);
+				}
 			}
 			assert.deepEqual(mounted.consoleErrors, []);
 		} finally {
@@ -628,6 +641,83 @@ describe("SecantTangentExplorer boundary, snapshot, and animation correctness", 
 			});
 			assert.equal(mounted.dtBadgeText(), "Δt = 1.00");
 			assert.match(mounted.host.querySelector('[data-testid="demo-car-avg-speed"]')?.textContent ?? "", /3\.00 m\/s/);
+			assert.deepEqual(mounted.consoleErrors, []);
+		} finally {
+			await mounted.cleanup();
+		}
+	});
+
+	it("keeps narrow-container readability with HTML 12px axes, sparse ticks, short P/Q badges, and live synchronized summary", async () => {
+		const mounted = await mountDom();
+		try {
+			await mounted.render(
+				<SecantTangentExplorer
+					block={{ type: "explorer", preset: "secant-tangent", min: 0.1, max: 1.5, step: 0.05, initial: 1.35 }}
+				/>,
+			);
+
+			// 反例约束：SVG 内不得残留随 viewBox 缩小的 <text>，避免 320px 对话（194px 图框）下缩至 3px 读不清。
+			const svg = mounted.host.querySelector<SVGSVGElement>('[data-testid="secant-chart-svg"]');
+			assert.ok(svg, "missing secant-chart-svg");
+			assert.equal(svg.querySelectorAll("text").length, 0, "割线图刻度与点标注必须由 HTML text-xs 承载，不得使用 SVG <text>");
+
+			const card = mounted.host.querySelector<HTMLElement>('[data-testid="secant-chart-card"]');
+			assert.ok(card?.className.split(/\s+/).includes("@container"), "割线图框必须按容器宽度响应式切换");
+			assert.equal(mounted.host.querySelector('[data-testid="secant-axis-header"]')?.textContent?.trim(), "s(t)t (s)");
+
+			// 纵刻度：窄容器隐藏中间 2/4 仅留 0/6，桌面（@sm）显示完整 0/2/4/6。
+			const yTicks = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="secant-y-ticks"] > span')];
+			assert.deepEqual(yTicks.map((el) => el.textContent?.trim()), ["0", "2", "4", "6"]);
+			for (const el of yTicks) {
+				const label = el.textContent?.trim();
+				const tokens = el.className.split(/\s+/);
+				if (label === "2" || label === "4") {
+					assert.ok(tokens.includes("hidden") && tokens.includes("@sm:inline"), `窄容器应隐藏中间纵刻度 ${label}`);
+				} else {
+					assert.equal(tokens.includes("hidden"), false, `关键纵刻度 ${label} 在窄容器应保持可见`);
+				}
+			}
+
+			// 横刻度：窄容器仅留等步长 0 / 1.0 / 2.0 且首刻度贴左，桌面显示全部 6 刻度。
+			const xTicks = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="secant-x-ticks"] > span')];
+			assert.deepEqual(xTicks.map((el) => el.textContent?.trim()), ["0", "0.5", "1.0", "1.5", "2.0", "2.5"]);
+			assert.ok(xTicks[0]!.className.split(/\s+/).includes("left-0"), "首横刻度应左贴边防止裁切");
+			for (const el of xTicks) {
+				const label = el.textContent?.trim();
+				const tokens = el.className.split(/\s+/);
+				if (label === "0.5" || label === "1.5" || label === "2.5") {
+					assert.ok(tokens.includes("hidden") && tokens.includes("@sm:inline"), `窄容器应隐藏中间横刻度 ${label}`);
+				} else {
+					assert.equal(tokens.includes("hidden"), false, `关键横刻度 ${label} 在窄容器应保持可见`);
+				}
+			}
+
+			// 点旁短 P/Q 标识（窄容器 @sm:hidden）与完整坐标（桌面 hidden @sm:inline）并存，不重叠。
+			const pLabel = mounted.host.querySelector<HTMLElement>('[data-testid="secant-point-p-label"]');
+			const qLabel = mounted.host.querySelector<HTMLElement>('[data-testid="secant-point-q-label"]');
+			assert.ok(pLabel && qLabel, "missing P/Q HTML labels");
+			assert.equal(pLabel.querySelector(".\\@sm\\:hidden")?.textContent?.trim(), "P");
+			assert.equal(pLabel.querySelector(".hidden")?.textContent?.trim(), "P(1, 1)");
+			assert.equal(qLabel.querySelector(".\\@sm\\:hidden")?.textContent?.trim(), "Q");
+			assert.equal(qLabel.querySelector(".hidden")?.textContent?.trim(), "Q(2.35, 5.52)");
+
+			// 图下同步实时读数条在窄容器可见（@sm:hidden），并随滑块拖动实时更新。
+			const summary = mounted.host.querySelector<HTMLElement>('[data-testid="secant-plot-summary"]');
+			assert.ok(summary, "missing secant-plot-summary");
+			assert.ok(summary.className.split(/\s+/).includes("@sm:hidden"), "图下同步条仅在窄容器展示，保持桌面布局不变");
+			assert.match(summary.textContent ?? "", /P\(1, 1\)/);
+			assert.match(summary.textContent ?? "", /Q\(2\.35, 5\.52\)/);
+			assert.match(summary.textContent ?? "", /Δt = 1\.35/);
+			assert.match(summary.textContent ?? "", /Δs = 4\.52/);
+
+			// 拖动到极小 Δt = 0.25：Q 标注切至点右侧避让左侧 P 标注，图下同步读数实时更新。
+			await mounted.setRange(0.25);
+			assert.equal(qLabel.querySelector(".hidden")?.textContent?.trim(), "Q(1.25, 1.56)");
+			assert.ok(qLabel.style.left, "Δt <= 0.5 时 Q 标注应定位在点右侧避开左侧 P 标注");
+			assert.equal(qLabel.style.right, "");
+			assert.match(summary.textContent ?? "", /Q\(1\.25, 1\.56\)/);
+			assert.match(summary.textContent ?? "", /Δt = 0\.25/);
+			assert.match(summary.textContent ?? "", /Δs = 0\.56/);
 			assert.deepEqual(mounted.consoleErrors, []);
 		} finally {
 			await mounted.cleanup();

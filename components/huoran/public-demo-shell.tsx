@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -21,6 +20,7 @@ import {
 	type PublicDemoThemeBoots,
 } from "./public-demo-contract";
 import { PublicDemoThemeToggle } from "./public-demo-theme";
+import { PublicDemoOfflineControl } from "./public-demo-offline-control";
 import { stopPublicDemoPreload } from "./public-demo-preload";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -90,14 +90,30 @@ export function PublicDemoShell({
 		mainRef.current?.focus({ preventScroll: true });
 	}, []);
 
-	// 在 <main> 原生捕获阶段拦截示范课子树中的受限站内链接：
-	// 早于目标 <a> 与冒泡至根容器的 next/link React onClick 触发，
-	// 通过 preventDefault + stopPropagation 同时阻断浏览器跳转与客户端 router.push：
+	// 在 <main> 原生捕获阶段处理示范课子树中的受控导航：
+	// 早于目标 <a>/按钮与冒泡至根容器的 Next Link React onClick 触发，
+	// 通过 preventDefault + stopPropagation 同时阻断浏览器默认跳转与客户端 router.push：
+	// - 断网时切课（短课页签/底部切课按钮）与站内 /demo 链接改走整页真实导航，避免 RSC 导航；
 	// - DemoLesson 自带的「返回首页」("/") 留在示范课并回到顶部；
 	// - 其他私有路由（/settings、/memory 等）给出清晰提示，避免触发代理层拒绝页。
 	useEffect(() => {
 		const mainEl = mainRef.current;
 		if (!mainEl) return;
+
+		const navigateDocument = (href: string, origin: string) => {
+			if (typeof window === "undefined") return;
+			let targetUrl: string;
+			try {
+				targetUrl = new URL(href, origin).href;
+			} catch {
+				return;
+			}
+			if (typeof window.location?.assign === "function") {
+				window.location.assign(targetUrl);
+			} else {
+				window.location.href = targetUrl;
+			}
+		};
 
 		const handleCaptureClick = (rawEvent: Event) => {
 			const event = rawEvent as MouseEvent;
@@ -114,6 +130,37 @@ export function PublicDemoShell({
 
 			const target = event.target;
 			if (!(target instanceof Element)) return;
+			const origin = typeof window !== "undefined" && window.location?.origin
+				? window.location.origin
+				: "https://huoran.vercel.app";
+			const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+			if (offline) {
+				const lessonTab = target.closest(
+					'[data-testid="demo-lab-tab-ohms-law"], [data-testid="demo-lab-tab-binary-search"]',
+				);
+				if (lessonTab) {
+					const nextLesson = lessonTab.getAttribute("data-testid") === "demo-lab-tab-binary-search"
+						? "binary-search"
+						: "ohms-law";
+					const currentLesson = lessonTab.closest('[data-testid="demo-lab"]')?.getAttribute("data-lesson");
+					if (nextLesson === currentLesson) return;
+					event.preventDefault();
+					event.stopPropagation();
+					navigateDocument(`/demo/lab?lesson=${nextLesson}`, origin);
+					return;
+				}
+				const switchOther = target.closest('[data-testid="demo-lab-switch-other"]');
+				if (switchOther) {
+					const currentLesson = switchOther.closest('[data-testid="demo-lab"]')?.getAttribute("data-lesson");
+					const nextLesson = currentLesson === "binary-search" ? "ohms-law" : "binary-search";
+					event.preventDefault();
+					event.stopPropagation();
+					navigateDocument(`/demo/lab?lesson=${nextLesson}`, origin);
+					return;
+				}
+			}
+
 			const anchor = target.closest("a[href]");
 			if (!(anchor instanceof HTMLAnchorElement)) return;
 			if (anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) {
@@ -123,11 +170,40 @@ export function PublicDemoShell({
 			const href = anchor.getAttribute("href");
 			if (!href) return;
 
-			const origin = typeof window !== "undefined" && window.location?.origin
-				? window.location.origin
-				: "https://huoran.vercel.app";
 			const decision = classifyPublicDemoNavigation(href, origin);
-			if (decision === "allow") return;
+			if (decision === "allow") {
+				if (!offline || !href.trim() || href.trim().startsWith("#") || href.trim().startsWith("mailto:")) {
+					return;
+				}
+				let parsed: URL;
+				try {
+					parsed = new URL(href, origin);
+				} catch {
+					return;
+				}
+				if (parsed.origin !== origin) return;
+				const targetPath = parsed.pathname.replace(/\/+$/, "") || "/";
+				if (targetPath !== "/demo" && !targetPath.startsWith("/demo/")) return;
+				// 同一文档内的页内锚点继续交给浏览器与既有预加载逻辑处理。
+				if (parsed.hash && typeof window !== "undefined" && window.location?.href) {
+					try {
+						const current = new URL(window.location.href, origin);
+						if (
+							current.origin === parsed.origin &&
+							current.pathname === parsed.pathname &&
+							current.search === parsed.search
+						) {
+							return;
+						}
+					} catch {
+						// 位置解析失败时按真实导航处理即可。
+					}
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				navigateDocument(parsed.href, origin);
+				return;
+			}
 
 			event.preventDefault();
 			event.stopPropagation();
@@ -158,7 +234,7 @@ export function PublicDemoShell({
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
 				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-3 py-2 sm:gap-3 sm:px-6 lg:px-8">
 					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
-						<Link
+						<a
 							href="/demo"
 							aria-label="豁然 Huoran · 公开示范课"
 							className="group inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-[var(--text-primary)] sm:min-h-9 sm:gap-2.5"
@@ -178,7 +254,7 @@ export function PublicDemoShell({
 									Huoran
 								</span>
 							</span>
-						</Link>
+						</a>
 						<span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--border-hairline)] md:block" />
 						<span
 							data-testid="public-demo-badge"
@@ -317,27 +393,31 @@ export function PublicDemoShell({
 			<footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-shell)]">
 				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
 					<p>豁然 Huoran</p>
-					<div className="flex flex-wrap items-center gap-x-4">
-						<a
-							href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
-							target="_blank"
-							rel="noopener noreferrer"
-							data-testid="public-demo-desktop-link"
-							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
-						>
-							<DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
-							<span>GitHub 发布页</span>
-						</a>
-						<a
-							href={PUBLIC_DEMO_SELF_HOST_URL}
-							target="_blank"
-							rel="noopener noreferrer"
-							data-testid="public-demo-self-host-link"
-							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
-						>
-							<ServerIcon className="size-3.5 shrink-0" aria-hidden="true" />
-							<span>自托管指南</span>
-						</a>
+					<div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-1">
+						{/* 离线副本控制放在既有页脚，避免增加顶部密度；下载页不展示。 */}
+						{!isDownloadsPage && <PublicDemoOfflineControl />}
+						<div className="flex flex-wrap items-center gap-x-4">
+							<a
+								href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
+								target="_blank"
+								rel="noopener noreferrer"
+								data-testid="public-demo-desktop-link"
+								className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+							>
+								<DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
+								<span>GitHub 发布页</span>
+							</a>
+							<a
+								href={PUBLIC_DEMO_SELF_HOST_URL}
+								target="_blank"
+								rel="noopener noreferrer"
+								data-testid="public-demo-self-host-link"
+								className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
+							>
+								<ServerIcon className="size-3.5 shrink-0" aria-hidden="true" />
+								<span>自托管指南</span>
+							</a>
+						</div>
 					</div>
 				</div>
 			</footer>

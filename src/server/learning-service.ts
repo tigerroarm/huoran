@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
 import { normalizeLearningPrompt } from "../core/learning-equivalence.ts";
-import { learningGuidance, markTopicUnderstood } from "../core/learning-strategy.ts";
+import { learningGuidance, markTopicUnderstood, type LearningCourseSummary } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
 import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, emptyTopic, importCourse,
@@ -24,18 +24,32 @@ export function withLedger<T>(work: (store: LearningLedger) => T, write = false)
 export function learningOverview() {
 	if (existsSync(learningFile())) {
 		try {
-			return withLedger(store => ({
-				topics: store.topics(),
-				archivedCourses: new Set(store.courses().filter(course => course.archivedAt !== undefined).map(course => course.id)),
-				times: store.activitySince(Date.now() - 8 * DAY_MS),
-			}));
+			return withLedger(store => {
+				const courses = store.courses();
+				// 课程只向调用方暴露 id/title；目标、题面、作答和内部档案字段不进入提示链路。
+				return {
+					topics: store.topics(),
+					archivedCourses: new Set(courses.filter(course => course.archivedAt !== undefined).map(course => course.id)),
+					inactiveCourses: courses.filter(course => course.archivedAt !== undefined).map(({ id, title }) => ({ id, title })),
+					courses: courses
+						.filter(course => course.archivedAt === undefined)
+						.map(({ id, title }): LearningCourseSummary => ({ id, title })),
+					times: store.activitySince(Date.now() - 8 * DAY_MS),
+				};
+			});
 		} catch { console.warn("[learning] 暂时无法读取答题记录。"); }
 	}
-	return { topics: [] as LearningTopic[], archivedCourses: new Set<string>(), times: [] as number[] };
+	return {
+		topics: [] as LearningTopic[],
+		archivedCourses: new Set<string>(),
+		inactiveCourses: [] as LearningCourseSummary[],
+		courses: [] as LearningCourseSummary[],
+		times: [] as number[],
+	};
 }
 
-export function evidencePrompt(query: string, topics: LearningTopic[]) {
-	return topics.length ? learningGuidance(topics, query) : "";
+export function evidencePrompt(query: string, topics: LearningTopic[], courses: readonly LearningCourseSummary[] = []) {
+	return topics.length ? learningGuidance(topics, query, courses) : "";
 }
 
 /** 查看原文只允许当前题已有的服务端定位；材料缺失、待核对或版本/行失效都拒绝记提示。 */

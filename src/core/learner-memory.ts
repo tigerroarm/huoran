@@ -918,9 +918,10 @@ function memorySourceLabel(entry: LearnerMemoryEntry): string {
 	return "模型观察，未验证";
 }
 
-function formatContextLine(entry: LearnerMemoryEntry): string {
+function formatContextLine(entry: LearnerMemoryEntry, course?: string): string {
 	const concept = entry.conceptId ? `[概念 ${entry.conceptId}] ` : "";
-	return `- ${concept}${entry.title}（${memorySourceLabel(entry)}）：${entry.detail}`;
+	const prefix = course ? course + " · " : "";
+	return `- ${concept}${prefix}${entry.title}（${memorySourceLabel(entry)}）：${entry.detail}`;
 }
 
 function truncateLine(line: string, max: number): string {
@@ -935,7 +936,11 @@ function truncateLine(line: string, max: number): string {
  * 相关记忆（包括较早的旧记忆），始终受有限字符预算约束；没有传入问题
  * 时保持按类型优先级的稳定摘要。
  */
-export function learnerMemoryContext(memory: LearnerMemory, query = ""): string {
+export function learnerMemoryContext(
+	memory: LearnerMemory,
+	query = "",
+	courseForEntry?: (entry: LearnerMemoryEntry) => string | undefined,
+): string {
 	const activeEntries = memory.entries.filter((entry) => !entry.supersededByPractice);
 	if (activeEntries.length === 0 && Object.keys(memory.profile).length === 0) return "";
 	const titleLine = "# 学习记忆（只用来调整讲法，不要逐条复述给学生）";
@@ -957,7 +962,8 @@ export function learnerMemoryContext(memory: LearnerMemory, query = ""): string 
 	let remaining = Math.max(120, MAX_CONTEXT_BUDGET - fixedLength);
 	const linesByKind = new Map<LearnerMemoryKind, string[]>();
 	for (const { entry } of selectContextEntries(memory, query)) {
-		const fullLine = formatContextLine(entry);
+		// 课程名只用于标明出处，不改变记忆排序，并与正文共用字符预算。
+		const fullLine = formatContextLine(entry, courseForEntry?.(entry));
 		if (fullLine.length + 1 > remaining) {
 			if (remaining > 20) {
 				const clipped = truncateLine(fullLine, remaining - 1);

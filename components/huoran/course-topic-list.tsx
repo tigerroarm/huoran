@@ -180,6 +180,7 @@ export function CourseTopicList({
 									key={tab.key}
 									type="button"
 									aria-pressed={active}
+									title={tab.key === "attention" ? "包含待订正错题或已到期复习的知识点" : undefined}
 									onClick={() => setFilter(tab.key)}
 									className={cn(
 										"inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-8",
@@ -295,8 +296,10 @@ export function CourseTopicList({
 													<span>已到期复习</span>
 												</span>
 											)}
+											{/* topic.activeErrors 仅代表尚未独立答对的原错题（待订正），不含已订正待复习的题。 */}
 											{topic.activeErrors > 0 && (
 												<span
+													title="尚未独立答对的原错题，需先独立订正"
 													className="lh-tabular inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-2.5 py-0.5 text-xs font-medium"
 													style={{
 														color: "var(--semantic-stuck)",
@@ -304,7 +307,7 @@ export function CourseTopicList({
 													}}
 												>
 													<AlertTriangleIcon aria-hidden="true" className="size-3" />
-													<span>错题 {topic.activeErrors}</span>
+													<span>待订正 {topic.activeErrors}</span>
 												</span>
 											)}
 											{materialRef && (

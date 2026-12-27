@@ -65,7 +65,14 @@ import { CoursePracticeManager } from "./course-practice-manager";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
-import { continueCalculusCourse } from "./continue-calculus";
+import { useLearningLiveRefresh, type LearningLiveRefreshController } from "./use-learning-live-refresh";
+import { continueBuiltinCourse } from "./continue-calculus";
+import {
+	BuiltinCoursePicker,
+	DEFAULT_BUILTIN_COURSE_PACK,
+	getBuiltinCourseOption,
+	type BuiltinCoursePack,
+} from "./builtin-course-picker";
 import { buildMaterialUrl } from "./material-types";
 
 type OpenPanel = "none" | "create" | "import";
@@ -137,7 +144,7 @@ function RelatedLinkIcon({ linkKey }: { linkKey: (typeof COURSE_RELATED_LINKS)[n
  * 课程学习主工作台：
  * - 读写 /api/huoran/learning（GET 快照，POST LearningCommand）
  * - 支持新建/编辑课程、浏览知识点前置关系与真实掌握证据、按需生成练习题
- * - 支持课程包 JSON 导出/导入与免配置载入内置导数课程
+ * - 支持课程包 JSON 导出/导入与免配置载入三门内置离线课程（导数、欧姆定律、二分查找）
  * - 支持 /courses?id=xxx 直达与选中同步
  */
 export function CourseWorkspace({
@@ -183,7 +190,10 @@ export function CourseWorkspace({
 		: null;
 	const handledArrivalRef = useRef<string | null>(initialArrivalToken);
 
-	const [calculusBusy, setCalculusBusy] = useState(false);
+	const [selectedBuiltinPack, setSelectedBuiltinPack] = useState<BuiltinCoursePack>(
+		DEFAULT_BUILTIN_COURSE_PACK,
+	);
+	const [builtinBusy, setBuiltinBusy] = useState(false);
 	const [pageError, setPageError] = useState<string | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [focusRestoreNonce, setFocusRestoreNonce] = useState(0);
@@ -207,14 +217,35 @@ export function CourseWorkspace({
 	selectedIdRef.current = selectedId;
 	const snapshotRequestSeqRef = useRef(0);
 	const snapshotAbortRef = useRef<AbortController | null>(null);
+	const backgroundAbortRef = useRef<AbortController | null>(null);
+	// 前台写操作与显式读取优先：期间延后实时刷新，并让其序号失效，防止迟到后台快照覆盖结果。
+	const foregroundInFlightRef = useRef(0);
+	const initialLoadInFlightRef = useRef(true);
+	const liveRefreshRef = useRef<LearningLiveRefreshController | null>(null);
 	const archiveBusyRef = useRef<string | null>(null);
-	const calculusBusyRef = useRef(false);
-	const calculusAbortRef = useRef<AbortController | null>(null);
+	const builtinBusyRef = useRef(false);
+	const builtinAbortRef = useRef<AbortController | null>(null);
 	const unmountedRef = useRef(false);
+
+	const beginForegroundActivity = useCallback(() => {
+		backgroundAbortRef.current?.abort();
+		backgroundAbortRef.current = null;
+		foregroundInFlightRef.current += 1;
+		snapshotRequestSeqRef.current += 1;
+	}, []);
+
+	const endForegroundActivity = useCallback(() => {
+		foregroundInFlightRef.current = Math.max(0, foregroundInFlightRef.current - 1);
+		if (foregroundInFlightRef.current === 0) {
+			liveRefreshRef.current?.notifySettled();
+		}
+	}, []);
 
 	const fetchSnapshot = useCallback(
 		async (preferredId?: string | null) => {
 			const requestId = ++snapshotRequestSeqRef.current;
+			backgroundAbortRef.current?.abort();
+			backgroundAbortRef.current = null;
 			snapshotAbortRef.current?.abort();
 			const controller = new AbortController();
 			snapshotAbortRef.current = controller;
@@ -243,6 +274,7 @@ export function CourseWorkspace({
 				selectedIdRef.current = nextId;
 				setSelectedId(nextId);
 				if (nextId) syncCourseIdToUrl(nextId);
+				liveRefreshRef.current?.markSyncedDate();
 				return data;
 			} catch {
 				if (requestId !== snapshotRequestSeqRef.current || controller.signal.aborted) return null;
@@ -258,17 +290,87 @@ export function CourseWorkspace({
 		[timeZone],
 	);
 
+	/**
+	 * 收到 learning-changed / 重连 / 隐藏恢复时的静默刷新：
+	 * - 不切换 loading、不报错、不重置创建/导入/编辑草稿或当前打开面板；
+	 * - 不改动用户当前选中的课程，只更新快照并保留原焦点与滚动位置；
+	 * - 请求期间若出现前台动作、课程上下文已失效或组件卸载，丢弃迟到结果。
+	 */
+	const refreshSnapshotInBackground = useCallback(async (): Promise<boolean> => {
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		backgroundAbortRef.current = controller;
+		const requestSeq = snapshotRequestSeqRef.current;
+		const isStale = () =>
+			unmountedRef.current
+			|| controller.signal.aborted
+			|| foregroundInFlightRef.current > 0
+			|| requestSeq !== snapshotRequestSeqRef.current;
+		try {
+			const response = await fetch(learningSnapshotUrl(timeZone, "all"), {
+				cache: "no-store",
+				signal: controller.signal,
+			});
+			if (isStale() || !response.ok) return false;
+			const data = (await response.json()) as LearningSnapshot;
+			if (isStale()) return false;
+			setSnapshot(data);
+			setLoadError(null);
+			const preferredId = selectedIdRef.current ?? readCourseIdFromWindow();
+			const nextId = resolveSelectedCourseId(data.courses, preferredId, selectedIdRef.current);
+			selectedIdRef.current = nextId;
+			setSelectedId(nextId);
+			if (nextId) syncCourseIdToUrl(nextId);
+			liveRefreshRef.current?.markSyncedDate();
+			return true;
+		} catch {
+			// 后台刷新失败时保留当前快照、草稿与打开状态；offline 恢复后由 hook 补刷。
+			return false;
+		} finally {
+			if (backgroundAbortRef.current === controller) backgroundAbortRef.current = null;
+		}
+	}, [timeZone]);
+
+	const liveRefresh = useLearningLiveRefresh({
+		onRefresh: refreshSnapshotInBackground,
+		initialLoadInFlightRef,
+		isDeferred: () => foregroundInFlightRef.current > 0,
+	});
+	liveRefreshRef.current = liveRefresh;
+
 	// 题目暂停/恢复成功后的回调只刷新快照与已展开的考前安排，不清空任何课程表单草稿。
 	const handleQuestionChanged = useCallback(async () => {
-		const updated = await fetchSnapshot();
-		if (updated && !unmountedRef.current) {
-			setAgendaRefreshKey((value) => value + 1);
+		beginForegroundActivity();
+		try {
+			const updated = await fetchSnapshot();
+			if (updated && !unmountedRef.current) {
+				setAgendaRefreshKey((value) => value + 1);
+			}
+		} finally {
+			endForegroundActivity();
 		}
-	}, [fetchSnapshot]);
+	}, [beginForegroundActivity, endForegroundActivity, fetchSnapshot]);
+
+	const retryLoadSnapshot = useCallback(() => {
+		beginForegroundActivity();
+		setLoading(true);
+		void fetchSnapshot().finally(() => endForegroundActivity());
+	}, [beginForegroundActivity, endForegroundActivity, fetchSnapshot]);
 
 	useEffect(() => {
 		const requested = initialCourseId?.trim() || readCourseIdFromWindow();
-		void fetchSnapshot(requested);
+		let active = true;
+		void (async () => {
+			try {
+				await fetchSnapshot(requested);
+			} finally {
+				initialLoadInFlightRef.current = false;
+				if (active) liveRefreshRef.current?.notifySettled();
+			}
+		})();
+		return () => {
+			active = false;
+		};
 	}, [fetchSnapshot, initialCourseId]);
 
 	useEffect(() => {
@@ -276,10 +378,12 @@ export function CourseWorkspace({
 		return () => {
 			unmountedRef.current = true;
 			snapshotAbortRef.current?.abort();
+			backgroundAbortRef.current?.abort();
+			backgroundAbortRef.current = null;
 			snapshotRequestSeqRef.current += 1;
-			calculusAbortRef.current?.abort();
-			calculusAbortRef.current = null;
-			calculusBusyRef.current = false;
+			builtinAbortRef.current?.abort();
+			builtinAbortRef.current = null;
+			builtinBusyRef.current = false;
 		};
 	}, []);
 
@@ -425,6 +529,7 @@ export function CourseWorkspace({
 	const handleArchiveCourse = async (course: LearningCourse, archived: boolean) => {
 		if (archiveBusyRef.current) return;
 		archiveBusyRef.current = course.id;
+		beginForegroundActivity();
 		if (!archived) setArchiveConfirmingId(null);
 		setArchiveBusyId(course.id);
 		clearArchiveError(course.id);
@@ -464,6 +569,7 @@ export function CourseWorkspace({
 		} finally {
 			archiveBusyRef.current = null;
 			setArchiveBusyId(null);
+			endForegroundActivity();
 		}
 	};
 
@@ -474,6 +580,7 @@ export function CourseWorkspace({
 	};
 
 	const handleCreateCourse = async (course: LearningCourseInput) => {
+		beginForegroundActivity();
 		setCreateBusy(true);
 		setCreateError(null);
 		setPageError(null);
@@ -499,6 +606,7 @@ export function CourseWorkspace({
 			setCreateError("网络连接失败，课程尚未创建。刚才填的内容已保留。");
 		} finally {
 			setCreateBusy(false);
+			endForegroundActivity();
 		}
 	};
 
@@ -509,6 +617,7 @@ export function CourseWorkspace({
 		examDate?: string;
 		minutes: number;
 	}) => {
+		beginForegroundActivity();
 		setEditBusy(true);
 		setEditError(null);
 		setPageError(null);
@@ -529,10 +638,12 @@ export function CourseWorkspace({
 			setEditError("网络连接失败，课程修改未保存。刚才填的内容已保留。");
 		} finally {
 			setEditBusy(false);
+			endForegroundActivity();
 		}
 	};
 
 	const handleImportPack = async (pack: unknown) => {
+		beginForegroundActivity();
 		setImportBusy(true);
 		setImportError(null);
 		setPageError(null);
@@ -557,21 +668,24 @@ export function CourseWorkspace({
 			setImportError("网络连接失败，课程包未导入。刚才的 JSON 内容已保留。");
 		} finally {
 			setImportBusy(false);
+			endForegroundActivity();
 		}
 	};
 
-	const handleStartCalculus = async () => {
-		// 同步防双击锁：内置导数课程入口统一走 continue-course，避免重复创建或并发连点。
-		if (calculusBusyRef.current) return;
-		calculusBusyRef.current = true;
-		setCalculusBusy(true);
+	const handleStartBuiltinCourse = async (pack: BuiltinCoursePack) => {
+		// 同步防双击锁：三门内置离线课入口统一走 continue-course，避免重复创建或并发连点。
+		if (builtinBusyRef.current) return;
+		const packMeta = getBuiltinCourseOption(pack);
+		builtinBusyRef.current = true;
+		beginForegroundActivity();
+		setBuiltinBusy(true);
 		setPageError(null);
 		setStatusMessage(null);
 		const controller = new AbortController();
-		calculusAbortRef.current = controller;
+		builtinAbortRef.current = controller;
 		try {
-			const res = await continueCalculusCourse(controller.signal);
-			if (unmountedRef.current || controller.signal.aborted || calculusAbortRef.current !== controller) {
+			const res = await continueBuiltinCourse(pack, controller.signal);
+			if (unmountedRef.current || controller.signal.aborted || builtinAbortRef.current !== controller) {
 				return;
 			}
 			if (!res.ok) {
@@ -591,7 +705,7 @@ export function CourseWorkspace({
 			if (unmountedRef.current || controller.signal.aborted) return;
 			const effectiveCourses = updated?.courses ?? snapshot?.courses ?? [];
 			if (!effectiveCourses.some((item) => item.id === courseId)) {
-				setPageError("内置导数课程已就绪，但刷新课程列表失败，请稍后重试。");
+				setPageError(`内置${packMeta.shortTitle}课程已就绪，但刷新课程列表失败，请稍后重试。`);
 				return;
 			}
 			selectedIdRef.current = courseId;
@@ -599,7 +713,7 @@ export function CourseWorkspace({
 			syncCourseIdToUrl(courseId);
 
 			const title =
-				effectiveCourses.find((item) => item.id === courseId)?.title ?? "导数基础";
+				effectiveCourses.find((item) => item.id === courseId)?.title ?? packMeta.fallbackTitle;
 
 			if (courseState === "created") {
 				setStatusMessage(`已新建并打开内置课程「${title}」，免配置即可直接开始练习。`);
@@ -614,13 +728,14 @@ export function CourseWorkspace({
 				);
 			}
 		} finally {
-			if (calculusAbortRef.current === controller) {
-				calculusAbortRef.current = null;
+			if (builtinAbortRef.current === controller) {
+				builtinAbortRef.current = null;
 			}
-			calculusBusyRef.current = false;
+			builtinBusyRef.current = false;
 			if (!unmountedRef.current) {
-				setCalculusBusy(false);
+				setBuiltinBusy(false);
 			}
+			endForegroundActivity();
 		}
 	};
 
@@ -628,6 +743,7 @@ export function CourseWorkspace({
 		const currentCourse = snapshot?.courses.find((course) => course.id === selectedIdRef.current);
 		if (currentCourse && isCourseArchived(currentCourse)) return;
 		if (generatingIds.has(topicId)) return;
+		beginForegroundActivity();
 		setGeneratingIds((prev) => new Set(prev).add(topicId));
 		setTopicErrors((prev) => {
 			if (!(topicId in prev)) return prev;
@@ -653,6 +769,7 @@ export function CourseWorkspace({
 				next.delete(topicId);
 				return next;
 			});
+			endForegroundActivity();
 		}
 	};
 
@@ -702,6 +819,25 @@ export function CourseWorkspace({
 		);
 	}, [snapshot, selectedCourse, nowMs]);
 
+	// 只包含报告可见字段的稳定签名：快照对象刷新但课程进度未变时，不触发报告重复请求。
+	const selectedCoachSignature = useMemo(() => {
+		if (!snapshot || !selectedCourse) return "";
+		return JSON.stringify([
+			selectedCourse.id,
+			selectedCourse.title,
+			snapshot.topics
+				.filter((topic) => topic.courseId === selectedCourse.id)
+				.map((topic) => [
+					topic.id,
+					topic.title,
+					topic.stage,
+					topic.attempts,
+					topic.independentCorrect,
+					topic.activeErrors,
+				]),
+		]);
+	}, [snapshot, selectedCourse]);
+
 	const isEditingSelected = Boolean(
 		selectedCourse && !isSelectedArchived && editingCourseId === selectedCourse.id && editDraft,
 	);
@@ -709,6 +845,8 @@ export function CourseWorkspace({
 		selectedCourse && !isSelectedArchived && archiveConfirmingId === selectedCourse.id,
 	);
 
+	// scope=all 时服务端 stats.openErrors 已涵盖全部可见课程（含已归档），前端原样展示不自行加减。
+	const hasHeaderStats = Boolean(snapshot && courses.length > 0 && activeCourses.length > 0);
 	const headerSummary = useMemo(() => {
 		if (!snapshot) return "正在读取课程…";
 		if (courses.length === 0) return "还没有课程";
@@ -716,8 +854,14 @@ export function CourseWorkspace({
 			return `在学课程已全部归档（${archivedCourses.length} 门） · 可在已归档课程中恢复`;
 		}
 		const archivedNote = archivedCourses.length > 0 ? ` · 已归档 ${archivedCourses.length} 门` : "";
-		return `共 ${activeCourses.length} 门课程${archivedNote} · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道`;
+		const archivedOpenErrorsNote = archivedCourses.length > 0 ? "（含已归档）" : "";
+		return `共 ${activeCourses.length} 门课程${archivedNote} · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道${archivedOpenErrorsNote}`;
 	}, [activeCourses.length, archivedCourses.length, courses.length, snapshot]);
+	const headerSummaryTitle = hasHeaderStats
+		? archivedCourses.length > 0
+			? "未解决错题含待订正和已订正待复习，并包含已归档课程的未解决错题"
+			: "未解决错题含待订正和已订正待复习，稳定掌握后才算解决"
+		: undefined;
 
 	return (
 		<div className="space-y-6">
@@ -727,8 +871,15 @@ export function CourseWorkspace({
 					<h1 className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
 						课程
 					</h1>
-					<p className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+					<p
+						data-testid="course-header-summary"
+						title={headerSummaryTitle}
+						className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]"
+					>
 						{headerSummary}
+						{hasHeaderStats && (
+							<span className="sr-only">（未解决错题含待订正和已订正待复习）</span>
+						)}
 					</p>
 				</div>
 
@@ -782,23 +933,15 @@ export function CourseWorkspace({
 						<span>批阅报告</span>
 					</Button>
 
-					{/* 空态时由下方唯一主行动载入内置课程，避免同一屏重复两个相同入口 */}
+					{/* 空态时由下方唯一主行动载入内置离线课程，避免同一屏重复两个相同入口 */}
 					{courses.length > 0 && (
-						<Button
-							type="button"
-							variant="outline"
-							data-testid="course-start-calculus-header"
-							disabled={calculusBusy}
-							onClick={() => void handleStartCalculus()}
-							className="min-h-11 sm:min-h-9"
-						>
-							{calculusBusy ? (
-								<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
-							) : (
-								<BookOpenIcon aria-hidden="true" className="size-4" />
-							)}
-							<span>{calculusBusy ? "载入中…" : "内置导数课程"}</span>
-						</Button>
+						<BuiltinCoursePicker
+							placement="header"
+							selectedPack={selectedBuiltinPack}
+							busy={builtinBusy}
+							onSelectPack={setSelectedBuiltinPack}
+							onStart={(pack) => void handleStartBuiltinCourse(pack)}
+						/>
 					)}
 				</div>
 			</header>
@@ -909,10 +1052,7 @@ export function CourseWorkspace({
 						type="button"
 						variant="outline"
 						data-testid="course-retry-load"
-						onClick={() => {
-							setLoading(true);
-							void fetchSnapshot();
-						}}
+						onClick={() => void retryLoadSnapshot()}
 						className="mt-4 min-h-11 sm:min-h-9"
 					>
 						<RefreshCwIcon aria-hidden="true" className="size-4" />
@@ -927,23 +1067,16 @@ export function CourseWorkspace({
 				>
 					<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">开始第一门课程</h2>
 					<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
-						先载入内置导数课程；也可以从上方新建课程或导入课程包。
+						直接载入内置离线课程（导数、欧姆定律、二分查找，每门 4 个知识点、12 题）；也可以从上方新建课程或导入课程包。
 					</p>
 					<div className="mt-4 flex flex-wrap items-center gap-3">
-						<Button
-							type="button"
-							data-testid="course-empty-start-calculus"
-							disabled={calculusBusy}
-							onClick={() => void handleStartCalculus()}
-							className="min-h-11 sm:min-h-9"
-						>
-							{calculusBusy ? (
-								<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
-							) : (
-								<BookOpenIcon aria-hidden="true" className="size-4" />
-							)}
-							<span>{calculusBusy ? "正在载入…" : "载入内置导数课程"}</span>
-						</Button>
+						<BuiltinCoursePicker
+							placement="empty"
+							selectedPack={selectedBuiltinPack}
+							busy={builtinBusy}
+							onSelectPack={setSelectedBuiltinPack}
+							onStart={(pack) => void handleStartBuiltinCourse(pack)}
+						/>
 					</div>
 				</section>
 			) : (
@@ -1011,8 +1144,12 @@ export function CourseWorkspace({
 																</span>
 															)}
 															{summary.openErrorCount > 0 && (
-																<span className="text-[var(--semantic-stuck)]">
-																	· 错题 {summary.openErrorCount}
+																<span
+																	title="含待订正和已订正待复习的错题"
+																	className="text-[var(--semantic-stuck)]"
+																>
+																	· 未解决错题 {summary.openErrorCount}
+																	<span className="sr-only">（含待订正和已订正待复习）</span>
 																</span>
 															)}
 														</span>
@@ -1045,7 +1182,7 @@ export function CourseWorkspace({
 									type="button"
 									variant="ghost"
 									size="xs"
-									onClick={() => void fetchSnapshot()}
+									onClick={() => void retryLoadSnapshot()}
 									className="mt-2 min-h-9 text-[var(--text-primary)]"
 								>
 									重新同步
@@ -1254,10 +1391,18 @@ export function CourseWorkspace({
 										</dd>
 									</div>
 
-									<div className="space-y-1">
+									{/* openErrorCount 统计本课全部未解决错题（含待订正与已订正待复习），区别于知识点行的待订正数。 */}
+									<div
+										className="space-y-1"
+										title="未解决错题含待订正和已订正待复习，稳定掌握后才算解决"
+									>
 										<dt className="text-xs text-[var(--text-muted)]">待处理</dt>
-										<dd className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]">
-											到期 {selectedSummary.dueCount} · 错题 {selectedSummary.openErrorCount}
+										<dd
+											data-testid="course-detail-pending"
+											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
+										>
+											到期 {selectedSummary.dueCount} · 未解决错题 {selectedSummary.openErrorCount}
+											<span className="sr-only">（未解决错题含待订正和已订正待复习）</span>
 										</dd>
 									</div>
 								</dl>
@@ -1322,7 +1467,12 @@ export function CourseWorkspace({
 								)}
 							</div>
 
-							<StudentCourseCoach key={selectedCourse.id} courseId={selectedCourse.id} />
+							{/* 同级组件必须使用互不冲突的独立 key，避免切课协调时漏卸载旧学习报告实例 */}
+							<StudentCourseCoach
+								key={`coach:${selectedCourse.id}`}
+								courseId={selectedCourse.id}
+								progressSignature={selectedCoachSignature}
+							/>
 
 							<CourseTopicList
 								topics={selectedTopics}
@@ -1339,7 +1489,7 @@ export function CourseWorkspace({
 							/>
 
 							<CoursePracticeManager
-								key={selectedCourse.id}
+								key={`practice:${selectedCourse.id}`}
 								topics={selectedTopics}
 								questions={snapshot.questions}
 								onChanged={handleQuestionChanged}

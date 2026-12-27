@@ -145,10 +145,10 @@ try {
 	});
 	results.empty = await page.evaluate(() => [...document.querySelectorAll("[cmdk-group]")].slice(-3).map(group => group.querySelectorAll("[cmdk-item]").length));
 	for (const query of ["old-chat-sentinel", "old-handbook-sentinel", "old-memory-sentinel"]) {
-		await page.focus(input);
-		await page.keyboard.down("Control");
-		await page.keyboard.press("KeyA");
-		await page.keyboard.up("Control");
+		await page.$eval(input, element => {
+			element.focus();
+			element.select();
+		});
 		await page.keyboard.type(query);
 		await page.waitForFunction(q => [...document.querySelectorAll("[cmdk-item]")].some(item => item.textContent.includes(q) && item.getClientRects().length > 0), {}, query);
 		results[query] = true;

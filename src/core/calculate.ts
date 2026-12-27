@@ -26,15 +26,15 @@ type FunctionName =
 	| "floor" | "ceil" | "round" | "min" | "max" | "pow";
 type ConstantName = "pi" | "e";
 
-type Node =
-	| { kind: "number"; value: number }
+export type Node =
+	| { kind: "number"; value: number; raw: string }
 	| { kind: "constant"; name: ConstantName }
 	| { kind: "unary"; op: UnaryOp; arg: Node }
 	| { kind: "binary"; op: BinaryOp; left: Node; right: Node }
 	| { kind: "call"; name: FunctionName; args: Node[] };
 
 type Token =
-	| { kind: "number"; value: number; pos: number }
+	| { kind: "number"; value: number; raw: string; pos: number }
 	| { kind: "identifier"; name: string; pos: number }
 	| { kind: "operator"; op: BinaryOp | UnaryOp; pos: number }
 	| { kind: "lparen"; pos: number }
@@ -130,7 +130,7 @@ function tokenize(source: string): Token[] {
 			if (!Number.isFinite(value)) {
 				throw new CalculationError(`数值 "${raw}" 不是有限数。`);
 			}
-			tokens.push({ kind: "number", value, pos });
+			tokens.push({ kind: "number", value, raw, pos });
 			index = end;
 			continue;
 		}
@@ -284,7 +284,7 @@ class Parser {
 		const token = this.peek();
 		if (token.kind === "number") {
 			this.advance();
-			return this.node({ kind: "number", value: finite(token.value, "数值") });
+			return this.node({ kind: "number", value: finite(token.value, "数值"), raw: token.raw });
 		}
 		if (token.kind === "identifier") {
 			this.advance();
@@ -384,10 +384,10 @@ function evaluate(node: Node): number {
 }
 
 /**
- * 计算受限数值表达式并返回有限双精度结果。
- * 任何非法符号、未知标识符、非有限中间/最终值、超长、过深或过复杂输入都抛 CalculationError。
+ * 复用计算器同一套词法、语法树与长度/深度/复杂度限制解析表达式。
+ * 数值节点保留原始字面量 raw，供服务端精确有理数校验使用。
  */
-export function calculateExpression(expression: string): number {
+export function parseCalculationExpression(expression: string): Node {
 	if (typeof expression !== "string") {
 		throw new CalculationError("表达式必须是字符串。");
 	}
@@ -399,5 +399,13 @@ export function calculateExpression(expression: string): number {
 		throw new CalculationError("表达式不能为空。");
 	}
 	const tokens = tokenize(source);
-	return evaluate(new Parser(tokens).parse());
+	return new Parser(tokens).parse();
+}
+
+/**
+ * 计算受限数值表达式并返回有限双精度结果。
+ * 任何非法符号、未知标识符、非有限中间/最终值、超长、过深或过复杂输入都抛 CalculationError。
+ */
+export function calculateExpression(expression: string): number {
+	return evaluate(parseCalculationExpression(expression));
 }

@@ -40,6 +40,14 @@ while (offset !== null) {
 
 `independentAt`、`variantAt` 和 `firstMasteredAt` 以毫秒记录首次掌握所依据的独立答对、变式通过和延迟复习通过时间。旧档缺少可靠依据时，前两项可能省略。`stage`、`activeErrors` 和可选的 `dueAt` 描述当前状态。后来答错或重新掌握，都不会让同一个知识点重复计数。接口只读，不返回题号、选项、答案或学生思路。
 
+### 订正和解决
+
+学生独立订正一道错题后，知识点和师生报告里的 `activeErrors` 会减少。它只统计最近一次做错后还没有独立做对的原题。借助提示、查看答案和 24 小时内重复作答都不能算独立订正。
+
+首页和复习页的 `stats.openErrors` 还包括已订正、等待巩固的题。对应知识点通过变式和延迟复习、达到稳定掌握时，错题记录才带有 `resolvedAt`。这时这道题算已解决。暂停题不参与这两项统计。
+
+`resolvedAt` 取这道题最近一次答错之后，所在知识点第一次通过稳定掌握检查的时间。同一知识点的另一道题后来做错，只会让知识点回到练习阶段，旧题保留原来的解决时间。再次做错原题才会重新打开它。暂停或恢复题目时，系统按仍然有效的作答重新计算。
+
 ## 备考日历
 
 给在学课程设置目标日期后，调用 `await app.getExamAgenda(courseId, { minutes: 15, timeZone: "Asia/Shanghai" })`。对应的只读接口是 `GET /api/huoran/learning/agenda?courseId=…&minutes=15&timeZone=Asia%2FShanghai`。
@@ -68,8 +76,8 @@ await app.setPolicy({
 | 操作 | 请求要点 |
 | --- | --- |
 | 创建、更新和归档 | `create` 提交课程与知识点。`update` 提交目标、考试日期和分钟数。`archive` 提交课程 ID 和 `archived` 布尔值 |
-| 导入课程包 | `import` 的 `pack` 可以是 `"calculus"` 或[版本 1 课程包对象](../src/core/course-pack.ts)。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
-| 继续内置课 | `await app.send({ action: "continue-course", pack: "calculus" })` 返回 `courseId` 和 `courseState`。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果。需要新副本时用 `import` |
+| 导入课程包 | `import` 的 `pack` 可以是导数 `"calculus"`、欧姆定律 `"ohms-law"`、二分查找 `"binary-search"`，或[版本 1 课程包对象](../src/core/course-pack.ts)。每次导入会创建新副本。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
+| 继续内置课 | `await app.send({ action: "continue-course", pack: "ohms-law" })` 返回 `courseId` 和 `courseState`。三门内置课都支持。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果 |
 | 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
 | 暂停和恢复 | `pause-question` 提交 `questionId` 和布尔值 `paused`。SDK 使用 `await app.setQuestionPaused(questionId, true)` 暂停，传 `false` 恢复 |
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
@@ -94,6 +102,12 @@ await app.setPolicy({
 学习进度发生变化时，个人服务通过已有的 `GET /api/events` 连接发送 `learning-changed`。数据只含空对象。收到通知或重新连接时，按当前课程和时间重新读取计划，保留正在作答的题目与草稿。
 
 同一会话已在另一窗口提交时，修改选择、提交不同思路或请求帮助会返回 HTTP 409 和 `code: "session_closed"`。保留学生的草稿，等本人确认后重新 `start`。原文版本过期也会返回 409，但不会携带这个错误码。
+
+### 数值题的本地验算
+
+模型给精确求值题附上 `calculation` 时，服务端会按有理数精确计算这个算式和每个选项。选项不能重值，算式必须唯一匹配模型标出的答案。可用整数、有限小数、科学计数法、分数、括号、四则运算和绝对值不超过 32 的整数次幂。单位要统一写进题干。出现不支持的表达式、范围超限、重值或答案不一致时，接口返回 HTTP 422，这道题不会入库。
+
+这项检查只能确认算式与答案相符。模型可能列错算式，或没有提供算式。涉及近似值、单位换算、函数和不同写法的辨析题沿用普通题目检查。验算式只在出题时使用，不出现在课程包和学生的练习数据里。
 
 ## 暂停有疑问的题
 

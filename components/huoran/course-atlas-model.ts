@@ -171,7 +171,7 @@ export interface CourseAtlasSummary {
 	openErrors: number;
 }
 
-/** 汇总真实阶段、到期与待订正数量，口径与课程工作台保持一致。 */
+/** 汇总真实阶段、到期与未解决错题数量（含待订正和已订正待复习），与课程工作台保持一致。 */
 export function summarizeCourseAtlas(
 	courseId: string,
 	topics: readonly LearningTopic[],

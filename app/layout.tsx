@@ -37,7 +37,7 @@ const notoSansSC = Noto_Sans_SC({
 	variable: "--font-noto-sans-sc",
 });
 
-export const metadata: Metadata = {
+const BASE_METADATA: Metadata = {
 	metadataBase: new URL(SITE_URL),
 	title: {
 		default: SITE_TITLE,
@@ -80,6 +80,14 @@ export const metadata: Metadata = {
 		images: ["/og.png"],
 	},
 };
+
+// 仅公开示范模式输出主屏幕 manifest 入口；私人部署不暴露公开站点安装信息。
+export async function generateMetadata(): Promise<Metadata> {
+	await connection();
+	return isPublicDemo()
+		? { ...BASE_METADATA, manifest: "/demo/manifest.webmanifest" }
+		: BASE_METADATA;
+}
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
 	// The theme is server-rendered — its class AND its color variables —

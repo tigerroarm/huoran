@@ -49,6 +49,7 @@ function collectMistakes<T extends Pick<PlanningAttempt, "questionId" | "topicId
 	topics: readonly LearningTopic[],
 	questions: readonly Pick<PlanningQuestion, "id" | "topicId">[],
 	attempts: readonly T[],
+	resolvedAtByQuestion: ReadonlyMap<string, number>,
 ): Map<string, { attempt: T; history: T[]; resolvedAt?: number }> {
 	const byId = new Map(topics.map(topic => [topic.id, topic]));
 	const histories = Map.groupBy(attempts, attempt => attempt.questionId);
@@ -60,15 +61,16 @@ function collectMistakes<T extends Pick<PlanningAttempt, "questionId" | "topicId
 		if (!attempt) continue;
 		const topic = byId.get(question.topicId);
 		if (!topic) continue;
-		const resolvedAt = topic.masteredAt && topic.masteredAt >= attempt.at ? topic.masteredAt : undefined;
-		errors.set(question.id, { attempt, history, ...(resolvedAt && { resolvedAt }) });
+		const resolvedAt = resolvedAtByQuestion.get(question.id);
+		errors.set(question.id, { attempt, history, ...(resolvedAt !== undefined && { resolvedAt }) });
 	}
 	return errors;
 }
 
 function summary<T extends PlanningAttempt>(store: LearningLedger, options: SnapshotOptions,
 	context: ReturnType<typeof scopeContext>, questions: PlanningQuestion[], attempts: T[],
-	historyQuestions: PlanningQuestion[], historyAttempts: T[], focusTopicId?: string) {
+	historyQuestions: PlanningQuestion[], historyAttempts: T[], resolvedAtByQuestion: ReadonlyMap<string, number>,
+	focusTopicId?: string) {
 	const { now, timeZone } = options;
 	const { courses, topics, historyTopics } = context;
 	const day = createDayKeyer(timeZone);
@@ -80,7 +82,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 	const activeTopicIds = new Set(activeTopics.map(topic => topic.id));
 	const minutes = options.minutes ?? activeCourses[0]?.minutes ?? courses[0]?.minutes ?? 25;
 	const byId = new Map(topics.map(topic => [topic.id, topic]));
-	const errors = collectMistakes(topics, questions, attempts);
+	const errors = collectMistakes(topics, questions, attempts, resolvedAtByQuestion);
 	const openErrorsByCourse = new Map<string, number>();
 	let openErrors = 0;
 	for (const question of questions) {
@@ -141,13 +143,14 @@ export function homeLearningSnapshot(store: LearningLedger, options: SnapshotOpt
 	const context = scopeContext(store, options);
 	const index = store.questionIndex(options.courseId);
 	const attempts = store.attemptIndex(options.courseId);
+	const resolvedAtByQuestion = store.resolvedErrorTimes(options.courseId);
 	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
 	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
 	const { errors: _errors, openErrorsByCourse, ...progress } = summary(store, options, context,
 		index.filter(question => visibleTopicIds.has(question.topicId)),
 		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
 		index.filter(question => historyTopicIds.has(question.topicId)),
-		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)), resolvedAtByQuestion);
 	const hasArchivedHistory = options.courseId === undefined && context.historyTopics.some(t => !visibleTopicIds.has(t.id));
 	return { ...progress, openErrorsByCourse: Object.fromEntries(openErrorsByCourse),
 		...(hasArchivedHistory && { hasArchivedHistory: true }) };
@@ -157,6 +160,7 @@ export function reviewLearningSnapshot(store: LearningLedger, options: SnapshotO
 	const context = scopeContext(store, options);
 	const index = store.questionIndex(options.courseId);
 	const attempts = store.attemptIndex(options.courseId);
+	const resolvedAtByQuestion = store.resolvedErrorTimes(options.courseId);
 	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
 	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
 	const questions = store.questionsForTopics([...visibleTopicIds]).map(studentQuestion);
@@ -164,7 +168,7 @@ export function reviewLearningSnapshot(store: LearningLedger, options: SnapshotO
 		index.filter(question => visibleTopicIds.has(question.topicId)),
 		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
 		index.filter(question => historyTopicIds.has(question.topicId)),
-		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)),
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)), resolvedAtByQuestion,
 		options.focusTopicId);
 	if (options.focusTopicId !== undefined) {
 		// 只允许活跃课程、当前范围内知识点，且题目必须真实存在于投影中并处于可用状态。
@@ -186,6 +190,7 @@ export function learningSnapshot(store: LearningLedger, options: SnapshotOptions
 	const context = scopeContext(store, options);
 	const stored = store.questions(options.courseId);
 	const attempts = store.courseAttempts(options.courseId);
+	const resolvedAtByQuestion = store.resolvedErrorTimes(options.courseId);
 	const visibleTopicIds = new Set(context.topics.map(topic => topic.id));
 	const historyTopicIds = new Set(context.historyTopics.map(topic => topic.id));
 	const questions = stored.filter(question => visibleTopicIds.has(question.topicId)).map(studentQuestion);
@@ -198,10 +203,10 @@ export function learningSnapshot(store: LearningLedger, options: SnapshotOptions
 		questions.filter(activeQuestion),
 		visibleAttempts.filter(attempt => !pausedIds.has(attempt.questionId)),
 		historyQuestions.filter(activeQuestion),
-		historyAttempts.filter(attempt => !pausedIds.has(attempt.questionId)));
+		historyAttempts.filter(attempt => !pausedIds.has(attempt.questionId)), resolvedAtByQuestion);
 	// 错题本保留暂停题的历史与查看入口，暂停只影响统计、排课和有效证据。
 	const mistakes: LearningMistake[] = [];
-	const mistakeMap = collectMistakes(context.topics, questions, visibleAttempts);
+	const mistakeMap = collectMistakes(context.topics, questions, visibleAttempts, resolvedAtByQuestion);
 	for (const question of questions) {
 		const mistake = mistakeMap.get(question.id);
 		if (mistake) mistakes.push({ question, ...mistake });

@@ -5280,6 +5280,38 @@ describe("复习投影接入与陈旧课程恢复", () => {
 		assert.equal(document.querySelector('[data-testid="minutes-15"]'), null, "考试页不得残留复习时长条");
 		assert.equal(document.querySelectorAll('[data-testid="review-course-select"]').length, 1, "考试页只保留考场自身切课器");
 	});
+
+	it("统计说明未解决错题包含已订正待复习，刚独立订正后今日订正与未解决错题分别保留", async () => {
+		const base = makeReviewSnapshot();
+		const snapshot: ReviewLearningSnapshot = {
+			...base,
+			stats: { ...base.stats, masteredToday: 0, correctedToday: 1, openErrors: 1 },
+		};
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+		await mount(<ReviewWorkspace initialSnapshot={snapshot} fetchImpl={fetchMock} />);
+
+		const openErrors = document.querySelector<HTMLElement>('[data-testid="review-stats-open-errors"]')!;
+		assert.ok(openErrors);
+		assert.match(openErrors.getAttribute("title") ?? "", /含待订正和已订正待复习/);
+		assert.match(openErrors.textContent ?? "", /未解决错题（含待订正和已订正待复习）/);
+		const mistakesLink = openErrors.querySelector<HTMLAnchorElement>('a[href="/mistakes"]')!;
+		assert.ok(mistakesLink);
+		assert.equal(mistakesLink.textContent?.trim(), "1");
+		assert.equal(
+			mistakesLink.getAttribute("aria-label"),
+			"未解决错题 1 道（含待订正和已订正待复习），查看错题本",
+		);
+		assert.match(mistakesLink.getAttribute("title") ?? "", /未解决错题含待订正和已订正待复习/);
+		const statsText = document.querySelector("dl")?.textContent ?? "";
+		assert.match(statsText, /今日订正1/);
+		assert.match(statsText, /未解决错题（含待订正和已订正待复习）1/);
+		assert.doesNotMatch(statsText, /activeErrors|openErrors|口径|指标|快照|未验证证据/);
+	});
 });
 
 describe("复习地址同步、焦点清除与异步切课边界", () => {

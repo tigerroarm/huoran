@@ -567,6 +567,39 @@ export class LearningLedger {
 		for (const id of masteredIds) if (!current.has(id)) { update.run(1, id); changed = true; }
 		if (changed) this.#changed = true;
 	}
+	/**
+	 * 按每题最近一次答错后的首次有效稳定掌握作答回算解决时间。
+	 * 只用 attempts.mastered=1 的既有回算结论和 at,rowid 稳定顺序；暂停题不作为有效证据，
+	 * 也不因别题通过被解决；单次 SQL 聚合，不反序列化作答正文。
+	 */
+	resolvedErrorTimes(courseId?: string): Map<string, number> {
+		const scope = courseId === undefined ? "" : "AND a.topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		const args = courseId === undefined ? [] : [courseId, courseId];
+		const rows = this.#db.prepare(`WITH wrong AS (
+				SELECT a.question_id, a.topic_id, a.at, a.rowid AS attempt_rowid,
+					ROW_NUMBER() OVER (PARTITION BY a.question_id ORDER BY a.at DESC, a.rowid DESC) AS position
+				FROM attempts a
+				WHERE (json_extract(a.body,'$.correct') IS NULL OR json_extract(a.body,'$.correct') <> 1)
+					AND a.question_id NOT IN (SELECT question_id FROM paused_questions)
+					${scope}
+			), mastery AS (
+				SELECT a.topic_id, a.at, a.rowid AS attempt_rowid
+				FROM attempts a
+				WHERE a.mastered=1
+					AND a.question_id NOT IN (SELECT question_id FROM paused_questions)
+					${scope}
+			)
+			SELECT w.question_id, min(m.at) AS resolved_at
+			FROM wrong w
+			JOIN mastery m ON m.topic_id=w.topic_id
+				AND (m.at > w.at OR (m.at = w.at AND m.attempt_rowid > w.attempt_rowid))
+			WHERE w.position=1
+			GROUP BY w.question_id`).all(...args) as Array<{ question_id?: unknown; resolved_at?: unknown }>;
+		return new Map(rows.flatMap(row => {
+			const at = Number(row.resolved_at);
+			return typeof row.question_id === "string" && Number.isFinite(at) ? [[row.question_id, at] as const] : [];
+		}));
+	}
 	firstMasteries() {
 		return this.#db.prepare(`SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1
 			AND question_id NOT IN (SELECT question_id FROM paused_questions) GROUP BY topic_id`).all()

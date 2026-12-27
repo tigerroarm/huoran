@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { InfoIcon, PauseIcon, PlayIcon } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
+import { AttentionVarianceExperiment } from "@/components/artifacts/attention-variance-experiment";
 import { BinarySearchExplorer } from "@/components/artifacts/binary-search-explorer";
 import { OhmsLawExplorer } from "@/components/artifacts/ohms-law-explorer";
 import { QuadraticParabolaExplorer } from "@/components/artifacts/quadratic-parabola-explorer";
@@ -598,6 +599,9 @@ function AttentionWeightsExplorer({ block }: { block: StudyUiBlock }) {
 			</p>
 
 			{block.caption && <ExplorerCaption text={block.caption} />}
+
+			{/* 另一个独立小实验：默认收起，不改变上方四词元图的任何操作。 */}
+			<AttentionVarianceExperiment />
 		</div>
 	);
 }
