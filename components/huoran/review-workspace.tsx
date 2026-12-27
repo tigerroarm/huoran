@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { validStudyDate, type GradedAttempt, type PracticeQuestion } from "@/src/core";
+import { validStudyDate, type GradedAttempt, type LearningCommand, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { isCourseArchived } from "./course-helpers";
 import { ExamAgenda, ExamAgendaToggle } from "./exam-agenda";
@@ -60,6 +60,11 @@ export interface ReviewWorkspaceProps {
 	initialSnapshot?: ReviewSnapshot;
 	fetchImpl?: typeof fetch;
 }
+
+/** 兼容核心命令独立补充的可选 selfCheckAttemptId，避免使用 any。 */
+type GenerateLearningCommand = Extract<LearningCommand, { action: "generate" }> & {
+	selfCheckAttemptId?: string;
+};
 
 interface ReviewRound {
 	id: number;
@@ -672,7 +677,11 @@ export function ReviewWorkspace({
 	 * 无题时生成新题，或针对某题生成变式题：
 	 * 严格遵循“先 POST generate -> 拿到 questionId -> 刷新快照获取题目详情 -> 切换焦点自动 start”流程。
 	 */
-	const handleGenerateQuestion = async (topicId: string, variantOf?: string) => {
+	const handleGenerateQuestion = async (
+		topicId: string,
+		variantOf?: string,
+		selfCheckAttemptId?: string,
+	) => {
 		if (generatingRef.current) return;
 		beginForegroundActivity();
 		generatingRef.current = true;
@@ -681,15 +690,15 @@ export function ReviewWorkspace({
 		const token = ++generationSeqRef.current;
 		const version = contextVersionRef.current;
 		const refreshCourseId = courseIdRef.current || undefined;
+		const normalizedSelfCheckAttemptId = selfCheckAttemptId?.trim();
+		const command: GenerateLearningCommand = {
+			action: "generate",
+			topicId,
+			...(variantOf ? { variantOf } : {}),
+			...(normalizedSelfCheckAttemptId ? { selfCheckAttemptId: normalizedSelfCheckAttemptId } : {}),
+		};
 		try {
-			const result = await sendLearningCommand(
-				{
-					action: "generate",
-					topicId,
-					...(variantOf ? { variantOf } : {}),
-				},
-				fetchImpl,
-			);
+			const result = await sendLearningCommand(command, fetchImpl);
 			if (token !== generationSeqRef.current) return;
 			if (!result.questionId) {
 				setGenerateError("题目生成返回为空，请重试。");
@@ -1216,8 +1225,8 @@ export function ReviewWorkspace({
 								hasNext={safeIndex < queue.length - 1}
 								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
 								onContinue={handleContinue}
-								onGenerateVariant={(question: PracticeQuestion) =>
-									handleGenerateQuestion(question.topicId, question.id)
+								onGenerateVariant={(question: PracticeQuestion, selfCheckAttemptId?: string) =>
+									handleGenerateQuestion(question.topicId, question.id, selfCheckAttemptId)
 								}
 								generatingVariant={generating}
 								fetchImpl={fetchImpl}
