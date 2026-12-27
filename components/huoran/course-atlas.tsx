@@ -40,6 +40,7 @@ import {
 } from "./course-helpers";
 import { parseHomeLearningSnapshot } from "./home-state";
 import {
+	COURSE_ATLAS_GLOBAL_HREF,
 	COURSE_ATLAS_TASK_KIND_LABEL,
 	buildCourseAtlasRelations,
 	courseAtlasApiUrl,
@@ -276,7 +277,7 @@ export function CourseAtlas({
 						<Link href={coursePageHref(normalizedCourseId)}>返回课程</Link>
 					</Button>
 					<Button asChild variant="ghost" className="min-h-11 sm:min-h-9">
-						<Link href="/atlas">全局知识地图</Link>
+						<Link href={COURSE_ATLAS_GLOBAL_HREF}>全局知识地图</Link>
 					</Button>
 				</div>
 			</section>
@@ -307,7 +308,7 @@ export function CourseAtlas({
 						<Link href="/courses">查看我的课程</Link>
 					</Button>
 					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-						<Link href="/atlas">查看全局知识地图</Link>
+						<Link href={COURSE_ATLAS_GLOBAL_HREF}>查看全局知识地图</Link>
 					</Button>
 				</div>
 			</section>
@@ -380,7 +381,7 @@ export function CourseAtlas({
 						</Link>
 					</Button>
 					<Button asChild variant="outline" className="min-h-11 sm:min-h-9">
-						<Link href="/atlas" data-testid="course-atlas-global-link">
+						<Link href={COURSE_ATLAS_GLOBAL_HREF} data-testid="course-atlas-global-link">
 							<NetworkIcon aria-hidden="true" className="size-4" />
 							<span>全局知识地图</span>
 						</Link>

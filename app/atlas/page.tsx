@@ -1,11 +1,20 @@
+import { redirect } from "next/navigation";
 import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { CourseAtlas } from "@/components/huoran/course-atlas";
 import { HuoranPageShell } from "@/components/huoran/page-shell";
 import { Home } from "@/components/home";
-import { readSettingsRecord } from "@/src/server";
+import { defaultAtlasCourseId, readSettingsRecord } from "@/src/server";
 import { resolveSettings, slotsConfigured } from "@/src/core";
 
-/** 知识地图：无 course 参数时沿用全局图谱；带 course 时进入课程知识脉络视图。 */
+function globalAtlasHome() {
+	const record = readSettingsRecord();
+	const rendering = resolveSettings(record ?? null).graph.rendering;
+	return (
+		<Home initialConfigured={slotsConfigured(record?.models)} rendering={rendering} />
+	);
+}
+
+/** 知识地图：无 course 参数时默认进入最新在学课程地图，scope=global 或安全失败时回退全局图谱。 */
 export const dynamic = "force-dynamic";
 
 export const metadata = {
@@ -33,9 +42,13 @@ export default async function AtlasPage({
 		);
 	}
 
-	const record = readSettingsRecord();
-	const rendering = resolveSettings(record ?? null).graph.rendering;
-	return (
-		<Home initialConfigured={slotsConfigured(record?.models)} rendering={rendering} />
-	);
+	const rawScope = resolved.scope;
+	const firstScope = Array.isArray(rawScope) ? rawScope[0] : rawScope;
+	const scope = typeof firstScope === "string" ? firstScope.trim() : "";
+	if (scope === "global") return globalAtlasHome();
+
+	const latestCourseId = defaultAtlasCourseId();
+	if (latestCourseId) redirect(`/atlas?course=${encodeURIComponent(latestCourseId)}`);
+
+	return globalAtlasHome();
 }

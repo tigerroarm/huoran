@@ -391,7 +391,10 @@ describe("course-atlas UI", () => {
 		]);
 		assert.equal(byTestId("course-atlas-title").textContent, "微积分 · 导数基础");
 		assert.equal(queryTestId("course-atlas-back-course")?.getAttribute("href"), "/courses?id=course-b");
-		assert.equal(queryTestId("course-atlas-global-link")?.getAttribute("href"), "/atlas");
+		assert.equal(
+			queryTestId("course-atlas-global-link")?.getAttribute("href"),
+			"/atlas?scope=global",
+		);
 		assert.match(document.body.textContent ?? "", /知识点3/);
 		assert.match(document.body.textContent ?? "", /已掌握1\/3/);
 		assert.match(document.body.textContent ?? "", /到期1/);
@@ -637,7 +640,7 @@ describe("course-atlas UI", () => {
 		const missingLinks = [...byTestId("course-atlas-missing").querySelectorAll("a")].map((link) =>
 			link.getAttribute("href"),
 		);
-		assert.deepEqual(missingLinks, ["/courses", "/atlas"]);
+		assert.deepEqual(missingLinks, ["/courses", "/atlas?scope=global"]);
 	});
 
 	test("空知识点课程不伪造关系并引导回课程页补充", async () => {
@@ -684,6 +687,10 @@ describe("course-atlas UI", () => {
 
 		await mountAtlas("course-b");
 		assert.ok(queryTestId("course-atlas-error"));
+		assert.deepEqual(
+			[...byTestId("course-atlas-error").querySelectorAll("a")].map((link) => link.getAttribute("href")),
+			["/courses?id=course-b", "/atlas?scope=global"],
+		);
 		assert.match(document.body.textContent ?? "", /暂时无法访问学习档案/);
 		await click("course-atlas-retry");
 		assert.match(document.body.textContent ?? "", /数据格式异常/);
