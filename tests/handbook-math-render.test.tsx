@@ -233,4 +233,84 @@ describe("HandbookReader math rendering", () => {
 		assert.ok(katexTex(flipped!).includes("ax^2+bx+c=0"));
 		assertNoRawMath(flipped!, "记忆卡背面");
 	});
+
+	it("uses PlainMathText in TOC links, quiz options and clickable flashcards without nested div/a while keeping Markdown body", async () => {
+		const handbook = mathHandbook();
+		const chapter = handbook.chapters[0]!;
+		chapter.title = RAW`目录 [外链](https://example.com) 与 $x^2$ 与 $5 and $10`;
+		handbook.outline = [{ title: chapter.title, goal: chapter.goal }];
+		chapter.blocks = [
+			{
+				id: "blk_section_md",
+				type: "section",
+				title: "普通讲义段落",
+				body: "普通段落保留 **加粗**、[文档](https://example.com/doc) 与 $a^2+b^2=c^2$。",
+			},
+			{
+				id: "blk_quiz_safe",
+				type: "quiz",
+				question: RAW`选择包含 $x^2$ 的项`,
+				options: [
+					{ label: "A", text: RAW`[链接](https://example.com/a^2) 与 $x^2$ 与 $5 and $10` },
+					{ label: "B", text: "<b>不是标签</b> 且 mask^1" },
+				],
+				answer: "A",
+				explanation: "解析保留 **加粗** 与 $x^2$。",
+			},
+			{
+				id: "blk_cards_safe",
+				type: "flashcards",
+				title: "记忆卡",
+				cards: [
+					{
+						front: RAW`正面 [链接](https://example.com) 与 $x^2$ 与 $5 and $10`,
+						back: RAW`背面 <b>原文</b> 与 (3x^2+1)^4`,
+					},
+				],
+			},
+		];
+
+		const dom = await mountInDom();
+		await dom.render(<HandbookReader initial={handbook} />);
+		const root = dom.rootEl;
+
+		const tocLink = root.querySelector<HTMLAnchorElement>('aside a[href="#chapter-0"]');
+		assert.ok(tocLink, "应渲染目录链接");
+		assert.equal(tocLink.querySelector("div, p, pre, a, button"), null, "目录链接内不得嵌套块级元素或链接");
+		assert.ok(tocLink.querySelector(".katex[data-tex]"), "目录链接公式应渲染 KaTeX");
+		assert.ok(tocLink.querySelector(".katex-mathml math"), "目录链接公式应包含可访问 MathML");
+		assert.ok((tocLink.textContent ?? "").includes("[外链](https://example.com)"));
+		assert.ok((tocLink.textContent ?? "").includes("$5 and $10"));
+
+		const quiz = root.querySelector('[data-testid="handbook-quiz-block"]')!;
+		const optionButtons = [...quiz.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="检查题选项"] button')];
+		assert.equal(optionButtons.length, 2);
+		for (const button of optionButtons) {
+			assert.equal(button.querySelector("div, p, pre, a, button, b"), null, "讲义选项按钮内不得嵌套块级元素、链接或 HTML");
+		}
+		assert.ok(optionButtons[0]!.querySelector(".katex[data-tex]")?.getAttribute("data-tex") === "x^2");
+		assert.ok(optionButtons[0]!.querySelector(".katex-mathml math"), "讲义选项公式应可访问");
+		assert.ok((optionButtons[0]!.textContent ?? "").includes("[链接](https://example.com/a^2)"));
+		assert.ok((optionButtons[0]!.textContent ?? "").includes("$5 and $10"));
+		assert.ok((optionButtons[1]!.textContent ?? "").includes("<b>不是标签</b> 且 mask^1"));
+
+		const flip = [...root.querySelectorAll("button")].find((button) => /正面 · 提示/.test(button.textContent ?? ""));
+		assert.ok(flip, "应找到可点击记忆卡按钮");
+		assert.equal(flip!.querySelector("div, p, pre, a, button"), null, "可点击记忆卡按钮内不得嵌套 div 或链接");
+		assert.ok(flip!.querySelector(".katex[data-tex]")?.getAttribute("data-tex") === "x^2");
+		assert.ok(flip!.querySelector(".katex-mathml math"), "记忆卡公式应可访问");
+		assert.ok((flip!.textContent ?? "").includes("[链接](https://example.com)"));
+		assert.ok((flip!.textContent ?? "").includes("$5 and $10"));
+
+		await click(flip!);
+		const flipped = [...root.querySelectorAll("button")].find((button) => /背面 · 答案/.test(button.textContent ?? ""));
+		assert.ok(flipped);
+		assert.equal(flipped!.querySelector("div, p, pre, a, button, b"), null, "记忆卡背面按钮内不得嵌套 div/a/html");
+		assert.ok((flipped!.textContent ?? "").includes("<b>原文</b> 与 (3x²+1)⁴"));
+
+		const proseSection = root.querySelector("section section")!;
+		assert.ok(proseSection.querySelector("strong"), "普通讲义段落仍应按 Markdown 渲染加粗");
+		assert.ok(proseSection.querySelector('a[href="https://example.com/doc"]'), "普通讲义段落仍应按 Markdown 渲染链接");
+		assert.ok(proseSection.querySelector(".katex[data-tex]"), "普通讲义段落仍应渲染公式");
+	});
 });
