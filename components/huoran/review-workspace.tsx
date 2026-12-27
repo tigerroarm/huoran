@@ -659,6 +659,17 @@ export function ReviewWorkspace({
 		liveRefreshRef.current?.requestRefresh({ immediate: true });
 	};
 
+	// 同一轮切题后从锁定记录恢复完整评语，不重复提交答案或刷新成绩。
+	const handleReviewed = (roundId: number, key: string, attemptId: string, review: NonNullable<GradedAttempt["reasoningReview"]>) => {
+		const record = recordsRef.current[key];
+		if (roundRef.current?.id !== roundId || record?.attempt.id !== attemptId) return;
+		recordsRef.current = {
+			...recordsRef.current,
+			[key]: { ...record, attempt: { ...record.attempt, reasoningReview: review } },
+		};
+		setRecordsByKey(recordsRef.current);
+	};
+
 	const handleContinue = () => {
 		if (generatingRef.current) return;
 		setGenerateError(null);
@@ -1223,6 +1234,7 @@ export function ReviewWorkspace({
 								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
 								hasNext={safeIndex < queue.length - 1}
 								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
+								onReviewed={(attemptId, review) => handleReviewed(currentRoundId, currentItem.key, attemptId, review)}
 								onContinue={handleContinue}
 								onGenerateVariant={(question: PracticeQuestion, selfCheckAttemptId?: string) =>
 									handleGenerateQuestion(question.topicId, question.id, selfCheckAttemptId)

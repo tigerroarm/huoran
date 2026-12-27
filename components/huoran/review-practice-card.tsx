@@ -104,6 +104,7 @@ export interface ReviewPracticeCardProps {
 	continueLabel?: string;
 	/** 提交成功后回调，由父组件记录作答历史与刷新快照。 */
 	onAnswered?: (attempt: GradedAttempt) => void;
+	onReviewed?: (attemptId: string, review: NonNullable<GradedAttempt["reasoningReview"]>) => void;
 	/** 点击继续下一题（或完成本轮）。 */
 	onContinue?: () => void;
 	/** 请求生成当前题目的变式题（由父组件执行先 generate 再 start）；显式确认按自查建议出题时传入本次 attemptId。 */
@@ -141,6 +142,7 @@ export function ReviewPracticeCard({
 	hasNext = false,
 	continueLabel,
 	onAnswered,
+	onReviewed,
 	onContinue,
 	onGenerateVariant,
 	generatingVariant = false,
@@ -1255,6 +1257,7 @@ export function ReviewPracticeCard({
 						attempt={attempt}
 						fetchImpl={fetchImpl}
 						onJudgment={handleReviewJudgment}
+						onReviewed={onReviewed}
 						hideReferenceSummary={referenceDisputed}
 						className="mt-3"
 					/>
