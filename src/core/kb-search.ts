@@ -11,6 +11,8 @@
  *   `--- Page N ---` 标记时的）真实页码，绝不编造出处。
  */
 
+import { glossaryOffset, queryGlossary, sourceGlossary, type SourceGlossary } from "./kb-glossary.ts";
+
 export type KbDocKind = "资料" | "命题" | "维基";
 
 export interface KbRawSource {
@@ -147,6 +149,7 @@ interface IndexedEntry {
 
 export interface KbIndex {
 	entries: IndexedEntry[];
+	glossaries: ReadonlyMap<string, SourceGlossary>;
 	df: Map<string, number>;
 	avgBodyLen: number;
 	stats: KbStats;
@@ -240,7 +243,7 @@ function compactCjkSpaces(text: string): string {
 }
 
 function normalizeForMatch(text: string): string {
-	return compactCjkSpaces(text.normalize("NFKC").toLowerCase()).replace(/\s+/g, " ").trim();
+	return compactCjkSpaces(text.normalize("NFKC").toLowerCase()).replaceAll("’", "'").replace(/\s+/g, " ").trim();
 }
 
 /** 保留基础等式的运算顺序与幂次，避免单字母被停用词过滤，或将 x² 和 x2 当作同一个量。 */
@@ -569,6 +572,10 @@ function splitLongChunk(chunk: RawChunk): RawChunk[] {
 
 /** 将 Markdown 或 PDF 分页 Markdown 切分为带标题路径、真实页码与行号的结构化小节。 */
 export function chunkMarkdownDocument(source: KbRawSource): KbSection[] {
+	return splitSource(source);
+}
+
+function splitSource(source: KbRawSource, glossaries?: Map<string, SourceGlossary>): KbSection[] {
 	const fileName = baseName(source.filePath);
 	const fallbackTitle = stripExtension(fileName);
 	const lines = normalizeKangxiRadicals(source.text.replace(/\r\n/g, "\n")).split("\n");
@@ -684,6 +691,10 @@ export function chunkMarkdownDocument(source: KbRawSource): KbSection[] {
 		});
 	}
 
+	if (glossaries) {
+		const glossary = sourceGlossary(rawChunks);
+		if (glossary) glossaries.set(source.sourceId, glossary);
+	}
 	const sections: KbSection[] = [];
 	let seq = 0;
 	for (const chunk of rawChunks) {
@@ -837,9 +848,10 @@ export function createKbIndex(input: {
 	propositions?: readonly KbPropositionInput[];
 	wikiPages?: readonly KbWikiPageInput[];
 }): KbIndex {
+	const glossaries = new Map<string, SourceGlossary>();
 	const sections = input.sections
 		? [...input.sections]
-		: (input.sources ?? []).flatMap((src) => chunkMarkdownDocument(src));
+		: (input.sources ?? []).flatMap((src) => splitSource(src, glossaries));
 
 	const docs: KbDocument[] = [...buildKbDocumentsFromSections(sections)];
 
@@ -916,6 +928,7 @@ export function createKbIndex(input: {
 	const sourceIds = new Set(sections.map((s) => s.sourceId));
 	return {
 		entries,
+		glossaries,
 		df,
 		avgBodyLen: entries.length > 0 ? totalLen / entries.length : 1,
 		stats: {
@@ -989,7 +1002,18 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 	const totalDocs = index.entries.length;
 	const rawLower = normalizeForMatch(rawQuery);
 	const sourceFilter = options.sourceId?.trim() || undefined;
-	const scored: Array<{ hit: KbSearchResult; doc: KbDocument }> = [];
+	function conceptsFor(glossary?: SourceGlossary) {
+		const pairs = queryGlossary(rawQuery, glossary?.terms)
+			.filter(({ key }) => !EN_STOP_WORDS.has(key));
+		// 只有问题的实词全是已知术语时，才排除仅有零散重字的结果。
+		const termsOnly = pairs.length > 0 && (pairs.some(({ key }) => key === rawLower)
+			|| (pairs.every(({ key }) => /^[a-z]/.test(key)) && q.primary.every(term =>
+				pairs.some(({ key }) => key.includes(term)))));
+		return { pairs, termsOnly };
+	}
+	const courseTerms = conceptsFor();
+	const localTerms = new Map<string, ReturnType<typeof conceptsFor>>();
+	const scored: Array<{ hit: KbSearchResult; doc: KbDocument; equivalents: string[] }> = [];
 
 	for (const entry of index.entries) {
 		const { doc } = entry;
@@ -998,13 +1022,33 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		const contains = (term: string) => entry.bodyTf.has(term) || entry.fileSet.has(term);
 		if (identifiers.length && !identifiers.some(contains)) continue;
 		if (formulas.length && !formulas.some(contains)) continue;
+		// 只使用当前资料自己声明的词义，不让同名缩写跨课件影响引用。
+		let terms = courseTerms;
+		const glossary = doc.sourceId ? index.glossaries.get(doc.sourceId) : undefined;
+		if (doc.sourceId && glossary) {
+			terms = localTerms.get(doc.sourceId) ?? conceptsFor(glossary);
+			localTerms.set(doc.sourceId, terms);
+		}
+		const equivalents: string[] = [];
+		let covered = 0;
+		for (const { key, target } of terms.pairs) {
+			const translated = glossaryOffset(entry.bodyLower, target) >= 0;
+			if (translated) equivalents.push(target);
+			if (translated || glossaryOffset(entry.bodyLower, key) >= 0 || glossaryOffset(entry.fileLower, key) >= 0) covered++;
+		}
+		if (terms.termsOnly && !covered) continue;
 		// 可以召回通用定律，但不能用另一组参数的例题冒充题设。
 		if (assignments.some(term => entry.assignedVariables.has(values.get(term)!) && !contains(term))) continue;
 		const valueMatch = assignments.length > 0 && assignments.every(contains);
-		if (assignments.length && !exactTokens.length && !valueMatch && !subjectTerms.some(contains)) continue;
+		if (assignments.length && !exactTokens.length && !valueMatch && !equivalents.length && !subjectTerms.some(contains)) continue;
 
 		let score = valueMatch ? 4 : 0;
-		const matched = new Set<string>();
+		const matched = new Set(equivalents);
+		for (const term of equivalents) {
+			score += 5;
+			if (glossaryOffset(entry.headingLower, term) >= 0) score += 3;
+			if (normalizeForMatch(doc.body.slice(0, 80)).startsWith(term)) score += 3;
+		}
 		let primaryMatches = 0;
 		let currentPrimaryRun = 0;
 		let maxPrimaryRun = 0;
@@ -1053,7 +1097,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 
 		if (score <= 0) continue;
 		// 长问题只有一个在语料中反复出现的二字词时，避免整本书的通用章节名成为引用。
-		if (q.primary.length >= 4 && primaryMatches === 1 && !exactTokens.length) {
+		if (q.primary.length >= 4 && primaryMatches === 1 && !exactTokens.length && !equivalents.length) {
 			const [single] = matched;
 			if (single?.length === 2 && (index.df.get(single) ?? 0) >= Math.max(3, totalDocs / 4)) continue;
 		}
@@ -1096,15 +1140,23 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		if (phraseHits > 1) {
 			score += phraseHits * 1.1;
 		}
+		// 跨语言同样按完整概念计算覆盖率，防止只讲归并排序复杂度的段落挤掉二分查找的复杂度。
+		if (terms.pairs.length > 1) score *= 0.5 + covered / terms.pairs.length;
 
 		// 只有零散一个二元组/单字碰撞时视为不相关，返回空而不是给假引用；
 		// 连续主词命中（完整中文术语）或较高覆盖率仍可正常召回。
 		const primaryCoverage = q.primary.length > 0 ? primaryMatches / q.primary.length : 0;
-		const hasSubstantialMatch = exactTokens.length > 0 || valueMatch || phraseHits > 0
+		const hasSubstantialMatch = exactTokens.length > 0 || valueMatch || phraseHits > 0 || equivalents.length > 0
 			|| primaryCoverage >= 0.5
 			|| maxPrimaryRun >= 2
 			|| (primaryMatches >= 3 && primaryCoverage >= 0.3);
 		if (!hasSubstantialMatch) continue;
+		// 术语对照表用于找词；另有正文时，优先展示能读到定义或例子的段落。
+		const bodyStart = doc.bodyLineStart;
+		if (covered && bodyStart && glossary?.rows.has(bodyStart)
+			&& doc.body.split("\n").every((line, i) => !line.trim() || glossary.rows.has(bodyStart + i))) {
+			score = Math.min(score, 1);
+		}
 
 		// 图谱命题出现次数 / 维基页链接数作为温和先验加权。
 		if (doc.provenanceCount && doc.provenanceCount > 0) {
@@ -1158,7 +1210,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 			...(doc.wikiSlug ? { wikiSlug: doc.wikiSlug } : {}),
 			matchedTerms: [...matched].slice(0, 10),
 		};
-		scored.push({ hit, doc });
+		scored.push({ hit, doc, equivalents });
 	}
 
 	scored.sort(({ hit: a }, { hit: b }) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -1167,13 +1219,14 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 	const perSourceCount = new Map<string, number>();
 	const seenTitles = new Set<string>();
 
-	for (const { hit, doc } of scored) {
+	for (const { hit, doc, equivalents } of scored) {
 		if (seenTitles.has(hit.id)) continue;
 		if (hit.kind === "资料" && hit.sourceId) {
 			const count = perSourceCount.get(hit.sourceId) ?? 0;
 			if (count >= maxPerSource) continue;
 			perSourceCount.set(hit.sourceId, count + 1);
-			const line = matchBodyLine(doc, q, exactTokens);
+			const terms = equivalents.length ? { ...q, phrases: [...q.phrases, ...equivalents] } : q;
+			const line = matchBodyLine(doc, terms, exactTokens);
 			if (line !== undefined) hit.matchLine = line;
 		}
 		if (hit.kind === "资料") {
@@ -1181,7 +1234,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 				? hit.matchLine - doc.bodyLineStart : 0;
 			// 长章节从命中行开始，避免手机上的三行预览被前文挤满。
 			const body = offset > 0 && doc.body.length > 240 ? doc.body.split("\n").slice(offset).join("\n") : doc.body;
-			hit.excerpt = extractBestExcerpt(body, rawQuery, 240);
+			hit.excerpt = extractBestExcerpt(body, equivalents.join(" ") || rawQuery, 240);
 			hit.statement = hit.excerpt;
 		}
 		seenTitles.add(hit.id);
