@@ -76,6 +76,7 @@
 		"dagre-d3-es": "7.1.0",
 		"electron-updater": "^6.8.11",
 		"embla-carousel-react": "^8.6.0",
+		"fraction.js": "5.3.4",
 		"jose": "^6.3.1",
 		"katex": "0.19.2",
 		"linkedom": "^0.18.15",
