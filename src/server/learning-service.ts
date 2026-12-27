@@ -48,6 +48,27 @@ export function learningOverview() {
 	};
 }
 
+/** 知识地图默认入口：只读选择最新在学且含知识点的课程；缺失或版本不匹配时返回 null，不创建不升级。 */
+export function defaultAtlasCourseId(): string | null {
+	const file = learningFile();
+	if (!existsSync(file)) return null;
+	let store: LearningLedger | undefined;
+	try {
+		store = new LearningLedger(file, { readOnly: true });
+		return store.transaction(() => {
+			const courseIdsWithTopics = new Set(store!.topics().map((topic) => topic.courseId));
+			const course = store!.courses().find(
+				(item) => item.archivedAt === undefined && courseIdsWithTopics.has(item.id),
+			);
+			return course?.id ?? null;
+		}, true);
+	} catch {
+		return null;
+	} finally {
+		store?.close();
+	}
+}
+
 export function evidencePrompt(query: string, topics: LearningTopic[], courses: readonly LearningCourseSummary[] = []) {
 	return topics.length ? learningGuidance(topics, query, courses) : "";
 }

@@ -22,6 +22,9 @@ export const COURSE_ATLAS_TASK_KIND_LABEL: Record<StudyTask["kind"], string> = {
 	check: "检查",
 };
 
+/** 课程地图里跳回旧全局图谱的固定地址，避免被默认课程重定向劫持。 */
+export const COURSE_ATLAS_GLOBAL_HREF = "/atlas?scope=global";
+
 /** 课程工作台里的知识地图入口：选中课程时带课程 id，无课程时回到原全局图谱。 */
 export function courseAtlasHref(courseId?: string | null): string {
 	const normalized = typeof courseId === "string" ? courseId.trim() : "";
