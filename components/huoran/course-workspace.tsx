@@ -1317,7 +1317,8 @@ export function CourseWorkspace({
 								)}
 							</div>
 
-							<StudentCourseCoach key={selectedCourse.id} courseId={selectedCourse.id} />
+							{/* 同级组件必须使用互不冲突的独立 key，避免切课协调时漏卸载旧学习报告实例 */}
+							<StudentCourseCoach key={`coach:${selectedCourse.id}`} courseId={selectedCourse.id} />
 
 							<CourseTopicList
 								topics={selectedTopics}
@@ -1334,7 +1335,7 @@ export function CourseWorkspace({
 							/>
 
 							<CoursePracticeManager
-								key={selectedCourse.id}
+								key={`practice:${selectedCourse.id}`}
 								topics={selectedTopics}
 								questions={snapshot.questions}
 								onChanged={handleQuestionChanged}

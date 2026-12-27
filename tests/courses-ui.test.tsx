@@ -3,7 +3,7 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { parseHTML } from "linkedom";
-import type { LearningCommand, LearningSnapshot, LearningTopic } from "../src/core/index.ts";
+import type { CourseReport, LearningCommand, LearningSnapshot, LearningTopic } from "../src/core/index.ts";
 import {
 	courseExamHref,
 	coursePackDownloadUrl,
@@ -2422,5 +2422,179 @@ describe("内置三门离线课程选择与载入契约", () => {
 		});
 		assert.equal(queryTestId("course-header-builtin-menu"), null);
 		assert.equal(postCalls.length, 0, "键盘导航、Esc、失焦与外部点击全程不发网络请求");
+	});
+});
+
+describe("切课组件身份隔离（学习报告与练习题管理）", () => {
+	test("切课 A → B → A 全程学习报告按钮唯一、不残留旧面板、请求当前课程且同级练习题管理独立重置", async () => {
+		const snapshot = sampleSnapshot();
+		// 为课程 A 也补充一道题，确保同级 StudentCourseCoach 与 CoursePracticeManager 在 A/B 两门课都实际挂载渲染。
+		snapshot.questions.push({
+			id: "q-a1",
+			topicId: "topic-a1",
+			prompt: "两个矩阵相乘需要满足什么维度条件？",
+			options: ["前矩阵列数等于后矩阵行数", "两矩阵行数相同", "两矩阵均为方阵", "两矩阵列数相同"],
+			source: "course",
+			hasHint: true,
+		});
+
+		const reportsByCourse: Record<string, CourseReport> = {
+			"course-a": {
+				kind: "huoran.report",
+				version: 1,
+				courseRef: "course-a",
+				title: "线性代数基础",
+				generatedAt: Date.UTC(2026, 11, 27, 8, 0, 0),
+				topics: [
+					{
+						ref: "topic-a1",
+						title: "矩阵乘法",
+						stage: "mastered",
+						attempts: 4,
+						independentCorrect: 4,
+						activeErrors: 0,
+					},
+				],
+			},
+			"course-b": {
+				kind: "huoran.report",
+				version: 1,
+				courseRef: "course-b",
+				title: "微积分 · 导数基础",
+				generatedAt: Date.UTC(2026, 11, 27, 9, 0, 0),
+				topics: [
+					{
+						ref: "topic-b1",
+						title: "平均变化率与瞬时变化率",
+						stage: "mastered",
+						attempts: 5,
+						independentCorrect: 4,
+						activeErrors: 0,
+					},
+					{
+						ref: "topic-b2",
+						title: "导数的几何意义",
+						stage: "guided",
+						attempts: 3,
+						independentCorrect: 1,
+						activeErrors: 1,
+					},
+				],
+			},
+		};
+
+		const requestedCoachCourseIds: string[] = [];
+		const consoleErrors: string[] = [];
+		const originalConsoleError = console.error;
+		console.error = (...args: unknown[]) => {
+			consoleErrors.push(args.map(String).join(" "));
+		};
+
+		globalThis.fetch = async (input) => {
+			const url = new URL(String(input), "http://localhost:3000");
+			if (url.pathname === "/api/huoran/learning") {
+				return Response.json(snapshot);
+			}
+			if (url.pathname === "/api/huoran/learning/coaching") {
+				const courseId = url.searchParams.get("courseId") ?? "";
+				requestedCoachCourseIds.push(courseId);
+				const report = reportsByCourse[courseId];
+				assert.ok(report, `unexpected coaching request for courseId=${courseId}`);
+				return Response.json({ report, feedback: [] });
+			}
+			return Response.json({ error: `unexpected url ${url.pathname}` }, { status: 400 });
+		};
+
+		const assertSingleFreshControls = (step: string) => {
+			assert.equal(
+				document.querySelectorAll('[data-testid="course-report-toggle"]').length,
+				1,
+				`${step}：学习报告按钮必须唯一`,
+			);
+			assert.equal(
+				document.querySelectorAll('[data-testid="course-coach-panel"]').length,
+				0,
+				`${step}：切课后不得残留已展开的旧学习报告面板`,
+			);
+			assert.equal(
+				document.querySelectorAll('[data-testid="course-practice-manager-toggle"]').length,
+				1,
+				`${step}：同级练习题管理入口必须唯一`,
+			);
+			assert.equal(
+				document.querySelectorAll('[data-testid="course-practice-manager-panel"]').length,
+				0,
+				`${step}：切课后同级练习题管理面板应随新课程独立重置为收起`,
+			);
+		};
+
+		try {
+			// 1. 初始位于课程 A：打开学习报告与同级练习题管理。
+			await mountWorkspace({ initialCourseId: "course-a" });
+			assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+			assertSingleFreshControls("初始课程 A");
+
+			await click("course-report-toggle");
+			assert.deepEqual(requestedCoachCourseIds, ["course-a"]);
+			assert.equal(document.querySelectorAll('[data-testid="course-report-toggle"]').length, 1);
+			assert.equal(document.querySelectorAll('[data-testid="course-coach-panel"]').length, 1);
+			assert.match(byTestId("course-report-preview").textContent ?? "", /线性代数基础/);
+			assert.doesNotMatch(byTestId("course-report-preview").textContent ?? "", /微积分 · 导数基础/);
+
+			await click("course-practice-manager-toggle");
+			assert.ok(queryTestId("course-practice-manager-panel"));
+			assert.ok(queryTestId("course-practice-question-q-a1"));
+			assert.equal(queryTestId("course-practice-question-q-b1"), null);
+
+			// 同一课程重复点击保持稳定实例，不误卸载已展开面板。
+			await click("course-item-course-a");
+			assert.equal(document.querySelectorAll('[data-testid="course-report-toggle"]').length, 1);
+			assert.equal(document.querySelectorAll('[data-testid="course-coach-panel"]').length, 1);
+			assert.ok(queryTestId("course-practice-manager-panel"));
+
+			// 2. 切课 A → B：旧组件完整卸载，按钮唯一且无残留面板；再次展开只请求课程 B。
+			await click("course-item-course-b");
+			assert.equal(byTestId("course-detail-title").textContent, "微积分 · 导数基础");
+			assertSingleFreshControls("切到课程 B");
+
+			await click("course-report-toggle");
+			assert.deepEqual(requestedCoachCourseIds, ["course-a", "course-b"]);
+			assert.equal(document.querySelectorAll('[data-testid="course-report-toggle"]').length, 1);
+			assert.equal(document.querySelectorAll('[data-testid="course-coach-panel"]').length, 1);
+			assert.match(byTestId("course-report-preview").textContent ?? "", /微积分 · 导数基础/);
+			assert.doesNotMatch(byTestId("course-report-preview").textContent ?? "", /线性代数基础/);
+
+			await click("course-practice-manager-toggle");
+			assert.ok(queryTestId("course-practice-manager-panel"));
+			assert.ok(queryTestId("course-practice-question-q-b1"));
+			assert.ok(queryTestId("course-practice-question-q-b2"));
+			assert.equal(queryTestId("course-practice-question-q-a1"), null);
+
+			// 3. 切课 B → A：再次确认不重复渲染按钮、不残留 B 面板，打开报告请求课程 A。
+			await click("course-item-course-a");
+			assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+			assertSingleFreshControls("切回课程 A");
+
+			await click("course-report-toggle");
+			assert.deepEqual(requestedCoachCourseIds, ["course-a", "course-b", "course-a"]);
+			assert.equal(document.querySelectorAll('[data-testid="course-report-toggle"]').length, 1);
+			assert.equal(document.querySelectorAll('[data-testid="course-coach-panel"]').length, 1);
+			assert.match(byTestId("course-report-preview").textContent ?? "", /线性代数基础/);
+			assert.doesNotMatch(byTestId("course-report-preview").textContent ?? "", /微积分 · 导数基础/);
+
+			await click("course-practice-manager-toggle");
+			assert.ok(queryTestId("course-practice-manager-panel"));
+			assert.ok(queryTestId("course-practice-question-q-a1"));
+			assert.equal(queryTestId("course-practice-question-q-b1"), null);
+
+			// 反例防护：同级节点绝不能触发 React 重复 key 警告。
+			assert.equal(
+				consoleErrors.some((msg) => msg.includes("Encountered two children with the same key")),
+				false,
+				`不应出现同级重复 key 警告，实际输出: ${consoleErrors.join("\n")}`,
+			);
+		} finally {
+			console.error = originalConsoleError;
+		}
 	});
 });
