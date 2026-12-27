@@ -25,6 +25,10 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 	const [notice, setNotice] = useState("");
 	const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes("Files");
 	const clearDrag = () => { depth.current = 0; setDragging(false); };
+	// 首页编辑器、资料库上传区等子区会先于外层的 main 处理文件拖放并 preventDefault。
+	// 已消费事件只用来收起外层自己可能遗留的遮罩/深度/旧提示，不能再次解析路径或弹浏览器提示。
+	const consumedByChild = (event: React.DragEvent) => event.defaultPrevented;
+	const yieldToChild = () => { clearDrag(); setNotice(""); };
 	useEffect(() => {
 		// The sidebar remains a non-target, but dropping a file there must not
 		// navigate the app away. No indicator or attachment is produced there.
@@ -46,6 +50,7 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 			data-testid="file-path-drop-zone"
 			onDragEnter={(event) => {
 				if (!hasFiles(event)) return;
+				if (consumedByChild(event)) { yieldToChild(); return; }
 				event.preventDefault();
 				depth.current++;
 				setDragging(true);
@@ -53,17 +58,20 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 			}}
 			onDragOver={(event) => {
 				if (!hasFiles(event)) return;
+				if (consumedByChild(event)) { yieldToChild(); return; }
 				event.preventDefault();
 				event.dataTransfer.dropEffect = "copy";
 			}}
 			onDragLeave={(event) => {
 				if (!hasFiles(event)) return;
+				if (consumedByChild(event)) { yieldToChild(); return; }
 				depth.current = Math.max(0, depth.current - 1);
 				if (depth.current === 0) setDragging(false);
 			}}
 			onDragEnd={clearDrag}
 			onDrop={(event) => {
 				if (!hasFiles(event)) return;
+				if (consumedByChild(event)) { yieldToChild(); return; }
 				event.preventDefault();
 				event.stopPropagation();
 				clearDrag();
@@ -101,7 +109,7 @@ export function FilePathDropZone({ children, className, onContentRoot }: {
 		>
 			{children}
 			{dragging && (
-				<div data-testid="file-path-drop-indicator" className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/85 p-6 text-center backdrop-blur-sm">
+				<div data-testid="file-path-drop-indicator" className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-elevated)] p-6 text-center">
 					<div className="flex max-w-md flex-col items-center gap-3">
 						<FileSymlinkIcon className="size-8 text-primary" aria-hidden />
 						<span className="font-ui text-sm">{window.lh?.getPathForFile ? "松手，把文件路径放进来" : BROWSER_NOTICE}</span>

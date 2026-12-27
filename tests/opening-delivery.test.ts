@@ -58,6 +58,12 @@ describe("new-session opening delivery acceptance", () => {
 			assert.equal(m.getState().hasConfirmedConversation, false);
 			assert.equal(m.getState().nativeMessages.length, 0, "restore the opening draft, not a stranded optimistic bubble");
 			assert.equal(m.status, "error");
+			if (failure === "lost acknowledgment") {
+				assert.match(m.getState().error?.message ?? "", /网络连接失败/);
+				assert.match(m.getState().error?.message ?? "", /重连/);
+				assert.match(m.getState().error?.message ?? "", /是否已送达/);
+				assert.doesNotMatch(m.getState().error?.message ?? "", /connection lost/);
+			}
 		});
 	}
 
@@ -78,8 +84,15 @@ describe("new-session opening delivery acceptance", () => {
 			assert.equal(notified, 0);
 			assert.equal(m.getState().nativeMessages.length, 0, "no stranded optimistic opening bubble");
 			assert.equal(m.status, "error");
-			assert.equal(m.getState().error?.message, failure === "network" ? "opening connection lost" : envelope,
-				"the raw refusal must reach the existing setup-recovery effect");
+			if (failure === "network") {
+				assert.match(m.getState().error?.message ?? "", /网络连接失败/);
+				assert.match(m.getState().error?.message ?? "", /重连/);
+				assert.match(m.getState().error?.message ?? "", /是否已送达/);
+				assert.doesNotMatch(m.getState().error?.message ?? "", /opening connection lost|Failed to fetch/);
+			} else {
+				assert.equal(m.getState().error?.message, envelope,
+					"the raw 503 refusal must still reach the existing setup-recovery effect");
+			}
 		});
 
 		it(`an older opening ${failure} failure removes only its own bubble while a newer send owns state`, async () => {

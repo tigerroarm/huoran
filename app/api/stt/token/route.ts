@@ -26,8 +26,12 @@ function formatTokenGrantError(status: number, detail: string): string {
 	return `Deepgram token grant failed (${status}): ${detail.slice(0, 200)}`;
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
 	const key = keyValue("DEEPGRAM_API_KEY");
+	const isProbe = request ? new URL(request.url).searchParams.get("probe") === "1" : false;
+	if (isProbe) {
+		return Response.json({ available: Boolean(key) });
+	}
 	if (!key) {
 		return Response.json(
 			{ message: "No DEEPGRAM_API_KEY — add it to auth.json (desktop) or .env.local (dev)." },

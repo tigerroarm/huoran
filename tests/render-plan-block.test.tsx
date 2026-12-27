@@ -1,3 +1,4 @@
+import { parseHTML } from "linkedom";
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
@@ -244,6 +245,13 @@ describe("plan block render", () => {
 		};
 		const html = renderToStaticMarkup(<PlanBlock data={data} onOpen={() => {}} />);
 		assert.match(html, /data-testid="plan-block-full"/);
+		const { document } = parseHTML(html);
+		const diagram = document.querySelector('[data-testid=plan-block-full] svg[role="img"]');
+		assert.equal(diagram?.getAttribute("aria-label"), "学习计划图");
+		for (const node of data.nodes) {
+			const lines: NodeListOf<Element> | undefined = diagram?.querySelectorAll(`[data-testid="plan-node-${node.id}"] text`);
+			assert.equal(Array.from(lines ?? [], line => line.textContent).join(" "), node.title);
+		}
 		// Borderless: the wrapper carries no border/rounded chrome.
 		assert.ok(!/data-testid="plan-block-full"[^>]*border/.test(html), "no wrapping chrome");
 		// Fills the column UP TO the chat-font cap: the svg is w-full +
@@ -273,13 +281,29 @@ describe("plan block render", () => {
 		assert.match(html, /<text[^>]*dominant-baseline="central"/);
 		// The probe is a hidden, out-of-flow sibling in the same font
 		// cascade. Its fixed viewport must not inherit the chart's scale.
-		const probe = html.match(/<\/svg><svg ([^>]*data-plan-probe=""[^>]*)><text class="text-xs font-medium">Hamburgefonstiv/);
-		assert.ok(probe, "the measuring probe follows the visible SVG as a sibling");
-		assert.match(probe[1]!, /aria-hidden="true" visibility="hidden"/);
-		assert.match(probe[1]!, /width="1" height="1"/);
-		assert.match(probe[1]!, /\babsolute\b/);
-		assert.match(probe[1]!, /font-family:var\(--font-prose\)/);
-		assert.doesNotMatch(probe[1]!, /viewBox=/);
+		const probe = diagram?.nextElementSibling;
+		assert.ok(probe && probe.matches('svg[data-plan-probe]'), "the measuring probe follows the visible SVG as a sibling");
+		assert.equal(probe.getAttribute("aria-hidden"), "true");
+		assert.equal(probe.getAttribute("visibility"), "hidden");
+		assert.equal(probe.getAttribute("width"), "1");
+		assert.equal(probe.getAttribute("height"), "1");
+		assert.ok(probe.classList.contains("absolute"));
+		assert.match(probe.getAttribute("style") ?? "", /font-family:var\(--font-prose\)/);
+		assert.equal(probe.hasAttribute("viewBox"), false);
+		const sentinel = probe.firstElementChild;
+		assert.ok(sentinel && sentinel.matches("text.text-xs.font-medium"));
+		assert.match(sentinel.textContent ?? "", /^Hamburgefonstiv/);
+		assert.equal(sentinel.getAttribute("text-rendering"), "geometricPrecision");
+		// Both actual weights get an independent SVG probe. A fallback or
+		// variable font can have a wider regular than medium advance.
+		const probes = [...probe.querySelectorAll("text")].slice(1);
+		assert.equal(probes.length, 2);
+		assert.ok(probes[0]?.matches("text.text-xs.font-medium"));
+		assert.ok(probes[1]?.matches("text.text-xs.font-normal"));
+		assert.ok(probes.every((t) => t.getAttribute("text-rendering") === "geometricPrecision"));
+		assert.ok(diagram?.querySelector('[data-testid="plan-node-a"] text')?.classList.contains("font-normal"));
+
+		assert.equal(diagram?.querySelector('[data-testid="plan-node-a"] text')?.getAttribute("text-rendering"), "geometricPrecision");
 		// …plus the HTML block where the browser breaks lines: never inside a
 		// word, never hyphenated.
 		assert.match(html, /<foreignObject[^>]*><div class="text-xs font-medium" style="width:max-content;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none"><\/div><\/foreignObject>/);

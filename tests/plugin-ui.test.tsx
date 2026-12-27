@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
@@ -420,8 +421,8 @@ describe("controlled plugin UI", () => {
 		const { document } = parseHTML(renderToStaticMarkup(<ModelPickerPill>Fixture model</ModelPickerPill>));
 		const trigger = document.querySelector("button")!;
 		for (const token of ["font-ui", "text-xs"]) assert.ok(trigger.classList.contains(token), token);
-		assert.equal(trigger.querySelector("span")!.className, "text-card-foreground", "label color stays native foreground");
-		assert.equal(trigger.querySelector("[aria-hidden]")!.className, "text-xs text-muted-foreground");
+		assert.equal(trigger.querySelector("span")!.className, "text-[var(--text-primary)]", "label color stays primary foreground");
+		assert.equal(trigger.querySelector("[aria-hidden]")!.className, "text-xs text-[var(--text-muted)]");
 	});
 
 	it("standard composer keeps only the input row inside the frame and controls below it", () => {

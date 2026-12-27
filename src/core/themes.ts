@@ -158,9 +158,9 @@ export const BUILTIN_THEMES: readonly Theme[] = [
 		mode: "dark",
 		builtin: true,
 		colors: {
-			background: "#141414", surface: "#1c1c1c", border: "#434343", text: "#e6e6e6", textMuted: "#8d8d8d",
-			accent: "#8d8d8d", bold: "#e6e6e6", italic: "#e6e6e6", code: "#e6e6e6",
-			error: "#ef4444", success: "#22c55e", warning: "#f59e0b",
+			background: "#111215", surface: "#181a1f", border: "#2a2d35", text: "#f1f0ec", textMuted: "#9aa0ac",
+			accent: "#5b93ff", bold: "#f1f0ec", italic: "#e8985e", code: "#6ea2ff",
+			error: "#f87171", success: "#34d399", warning: "#e8985e",
 		},
 	},
 	builtin("Catppuccin Latte", "light", {
@@ -207,9 +207,9 @@ export const BUILTIN_THEMES: readonly Theme[] = [
 		mode: "light",
 		builtin: true,
 		colors: {
-			background: "#f6f1e7", surface: "#fdfaf4", border: "#e3dacb", text: "#26221c", textMuted: "#7b7264",
-			accent: "#bf5b41", bold: "#2f4d40", italic: "#9a5a2c", code: "#8f4326",
-			error: "#b23a2c", success: "#4c7259", warning: "#a9781f",
+			background: "#f3f2ee", surface: "#ffffff", border: "#e3e1da", text: "#1a1a18", textMuted: "#5c5b56",
+			accent: "#2554ff", bold: "#1a1a18", italic: "#c25932", code: "#2554ff",
+			error: "#dc2626", success: "#15803d", warning: "#c25932",
 		},
 	},
 	builtin("Pastel", "light", {

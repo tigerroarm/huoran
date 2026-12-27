@@ -58,6 +58,37 @@ describe("GET /api/stt/token", () => {
 		assert.match(body.message ?? "", /No DEEPGRAM_API_KEY/);
 	});
 
+	it("returns 200 { available: false } on ?probe=1 when DEEPGRAM_API_KEY is missing", async () => {
+		let fetchCalled = false;
+		globalThis.fetch = (async () => {
+			fetchCalled = true;
+			return Response.json({ access_token: "unexpected" });
+		}) as typeof fetch;
+
+		const res = await GET(new Request("http://localhost:3000/api/stt/token?probe=1"));
+		const body = (await res.json()) as { available?: boolean };
+
+		assert.equal(res.status, 200);
+		assert.equal(body.available, false);
+		assert.equal(fetchCalled, false);
+	});
+
+	it("returns 200 { available: true } on ?probe=1 without calling upstream when key exists", async () => {
+		process.env.DEEPGRAM_API_KEY = "dg-test-key-present";
+		let fetchCalled = false;
+		globalThis.fetch = (async () => {
+			fetchCalled = true;
+			return Response.json({ access_token: "unexpected" });
+		}) as typeof fetch;
+
+		const res = await GET(new Request("http://localhost:3000/api/stt/token?probe=1"));
+		const body = (await res.json()) as { available?: boolean };
+
+		assert.equal(res.status, 200);
+		assert.equal(body.available, true);
+		assert.equal(fetchCalled, false);
+	});
+
 	it("returns 502 with actionable Member-role guidance on upstream 403 JSON (no raw JSON dump)", async () => {
 		process.env.DEEPGRAM_API_KEY = "dg-test-key-without-member-role";
 		globalThis.fetch = (async () =>

@@ -60,7 +60,7 @@ const HARD_TITLES = [
 // (components/settings/appearance.tsx appearanceVars): one setProperty of
 // --font-prose on <html>. JetBrains Mono rides its bundled face.
 const FONTS = [
-	["default (Source Sans 3)", null],
+	["default (Geist)", null],
 	["JetBrains Mono", '"JetBrains Mono", var(--font-jetbrains)'],
 	["Georgia", '"Georgia"'],
 	["Verdana", '"Verdana"'],
@@ -69,10 +69,13 @@ const FONTS = [
 	["Impact", '"Impact"'],
 	["missing font", '"No Such Font 671"'],
 ];
-// Label sizes. text-xs is 11px and the build bakes it into the CSS (setting
-// --text-xs at runtime changes nothing), so other sizes come from one injected
-// rule on .text-xs in both the drawing and its hidden measuring SVG.
-// check() asserts the size really applied.
+// The default label size is the design token declared in globals.css.
+// Read the SOURCE token, not the rendered label: an accidental CSS override
+// still fails. Other sizes come from the same injected rule on the drawing
+// and its hidden probe; all original geometry and line-break checks remain.
+const labelToken = fs.readFileSync(path.join(root, "app/globals.css"), "utf8").match(/^\s*--text-xs:\s*(\d+(?:\.\d+)?px);/m);
+assert.ok(labelToken, "the declared --text-xs design token must exist");
+const DEFAULT_LABEL_SIZE = labelToken[1];
 const SIZES = [null, "7px", "16px", "24px"];
 
 const results = [];
@@ -171,7 +174,7 @@ async function settle(page) {
 async function measureLabels(page, scope) {
 	return page.evaluate((scopeSel) => {
 		const rows = [];
-		document.querySelectorAll(`${scopeSel} svg[aria-label="Plan diagram"]`).forEach((svg, diagram) => {
+		document.querySelectorAll(`${scopeSel} svg[aria-label="学习计划图"]`).forEach((svg, diagram) => {
 			for (const g of svg.querySelectorAll("[data-testid^=plan-node-]")) {
 				const rect = g.querySelector("rect");
 				const W = Number(rect.getAttribute("width"));
@@ -188,10 +191,10 @@ async function measureLabels(page, scope) {
 
 function check(label, rows, size = null) {
 	assert.ok(rows.length > 0, `${label}: no plan labels found`);
-	const wrongSize = rows.filter((r) => r.size !== (size ?? "11px"));
+	const wrongSize = rows.filter((r) => r.size !== (size ?? DEFAULT_LABEL_SIZE));
 	if (wrongSize.length) {
-		failures.push({ label, bad: [`label size ${wrongSize[0].size}, expected ${size ?? "11px"}: the size override did not apply`] });
-		console.log(`FAIL ${label}: labels render at ${wrongSize[0].size}, not ${size ?? "11px"}`);
+		failures.push({ label, bad: [`label size ${wrongSize[0].size}, expected ${size ?? DEFAULT_LABEL_SIZE}: the size override did not apply`] });
+		console.log(`FAIL ${label}: labels render at ${wrongSize[0].size}, not ${size ?? DEFAULT_LABEL_SIZE}`);
 		return;
 	}
 	const bad = rows.filter((r) => r.width > r.W - 2 * PAD_X + SLACK || r.top < -SLACK || r.bottom > r.H + SLACK);
@@ -248,7 +251,7 @@ async function setFont(page, stack, size) {
 			// the new metrics before we compare the labels with their boxes.
 			rule.textContent = `
 				[data-older-transcript-row]:has([data-testid="plan-block-full"]) { content-visibility: visible; }
-				${z ? `:is(svg[aria-label="Plan diagram"], svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }` : ""}
+				${z ? `:is(svg[aria-label="学习计划图"], svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }` : ""}
 			`;
 		},
 		stack,
@@ -270,7 +273,7 @@ async function pickReadingFont(page, family) {
 	await page.keyboard.press("Enter");
 	await saved;
 	await page.keyboard.press("Escape");
-	await page.waitForFunction((f) => getComputedStyle(document.querySelector('[data-testid=plan-block-full] svg[aria-label="Plan diagram"]')).fontFamily.includes(f), {}, family);
+	await page.waitForFunction((f) => getComputedStyle(document.querySelector('[data-testid=plan-block-full] svg[aria-label="学习计划图"]')).fontFamily.includes(f), {}, family);
 	await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
@@ -312,7 +315,7 @@ async function installRegressionFonts(page) {
 
 async function planSnapshot(page) {
 	return page.$eval("[data-testid=plan-block-full]", (block) => {
-		const svg = block.querySelector(':scope > svg[aria-label="Plan diagram"]');
+		const svg = block.querySelector(':scope > svg[aria-label="学习计划图"]');
 		const sample = block.querySelector(":scope > svg[data-plan-probe] > text:first-of-type").getBBox();
 		return {
 			sentinel: [sample.width, sample.height],
@@ -403,10 +406,10 @@ async function shoot(page, selector, file) {
  *  own fetch), and box widths hold still for three polls in a row. */
 async function openChat(page, origin, id, font) {
 	await page.goto(`${origin}/chat/${id}`, { waitUntil: "load", timeout: 120_000 });
-	await page.waitForSelector('[data-testid=plan-block-full] svg[aria-label="Plan diagram"]', { timeout: 60_000 });
+	await page.waitForSelector('[data-testid=plan-block-full] svg[aria-label="学习计划图"]', { timeout: 60_000 });
 	await page.waitForFunction(
 		(fontPattern) => {
-			const svg = document.querySelector("[data-testid=plan-block-full] svg[aria-label='Plan diagram']");
+			const svg = document.querySelector("[data-testid=plan-block-full] svg[aria-label='学习计划图']");
 			const hydrated = svg && Object.keys(svg).some((k) => k.startsWith("__reactFiber"));
 			return hydrated && (!fontPattern || new RegExp(fontPattern).test(getComputedStyle(svg).fontFamily));
 		},
@@ -450,7 +453,7 @@ async function main() {
 			for (const [name, stack] of FONTS) {
 				for (const size of SIZES) {
 					await setFont(page, stack, size);
-					check(`${chat === HARD_CHAT ? "hard titles" : "fixture plan"} · ${name} · ${size ?? "11px"}`, await measureLabels(page, "[data-testid=plan-block-full]"), size);
+					check(`${chat === HARD_CHAT ? "hard titles" : "fixture plan"} · ${name} · ${size ?? DEFAULT_LABEL_SIZE}`, await measureLabels(page, "[data-testid=plan-block-full]"), size);
 				}
 				await setFont(page, stack, null);
 				await shoot(page, "[data-testid=plan-block-full]", `${chat === HARD_CHAT ? "hard" : "fixture"}-${name.replace(/\W+/g, "_")}.png`);
@@ -461,10 +464,10 @@ async function main() {
 		// 2. Popup (the live plan) on the hard titles, default + mono + big.
 		await openChat(page, origin, HARD_CHAT);
 		await page.click("[data-testid=plan-chip]");
-		await page.waitForSelector("[data-testid=plan-popup] svg[aria-label='Plan diagram']");
+		await page.waitForSelector("[data-testid=plan-popup] svg[aria-label='学习计划图']");
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "24px"]]) {
 			await setFont(page, stack, size);
-			check(`popup · hard titles · ${name} · ${size ?? "11px"}`, await measureLabels(page, "[data-testid=plan-popup]"), size);
+			check(`popup · hard titles · ${name} · ${size ?? DEFAULT_LABEL_SIZE}`, await measureLabels(page, "[data-testid=plan-popup]"), size);
 		}
 		await (await page.$("[data-testid=plan-popup]")).screenshot({ path: path.join(out, "popup-hard-mono-24px.png") });
 		await setFont(page, null, null);
@@ -472,10 +475,10 @@ async function main() {
 
 		// 2b. Dock band marginalia beside a pending question.
 		await openChat(page, origin, PENDING_CHAT);
-		await page.waitForSelector("[data-testid=plan-marginalia] svg[aria-label='Plan diagram']", { visible: true, timeout: 30_000 });
+		await page.waitForSelector("[data-testid=plan-marginalia] svg[aria-label='学习计划图']", { visible: true, timeout: 30_000 });
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "16px"]]) {
 			await setFont(page, stack, size);
-			check(`dock marginalia · hard titles · ${name} · ${size ?? "11px"}`, await measureLabels(page, "[data-testid=plan-marginalia]"), size);
+			check(`dock marginalia · hard titles · ${name} · ${size ?? DEFAULT_LABEL_SIZE}`, await measureLabels(page, "[data-testid=plan-marginalia]"), size);
 		}
 		await (await page.$("[data-testid=plan-marginalia]")).screenshot({ path: path.join(out, "marginalia-hard-mono-16px.png") });
 		await setFont(page, null, null);

@@ -1,6 +1,17 @@
 node_modules
 .next
 .vercel
+auth.json
+**/auth.json
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.p12
+**/*.key
+**/node_modules
+**/*.sqlite*
 .git
 .github
 dist

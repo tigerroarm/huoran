@@ -58,6 +58,42 @@ import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPlug
 export const INTERRUPTED_TEXT =
 	"The question was interrupted — the learner never answered; continue without holding a result for it.";
 
+/** 中断续讲只带上轮学生可见正文的尾部，避免把失败输出整段塞回请求。 */
+export const INTERRUPTED_CONTINUATION_MAX_CHARS = 4_000;
+
+/** 只取学生实际看到的普通文本块：aborted/error 轮次不会展示 send_to_user，
+ * thinking、工具参数、诊断和错误正文也都不属于可见正文。 */
+function interruptedVisibleTextOf(message: AssistantMessage): string | null {
+	const content = Array.isArray(message.content) ? message.content : [];
+	const visible = content
+		.filter((block): block is TextContent => block.type === "text" && typeof block.text === "string")
+		.map((block) => block.text.trim())
+		.filter(Boolean)
+		.join("\n\n");
+	if (!visible) return null;
+	if (visible.length <= INTERRUPTED_CONTINUATION_MAX_CHARS) return visible;
+	// 续讲从学生最后看到的位置接上，截断保留尾部；省略号计入上限。
+	let start = visible.length - INTERRUPTED_CONTINUATION_MAX_CHARS + 1;
+	if (/[\uDC00-\uDFFF]/.test(visible[start] ?? "")) start++;
+	return `…${visible.slice(start)}`;
+}
+
+/** 与其它标记一致，以带方括号前缀的 user 消息进入 wire；只含安全可见正文和续讲提示。 */
+function interruptedContinuationMessage(message: AssistantMessage, visible: string): Message {
+	return {
+		role: "user",
+		content: [{
+			type: "text",
+			text:
+				"[Session context — previous reply interrupted]\n\n" +
+				"The learner already saw this visible text before the interruption:\n\n" +
+				`${visible}\n\n` +
+				"Continue from where that visible text stopped; do not repeat what the learner has already seen.",
+		}],
+		timestamp: message.timestamp,
+	};
+}
+
 // ─── The record's message type ───────────────────────────────────────────────
 
 /**
@@ -644,8 +680,10 @@ function expandUserCitations(message: UserMessage): UserMessage {
  *   UI-only and filtered.
  * - dangling calls from successfully generated assistant messages (for
  *   example, an unanswered question) get a synthesized interrupted result.
- *   Error/aborted generations do not: Pi drops those assistant messages,
- *   so manufacturing their results would leave orphan results on the wire.
+ *   Error/aborted generations are filtered from the wire here too (matching
+ *   Pi's transformMessages): no raw thinking/tool/error fields leak, no
+ *   orphan results are manufactured, and only the latest interrupted turn
+ *   with visible prose adds a bounded safe continuation context.
  *
  * Contract (pi-agent-core): never throws — an unknown shape passes
  * through untouched rather than killing the loop.
@@ -689,6 +727,9 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 	const out: Message[] = [];
 	if (leading) out.push(leading);
 	if (head) out.push(head);
+	// 只有最新 assistant 中断且留下可见正文时，才在它的原位置补一条临时续讲上下文。
+	// 后续正常 assistant 到来会清空它，因此正常轮不会重复注入。
+	let continuation: { at: number; message: Message } | null = null;
 	for (let i = leading ? Math.max(start, 1) : start; i < messages.length; i++) {
 		const m = messages[i]!;
 		const role = (m as { role?: string }).role;
@@ -715,15 +756,24 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 		}
 		// Strip app-only id/CLI context metadata: the wire carries the native shape only.
 		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, ...native } = m as LhMessage;
+		// 失败/中断轮次整条不上 wire（与 Pi 的 transformMessages 一致）：既避免
+		// thinking、工具参数、错误正文泄漏，也避免未执行调用留下孤儿结果。
+		if (role === "assistant") {
+			const assistant = m as AssistantMessage;
+			if (assistant.stopReason === "error" || assistant.stopReason === "aborted") {
+				const visible = interruptedVisibleTextOf(assistant);
+				continuation = visible ? { at: out.length, message: interruptedContinuationMessage(assistant, visible) } : null;
+				continue;
+			}
+			continuation = null;
+		}
 		// Learner citations are links in the record; the wire carries them
 		// expanded (core/citations.ts) — the one model-facing rewrite.
 		out.push(role === "user" ? expandUserCitations(native as UserMessage) : (native as Message));
 		// Repair unanswered calls from completed generations, not calls in
-		// failed generations. Pi filters error/aborted assistants itself;
-		// adding results for their unexecuted calls would leave orphans.
+		// failed generations. Adding results for failed unexecuted calls would leave orphans.
 		if (role === "assistant") {
 			const assistant = m as AssistantMessage;
-			if (assistant.stopReason === "error" || assistant.stopReason === "aborted") continue;
 			const calls = assistant.content.filter((b) => b.type === "toolCall");
 			if (calls.length === 0) continue;
 			const answered = resultIdsFrom(messages.slice(i + 1));
@@ -743,6 +793,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			}
 		}
 	}
+	if (continuation) out.splice(continuation.at, 0, continuation.message);
 	return out;
 }
 

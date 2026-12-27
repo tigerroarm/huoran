@@ -11,7 +11,7 @@ export function MalformedQuestion({ onRetry, disabled, reason }: {
 	reason?: string;
 }) {
 	return (
-		<div data-testid="malformed-question" className="my-2 rounded-xl border border-dashed bg-card/60 p-3 text-sm text-muted-foreground">
+		<div data-testid="malformed-question" className="my-2 rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-sm text-[var(--text-secondary)]">
 			<p>这道题没能显示出来。{onRetry ? "可以重试，或直接发一句话继续。" : ""}</p>
 			{onRetry && <Button type="button" variant="outline" size="xs" className="mt-2" disabled={disabled}
 				title={reason ?? "请模型重新出这道题。"} data-testid="retry-malformed-question" onClick={onRetry}>

@@ -46,7 +46,7 @@ for (const revokedAfterQueue of [false, true]) {
 		stores.jobStore.updateJob(job.id, { status: "done", result, delivery: { kind: "result", status: "pending" } });
 		const marker = buildSubagentSteer(job, result);
 		const contexts: string[] = [];
-		const native = piModels().getModel("openai", "gpt-5")!;
+		const native = piModels().getModel("openai", "gpt-5.4")!;
 		const model = { ...native, provider: "chatgpt" };
 		const agent = new Agent({ initialState: { model, messages: [{ role: "user", content: "Initial scratch learner input", timestamp: 1, id: "scratch-initial" } as AgentMessage] }, convertToLlm: toLlmMessages,
 			streamFn: () => {

@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React, { act } from "react";
 (globalThis as { React?: typeof React }).React = React;
 import assert from "node:assert/strict";
@@ -180,9 +181,10 @@ describe("finished text is rendered as written", () => {
 		const previous = Object.getOwnPropertyDescriptors(globalThis);
 		Object.assign(globalThis, globals);
 		try {
+			const streamingSource = `${interval}\n\n[partial TAIL`;
 			const pairs: Array<[string, (streaming: boolean) => React.ReactElement]> = [
-				["message", (s) => <MessageResponse streaming={s}>{interval}</MessageResponse>],
-				["reasoning", (s) => <Reasoning open isStreaming={s}><ReasoningContent>{interval}</ReasoningContent></Reasoning>],
+				["message", (s) => <MessageResponse streaming={s}>{streamingSource}</MessageResponse>],
+				["reasoning", (s) => <Reasoning open isStreaming={s}><ReasoningContent>{streamingSource}</ReasoningContent></Reasoning>],
 			];
 			for (const [name, render] of pairs) {
 				const host = document.createElement("div"); document.body.append(host);
@@ -193,6 +195,7 @@ describe("finished text is rendered as written", () => {
 					await act(async () => root.render(render(false)));
 					assert.ok(!host.textContent?.includes("incomplete-link"), `${name}: ${host.textContent}`);
 					assert.ok(!host.textContent?.includes("[blocked]"), `${name}: ${host.textContent}`);
+					assert.ok(host.textContent?.includes("[partial TAIL"), `${name}: ${host.textContent}`);
 					assert.ok(host.textContent?.includes("tell me what to change."), `${name}: ${host.textContent}`);
 					assert.deepEqual(annotations(host), ["[n,\\infty)"]);
 				} finally {

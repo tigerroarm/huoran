@@ -55,8 +55,8 @@ describe("resolveSettings", () => {
 		assert.deepEqual(eff.appearance.colors, {});
 		assert.equal(eff.appearance.fontFamily, null);
 		assert.equal(eff.appearance.proseFontSize, 16);
-		assert.equal(eff.appearance.sessionNameSerif, true);
-		assert.equal(eff.appearance.mdRendering.headingWeight, 900);
+		assert.equal(eff.appearance.sessionNameSerif, false);
+		assert.equal(eff.appearance.mdRendering.headingWeight, 600);
 		// wave 7 collapse: the master switch ONLY + the redesign's chunk
 		// budget — absent record resolves the factory 4096 (halved back
 		// from the digest-era 8192, owner, 2026-10-13)
@@ -194,6 +194,74 @@ describe("the slot tier (BYOK, owner 2026-09-22)", () => {
 		});
 		assert.equal(resolveSlot({ thinkingLevel: "medium" }), null);
 		assert.equal(resolveSlot(undefined), null);
+	});
+
+	it("strong-only configuration: cheap-tier text roles reuse strong, vision stays unset (no fake capability)", () => {
+		const record: UserSettings = {
+			version: 1,
+			models: { strong: { model: { provider: "zai", id: "strong-model" }, thinkingLevel: "high" } },
+		};
+		const eff = resolveSettings(record);
+		for (const role of ["researcher", "demoBuilder", "extractor", "auditor"] as const) {
+			assert.deepEqual(eff.agent.models[role], {
+				provider: "zai",
+				id: "strong-model",
+				thinkingLevel: "high",
+			}, role);
+		}
+		assert.equal(eff.models.cheap, null, "cheap stays an explicit slot tier; fallback lives in role resolution");
+		assert.equal(eff.models.vision, null);
+		for (const role of ["visualMaker", "pdfReader"] as const) {
+			assert.equal(resolveRoleSpec(role, record), undefined, `${role} must not borrow a text model as vision`);
+		}
+		assert.deepEqual(resolveRoleSpec("researcher", record), {
+			provider: "zai",
+			id: "strong-model",
+			thinkingLevel: "high",
+		});
+		assert.deepEqual(resolveRoleSpec("extractor", record), {
+			provider: "zai",
+			id: "strong-model",
+			thinkingLevel: "high",
+		});
+	});
+
+	it("explicit selection priority: role override → cheap slot → strong fallback, per field", () => {
+		const slots = {
+			strong: { model: { provider: "zai", id: "strong-model" }, thinkingLevel: "low" as const },
+			cheap: { model: { provider: "zai", id: "cheap-model" }, thinkingLevel: "high" as const },
+		};
+		assert.deepEqual(resolveModelSpec("researcher", undefined, slots), {
+			provider: "zai",
+			id: "cheap-model",
+			thinkingLevel: "high",
+		});
+		assert.deepEqual(resolveModelSpec("researcher", { model: { provider: "groq", id: "override-model" } }, slots), {
+			provider: "groq",
+			id: "override-model",
+			thinkingLevel: "high",
+		});
+		const strongOnly = { strong: slots.strong };
+		assert.deepEqual(resolveModelSpec("researcher", { thinkingLevel: "max" }, strongOnly), {
+			provider: "zai",
+			id: "strong-model",
+			thinkingLevel: "max",
+		});
+		assert.deepEqual(resolveModelSpec("researcher", { model: { provider: "groq", id: "override-model" } }, strongOnly), {
+			provider: "groq",
+			id: "override-model",
+			thinkingLevel: "low",
+		});
+		// A level-only cheap slot never selects a model, but its explicit level
+		// still rides the strong fallback.
+		assert.deepEqual(resolveModelSpec("auditor", undefined, {
+			strong: slots.strong,
+			cheap: { thinkingLevel: "medium" },
+		}), {
+			provider: "zai",
+			id: "strong-model",
+			thinkingLevel: "medium",
+		});
 	});
 
 	it("resolveRoleSpec: background roles and the conversation pair share the chain", () => {

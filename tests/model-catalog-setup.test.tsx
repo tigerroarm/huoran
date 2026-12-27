@@ -2,17 +2,9 @@ import React, { act } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
-import { installModalDom } from "./modal-dom.ts";
 import { createRoot, type Root } from "react-dom/client";
 import { parseHTML } from "linkedom";
-import { SetupDialog } from "../components/setup-dialog.tsx";
-import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
-import { AgentSection } from "../components/settings/agent-section.tsx";
-import { providerKeyLabel, classifyKeys } from "../components/settings/keys-section.tsx";
-import { useModelCatalog } from "../components/model-catalog.ts";
-import { notifySettingsSaved } from "../components/settings-signal.ts";
-import { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, openModelPicker } from "../components/setup-cta.tsx";
-import { StatsBar } from "../components/stats-bar.tsx";
+import { installModalDom } from "./modal-dom.ts";
 import type { ModelCatalogEntry, ModelCatalogHttpResponse, ModelsSettings } from "../src/core/index.ts";
 
 const dom = parseHTML("<html><body></body></html>");
@@ -23,6 +15,14 @@ Object.assign(globalThis, {
 });
 after(installModalDom(dom));
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+const { SetupDialog } = await import("../components/setup-dialog.tsx");
+const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
+const { AgentSection } = await import("../components/settings/agent-section.tsx");
+const { providerKeyLabel, classifyKeys } = await import("../components/settings/keys-section.tsx");
+const { useModelCatalog } = await import("../components/model-catalog.ts");
+const { notifySettingsSaved } = await import("../components/settings-signal.ts");
+const { useModelSetup, savedSlotsConfigured, selectedModelUnavailable, openModelPicker } = await import("../components/setup-cta.tsx");
+const { StatsBar } = await import("../components/stats-bar.tsx");
 const originalFetch = globalThis.fetch;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -107,15 +107,15 @@ test("cached setup is immediately usable; fresh metadata/untouched slots update 
 	assert.equal(requests.length, 2);
 	assert.ok(element("setup-stage-pickers"));
 	assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null);
-	assert.equal(element("setup-trigger-strong").textContent, "model:free▾");
+	assert.equal(element("setup-trigger-strong").textContent, "Model free▾");
 	await click("setup-trigger-strong"); await click("model-option-claude-opus-5-5");
 	await click("setup-thinking-strong"); await click("thinking-option-medium");
 	const fresh = catalog(); fresh.slots.cheap = { model: { provider: b.provider, id: b.id }, thinkingLevel: "off" };
 	fresh.models[1] = { ...b, supportedLevels: ["off", "medium", "high"] };
 	await answer(1, fresh);
-	assert.equal(element("setup-trigger-strong").textContent, "claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-strong").textContent, "Claude Opus 5.5▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "中▾");
-	assert.equal(element("setup-trigger-cheap").textContent, "claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-cheap").textContent, "Claude Opus 5.5▾");
 	await click("setup-thinking-strong"); assert.deepEqual(levels(), ["关闭", "中✓", "高"]);
 	await click("setup-thinking-strong");
 	await act(async () => snapshot.refresh()); await answer(2, null);
@@ -172,28 +172,41 @@ test("cold saved disconnected pins still enter the provider stage, without any m
 	assert.deepEqual(stages, ["setup-stage-loading", "setup-stage-keys"]);
 });
 
-for (const count of [0, 1, 2]) test(`connecting with ${count} saved slots only requires the missing slots; stale identities/thinking survive`, async () => {
+for (const preset of ["none", "cheap-only", "cheap-and-vision"] as const) test(`connecting without strong (${preset}) only requires strong; stale identities/thinking survive`, async () => {
+	// 新规则：仅 strong.model 为必需槽位；缺少 strong 时进入选择页，仅需补齐 strong 即可保存，同时原样保留已保存的 cheap/vision 及思考强度。
 	installFetch(); const before = catalog(false);
-	if (count < 1) before.slots.strong = null;
-	if (count < 2) before.slots.cheap = null;
-	before.slots.vision = null;
-	if (before.slots.strong) before.slots.strong.thinkingLevel = "xhigh";
+	before.slots.strong = null;
+	if (preset === "none") { before.slots.cheap = null; before.slots.vision = null; }
+	if (preset === "cheap-only") { before.slots.vision = null; before.slots.cheap!.thinkingLevel = "xhigh"; }
+	if (preset === "cheap-and-vision") { before.slots.cheap!.thinkingLevel = "xhigh"; }
 	await warm(before);
 	let closed = 0; await render(<><Reader />{setup(() => { closed++; })}</>); await answer(1, before);
 	assert.ok(element("setup-stage-keys"));
-	const connected = { ...before, models: [{ ...b, provider: "other" }], providers: [{ id: "other", envVar: "OTHER_KEY", keyPresent: true }] };
+	const textOnlyB: ModelCatalogEntry = { ...b, provider: "other", input: ["text"] };
+	const connected = { ...before, models: [textOnlyB], providers: [{ id: "other", envVar: "OTHER_KEY", keyPresent: true }] };
 	await act(async () => notifySettingsSaved("keys")); await answer(2, connected);
 	assert.ok(element("setup-stage-pickers")); assert.equal(document.querySelector('[data-testid="setup-stage-keys"]'), null); assert.equal(closed, 0);
-	for (const slot of ["strong", "cheap", "vision"] as const) {
-		if (before.slots[slot]) continue;
-		await click(`setup-trigger-${slot}`); await click("model-option-claude-opus-5-5");
-	}
-	if (count > 0) assert.equal(element("setup-thinking-strong").textContent?.trim(), "极高▾");
+	await click("setup-trigger-strong"); await click("model-option-claude-opus-5-5");
+	if (preset !== "none") assert.equal(element("setup-thinking-cheap").textContent?.trim(), "极高▾");
 	await click("setup-save");
-	for (const slot of ["strong", "cheap", "vision"] as const) {
-		if (before.slots[slot]) assert.deepEqual(writes[0]?.[slot], before.slots[slot]);
-		else assert.equal(writes[0]?.[slot]?.model?.provider, "other");
-	}
+	assert.equal(writes[0]?.strong?.model?.provider, "other");
+	if (before.slots.cheap) assert.deepEqual(writes[0]?.cheap, before.slots.cheap);
+	else assert.equal(writes[0]?.cheap?.model?.provider, "other");
+	if (before.slots.vision) assert.deepEqual(writes[0]?.vision, before.slots.vision);
+	else assert.equal(writes[0]?.vision, undefined);
+});
+
+test("reconnecting when strong is already saved closes recovery even without cheap/vision", async () => {
+	// 反例对照：只要 strong 已保存（即使 cheap/vision 为空），重连后直接关闭恢复，不进入选择页也不写入。
+	installFetch(); const before = catalog(false);
+	before.slots.cheap = null; before.slots.vision = null;
+	await warm(before);
+	let closed = 0; await render(<><Reader />{setup(() => { closed++; })}</>); await answer(1, before);
+	assert.ok(element("setup-stage-keys"));
+	const textOnlyB: ModelCatalogEntry = { ...b, provider: "other", input: ["text"] };
+	const connected = { ...before, models: [textOnlyB], providers: [{ id: "other", envVar: "OTHER_KEY", keyPresent: true }] };
+	await act(async () => notifySettingsSaved("keys")); await answer(2, connected);
+	assert.equal(closed, 1); assert.deepEqual(writes, []);
 });
 
 test("a partial setup's model/thinking edits survive exclusive provider recovery, but reopening discards the abandoned draft", async () => {
@@ -204,10 +217,10 @@ test("a partial setup's model/thinking edits survive exclusive provider recovery
 	await act(async () => notifySettingsSaved("keys")); await answer(2, { ...before, models: [], providers: [] });
 	assert.ok(element("setup-stage-keys")); assert.equal(document.querySelector('[data-testid="setup-stage-pickers"]'), null);
 	await act(async () => notifySettingsSaved("keys")); await answer(3, before);
-	assert.equal(element("setup-trigger-strong").textContent, "claude-opus-5-5▾");
+	assert.equal(element("setup-trigger-strong").textContent, "Claude Opus 5.5▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "中▾");
 	await render(<Reader />); await render(<><Reader />{setup()}</>);
-	assert.equal(element("setup-trigger-strong").textContent, "model:free▾");
+	assert.equal(element("setup-trigger-strong").textContent, "Model free▾");
 	assert.equal(element("setup-thinking-strong").textContent?.trim(), "低▾"); await answer(4, before);
 });
 
@@ -217,7 +230,7 @@ test("Agent opens with cached thinking metadata; refresh and disconnect never cl
 	let changed: ModelsSettings | undefined;
 	await render(<><Reader /><AgentSection agent={undefined} models={models} graph={undefined} compaction={undefined} onSectionChange={() => true} onModelsChange={(next) => { changed = next; }} onCompactionChange={() => true} /></>);
 	await click("slot-thinking-strong"); assert.deepEqual(levels(), ["关闭", "低✓", "高"]);
-	assert.equal(element("slot-model-strong").textContent, "model:free▾");
+	assert.equal(element("slot-model-strong").textContent, "Model free▾");
 	await answer(1, catalog());
 	await act(async () => notifySettingsSaved("keys")); await answer(2, catalog(false));
 	assert.equal(element("slot-thinking-strong").textContent, "低▾");
@@ -230,9 +243,14 @@ test("saved completeness follows ordinary repairs and survives temporary connect
 	await render(<StateReader />); await answer(0, catalog());
 	assert.equal(state!.configured, true);
 	await act(async () => notifySettingsSaved("keys")); assert.equal(state!.configured, true);
-	const partial = catalog(false); partial.slots.vision = null;
-	await answer(1, partial); assert.equal(state!.configured, false); assert.equal(state!.zeroKeys, true);
-	await act(async () => notifySettingsSaved("models")); await answer(2, catalog(false));
+	// 仅缺少 vision/cheap 时仍保持 configured=true（纯文字配置可用）。
+	const textOnly = catalog(false); textOnly.slots.vision = null; textOnly.slots.cheap = null;
+	await answer(1, textOnly); assert.equal(state!.configured, true); assert.equal(state!.zeroKeys, true);
+	// 反例：主力槽 strong 缺失时，configured 立刻变为 false。
+	const missingStrong = catalog(false); missingStrong.slots.strong = null;
+	await act(async () => notifySettingsSaved("models")); await answer(2, missingStrong);
+	assert.equal(state!.configured, false); assert.equal(state!.zeroKeys, true);
+	await act(async () => notifySettingsSaved("models")); await answer(3, catalog(false));
 	assert.equal(state!.configured, true); assert.equal(state!.zeroKeys, true, "saved is not connected");
 });
 
@@ -303,7 +321,9 @@ test("availability and setup completeness never conflate missing metadata, disco
 	assert.equal(selectedModelUnavailable(body, undefined), false);
 	body.models = [b]; body.providers = [{ ...provider, keyPresent: true }];
 	assert.equal(selectedModelUnavailable(body, `${b.provider}:${b.id}`), false);
-	body.slots.cheap = null; assert.equal(savedSlotsConfigured(body.slots), false);
+	body.slots.vision = null; assert.equal(savedSlotsConfigured(body.slots), true);
+	body.slots.cheap = null; assert.equal(savedSlotsConfigured(body.slots), true);
+	body.slots.strong = null; assert.equal(savedSlotsConfigured(body.slots), false);
 });
 
 test("shared refresh fences late failure as well as late success, and Retry clears a current error", async () => {
@@ -389,8 +409,8 @@ test("initial setup exposes no advanced controls and preserves all saved retenti
 
 test("OpenCode's saved shared credential names both Pi providers without changing addable-provider semantics", () => {
 	const providers = [{ id: "opencode", envVar: "OPENCODE_API_KEY", label: "OpenCode Zen" }, { id: "opencode-go", envVar: "OPENCODE_API_KEY", label: "OpenCode Go" }];
-	assert.equal(providerKeyLabel("OPENCODE_API_KEY", providers), "OpenCode (Zen / Go)");
-	assert.equal(providerKeyLabel("OPENCODE_API_KEY", [...providers].reverse()), "OpenCode (Zen / Go)");
+	assert.equal(providerKeyLabel("OPENCODE_API_KEY", providers), "OpenCode Go（与 Zen 共用 Key）");
+	assert.equal(providerKeyLabel("OPENCODE_API_KEY", [...providers].reverse()), "OpenCode Go（与 Zen 共用 Key）");
 	assert.equal(providerKeyLabel("FIXTURE_KEY", [provider]), "Fixture");
 	assert.equal(classifyKeys([{ id: "OPENCODE_API_KEY", info: null, present: true, masked: "…fake", source: "file", shadowedByEnv: false }], providers).addable.length, 0);
 });

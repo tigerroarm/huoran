@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React, { act, useRef, useState } from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
@@ -63,7 +64,7 @@ for (const kind of ["chains", "diagram", "plan"] as const) {
 		assert.equal(layer.kind, "view"); assert.equal(controller.getActiveModal(), null);
 		const frame = layer.rootRef.current!;
 		assert.match(frame.className, /absolute inset-0 z-40/);
-		assert.match(frame.className, /bg-background\/80/); assert.match(frame.className, /backdrop-blur-sm/);
+		assert.match(frame.className, kind === "chains" ? /bg-\[var\(--bg-canvas\)\]/ : /bg-black\/40/); assert.doesNotMatch(frame.className, /backdrop-blur/);
 		assert.equal(frame.hasAttribute("aria-modal"), false);
 		assert.equal(frame.getAttribute("role"), kind === "chains" ? null : "region");
 		const sidebar = document.querySelector<HTMLElement>('[data-testid="sidebar"]')!;

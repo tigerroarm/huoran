@@ -1,0 +1,2857 @@
+import "./radix-dom-bootstrap.ts";
+import React, { act } from "react";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { parseHTML } from "linkedom";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
+import { HuoranHome } from "../components/huoran/home.tsx";
+import {
+	STARTER_SUGGESTIONS,
+	TIME_BUDGET_OPTIONS,
+	buildDashboardApiUrl,
+	buildLearningApiUrl,
+	computeExamCountdown,
+	deriveHomeStats,
+	deriveHomeView,
+	describeModelEntry,
+	detectNativeSpeechRecognition,
+	detectSpeechSupport,
+	examSimulationHref,
+	isHomeLearningSnapshot,
+	isLearningSnapshot,
+	mapSpeechErrorMessage,
+	parseCalendarDateUtcMs,
+	parseDashboardRefreshPayload,
+	parseHomeLearningSnapshot,
+	pickStarterSuggestions,
+	reviewTopicHref,
+	selectActiveExam,
+	selectDueTopics,
+	snapshotNeedsExamScope,
+	type HomeLearningSnapshot,
+} from "../components/huoran/home-state.ts";
+import { DEMO_LESSON_TITLE } from "../components/huoran/demo-lesson-data.ts";
+import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
+import { ServerEventsProvider } from "../components/server-events.tsx";
+import { AppearanceProvider } from "../components/settings/appearance.tsx";
+import { SidebarProvider } from "../components/sidebar.tsx";
+import {
+	BUILTIN_THEMES,
+	DEFAULT_THEME,
+	buildHomeDashboard,
+	emptyLearnerMemory,
+	type HomeDashboardData,
+	type LearningSnapshot,
+	type ModelCatalogResponse,
+} from "../src/core/index.ts";
+
+(globalThis as Record<string, unknown>).React = React;
+
+function emptyDashboard(): HomeDashboardData {
+	return buildHomeDashboard({
+		chats: [],
+		memory: emptyLearnerMemory("2026-12-27T00:00:00.000Z"),
+		handbooks: [],
+		now: new Date("2026-12-27T00:00:00.000Z"),
+	});
+}
+
+function activeDashboard(): HomeDashboardData {
+	const memory = emptyLearnerMemory("2026-12-27T00:00:00.000Z");
+	memory.entries = [
+		{
+			id: "stuck-1",
+			kind: "misconception",
+			title: "链式法则漏乘内层导数",
+			detail: "复合函数求导容易遗漏内层项",
+			confidence: 0.86,
+			createdAt: "2026-12-25T08:00:00.000Z",
+			updatedAt: "2026-12-26T08:00:00.000Z",
+		},
+	];
+	return buildHomeDashboard({
+		chats: [
+			{
+				id: "chat_recent_1",
+				title: "拉格朗日中值定理推导",
+				kind: "teach",
+				createdAt: "2026-12-26T09:00:00.000Z",
+				updatedAt: "2026-12-26T10:00:00.000Z",
+				messageCount: 6,
+				hasStudyUi: true,
+				messageTimestamps: [Date.parse("2026-12-26T10:00:00.000Z")],
+			},
+		],
+		memory,
+		handbooks: [],
+		now: new Date("2026-12-27T00:00:00.000Z"),
+	});
+}
+
+function makeSnapshot(overrides: Partial<LearningSnapshot> = {}): LearningSnapshot {
+	return {
+		courses: [],
+		topics: [],
+		questions: [],
+		mistakes: [],
+		plan: [],
+		minutes: 30,
+		date: "2026-12-27",
+		stats: {
+			masteredToday: 0,
+			masteredWeek: 0,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 0,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		},
+		...overrides,
+	};
+}
+
+function makeHomeSnapshot(overrides: Partial<HomeLearningSnapshot> = {}): HomeLearningSnapshot {
+	return {
+		courses: [],
+		topics: [],
+		plan: [],
+		minutes: 30,
+		date: "2026-12-27",
+		stats: {
+			masteredToday: 0,
+			masteredWeek: 0,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 0,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		},
+		openErrorsByCourse: {},
+		...overrides,
+	};
+}
+
+function makeMistake(topicId: string, questionId = `q_${topicId}`): LearningSnapshot["mistakes"][number] {
+	const attempt = {
+		id: `a_${questionId}`,
+		at: 1,
+		questionId,
+		topicId,
+		choice: 0,
+		answer: 1,
+		correct: false,
+		assistance: "none" as const,
+		kind: "practice" as const,
+		explanation: "",
+	};
+	return {
+		question: {
+			id: questionId,
+			topicId,
+			prompt: "",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+		},
+		attempt,
+		history: [attempt],
+	};
+}
+
+function pausedMistake(
+	topicId: string,
+	questionId: string,
+	pausedAt: number,
+): LearningSnapshot["mistakes"][number] {
+	const mistake = makeMistake(topicId, questionId);
+	return { ...mistake, question: { ...mistake.question, pausedAt } };
+}
+
+function zeroKeysCatalog(): ModelCatalogResponse {
+	return {
+		models: [],
+		defaults: null,
+		rolePins: {
+			researcher: null,
+			demoBuilder: null,
+			visualMaker: null,
+			extractor: null,
+			auditor: null,
+			sideQuestion: null,
+		},
+		slots: { strong: null, cheap: null, vision: null },
+		providers: [],
+	};
+}
+
+function customModelCatalog(name: string): ModelCatalogResponse {
+	const model = { provider: "custom", id: "custom-ultra-long-model" };
+	return {
+		models: [
+			{
+				provider: model.provider,
+				id: model.id,
+				name,
+				reasoning: false,
+				input: ["text"],
+				supportedLevels: ["off"],
+				contextWindow: 64000,
+				maxTokens: 8192,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			},
+		],
+		defaults: null,
+		rolePins: {
+			researcher: null,
+			demoBuilder: null,
+			visualMaker: null,
+			extractor: null,
+			auditor: null,
+			sideQuestion: null,
+		},
+		slots: {
+			strong: { model, thinkingLevel: "off" },
+			cheap: { model, thinkingLevel: "off" },
+			vision: { model, thinkingLevel: "off" },
+		},
+		providers: [{ id: model.provider, envVar: "CUSTOM_API_KEY", keyPresent: true }],
+	};
+}
+
+function keyWithoutStrongCatalog(): ModelCatalogResponse {
+	return {
+		...zeroKeysCatalog(),
+		providers: [{ id: "deepseek", envVar: "DEEPSEEK_API_KEY", keyPresent: true }],
+	};
+}
+
+function readyCatalog(): ModelCatalogResponse {
+	return {
+		models: [
+			{
+				provider: "deepseek",
+				id: "deepseek-chat",
+				name: "DeepSeek V3",
+				imageInput: false,
+				reasoning: false,
+				supportedLevels: ["off"],
+				contextWindow: 64000,
+				maxTokens: 8192,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			} as unknown as ModelCatalogResponse["models"][number],
+		],
+		defaults: null,
+		rolePins: {
+			researcher: null,
+			demoBuilder: null,
+			visualMaker: null,
+			extractor: null,
+			auditor: null,
+			sideQuestion: null,
+		},
+		slots: {
+			strong: { model: { provider: "deepseek", id: "deepseek-chat" }, thinkingLevel: "off" },
+			cheap: { model: { provider: "deepseek", id: "deepseek-chat" }, thinkingLevel: "off" },
+			vision: { model: { provider: "deepseek", id: "deepseek-chat" }, thinkingLevel: "off" },
+		},
+		providers: [{ id: "deepseek", envVar: "DEEPSEEK_API_KEY", keyPresent: true }],
+	};
+}
+
+type TestWindow = Pick<typeof globalThis, "Event">;
+
+interface MountOptions {
+	dashboard?: HomeDashboardData;
+	initialConfigured?: boolean;
+	profileName?: string;
+	viewportWidth?: number;
+	catalog?: ModelCatalogResponse;
+	learningResponse?: (url: string) => Promise<Response>;
+	dashboardResponse?: (url: string) => Promise<Response>;
+	chatCreationResponse?: (url: string, init: RequestInit | undefined, body: unknown) => Promise<Response> | Response;
+	materialUploadResponse?: (file: File | null, init: RequestInit | undefined) => Promise<Response> | Response;
+	online?: boolean;
+	sttProbeAvailable?: boolean;
+	/** false/省略 = 无原生识别；true/"network" = 仅联网识别；"local" = available() 确认可本机识别。 */
+	nativeSpeech?: boolean | "network" | "local";
+}
+
+/** 记录每次创建与启动的假识别实例，用于断言「同意前不录音」「本机模式要求 processLocally」。 */
+class FakeSpeechRecognition {
+	static instances: FakeSpeechRecognition[] = [];
+	lang = "";
+	continuous = false;
+	interimResults = false;
+	processLocally: boolean | undefined = undefined;
+	started = false;
+	onresult: ((e: unknown) => void) | null = null;
+	onerror: ((e: unknown) => void) | null = null;
+	onend: (() => void) | null = null;
+	constructor() { FakeSpeechRecognition.instances.push(this); }
+	start() { this.started = true; }
+	stop() { this.onend?.(); }
+	abort() { this.onend?.(); }
+}
+
+class LocalFakeSpeechRecognition extends FakeSpeechRecognition {
+	static availableCalls: unknown[] = [];
+	static async available(options: unknown) {
+		LocalFakeSpeechRecognition.availableCalls.push(options);
+		return "available";
+	}
+}
+
+async function withMountedHome(
+	options: MountOptions,
+	run: (ctx: {
+		document: Document;
+		window: TestWindow;
+		fetchedUrls: string[];
+		pushedUrls: string[];
+		chatCreationBodies: unknown[];
+		materialUploads: File[];
+		flush: () => Promise<void>;
+		speech: FakeSpeechRecognition[];
+	}) => Promise<void>,
+) {
+	FakeSpeechRecognition.instances = [];
+	LocalFakeSpeechRecognition.availableCalls = [];
+	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
+	const fetchedUrls: string[] = [];
+	const pushedUrls: string[] = [];
+	const chatCreationBodies: unknown[] = [];
+	const materialUploads: File[] = [];
+	const sessionData = new Map<string, string>();
+
+	class TestFileReader {
+		result: string | null = null;
+		onload: (() => void) | null = null;
+		onerror: (() => void) | null = null;
+		readAsDataURL(file: Blob) {
+			void file.arrayBuffer().then(
+				(buffer) => {
+					this.result = `data:${file.type};base64,${Buffer.from(buffer).toString("base64")}`;
+					this.onload?.();
+				},
+				() => { this.onerror?.(); },
+			);
+		}
+	}
+
+	const win = dom.window as unknown as Record<string, unknown>;
+	if (options.viewportWidth !== undefined) {
+		Object.defineProperty(win, "innerWidth", { configurable: true, writable: true, value: options.viewportWidth });
+	}
+	win.isSecureContext = true;
+	if (options.nativeSpeech === "local") {
+		win.SpeechRecognition = LocalFakeSpeechRecognition;
+	} else if (options.nativeSpeech) {
+		win.SpeechRecognition = FakeSpeechRecognition;
+	} else {
+		delete win.SpeechRecognition;
+		delete win.webkitSpeechRecognition;
+	}
+	win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+	const style = () => ({
+		display: "block",
+		visibility: "visible",
+		position: "static",
+		overflow: "visible",
+		paddingLeft: "0px",
+		paddingRight: "0px",
+		marginLeft: "0px",
+		marginRight: "0px",
+		borderLeftWidth: "0px",
+		borderRightWidth: "0px",
+	});
+	win.getComputedStyle = style;
+
+	const globals: Record<string, unknown> = {
+		window: dom.window,
+		self: dom.window,
+		document: dom.document,
+		HTMLElement: dom.window.HTMLElement,
+		HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+		HTMLInputElement: dom.window.HTMLInputElement,
+		Element: dom.window.Element,
+		Node: dom.window.Node,
+		SVGElement: dom.window.SVGElement,
+		Event: dom.window.Event,
+		CustomEvent: dom.window.CustomEvent,
+		KeyboardEvent: dom.window.KeyboardEvent,
+		MutationObserver: dom.window.MutationObserver,
+		NodeFilter: { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3 },
+		getComputedStyle: style,
+		navigator: { maxTouchPoints: 0, userAgent: "fixture", ...(options.online === undefined ? {} : { onLine: options.online }) },
+		localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+		sessionStorage: {
+			getItem: (key: string) => sessionData.get(key) ?? null,
+			setItem: (key: string, value: string) => { sessionData.set(key, value); },
+			removeItem: (key: string) => { sessionData.delete(key); },
+		},
+		requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
+		cancelAnimationFrame: () => {},
+		ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+		FileReader: TestFileReader,
+		IS_REACT_ACT_ENVIRONMENT: true,
+		fetch: async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			fetchedUrls.push(url);
+			if (url === "/api/models") {
+				return Response.json(options.catalog ?? zeroKeysCatalog());
+			}
+			if (url === "/api/themes") {
+				return Response.json({ themes: BUILTIN_THEMES });
+			}
+			if (url === "/api/keys") {
+				return Response.json({ keys: [], providers: [] });
+			}
+			if (url.startsWith("/api/stt/token?probe=1")) {
+				return Response.json({ available: Boolean(options.sttProbeAvailable) });
+			}
+			if (url.startsWith("/api/huoran/learning")) {
+				if (options.learningResponse) return options.learningResponse(url);
+				return Response.json(makeSnapshot());
+			}
+			if (url.startsWith("/api/huoran/dashboard")) {
+				if (options.dashboardResponse) return options.dashboardResponse(url);
+				return new Response("Not Found", { status: 404 });
+			}
+			if (url === "/api/huoran/materials" && init?.method === "POST") {
+				const body = init.body;
+				const file = body instanceof FormData ? body.get("file") : null;
+				const upload = file && typeof file === "object" && "name" in file && "size" in file
+					? file as File
+					: null;
+				if (upload) materialUploads.push(upload);
+				if (options.materialUploadResponse) return options.materialUploadResponse(upload, init);
+				return Response.json({
+					material: {
+						id: `mat_home_${materialUploads.length}`,
+						title: upload ? upload.name.replace(/\.[^.]+$/, "") || "资料" : "资料",
+						sections: [],
+						size: upload?.size ?? 0,
+					},
+				});
+			}
+			if (url === "/api/chats" && init?.method === "POST") {
+				const body: unknown = JSON.parse(String(init.body));
+				chatCreationBodies.push(body);
+				if (options.chatCreationResponse) return options.chatCreationResponse(url, init, body);
+				return Response.json({ id: `chat_home_${chatCreationBodies.length}` });
+			}
+			if (url.startsWith("/api/chats") || url.startsWith("/api/huoran/memory") || url.startsWith("/api/sources")) {
+				return Response.json({ chats: [], memory: { entries: [] }, sources: [] });
+			}
+			return new Response("Not Found", { status: 404 });
+		},
+	};
+
+	const saved = new Map(
+		Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+	);
+	for (const [key, value] of Object.entries(globals)) {
+		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+	}
+
+	const { createRoot } = await import("react-dom/client");
+	const root = createRoot(dom.document.getElementById("root")!);
+	const router = {
+		bfcacheId: "home-fixture",
+		back() {},
+		forward() {},
+		refresh() {},
+		hmrRefresh() {},
+		push(href: string) { pushedUrls.push(href); },
+		replace(href: string) { pushedUrls.push(href); },
+		async prefetch() {},
+	};
+
+	const flush = async () => {
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+	};
+
+	try {
+		await act(async () => {
+			root.render(
+				<AppRouterContext.Provider value={router}>
+					<PathnameContext.Provider value="/">
+						<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+							<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}>
+								<SidebarProvider>
+									<InteractionLayersProvider>
+										<HuoranHome
+											initialConfigured={options.initialConfigured ?? false}
+											dashboard={options.dashboard ?? emptyDashboard()}
+											profileName={options.profileName}
+										/>
+									</InteractionLayersProvider>
+								</SidebarProvider>
+							</AppearanceProvider>
+						</ServerEventsProvider>
+					</PathnameContext.Provider>
+				</AppRouterContext.Provider>,
+			);
+		});
+		await flush();
+		await run({
+			document: dom.document as unknown as Document,
+			window: dom.window as unknown as TestWindow,
+			fetchedUrls,
+			pushedUrls,
+			chatCreationBodies,
+			materialUploads,
+			flush,
+			speech: FakeSpeechRecognition.instances,
+		});
+	} finally {
+		await act(async () => {
+			root.unmount();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		for (const [key, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		}
+	}
+}
+
+async function dropHomeFiles(window: TestWindow, document: Document, files: File[]) {
+	const target = document.querySelector('[data-testid="home-composer"]');
+	assert.ok(target, "home composer must be mounted");
+	await act(async () => {
+		target.dispatchEvent(Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), {
+			dataTransfer: { files, types: ["Files"] },
+		}));
+	});
+}
+
+async function chooseHomeMaterialFile(window: TestWindow, document: Document, files: File[]) {
+	const input = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement | null;
+	assert.ok(input, "home material input must exist");
+	Object.defineProperty(input, "files", { configurable: true, value: files });
+	await act(async () => {
+		input.dispatchEvent(new window.Event("change", { bubbles: true }));
+	});
+}
+
+describe("home-state pure contracts", () => {
+	it("validates calendar dates strictly and computes exact exam countdowns", () => {
+		assert.equal(parseCalendarDateUtcMs("2026-02-31"), null);
+		assert.equal(parseCalendarDateUtcMs("not-a-date"), null);
+		assert.equal(computeExamCountdown("2027-01-10", "2026-12-27"), 14);
+		assert.equal(computeExamCountdown("2026-12-27", "2026-12-27"), 0);
+		assert.equal(computeExamCountdown("2026-12-20", "2026-12-27"), -7);
+		assert.equal(computeExamCountdown(undefined, "2026-12-27"), null);
+	});
+
+	it("selects nearest upcoming exam and ignores past examDate", () => {
+		const snapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [
+				{ id: "past", title: "过期考试", goal: "", examDate: "2026-12-01", minutes: 30, createdAt: 1 },
+				{ id: "far", title: "期末高数", goal: "90+", examDate: "2027-01-20", minutes: 30, createdAt: 2 },
+				{ id: "near", title: "概率论测验", goal: "冲刺", examDate: "2027-01-03", minutes: 30, createdAt: 3 },
+			],
+			topics: [
+				{ id: "t1", courseId: "near", title: "条件概率", stage: "mastered", attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "t2", courseId: "near", title: "贝叶斯公式", stage: "transfer", dueAt: 100, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "延迟复习到期", prerequisites: [] },
+			],
+		});
+		const active = selectActiveExam(snapshot, 1000);
+		assert.ok(active);
+		assert.equal(active.course.id, "near");
+		assert.equal(active.daysLeft, 7);
+		assert.equal(active.totalTopics, 2);
+		assert.equal(active.masteredTopics, 1);
+		assert.equal(active.progressPct, 50);
+		assert.equal(active.dueCount, 1);
+
+		// 反例：仅包含已过期考试时不进入考试倒计时状态。
+		const onlyPast = makeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "past", title: "已结束", goal: "", examDate: "2026-12-20", minutes: 30, createdAt: 1 }],
+		});
+		assert.equal(selectActiveExam(onlyPast, 1000), null);
+	});
+
+	it("scopes exam tasks, due topics, and open mistakes to the active exam course", () => {
+		const snapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [
+				{ id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 },
+				{ id: "other", title: "概率期末", goal: "", examDate: "2027-01-20", minutes: 30, createdAt: 2 },
+			],
+			topics: [
+				{ id: "e1", courseId: "exam", title: "特征值", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "e2", courseId: "exam", title: "矩阵", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "e3", courseId: "exam", title: "行列式", stage: "transfer", dueAt: 50, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "延迟复习到期", prerequisites: [] },
+				{ id: "o1", courseId: "other", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 3, reason: "", prerequisites: [] },
+			],
+			mistakes: [
+				makeMistake("e1", "eq1"),
+				makeMistake("o1", "oq1"),
+				makeMistake("o1", "oq2"),
+			],
+			plan: [
+				{ topicId: "o1", title: "条件概率", kind: "repair", reason: "其他课程", minutes: 15 },
+				{ topicId: "e1", title: "特征值", kind: "repair", reason: "本课错题", minutes: 15 },
+				{ topicId: "e2", title: "矩阵", kind: "learn", reason: "本课新学", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 0,
+				correctedToday: 0,
+				due: 3,
+				openErrors: 3,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		});
+
+		const view = deriveHomeView(emptyDashboard(), { status: "ready", snapshot }, 1000);
+		assert.equal(view.mode, "exam");
+		assert.equal(view.activeExam?.course.id, "exam");
+		assert.equal(view.activeExam?.openErrors, 1, "other course mistakes must not leak into exam count");
+		assert.equal(view.activeExam?.dueCount, 1, "到期只算真实延迟复习，且其他课程不泄漏进考试统计");
+		assert.equal(view.openMistakeCount, 1, "global stats.openErrors must not leak in exam mode");
+		assert.deepEqual(view.priorityTasks.map((task) => task.topicId), ["e1", "e2"]);
+		assert.deepEqual(view.dueTopics.map((topic) => topic.id), ["e1", "e3"]);
+		assert.deepEqual(view.extraDueTopics.map((topic) => topic.id), ["e3"], "planned exam topic must not repeat in due list");
+	});
+
+	it("excludes paused questions (including pausedAt=0) from active mistakes across slim/full home, exam and first states", () => {
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const examTopic = { id: "e1", courseId: "exam", title: "特征值", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const otherTopic = { id: "o1", courseId: "other", title: "条件概率", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const examStats = {
+			masteredToday: 0,
+			masteredWeek: 0,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 1,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		};
+		const examPlan = [
+			{ topicId: "e1", title: "特征值", kind: "repair" as const, reason: "本课错题", minutes: 15 },
+		];
+		const fullExam = makeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			mistakes: [
+				makeMistake("e1", "eq-active"),
+				pausedMistake("e1", "eq-paused-zero", 0),
+				pausedMistake("o1", "oq-paused-time", 1_700_000_000_000),
+				{ ...makeMistake("o1", "oq-resolved"), resolvedAt: 50 },
+			],
+			plan: examPlan,
+			stats: examStats,
+		});
+		const slimExam = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			plan: examPlan,
+			stats: examStats,
+			openErrorsByCourse: { exam: 1 },
+		});
+		const examSummary = selectActiveExam(fullExam, 1000);
+		assert.equal(examSummary?.openErrors, 1, "pausedAt=0 与历史暂停题都不是活跃错题");
+		assert.deepEqual(examSummary, selectActiveExam(slimExam, 1000));
+		const fullExamView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: fullExam }, 1000);
+		const slimExamView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: slimExam }, 1000);
+		assert.equal(fullExamView.mode, "exam");
+		assert.equal(fullExamView.openMistakeCount, 1);
+		assert.deepEqual(fullExamView, slimExamView, "考试态全量与精简快照口径一致");
+		const parsedExam = parseHomeLearningSnapshot(fullExam);
+		assert.ok(parsedExam);
+		assert.deepEqual(parsedExam.openErrorsByCourse, { exam: 1 }, "归一化不把暂停题计入分课程错题，也不虚构零计数课程");
+		assert.equal("questions" in parsedExam, false);
+		assert.equal("mistakes" in parsedExam, false);
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedExam }, 1000), slimExamView);
+
+		const plainCourse = { id: "plain", title: "常规课程", goal: "", minutes: 30, createdAt: 1 };
+		const plainTopic = { id: "p1", courseId: "plain", title: "极限", stage: "guided" as const, dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] };
+		const returningStats = { ...examStats, openErrors: 1 };
+		const fullReturning = makeSnapshot({
+			date: "2026-12-27",
+			courses: [plainCourse],
+			topics: [plainTopic],
+			mistakes: [
+				makeMistake("p1", "pq-active"),
+				pausedMistake("p1", "pq-paused-zero", 0),
+				pausedMistake("p1", "pq-paused-time", 1_700_000_000_000),
+			],
+			stats: returningStats,
+		});
+		const slimReturning = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [plainCourse],
+			topics: [plainTopic],
+			stats: returningStats,
+			openErrorsByCourse: { plain: 1 },
+		});
+		const fullReturningView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: fullReturning }, 1000);
+		const slimReturningView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: slimReturning }, 1000);
+		assert.equal(fullReturningView.mode, "returning");
+		assert.equal(fullReturningView.openMistakeCount, 1);
+		assert.deepEqual(fullReturningView, slimReturningView, "个人首页全量与精简快照口径一致");
+		const parsedReturning = parseHomeLearningSnapshot(fullReturning);
+		assert.ok(parsedReturning);
+		assert.deepEqual(parsedReturning.openErrorsByCourse, { plain: 1 });
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedReturning }, 1000), slimReturningView);
+
+		const pausedOnly = makeSnapshot({
+			mistakes: [
+				pausedMistake("p1", "q-paused-zero", 0),
+				pausedMistake("p1", "q-paused-time", 1_700_000_000_000),
+				{ ...makeMistake("p1", "q-resolved"), resolvedAt: 10 },
+			],
+		});
+		const emptyView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: makeHomeSnapshot() }, 1000);
+		const pausedOnlyView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: pausedOnly }, 1000);
+		assert.equal(pausedOnlyView.mode, "first");
+		assert.equal(pausedOnlyView.hasLearningActivity, false, "只有暂停/已订正旧错题不得伪造活跃记录");
+		assert.deepEqual(pausedOnlyView, emptyView, "无记录状态全量与精简快照口径一致");
+		const parsedPausedOnly = parseHomeLearningSnapshot(pausedOnly);
+		assert.ok(parsedPausedOnly);
+		assert.deepEqual(parsedPausedOnly.openErrorsByCourse, {});
+		assert.deepEqual(deriveHomeView(emptyDashboard(), { status: "ready", snapshot: parsedPausedOnly }, 1000), emptyView);
+	});
+
+	it("counts only real delayed review as due while keeping open errors in attention sets", () => {
+		const now = 1000;
+		const snapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 }],
+			topics: [
+				{ id: "guided-short", courseId: "exam", title: "引导短时", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "independent-short", courseId: "exam", title: "独立短时", stage: "independent", dueAt: 100, attempts: 2, independentCorrect: 1, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "guided-error", courseId: "exam", title: "引导错题", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "transfer-error", courseId: "exam", title: "迁移错题", stage: "transfer", dueAt: 100, attempts: 2, independentCorrect: 1, activeErrors: 2, reason: "", prerequisites: [] },
+				{ id: "mastered-due", courseId: "exam", title: "掌握到期", stage: "mastered", dueAt: 200, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "transfer-due", courseId: "exam", title: "迁移到期", stage: "transfer", dueAt: 300, attempts: 2, independentCorrect: 2, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "mastered-future", courseId: "exam", title: "掌握未到期", stage: "mastered", dueAt: 2000, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] },
+			],
+		});
+		const active = selectActiveExam(snapshot, now);
+		assert.equal(active?.dueCount, 2, "只有无错题的 transfer/mastered 到期才计入到期数");
+		assert.deepEqual(
+			selectDueTopics(snapshot, now).map((topic) => topic.id),
+			["transfer-error", "guided-error", "mastered-due", "transfer-due"],
+			"关注集合仍保留单独的待订正，并按错题优先、到期最早排序",
+		);
+		const view = deriveHomeView(emptyDashboard(), { status: "ready", snapshot }, now);
+		assert.deepEqual(view.dueTopics.map((topic) => topic.id), [
+			"transfer-error",
+			"guided-error",
+			"mastered-due",
+			"transfer-due",
+		]);
+		assert.equal(view.activeExam?.dueCount, 2);
+	});
+
+	it("scopes exams and overall open mistakes via openErrorsByCourse and stats.openErrors", () => {
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const snapshot = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [
+				{ id: "e1", courseId: "exam", title: "特征值", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "o1", courseId: "other", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 3, reason: "", prerequisites: [] },
+			],
+			plan: [
+				{ topicId: "o1", title: "条件概率", kind: "repair", reason: "其他课程", minutes: 15 },
+				{ topicId: "e1", title: "特征值", kind: "repair", reason: "本课错题", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 0,
+				correctedToday: 0,
+				due: 2,
+				openErrors: 5,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { exam: 1, other: 3 },
+		});
+
+		const active = selectActiveExam(snapshot, 1000);
+		assert.equal(active?.course.id, "exam");
+		assert.equal(active?.openErrors, 1, "exam count comes only from openErrorsByCourse[courseId]");
+		const view = deriveHomeView(emptyDashboard(), { status: "ready", snapshot }, 1000);
+		assert.equal(view.mode, "exam");
+		assert.equal(view.openMistakeCount, 1, "exam mode never falls back to global stats.openErrors");
+		assert.deepEqual(view.priorityTasks.map((task) => task.topicId), ["e1"]);
+
+		// 非考试态使用 stats.openErrors；无数据的课程计数缺省为 0，不伪造错题。
+		const noExam = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "plain", title: "常规课程", goal: "", minutes: 30, createdAt: 1 }],
+			topics: [{ id: "p1", courseId: "plain", title: "极限", stage: "guided", attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 0,
+				correctedToday: 0,
+				due: 0,
+				openErrors: 4,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { plain: 2 },
+		});
+		const returningView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: noExam }, 1000);
+		assert.equal(returningView.mode, "returning");
+		assert.equal(returningView.openMistakeCount, 4, "non-exam mode reports stats.openErrors");
+
+		const noErrorsData = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse],
+			topics: [],
+			openErrorsByCourse: {},
+		});
+		assert.equal(selectActiveExam(noErrorsData, 1000)?.openErrors, 0);
+		const emptyView = deriveHomeView(emptyDashboard(), { status: "ready", snapshot: makeHomeSnapshot() }, 1000);
+		assert.equal(emptyView.mode, "first");
+		assert.equal(emptyView.openMistakeCount, 0);
+	});
+
+	it("rotates starter suggestions deterministically by mode, rotation, and known topics", () => {
+		const teach0 = pickStarterSuggestions("teach", 0);
+		assert.equal(teach0.length, 3);
+		assert.deepEqual(pickStarterSuggestions("teach", 0), teach0, "pure output keeps SSR and first client render identical");
+		assert.ok(teach0.every((item) => STARTER_SUGGESTIONS.teach.includes(item)));
+		assert.ok(
+			STARTER_SUGGESTIONS.teach.every((item) => !item.includes("瞬时速度") && !DEMO_LESSON_TITLE.includes(item)),
+			"starter questions never duplicate the keyless demo lesson",
+		);
+		const teach1 = pickStarterSuggestions("teach", 1);
+		assert.notDeepEqual(teach1, teach0);
+		assert.ok(teach1.every((item) => STARTER_SUGGESTIONS.teach.includes(item)));
+
+		const practice = pickStarterSuggestions("practice", 0);
+		assert.ok(practice.every((item) => STARTER_SUGGESTIONS.practice.includes(item)));
+		assert.ok(practice.every((item) => !STARTER_SUGGESTIONS.teach.includes(item)));
+
+		const filtered = pickStarterSuggestions("teach", 0, ["导数", "注意力机制"]);
+		assert.equal(filtered.length, 3);
+		assert.ok(filtered.every((item) => !item.includes("导数") && !item.includes("注意力机制")));
+
+		// 反例：已有主题覆盖整个池时仍保证展示 3 条；超量请求按池大小截断；负序号归一化。
+		assert.equal(pickStarterSuggestions("teach", 0, STARTER_SUGGESTIONS.teach).length, 3);
+		assert.equal(pickStarterSuggestions("teach", 0, [], 99).length, STARTER_SUGGESTIONS.teach.length);
+		assert.deepEqual(
+			pickStarterSuggestions("teach", -1),
+			pickStarterSuggestions("teach", STARTER_SUGGESTIONS.teach.length - 1),
+		);
+	});
+
+	it("keeps course starter suggestions distinct from direct Q&A and practice pools", () => {
+		assert.equal(STARTER_SUGGESTIONS.course.length, 6);
+		const course0 = pickStarterSuggestions("course", 0);
+		assert.equal(course0.length, 3);
+		assert.ok(course0.every((item) => STARTER_SUGGESTIONS.course.includes(item)));
+		assert.ok(
+			STARTER_SUGGESTIONS.course.every(
+				(item) => !STARTER_SUGGESTIONS.teach.includes(item) && !STARTER_SUGGESTIONS.practice.includes(item),
+			),
+		);
+		assert.ok(STARTER_SUGGESTIONS.teach.every((item) => !STARTER_SUGGESTIONS.practice.includes(item)));
+	});
+
+	it("detects local vs network speech support and maps honest error messages", async () => {
+		const calls: unknown[] = [];
+		class LocalCtor {
+			static async available(options: unknown) {
+				calls.push(options);
+				return "available";
+			}
+		}
+		const local = await detectSpeechSupport({ isSecureContext: true, SpeechRecognition: LocalCtor });
+		assert.equal(local?.mode, "local");
+		assert.equal(local?.ctor, LocalCtor);
+		assert.deepEqual(calls, [{ langs: ["zh-CN"], processLocally: true }]);
+
+		// 反例：无 available()、需下载语言包、探测失败均不得被描述为本机识别。
+		const network = await detectSpeechSupport({ isSecureContext: true, webkitSpeechRecognition: function () {} });
+		assert.equal(network?.mode, "network");
+		const downloadable = await detectSpeechSupport({
+			isSecureContext: true,
+			SpeechRecognition: class {
+				static async available() {
+					return "downloadable";
+				}
+			},
+		});
+		assert.equal(downloadable?.mode, "network");
+		const throwing = await detectSpeechSupport({
+			isSecureContext: true,
+			SpeechRecognition: class {
+				static async available() {
+					throw new Error("denied");
+				}
+			},
+		});
+		assert.equal(throwing?.mode, "network");
+		assert.equal(await detectSpeechSupport({ isSecureContext: true }), null);
+		assert.equal(await detectSpeechSupport({ isSecureContext: false, SpeechRecognition: LocalCtor }), null);
+
+		assert.match(mapSpeechErrorMessage("language-not-supported"), /语言包/);
+		assert.match(mapSpeechErrorMessage("network"), /联网语音识别/);
+		assert.equal(mapSpeechErrorMessage("aborted"), "");
+	});
+
+	it("handles zero-topic exam courses without NaN percentage", () => {
+		const snapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "c0", title: "空课程", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 }],
+		});
+		const active = selectActiveExam(snapshot, 1000);
+		assert.ok(active);
+		assert.equal(active.totalTopics, 0);
+		assert.equal(active.progressPct, null);
+	});
+
+	it("derives first / returning / exam states honestly without misreporting on loading or error", () => {
+		const emptyDash = emptyDashboard();
+		assert.equal(deriveHomeView(emptyDash, { status: "loading" }).mode, "first");
+		assert.equal(deriveHomeView(emptyDash, { status: "error", message: "boom" }).mode, "first");
+		assert.equal(deriveHomeView(emptyDash, { status: "ready", snapshot: makeSnapshot() }).mode, "first");
+
+		const actDash = activeDashboard();
+		assert.equal(deriveHomeView(actDash, { status: "loading" }).mode, "returning");
+		assert.equal(deriveHomeView(actDash, { status: "error", message: "boom" }).mode, "returning");
+
+		const examSnap = makeSnapshot({
+			courses: [{ id: "c1", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 }],
+		});
+		assert.equal(deriveHomeView(emptyDash, { status: "ready", snapshot: examSnap }).mode, "exam");
+
+		// 过期 examDate 落回回访态（因存在真实课程），不会进入考试倒计时。
+		const pastExamSnap = makeSnapshot({
+			courses: [{ id: "c1", title: "旧考试", goal: "", examDate: "2026-12-01", minutes: 30, createdAt: 1 }],
+		});
+		assert.equal(deriveHomeView(emptyDash, { status: "ready", snapshot: pastExamSnap }).mode, "returning");
+	});
+
+	it("derives home stats from real learning fields and 7-day activity, not all-time chat counts", () => {
+		const now = new Date("2026-12-27T08:00:00.000Z");
+		const dashboard = buildHomeDashboard({
+			chats: [
+				{
+					id: "recent-chat",
+					title: "近期对话",
+					kind: "teach",
+					createdAt: "2026-12-27T06:00:00.000Z",
+					updatedAt: "2026-12-27T07:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-12-27T07:00:00.000Z")],
+				},
+				{
+					id: "old-chat",
+					title: "旧对话",
+					kind: "teach",
+					createdAt: "2026-11-01T07:00:00.000Z",
+					updatedAt: "2026-11-01T08:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-11-01T08:00:00.000Z")],
+				},
+			],
+			memory: emptyLearnerMemory(now.toISOString()),
+			handbooks: [],
+			now,
+			timeZone: "UTC",
+		});
+		assert.equal(dashboard.counts.totalSessions, 2);
+		assert.equal(dashboard.counts.activeDaysCount, 1);
+		const snapshot = makeSnapshot({
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 4,
+				correctedToday: 2,
+				due: 3,
+				openErrors: 1,
+				delayedCorrect: 3,
+				delayedTotal: 5,
+			},
+		});
+		assert.deepEqual(deriveHomeStats(dashboard, { status: "ready", snapshot }), {
+			correctedToday: 2,
+			masteredWeek: 4,
+			due: 3,
+			masteredToday: 1,
+			delayedCorrect: 3,
+			delayedTotal: 5,
+			activeDays: 1,
+		});
+		// 反例：加载中、报错或仅聊天快照绝不伪造学习统计零值。
+		assert.equal(deriveHomeStats(dashboard, { status: "loading" }), null);
+		assert.equal(deriveHomeStats(dashboard, { status: "error", message: "boom" }), null);
+		assert.deepEqual(deriveHomeStats(dashboard, { status: "ready", snapshot: makeSnapshot() }), {
+			...{ correctedToday: 0, masteredWeek: 0, due: 0, masteredToday: 0, delayedCorrect: 0, delayedTotal: 0 },
+			activeDays: 1,
+		});
+	});
+
+	it("detects when an exam snapshot still needs course scoping", () => {
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const globalSnapshot = makeSnapshot({ date: "2026-12-27", courses: [examCourse, otherCourse] });
+		const activeExam = selectActiveExam(globalSnapshot, Date.parse("2026-12-27T00:00:00.000Z"));
+		assert.ok(activeExam);
+		assert.equal(activeExam.course.id, "exam");
+		assert.equal(snapshotNeedsExamScope(globalSnapshot, activeExam), true);
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse, examCourse] }), activeExam), true);
+		// 反例：已按考试课程返回或非考试态不再触发额外拉取。
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ date: "2026-12-27", courses: [examCourse] }), activeExam), false);
+		assert.equal(snapshotNeedsExamScope(globalSnapshot, null), false);
+		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse] }), activeExam), true);
+	});
+
+	it("validates slim home snapshots and normalizes legacy full snapshots without fabricating question banks", () => {
+		const slim = makeHomeSnapshot({ openErrorsByCourse: { c1: 2 } });
+		assert.equal(isHomeLearningSnapshot(slim), true);
+		const parsed = parseHomeLearningSnapshot(slim);
+		assert.deepEqual(parsed, slim);
+		assert.equal(parsed !== null && "questions" in parsed, false);
+		assert.equal(parsed !== null && "mistakes" in parsed, false);
+
+		// 反例：缺映射、映射为数组/空值/非数字/负数、旧坏统计字段均拒绝。
+		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: undefined }), false);
+		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: [] }), false);
+		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: null }), false);
+		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: { c1: "2" } }), false);
+		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: { c1: -1 } }), false);
+		const missingDelayed = { ...slim.stats } as Record<string, unknown>;
+		delete missingDelayed.delayedCorrect;
+		assert.equal(parseHomeLearningSnapshot({ ...slim, stats: missingDelayed }), null);
+		assert.equal(parseHomeLearningSnapshot({ ...slim, openErrorsByCourse: { c1: "bad" } }), null);
+
+		// 旧版全量响应：按知识点所属课程推导未解错题数，丢弃题库/历史，不伪造完整题库。
+		const examCourse = { id: "exam", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const otherCourse = { id: "other", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const legacy = makeSnapshot({
+			courses: [examCourse, otherCourse],
+			topics: [
+				{ id: "e1", courseId: "exam", title: "特征值", stage: "guided", attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "o1", courseId: "other", title: "条件概率", stage: "guided", attempts: 1, independentCorrect: 0, activeErrors: 2, reason: "", prerequisites: [] },
+			],
+			mistakes: [
+				makeMistake("e1", "q-e1"),
+				makeMistake("o1", "q-o1"),
+				{ ...makeMistake("o1", "q-o2"), resolvedAt: 123 },
+			],
+		});
+		assert.equal(isLearningSnapshot(legacy), true);
+		const normalized = parseHomeLearningSnapshot(legacy);
+		assert.ok(normalized);
+		assert.deepEqual(normalized.openErrorsByCourse, { exam: 1, other: 1 });
+		assert.equal("questions" in normalized, false);
+		assert.equal("mistakes" in normalized, false);
+		const legacyBadStats = { ...legacy, stats: missingDelayed };
+		assert.equal(isLearningSnapshot(legacyBadStats), false);
+		assert.equal(parseHomeLearningSnapshot(legacyBadStats), null);
+		assert.equal(parseHomeLearningSnapshot({ courses: [] }), null);
+	});
+
+	it("validates snapshot/dashboard payloads, URL builders, model entry, and speech detection", () => {
+		assert.equal(isLearningSnapshot(makeSnapshot()), true);
+		assert.equal(isLearningSnapshot({ courses: [] }), false);
+		assert.equal(isLearningSnapshot(null), false);
+		const missingDelayed = { ...makeSnapshot().stats } as Record<string, unknown>;
+		delete missingDelayed.delayedCorrect;
+		assert.equal(isLearningSnapshot({ ...makeSnapshot(), stats: missingDelayed }), false, "missing delayed stats must be rejected");
+		const missingDelayedTotal = { ...makeSnapshot().stats } as Record<string, unknown>;
+		delete missingDelayedTotal.delayedTotal;
+		assert.equal(isLearningSnapshot({ ...makeSnapshot(), stats: missingDelayedTotal }), false);
+
+		assert.ok(parseDashboardRefreshPayload({ dashboard: emptyDashboard(), profileName: "小明" }));
+		assert.equal(parseDashboardRefreshPayload({ dashboard: null }), null);
+
+		assert.equal(buildLearningApiUrl(), "/api/huoran/learning?view=home", "home always requests the slim view");
+		assert.equal(buildLearningApiUrl("   ", 0, " "), "/api/huoran/learning?view=home", "blank/zero filters are omitted but view stays");
+		assert.equal(buildLearningApiUrl("Asia/Shanghai", 45), "/api/huoran/learning?view=home&timeZone=Asia%2FShanghai&minutes=45");
+		assert.equal(buildLearningApiUrl("Asia/Shanghai", 45, "course_1"), "/api/huoran/learning?view=home&timeZone=Asia%2FShanghai&minutes=45&courseId=course_1");
+		assert.equal(buildDashboardApiUrl("Asia/Shanghai"), "/api/huoran/dashboard?timeZone=Asia%2FShanghai");
+		assert.equal(reviewTopicHref("topic/a b"), "/review?topic=topic%2Fa%20b");
+		assert.equal(
+			reviewTopicHref("topic/a b", { questionId: "q/2 题", minutes: 25, courseId: "course 1" }),
+			"/review?topic=topic%2Fa%20b&question=q%2F2%20%E9%A2%98&minutes=25&course=course%201",
+		);
+		assert.equal(examSimulationHref("course 1"), "/review?mode=exam&course=course%201");
+		assert.equal(
+			examSimulationHref("course 1", 25),
+			"/review?mode=exam&course=course%201&minutes=25",
+		);
+
+		assert.deepEqual(describeModelEntry(false, true), {
+			label: "未配置密钥",
+			ready: false,
+			testId: "setup-cta-keys",
+		});
+		assert.deepEqual(describeModelEntry(false, false), {
+			label: "选择模型",
+			ready: false,
+			testId: "setup-cta",
+		});
+		assert.deepEqual(describeModelEntry(true, false, "DeepSeek V3"), {
+			label: "DeepSeek V3",
+			ready: true,
+		});
+
+		assert.equal(detectNativeSpeechRecognition({ isSecureContext: true, webkitSpeechRecognition: function () {} }) !== null, true);
+		assert.equal(detectNativeSpeechRecognition({ isSecureContext: false, SpeechRecognition: function () {} }), null);
+		assert.equal(detectNativeSpeechRecognition({ isSecureContext: true }), null);
+	});
+});
+
+describe("HuoranHome three-state UI", () => {
+	it("first-time state: shows brand, prompt, demo/materials links, single converged model entry, and smoke hooks without blank cards", async () => {
+		await withMountedHome({ dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), sttProbeAvailable: false, nativeSpeech: false }, async ({ document }) => {
+			const main = document.querySelector("main");
+			assert.equal(main?.getAttribute("data-home-mode"), "first");
+			assert.match(document.body.textContent ?? "", /豁然/);
+			assert.match(document.body.textContent ?? "", /今天想学点什么？/);
+			// 简化重复品牌、说明与快捷键话术。
+			assert.doesNotMatch(main?.textContent ?? "", /本地学习工作台|Enter 开始|Shift\+Enter/);
+
+			// 首次示例提问按当前题型展示 3 条，均来自所属池，且不重复免密钥示范课题。
+			const suggestions = [...document.querySelectorAll('[data-testid="home-suggestion"]')];
+			assert.equal(suggestions.length, 3);
+			assert.ok(
+				suggestions.every((el) => STARTER_SUGGESTIONS.teach.includes(el.textContent?.trim() ?? "")),
+				"teach starter suggestions come from the teach pool",
+			);
+			assert.ok(
+				suggestions.every((el) => !(el.textContent ?? "").includes("瞬时速度") && el.textContent?.trim() !== DEMO_LESSON_TITLE),
+				"fixed starter questions must not repeat the demo lesson",
+			);
+
+			// 问答 / 刷题模式切换与拖图/拍照、我的资料、免费示范课与试题入口。
+			assert.ok(document.querySelector('[data-testid="home-composer-input"]'));
+			assert.equal(document.querySelector('[data-testid="home-materials-link"]')?.getAttribute("href"), "/materials");
+			// 输入框底部工具条一行排列：窄屏隐藏文字保留图标、可访问名称与悬停提示，主按钮右对齐。
+			const submit = document.querySelector('[data-testid="home-composer-submit"]');
+			const toolbar = submit?.parentElement;
+			assert.ok(toolbar?.className.includes("flex-nowrap"), "composer tools stay in one row on phones");
+			assert.ok(submit?.className.includes("ml-auto") && submit?.className.includes("shrink-0"), "primary action stays right-aligned");
+			const tools = toolbar?.firstElementChild as HTMLElement | null;
+			assert.ok(tools?.className.includes("min-w-0") && tools?.className.includes("flex-1"));
+			const imageButton = [...document.querySelectorAll('button')].find((el) => el.getAttribute("aria-label") === "拖图或拍照上传题目");
+			assert.ok(imageButton?.getAttribute("title") === "拖图或拍照上传题目");
+			assert.ok(imageButton?.className.includes("min-h-11") && imageButton?.className.includes("min-w-11"));
+			assert.ok(imageButton?.querySelector("span")?.className.includes("hidden sm:inline"));
+			const materialsLink = document.querySelector('[data-testid="home-materials-link"]');
+			assert.equal(materialsLink?.getAttribute("aria-label"), "我的资料");
+			assert.equal(materialsLink?.getAttribute("title"), "我的资料");
+			assert.ok(materialsLink?.className.includes("min-h-11") && materialsLink?.className.includes("min-w-11"));
+			assert.ok(materialsLink?.querySelector("span")?.className.includes("hidden sm:inline"));
+			// 首页本地选择单份文档/视频的入口与可访问名称。
+			const materialInput = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement | null;
+			assert.ok(materialInput);
+			const materialAccept = materialInput.getAttribute("accept") ?? "";
+			for (const ext of [".pdf", ".docx", ".pptx", ".md", ".txt", ".srt", ".vtt", ".mp4", ".mov", ".webm", ".mkv"]) {
+				assert.ok(materialAccept.includes(ext), `首页资料选择 accept 应包含 ${ext}`);
+			}
+			assert.equal(materialInput.hasAttribute("multiple"), false, "首页一次只选择导入一份资料");
+			const materialPick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement | null;
+			assert.ok(materialPick);
+			assert.equal(materialPick.getAttribute("aria-label"), "导入一份文档或视频");
+			assert.ok(materialPick.className.includes("min-h-11") && materialPick.className.includes("min-w-11"));
+			assert.ok(materialPick.querySelector("span")?.className.includes("hidden sm:inline"));
+			const mainHtml = document.querySelector("main")?.innerHTML ?? "";
+			const composerIndex = mainHtml.indexOf('data-testid="home-composer-input"');
+			const demoIndex = mainHtml.indexOf('data-testid="home-demo-strip"');
+			const suggestionIndex = mainHtml.indexOf('data-testid="home-suggestion"');
+			assert.ok(composerIndex >= 0 && composerIndex < demoIndex && demoIndex < suggestionIndex, "keyless demo is elevated above starter questions");
+			const demoLesson = document.querySelector('[data-testid="home-demo-lesson"]');
+			const demoPractice = document.querySelector('[data-testid="home-demo-practice"]');
+			assert.equal(demoLesson?.getAttribute("href"), "/demo");
+			assert.equal(demoPractice?.getAttribute("href"), "/demo?step=practice");
+			// 新用户示范课：真实课程标题、主行动明确（主按钮 vs 次级 ghost），不再重复说明。
+			const demoText = document.querySelector('[data-testid="home-demo-strip"]')?.textContent ?? "";
+			assert.ok(demoText.includes(DEMO_LESSON_TITLE), "demo strip title matches the actual lesson");
+			assert.match(demoText, /开始示范课/);
+			assert.match(demoText, /直接做题/);
+			assert.match(demoLesson?.className ?? "", /bg-primary/);
+			assert.doesNotMatch(demoText, /先看一节示范课|无需密钥，可直接看讲解或试做示范题|体验试题/);
+			assert.equal(document.querySelector('[data-testid="home-stats-section"]'), null, "first state never renders empty stats card");
+
+			// smoke 强依赖节点：home-model-status span:last-child、setup-cta-keys、home-rhythm-summary。
+			const statusLabel = document.querySelector('[data-testid="home-model-status"] span:last-child');
+			assert.equal(statusLabel?.textContent?.trim(), "未配置密钥");
+			const setupKeysButtons = document.querySelectorAll('[data-testid="setup-cta-keys"]');
+			assert.equal(setupKeysButtons.length, 1, "model setup entry must converge into a single clickable button");
+			assert.equal(document.querySelectorAll('[data-testid="home-onboarding"]').length, 0, "no duplicate onboarding card");
+			assert.equal(document.querySelectorAll('[data-testid="home-onboarding-setup"]').length, 0, "no duplicate onboarding setup CTA");
+
+			// 空态去掉空白卡片与“暂无/尚无”占位，保留 smoke 依赖且含中文字形的 home-rhythm-summary。
+			assert.doesNotMatch(document.body.textContent ?? "", /还没有学习记录|暂无已记录的卡点|暂无|尚无/);
+			const summary = document.querySelector('[data-testid="home-rhythm-summary"]');
+			assert.match(summary?.textContent ?? "", /保存在当前学习空间/);
+			assert.match(summary?.textContent ?? "", /云模型.*发送的内容.*模型服务/);
+			assert.doesNotMatch(summary?.textContent ?? "", /只保存在本机/);
+			assert.match(summary?.className ?? "", /font-ui/);
+			assert.doesNotMatch(main?.textContent ?? "", /学习次数|已记录强项|待攻克卡点|窗口内/);
+
+			// 语音不可用时不展示语音按钮。
+			assert.equal(document.querySelector('[data-testid="home-voice-button"]'), null);
+		});
+	});
+
+	it("header keeps brand, sidebar, 44px controls, and compact connected status on 320px with a long custom model name", async () => {
+		const longName = "超长自定义模型名称 · Custom Ultra Long Model 2026 Edition With Extra Tokens";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: customModelCatalog(longName),
+				initialConfigured: true,
+				viewportWidth: 320,
+			},
+			async ({ document, flush }) => {
+				const header = document.querySelector("header");
+				assert.ok(header);
+				const headerRow = header.firstElementChild as HTMLElement | null;
+				assert.ok(headerRow);
+				assert.ok(headerRow.className.includes("h-13"), "header height stays stable across states");
+				assert.ok(headerRow.className.includes("gap-2") && headerRow.className.includes("sm:gap-3"));
+
+				const left = headerRow.firstElementChild as HTMLElement | null;
+				assert.ok(left?.className.includes("min-w-0") && left?.className.includes("flex-1"));
+				const brand = [...(left?.querySelectorAll("span") ?? [])].find((el) => el.textContent?.trim() === "豁然");
+				assert.ok(brand, "brand stays present in the header");
+				assert.ok(brand.className.includes("shrink-0") && brand.className.includes("whitespace-nowrap"));
+				assert.ok(!brand.className.includes("truncate"), "brand must never be squeezed or truncated by model status");
+
+				const sidebarButton = document.querySelector('[data-testid="sidebar-toggle"]');
+				assert.ok(sidebarButton);
+				assert.equal(sidebarButton.getAttribute("aria-label"), "打开侧栏");
+				assert.ok(sidebarButton.className.includes("size-11"), "sidebar toggle meets 44px overlay touch target");
+
+				const theme = document.querySelector('[data-testid="huoran-theme-toggle"]');
+				assert.ok(theme, "theme entry remains available on phones");
+				assert.ok(theme.className.includes("[&_button]:size-11"), "compact theme buttons expand to 44px in overlay mode");
+				assert.ok(theme.className.includes("max-sm:gap-0"));
+				const themeButtons = [...theme.querySelectorAll("button")];
+				assert.equal(themeButtons.length, 2);
+				assert.equal(themeButtons.filter((button) => button.hasAttribute("disabled")).length, 0);
+
+				const modelEntry = document.querySelector('[data-testid="home-model-status"]') as HTMLElement | null;
+				const modelButton = modelEntry?.querySelector("button") as HTMLButtonElement | null;
+				assert.ok(modelButton);
+				assert.equal(modelButton.getAttribute("aria-label"), `已连接：${longName}`);
+				assert.equal(modelButton.getAttribute("title"), `已连接：${longName}`);
+				assert.ok(modelButton.className.includes("min-h-11"), "model entry keeps 44px height");
+				const statusSpans = [...modelButton.querySelectorAll("span")];
+				const mobileLabel = statusSpans.find((span) => span.textContent?.trim() === "已连接");
+				assert.ok(mobileLabel?.className.includes("sm:hidden"));
+				const desktopLabel = statusSpans.find((span) => span.textContent?.trim() === longName);
+				assert.ok(desktopLabel?.className.includes("hidden"));
+				assert.ok(desktopLabel?.className.includes("sm:inline"));
+				assert.ok(desktopLabel?.className.includes("truncate") && desktopLabel?.className.includes("max-w-[200px]"));
+				assert.equal(modelEntry?.querySelector("span:last-child")?.textContent?.trim(), longName, "desktop smoke selector still resolves to the actual model name");
+				assert.equal(document.querySelectorAll('[data-testid="home-model-status"]').length, 1);
+
+				await act(async () => {
+					modelButton.click();
+				});
+				await flush();
+				assert.ok(document.querySelector('[data-testid="setup-dialog"]'), "model entry remains clickable on phones");
+			},
+		);
+	});
+
+	it("header preserves unconnected setup-cta hooks and labels at 320px", async () => {
+		await withMountedHome(
+			{dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), viewportWidth: 320},
+			async ({ document }) => {
+				const button = document.querySelector('[data-testid="setup-cta-keys"]');
+				assert.ok(button);
+				assert.equal(document.querySelectorAll('[data-testid="setup-cta-keys"]').length, 1);
+				assert.equal(document.querySelector('[data-testid="setup-cta"]'), null);
+				assert.equal(document.querySelector('[data-testid="home-model-status"] span:last-child')?.textContent?.trim(), "未配置密钥");
+				assert.equal(button.getAttribute("aria-label"), "未配置密钥");
+				assert.equal(button.getAttribute("title"), "未配置密钥");
+				assert.ok(button.className.includes("min-h-11"));
+				assert.ok(document.querySelector('[data-testid="sidebar-toggle"]'));
+				assert.ok(document.querySelector('[data-testid="huoran-theme-toggle"]'));
+				assert.match(document.querySelector("header")?.textContent ?? "", /豁然/);
+			},
+		);
+
+		await withMountedHome(
+			{dashboard: emptyDashboard(), initialConfigured: false, catalog: keyWithoutStrongCatalog(), viewportWidth: 320},
+			async ({ document }) => {
+				const buttons = document.querySelectorAll('[data-testid="setup-cta"]');
+				assert.equal(buttons.length, 1);
+				const button = buttons[0]!;
+				assert.equal(document.querySelectorAll('[data-testid="setup-cta-keys"]').length, 0);
+				assert.equal(document.querySelector('[data-testid="home-model-status"] span:last-child')?.textContent?.trim(), "选择模型");
+				assert.equal(button.getAttribute("aria-label"), "选择模型");
+				assert.equal(button.getAttribute("title"), "选择模型");
+				assert.ok(button.className.includes("min-h-11"));
+			},
+		);
+	});
+
+	it("first-time state: preserves draft input when submitting without API keys and opens setup dialog", async () => {
+		await withMountedHome({ dashboard: emptyDashboard(), catalog: zeroKeysCatalog() }, async ({ document, flush }) => {
+			const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+			const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+			assert.ok(textarea && submit);
+
+			const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement | undefined;
+			assert.ok(suggestion, "suggestion starter button exists");
+			const suggestionText = suggestion.textContent?.trim() ?? "";
+			assert.ok(STARTER_SUGGESTIONS.teach.includes(suggestionText));
+			await act(async () => {
+				suggestion.click();
+			});
+			assert.equal(textarea.value, suggestionText);
+			assert.equal(submit.disabled, false);
+
+			await act(async () => {
+				submit.click();
+			});
+			await flush();
+
+			assert.equal(textarea.value, suggestionText, "draft must stay intact before connecting model");
+			assert.ok(document.querySelector('[data-testid="home-draft-notice"]'));
+			assert.ok(document.querySelector('[data-testid="setup-dialog"]'), "setup dialog opens after preserving draft");
+		});
+	});
+
+	it("first-time state: drops supported documents or videos on the homepage without keys and preserves the draft", async () => {
+		let uploadIndex = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: zeroKeysCatalog(),
+				initialConfigured: false,
+				nativeSpeech: false,
+				materialUploadResponse: (file) => {
+					assert.ok(file);
+					uploadIndex += 1;
+					return Response.json({
+						material: {
+							id: `mat_home_${uploadIndex}`,
+							title: file.name.replace(/\.[^.]+$/, ""),
+							sections: [],
+							size: file.size,
+						},
+					});
+				},
+			},
+			async ({ document, window, flush, materialUploads, fetchedUrls, chatCreationBodies }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				assert.ok(draft.length > 0);
+
+				const cases = [
+					["线性代数讲义.pdf", "application/pdf"],
+					["课程笔记.md", "text/markdown"],
+					["课堂字幕.srt", "text/plain"],
+					["录屏讲解.mp4", "video/mp4"],
+				] as const;
+				for (let i = 0; i < cases.length; i += 1) {
+					const [name, type] = cases[i]!;
+					await dropHomeFiles(window, document, [new File(["synthetic material bytes"], name, { type })]);
+					await flush();
+					assert.equal(materialUploads.at(-1)?.name, name);
+					const notice = document.querySelector('[data-testid="home-material-notice"]');
+					assert.ok(notice, `${name} import success notice renders`);
+					assert.match(notice.textContent ?? "", /未加入当前提问/);
+					assert.match(notice.textContent ?? "", /当前输入仍保留/);
+					assert.doesNotMatch(notice.textContent ?? "", /已发送|已绑定|已关联/);
+					const link = document.querySelector('[data-testid="home-material-read-link"]');
+					assert.equal(link?.getAttribute("href"), `/materials?id=mat_home_${i + 1}`);
+					assert.equal(link?.textContent?.trim(), "阅读");
+					assert.equal(textarea.value, draft, "draft stays intact after importing material");
+					assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+					assert.equal(document.querySelector('[data-testid="home-material-importing"]'), null);
+				}
+				assert.equal(materialUploads.length, cases.length);
+				assert.equal(chatCreationBodies.length, 0, "importing material must not create a chat");
+				assert.equal(fetchedUrls.some((url) => url === "/api/chats"), false);
+				assert.equal(document.querySelector('[data-testid="setup-dialog"]'), null, "importing works without API keys");
+			},
+		);
+	});
+
+	it("first-time state: local material picker selects one document or video and preserves the draft", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), initialConfigured: false },
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const input = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement;
+				const pick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement;
+				let pickerOpened = 0;
+				input.click = () => { pickerOpened += 1; };
+				await act(async () => { pick.click(); });
+				assert.equal(pickerOpened, 1, "toolbar button opens the local file picker");
+
+				const file = new File(["# 复习笔记"], "复习笔记.md", { type: "text/markdown" });
+				await chooseHomeMaterialFile(window, document, [file]);
+				await flush();
+				assert.deepEqual(materialUploads.map((item) => item.name), ["复习笔记.md"]);
+				assert.equal(
+					document.querySelector('[data-testid="home-material-read-link"]')?.getAttribute("href"),
+					"/materials?id=mat_home_1",
+				);
+				assert.equal(textarea.value, draft);
+				assert.equal(input.value, "", "选择后立即清空 input，便于再次选择同名文件");
+			},
+		);
+	});
+
+	it("first-time state: reports multiple, mixed, unsupported and oversized material files without partial writes", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: zeroKeysCatalog(), initialConfigured: false },
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const alertText = () => document.querySelector('[role="alert"]')?.textContent ?? "";
+
+				await dropHomeFiles(window, document, [
+					new File(["a"], "a.pdf", { type: "application/pdf" }),
+					new File(["b"], "b.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /一次只能导入一份文档或视频/);
+				assert.match(alertText(), /未导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["pdf"], "mixed.pdf", { type: "application/pdf" }),
+					new File(["png"], "mixed.png", { type: "image/png" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+				assert.match(alertText(), /请分开操作/);
+				assert.match(alertText(), /未添加或导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["pdf"], "valid.pdf", { type: "application/pdf" }),
+					new File(["bin"], "bad.exe", { type: "application/octet-stream" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /暂不支持 bad\.exe/);
+				assert.match(alertText(), /未添加或导入任何文件/);
+				assert.equal(textarea.value, draft);
+
+				await dropHomeFiles(window, document, [
+					new File(["svg"], "图.svg", { type: "image/svg+xml" }),
+				]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /暂不支持 图\.svg/);
+
+				const huge = new File(["x"], "过大资料.pdf", { type: "application/pdf" });
+				Object.defineProperty(huge, "size", { configurable: true, value: 25 * 1024 * 1024 + 1 });
+				await dropHomeFiles(window, document, [huge]);
+				await flush();
+				assert.equal(materialUploads.length, 0);
+				assert.match(alertText(), /文件过大，最大 25 MiB/);
+				assert.match(alertText(), /过大资料\.pdf/);
+				assert.equal(textarea.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+			},
+		);
+	});
+
+	it("first-time state: guards duplicate in-flight imports, shows server errors, and never blindly retries network failures", async () => {
+		let resolvePending!: (response: Response) => void;
+		let mode: "pending" | "server-error" | "network";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: zeroKeysCatalog(),
+				initialConfigured: false,
+				materialUploadResponse: (file) => {
+					if (mode === "pending") return new Promise<Response>((resolve) => { resolvePending = resolve; });
+					if (mode === "server-error") {
+						return Response.json({ error: "文件已损坏，无法解析。" }, { status: 422 });
+					}
+					throw new TypeError("Failed to fetch");
+				},
+			},
+			async ({ document, window, flush, materialUploads }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const pick = document.querySelector('[data-testid="home-material-pick"]') as HTMLButtonElement;
+
+				mode = "pending";
+				await dropHomeFiles(window, document, [new File(["notes"], "课堂笔记.md", { type: "text/markdown" })]);
+				await flush();
+				assert.equal(materialUploads.length, 1);
+				assert.ok(document.querySelector('[data-testid="home-material-importing"]'));
+				assert.equal(pick.disabled, true);
+				await dropHomeFiles(window, document, [new File(["second"], "另一份.pdf", { type: "application/pdf" })]);
+				await flush();
+				assert.equal(materialUploads.length, 1, "an in-flight import must not start a duplicate upload");
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /正在导入上一份资料/);
+				assert.equal(textarea.value, draft);
+				await act(async () => {
+					resolvePending(Response.json({
+						material: { id: "mat_home_pending", title: "课堂笔记", sections: [], size: 5 },
+					}));
+				});
+				await flush();
+				assert.equal(
+					document.querySelector('[data-testid="home-material-read-link"]')?.getAttribute("href"),
+					"/materials?id=mat_home_pending",
+				);
+				assert.equal(document.querySelector('[data-testid="home-material-importing"]'), null);
+				assert.equal(pick.disabled, false);
+				assert.equal(document.querySelector('[role="alert"]'), null);
+				assert.equal(textarea.value, draft);
+
+				mode = "server-error";
+				await dropHomeFiles(window, document, [new File(["bad"], "损坏.pptx", { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" })]);
+				await flush();
+				assert.equal(materialUploads.length, 2);
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /文件已损坏，无法解析/);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+				assert.equal(textarea.value, draft);
+
+				mode = "network";
+				await dropHomeFiles(window, document, [new File(["offline"], "离线资料.pdf", { type: "application/pdf" })]);
+				await flush();
+				assert.equal(materialUploads.length, 3);
+				const networkAlert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(networkAlert, /未确认/);
+				assert.match(networkAlert, /网络连接失败/);
+				assert.match(networkAlert, /核对/);
+				assert.match(networkAlert, /避免重复导入/);
+				assert.equal(document.querySelector('[data-testid="home-material-notice"]'), null);
+				await flush();
+				assert.equal(materialUploads.length, 3, "network failure must not auto-retry or duplicate writes");
+				assert.equal(textarea.value, draft);
+			},
+		);
+	});
+
+	it("first-time state: keeps image drag, screenshot paste and local image selection for direct questions", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, materialUploads, fetchedUrls }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const image = (name: string, type = "image/png") =>
+					new File([new Uint8Array([137, 80, 78, 71])], name, { type });
+
+				await dropHomeFiles(window, document, [image("第一题.png"), image("第二题.jpg", "image/jpeg")]);
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 2);
+				assert.equal(materialUploads.length, 0);
+				assert.equal(textarea.value, draft);
+
+				await act(async () => {
+					textarea.dispatchEvent(Object.assign(new window.Event("paste", { bubbles: true, cancelable: true }), {
+						clipboardData: { files: [image("截图.png")] },
+					}));
+				});
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 3);
+				assert.equal(textarea.value, draft);
+
+				const imageInput = document.querySelector('input[accept="image/png,image/jpeg,image/webp,image/gif"]') as HTMLInputElement;
+				assert.ok(imageInput);
+				Object.defineProperty(imageInput, "files", { configurable: true, value: [image("第四题.png")] });
+				await act(async () => {
+					imageInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+				});
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 4);
+
+				await dropHomeFiles(window, document, [image("第五题.png")]);
+				await flush();
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 4);
+				assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /最多添加 4 张题目图片/);
+				assert.equal(textarea.value, draft);
+				assert.equal(materialUploads.length, 0);
+				assert.equal(fetchedUrls.some((url) => url === "/api/huoran/materials"), false);
+			},
+		);
+	});
+
+	it("first-time suggestions switch pools when toggling teach and practice mode", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document }) => {
+				const practice = [...document.querySelectorAll('[role="radio"]')].find(
+					(el) => el.textContent?.trim() === "刷题",
+				) as HTMLButtonElement | undefined;
+				assert.ok(practice);
+				await act(async () => {
+					practice.click();
+				});
+				const texts = [...document.querySelectorAll('[data-testid="home-suggestion"]')].map(
+					(el) => el.textContent?.trim() ?? "",
+				);
+				assert.equal(texts.length, 3);
+				assert.ok(texts.every((text) => STARTER_SUGGESTIONS.practice.includes(text)));
+			},
+		);
+	});
+
+	it("defaults to 问答 with three compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document }) => {
+				const group = document.querySelector('[role="radiogroup"][aria-label="学习方式"]');
+				assert.ok(group);
+				const options = [...group.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "系统课", "刷题"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false"]);
+				assert.ok(
+					options.every((el) => el.className.includes("min-h-11") && el.className.includes("whitespace-nowrap")),
+					"mode options keep 44px targets and unwrapped labels",
+				);
+				const suggestions = () =>
+					[...document.querySelectorAll('[data-testid="home-suggestion"]')].map(
+						(el) => el.textContent?.trim() ?? "",
+					);
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.teach.includes(text)));
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始问答");
+
+				const first = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => {
+					first.click();
+				});
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				assert.ok(draft.length > 0);
+
+				await act(async () => {
+					options[1]!.click();
+				});
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false"]);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始学习");
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.course.includes(text)));
+
+				await act(async () => {
+					options[2]!.click();
+				});
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始刷题");
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.practice.includes(text)));
+
+				await act(async () => {
+					options[0]!.click();
+				});
+				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.teach.includes(text)));
+			},
+		);
+	});
+
+	it("posts the exact creation body for 问答, 系统课 and 刷题 submissions", async () => {
+		const cases = [
+			{ label: "问答", pool: STARTER_SUGGESTIONS.teach },
+			{ label: "系统课", pool: STARTER_SUGGESTIONS.course },
+			{ label: "刷题", pool: STARTER_SUGGESTIONS.practice },
+		] as const;
+		for (const item of cases) {
+			await withMountedHome(
+				{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+				async ({ document, flush, chatCreationBodies, pushedUrls }) => {
+					if (item.label !== "问答") {
+						const option = [...document.querySelectorAll('[role="radio"]')].find(
+							(el) => el.textContent?.trim() === item.label,
+						) as HTMLButtonElement | undefined;
+						assert.ok(option, `${item.label} option exists`);
+						await act(async () => {
+							option.click();
+						});
+					}
+					const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+					assert.ok(suggestion, `${item.label} suggestion exists`);
+					const title = suggestion.textContent?.trim() ?? "";
+					assert.ok((item.pool as readonly string[]).includes(title));
+					await act(async () => {
+						suggestion.click();
+					});
+					const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+					assert.equal(submit.disabled, false);
+					await act(async () => {
+						submit.click();
+					});
+					await flush();
+					const expected =
+						item.label === "问答"
+							? { title, direct: true }
+							: item.label === "系统课"
+								? { title }
+								: { title, kind: "practice" };
+					assert.deepEqual(chatCreationBodies, [expected]);
+					assert.equal(pushedUrls.at(-1), "/chat/chat_home_1");
+				},
+			);
+		}
+	});
+
+	it("offline creation failure keeps the draft, explains reconnect/delivery, and manual retry still works", async () => {
+		let attempts = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				online: false,
+				chatCreationResponse: async () => {
+					if (++attempts === 1) throw new TypeError("Failed to fetch");
+					return Response.json({ id: "chat_after_reconnect" });
+				},
+			},
+			async ({ document, flush, chatCreationBodies, pushedUrls }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+
+				const alert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(alert, /网络|离线/);
+				assert.match(alert, /重连/);
+				assert.match(alert, /是否已送达/);
+				assert.doesNotMatch(alert, /Failed to fetch|没有打开成功|模型连接/);
+				assert.equal(textarea.value, draft, "draft stays intact after network failure");
+				assert.equal(pushedUrls.length, 0);
+				assert.equal(chatCreationBodies.length, 1, "the failed attempt reached /api/chats once");
+				assert.equal(submit.disabled, false, "manual retry is available after failure");
+
+				(globalThis.navigator as { onLine?: boolean }).onLine = true;
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.equal(chatCreationBodies.length, 2, "one manual retry posts again");
+				assert.equal(pushedUrls.at(-1), "/chat/chat_after_reconnect");
+				assert.equal(document.querySelector('[role="alert"]'), null, "retry success clears the old error");
+			},
+		);
+	});
+
+	it("server refusal at creation is shown instead of being relabeled as a network failure", async () => {
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				chatCreationResponse: () => Response.json({ error: "额度不足，暂时无法创建学习记录。" }, { status: 503 }),
+			},
+			async ({ document, flush }) => {
+				const suggestion = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { suggestion.click(); });
+				const textarea = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = textarea.value;
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+				const alert = document.querySelector('[role="alert"]')?.textContent ?? "";
+				assert.match(alert, /额度不足，暂时无法创建学习记录。/);
+				assert.doesNotMatch(alert, /网络连接失败|离线状态|重连|是否已送达/);
+				assert.equal(textarea.value, draft);
+			},
+		);
+	});
+
+	it("voice input: uses native browser SpeechRecognition without calling server probe", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: true },
+			async ({ document, fetchedUrls }) => {
+				const button = document.querySelector('[data-testid="home-voice-button"]');
+				assert.ok(button);
+				assert.equal(button.getAttribute("data-voice-mode"), "network");
+				assert.ok(button.className.includes("min-h-11") && button.className.includes("min-w-11"));
+				assert.ok(button.querySelector("span")?.className.includes("hidden sm:inline"));
+				assert.match(button.getAttribute("title") ?? "", /联网语音输入.*录音会发送到浏览器的在线语音服务/);
+				assert.equal(
+					fetchedUrls.some((u) => u.includes("/api/stt/token")),
+					false,
+					"native SpeechRecognition should not need Deepgram probe",
+				);
+			},
+		);
+	});
+
+	it("voice input: hides the entry and does not probe unimplemented server dictation when unavailable", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false, sttProbeAvailable: true },
+			async ({ document, fetchedUrls }) => {
+				assert.equal(
+					fetchedUrls.some((u) => u.includes("/api/stt/token")),
+					false,
+					"home must not advertise server dictation that it cannot execute",
+				);
+				assert.equal(document.querySelector('[data-testid="home-voice-button"]'), null);
+				// 降级：隐藏语音后仍可正常输入与提交。
+				assert.ok(document.querySelector('[data-testid="home-composer-input"]'));
+				assert.ok(document.querySelector('[data-testid="home-composer-submit"]'));
+			},
+		);
+	});
+
+	it("voice input: requests processLocally only when confirmed available and starts local recognition directly", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: "local" },
+			async ({ document, speech }) => {
+				const button = document.querySelector('[data-testid="home-voice-button"]') as HTMLButtonElement | null;
+				assert.ok(button);
+				assert.equal(button.getAttribute("data-voice-mode"), "local");
+				assert.deepEqual(LocalFakeSpeechRecognition.availableCalls, [
+					{ langs: ["zh-CN"], processLocally: true },
+				]);
+				await act(async () => {
+					button.click();
+				});
+				assert.equal(document.querySelector('[data-testid="home-voice-consent"]'), null);
+				assert.equal(speech.length, 1);
+				assert.equal(speech[0]?.started, true);
+				assert.equal(speech[0]?.processLocally, true);
+			},
+		);
+	});
+
+	it("voice input: requires explicit consent before network recognition and never claims offline", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: "network" },
+			async ({ document, speech }) => {
+				const button = document.querySelector('[data-testid="home-voice-button"]') as HTMLButtonElement | null;
+				assert.ok(button);
+				assert.equal(button.getAttribute("data-voice-mode"), "network");
+				assert.match(button.getAttribute("aria-label") ?? "", /联网语音/);
+
+				await act(async () => {
+					button.click();
+				});
+				assert.equal(speech.length, 0, "must not start recording before consent");
+				const consent = document.querySelector('[data-testid="home-voice-consent"]');
+				assert.ok(consent);
+				assert.match(consent.textContent ?? "", /会把录音发送到浏览器厂商的在线服务/);
+				assert.match(consent.textContent ?? "", /并非离线识别/);
+
+				const cancel = [...consent.querySelectorAll("button")].find(
+					(el) => el.textContent?.trim() === "取消",
+				) as HTMLButtonElement | undefined;
+				assert.ok(cancel);
+				await act(async () => {
+					cancel.click();
+				});
+				assert.equal(document.querySelector('[data-testid="home-voice-consent"]'), null);
+				assert.equal(speech.length, 0);
+
+				await act(async () => {
+					button.click();
+				});
+				const confirm = [...document.querySelectorAll('[data-testid="home-voice-consent"] button')].find(
+					(el) => el.textContent?.trim() === "同意并开始",
+				) as HTMLButtonElement | undefined;
+				assert.ok(confirm);
+				await act(async () => {
+					confirm.click();
+				});
+				assert.equal(speech.length, 1);
+				assert.equal(speech[0]?.started, true);
+				assert.equal(speech[0]?.processLocally, undefined, "network mode must not set processLocally");
+				assert.equal(document.querySelector('[data-testid="home-voice-consent"]'), null);
+			},
+		);
+	});
+
+	it("returning state: aligns plan/composer/stats, shows due topics and real stats, and omits the stuck card", async () => {
+		const requestedMinutes: string[] = [];
+		const snapshot30 = makeSnapshot({
+			minutes: 30,
+			courses: [{ id: "c1", title: "高等数学", goal: "夯实基础", minutes: 30, createdAt: 1 }],
+			topics: [
+				{
+					id: "topic_chain",
+					courseId: "c1",
+					title: "复合函数链式法则",
+					stage: "guided",
+					dueAt: Date.now() - 10_000,
+					attempts: 2,
+					independentCorrect: 0,
+					activeErrors: 2,
+					reason: "有 2 道未订正错题",
+					prerequisites: [],
+				},
+				{
+					id: "topic_prob",
+					courseId: "c1",
+					title: "条件概率",
+					stage: "guided",
+					dueAt: Date.now() - 20_000,
+					attempts: 1,
+					independentCorrect: 0,
+					activeErrors: 1,
+					reason: "错题待订正",
+					prerequisites: [],
+				},
+				{
+					id: "topic_guided_short",
+					courseId: "c1",
+					title: "引导短时",
+					stage: "guided",
+					dueAt: Date.now() - 30_000,
+					attempts: 1,
+					independentCorrect: 0,
+					activeErrors: 0,
+					reason: "短时练习",
+					prerequisites: [],
+				},
+				{
+					id: "topic_independent_short",
+					courseId: "c1",
+					title: "独立短时",
+					stage: "independent",
+					dueAt: Date.now() - 35_000,
+					attempts: 2,
+					independentCorrect: 1,
+					activeErrors: 0,
+					reason: "下一次变式",
+					prerequisites: [],
+				},
+			],
+			plan: [
+				{
+					topicId: "topic_chain",
+					title: "复合函数链式法则",
+					kind: "repair",
+					reason: "先攻克近期错题",
+					minutes: 15,
+				},
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 2,
+				correctedToday: 1,
+				due: 2,
+				openErrors: 2,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		});
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					requestedMinutes.push(url);
+					const mins = Number(new URL(url, "http://localhost").searchParams.get("minutes") ?? "30");
+					return Response.json({ ...snapshot30, minutes: mins });
+				},
+			},
+			async ({ document, flush }) => {
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				// 继续学习与今日计划存在，且统计区位于下方。
+				const continueSec = document.querySelector('[data-testid="home-continue-section"]');
+				const planSec = document.querySelector('[data-testid="home-plan-section"]');
+				const statsSec = document.querySelector('[data-testid="home-stats-section"]');
+				assert.ok(continueSec && planSec && statsSec);
+				const mainHtml = document.querySelector("main")?.innerHTML ?? "";
+				assert.ok(
+					mainHtml.indexOf('data-testid="home-continue-section"') < mainHtml.indexOf('data-testid="home-stats-section"')
+						&& mainHtml.indexOf('data-testid="home-plan-section"') < mainHtml.indexOf('data-testid="home-stats-section"'),
+					"stats section must come after continue and plan sections",
+				);
+
+				// 计划任务与未排期到期知识点都带上当前实际时间预算，同一题不能在两处重复。
+				const planLink = planSec.querySelector('a[href="/review?topic=topic_chain&minutes=30"]');
+				assert.ok(planLink, "plan task links to /review?topic=...&minutes=...");
+				const startLink = document.querySelector('[data-testid="home-plan-start"]');
+				assert.equal(startLink?.getAttribute("href"), "/review?topic=topic_chain&minutes=30");
+				assert.match(startLink?.textContent ?? "", /开始 · 15 分钟/);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=30",
+				);
+				const dueSection = document.querySelector('[data-testid="home-due-section"]');
+				const dueLink = dueSection?.querySelector('a[href="/review?topic=topic_prob&minutes=30"]');
+				assert.ok(dueLink, "unplanned due topic links keep the selected minutes");
+				assert.equal(
+					dueSection?.querySelector('a[href="/review?topic=topic_chain&minutes=30"]'),
+					null,
+					"planned topic must not repeat in due/mistake list",
+				);
+				assert.equal(document.querySelectorAll('a[href="/review?topic=topic_chain&minutes=30"]').length, 1);
+				assert.equal(document.querySelector('a[href="/review?topic=topic_guided_short&minutes=30"]'), null);
+				assert.equal(document.querySelector('a[href="/review?topic=topic_independent_short&minutes=30"]'), null);
+				assert.match(document.querySelector('[data-testid="home-due-section"]')?.textContent ?? "", /待纠错/);
+
+				// 可用时间包含 10 分钟并保持原选项。
+				assert.deepEqual(
+					[...document.querySelectorAll('[data-testid="home-time-selector"] button')].map((el) => el.textContent?.trim()),
+					TIME_BUDGET_OPTIONS.map((mins) => `${mins} 分钟`),
+				);
+
+				// 去掉独立“待攻克卡点”卡；统计改为真实学习字段，不再出现旧的学习次数/已记录强项/窗口内。
+				assert.equal(document.querySelector('[data-testid="home-stuck-section"]'), null);
+				assert.doesNotMatch(document.querySelector("main")?.textContent ?? "", /待攻克卡点|记录置信度|学习次数|已记录强项|窗口内/);
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "0 / 0");
+				const statsText = statsSec.textContent ?? "";
+				for (const label of ["今天独立订正", "7 天新增掌握", "待复习", "7 天活跃天数", "今日新掌握", "延迟复习答对"]) {
+					assert.ok(statsText.includes(label), `stats must present ${label}`);
+				}
+				assert.equal(statsSec.getAttribute("aria-describedby"), "home-stats-scope-note");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /近 7 个自然日/);
+
+				// 三块内容统一在 740px 列内对齐，计划与统计是平铺区块而非悬浮卡（不叠加阴影）。
+				assert.ok(statsSec.parentElement?.className.includes("max-w-[740px]"), "stats shares the 740px aligned column");
+				assert.ok(planSec.className.includes("flex flex-col") && !planSec.className.includes("shadow-"), "plan is flat, not a floating card");
+				assert.equal(statsSec.className.includes("shadow-"), false, "stats is flat, not a floating card");
+
+				// 点击时间选择 15 分钟会继续请求 view=home 并传 minutes=15。
+				assert.ok(
+					requestedMinutes.every((url) => new URL(url, "http://localhost").searchParams.get("view") === "home"),
+					`all home requests must keep view=home, got ${JSON.stringify(requestedMinutes)}`,
+				);
+				const btn15 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
+					(el) => el.textContent?.includes("15 分钟"),
+				) as HTMLButtonElement | undefined;
+				assert.ok(btn15);
+				await act(async () => {
+					btn15.click();
+				});
+				await flush();
+				const refreshed = requestedMinutes.find((url) => url.includes("minutes=15"));
+				assert.ok(refreshed, `expected minutes=15 request, got ${JSON.stringify(requestedMinutes)}`);
+				assert.equal(new URL(refreshed, "http://localhost").searchParams.get("view"), "home");
+				// 切换时间后，计划任务与「完整计划」入口同步带上新的预算。
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=topic_chain&minutes=15",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=15",
+				);
+			},
+		);
+	});
+
+	it("returning slim snapshot: reads view=home payload without question banks and shows per-course mistakes", async () => {
+		const requested: string[] = [];
+		const slim = makeHomeSnapshot({
+			minutes: 30,
+			courses: [{ id: "c1", title: "高等数学", goal: "", minutes: 30, createdAt: 1 }],
+			topics: [
+				{ id: "topic_chain", courseId: "c1", title: "复合函数链式法则", stage: "guided", dueAt: Date.now() - 10_000, attempts: 2, independentCorrect: 0, activeErrors: 2, reason: "有 2 道未订正错题", prerequisites: [] },
+			],
+			plan: [
+				{ topicId: "topic_chain", title: "复合函数链式法则", kind: "repair", reason: "先攻克近期错题", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 2,
+				correctedToday: 1,
+				due: 1,
+				openErrors: 2,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { c1: 2 },
+		});
+		assert.equal("questions" in slim, false);
+		assert.equal("mistakes" in slim, false);
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					requested.push(url);
+					return Response.json(slim);
+				},
+			},
+			async ({ document }) => {
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				assert.ok(requested[0]?.includes("view=home"), "first request asks for the slim home view");
+				assert.equal(document.querySelector('[data-testid="home-plan-error"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=topic_chain&minutes=30"]'));
+				const mistakeLink = [...document.querySelectorAll('a[href="/mistakes"]')].find(
+					(el) => /错题本 \(2\)/.test(el.textContent ?? ""),
+				);
+				assert.ok(mistakeLink, "plan card uses openErrorsByCourse count for the mistake book link");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+			},
+		);
+	});
+
+	it("returning without recent chats: leads with next executable task, removes empty continue card, offers 10 minutes, and keeps composer/stats after", async () => {
+		const requestedMinutes: string[] = [];
+		const baseSnapshot = makeSnapshot({
+			minutes: 30,
+			courses: [{ id: "c1", title: "高等数学", goal: "", minutes: 30, createdAt: 1 }],
+			topics: [
+				{
+					id: "topic_chain",
+					courseId: "c1",
+					title: "复合函数链式法则",
+					stage: "guided",
+					dueAt: Date.now() - 10_000,
+					attempts: 2,
+					independentCorrect: 0,
+					activeErrors: 2,
+					reason: "有 2 道未订正错题",
+					prerequisites: [],
+				},
+				{
+					id: "topic_prob",
+					courseId: "c1",
+					title: "条件概率",
+					stage: "guided",
+					dueAt: Date.now() - 20_000,
+					attempts: 1,
+					independentCorrect: 0,
+					activeErrors: 1,
+					reason: "待复习",
+					prerequisites: [],
+				},
+			],
+			plan: [
+				{ topicId: "topic_chain", title: "复合函数链式法则", kind: "repair", reason: "先攻克近期错题", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 2,
+				openErrors: 2,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		});
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					requestedMinutes.push(url);
+					const mins = Number(new URL(url, "http://localhost").searchParams.get("minutes") ?? "30");
+					return Response.json({ ...baseSnapshot, minutes: mins });
+				},
+			},
+			async ({ document, flush }) => {
+				const main = document.querySelector("main");
+				assert.equal(main?.getAttribute("data-home-mode"), "returning");
+				assert.equal(document.querySelector('[data-testid="home-continue-section"]'), null, "empty continue card removed");
+				assert.doesNotMatch(main?.textContent ?? "", /暂无最近会话/);
+
+				const next = document.querySelector('[data-testid="home-plan-next"]');
+				const start = document.querySelector('[data-testid="home-plan-start"]');
+				assert.ok(next && start);
+				assert.match(next.textContent ?? "", /复合函数链式法则/);
+				assert.equal(start.getAttribute("href"), "/review?topic=topic_chain&minutes=30");
+				assert.match(start.textContent ?? "", /开始 · 15 分钟/);
+
+				const mainHtml = main?.innerHTML ?? "";
+				const planIndex = mainHtml.indexOf('data-testid="home-plan-section"');
+				const composerIndex = mainHtml.indexOf('data-testid="home-composer-input"');
+				const dueIndex = mainHtml.indexOf('data-testid="home-due-section"');
+				const statsIndex = mainHtml.indexOf('data-testid="home-stats-section"');
+				assert.ok(planIndex >= 0 && composerIndex > planIndex, "next task must come before composer");
+				assert.ok(dueIndex > composerIndex, "due/mistake section follows composer");
+				assert.ok(statsIndex > dueIndex, "stats move below due/mistake section");
+
+				const due = document.querySelector('[data-testid="home-due-section"]');
+				assert.ok(due?.querySelector('a[href="/review?topic=topic_prob&minutes=30"]'));
+				assert.equal(due?.querySelector('a[href="/review?topic=topic_chain&minutes=30"]'), null);
+
+				assert.ok(TIME_BUDGET_OPTIONS.includes(10));
+				const btn10 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
+					(el) => el.textContent?.trim() === "10 分钟",
+				) as HTMLButtonElement | undefined;
+				assert.ok(btn10, "10-minute option is selectable");
+				await act(async () => {
+					btn10.click();
+				});
+				await flush();
+				assert.ok(
+					requestedMinutes.some((u) => u.includes("minutes=10")),
+					`expected minutes=10 request, got ${JSON.stringify(requestedMinutes)}`,
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=topic_chain&minutes=10",
+				);
+			},
+		);
+	});
+
+	it("returning chat-only state: reports real 7-day active days, not all-time chat count as study times", async () => {
+		const now = new Date("2026-12-27T08:00:00.000Z");
+		const dashboard = buildHomeDashboard({
+			chats: [
+				{
+					id: "chat_recent",
+					title: "昨天的导数问题",
+					kind: "teach",
+					createdAt: "2026-12-27T06:00:00.000Z",
+					updatedAt: "2026-12-27T07:00:00.000Z",
+					messageCount: 1,
+					messageTimestamps: [Date.parse("2026-12-27T07:00:00.000Z")],
+				},
+				{
+					id: "chat_old",
+					title: "上个月的旧对话",
+					kind: "teach",
+					createdAt: "2026-11-01T07:00:00.000Z",
+					updatedAt: "2026-11-01T08:00:00.000Z",
+					messageCount: 3,
+					messageTimestamps: [
+						Date.parse("2026-11-01T07:30:00.000Z"),
+						Date.parse("2026-11-01T07:45:00.000Z"),
+						Date.parse("2026-11-01T08:00:00.000Z"),
+					],
+				},
+			],
+			memory: emptyLearnerMemory(now.toISOString()),
+			handbooks: [],
+			now,
+			timeZone: "UTC",
+		});
+		assert.equal(dashboard.counts.totalSessions, 2);
+		assert.equal(dashboard.counts.activeDaysCount, 1);
+		await withMountedHome(
+			{
+				dashboard,
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeSnapshot()),
+			},
+			async ({ document }) => {
+				const main = document.querySelector("main");
+				assert.equal(main?.getAttribute("data-home-mode"), "returning");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "0");
+				assert.doesNotMatch(main?.textContent ?? "", /学习次数|已记录强项|窗口内/);
+				const chart = document.querySelector('[data-testid="home-stats-section"] svg[role="img"]');
+				assert.equal(chart?.getAttribute("aria-label"), "近 7 日对话与作答活动分布");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /真实对话与作答/);
+			},
+		);
+	});
+
+	it("returning stats: exposes masteredToday, delayed review accuracy and metric definitions", async () => {
+		const snapshot = makeSnapshot({
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 4,
+				correctedToday: 2,
+				due: 3,
+				openErrors: 1,
+				delayedCorrect: 3,
+				delayedTotal: 5,
+			},
+		});
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(snapshot),
+			},
+			async ({ document }) => {
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "4");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "3");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "3 / 5");
+				const statsSec = document.querySelector('[data-testid="home-stats-section"]');
+				assert.equal(statsSec?.getAttribute("aria-describedby"), "home-stats-scope-note");
+				assert.match(document.querySelector('[data-testid="home-rhythm-summary"]')?.textContent ?? "", /延迟复习/);
+				const labels = [...document.querySelectorAll('[data-testid="home-stats-section"] dt')];
+				for (const label of ["今天独立订正", "7 天新增掌握", "待复习", "7 天活跃天数", "今日新掌握", "延迟复习答对"]) {
+					const node = labels.find((el) => el.textContent?.trim() === label);
+					assert.ok(node?.getAttribute("title"), `${label} keeps its definition hint`);
+				}
+				const dueHint = labels.find((el) => el.textContent?.trim() === "待复习")?.getAttribute("title") ?? "";
+				assert.match(dueHint, /延迟复习/);
+				assert.match(dueHint, /不含短时学习步骤与待订正错题/);
+			},
+		);
+	});
+
+	it("returning state counterexamples: pending or failed learning API never misreports empty tasks", async () => {
+		// 反例 1：接口处于未返回（挂起）状态，不能误报无任务。
+		let resolvePending!: (res: Response) => void;
+		const pendingPromise = new Promise<Response>((resolve) => {
+			resolvePending = resolve;
+		});
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: () => pendingPromise,
+			},
+			async ({ document }) => {
+				assert.ok(document.querySelector('[data-testid="home-plan-loading"]'));
+				assert.equal(document.querySelector('[data-testid="home-plan-empty"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-loading"]'), "stats keeps an honest loading state");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-active-days"]')?.textContent?.trim(), "1");
+				resolvePending(Response.json(makeSnapshot()));
+			},
+		);
+
+		// 反例 2：接口返回 500 错误，必须显示错误与重试，绝不误报无任务。
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => new Response("Internal Error", { status: 500 }),
+			},
+			async ({ document }) => {
+				assert.ok(document.querySelector('[data-testid="home-plan-error"]'));
+				assert.equal(document.querySelector('[data-testid="home-plan-empty"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-error"]'), "stats never fabricates zeros on failure");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
+			},
+		);
+
+		// 反例 3：切换时长失败时保留原有计划并给出错误提示，不丢失已加载计划。
+		let calls = 0;
+		const readySnap = makeSnapshot({
+			minutes: 30,
+			courses: [{ id: "c1", title: "高等数学", goal: "", minutes: 30, createdAt: 1 }],
+			plan: [{ topicId: "t1", title: "洛必达法则", kind: "review", reason: "到期复习", minutes: 15 }],
+		});
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => {
+					calls += 1;
+					if (calls === 1) return Response.json(readySnap);
+					return new Response("Upstream Timeout", { status: 503 });
+				},
+			},
+			async ({ document, flush }) => {
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1&minutes=30"]'));
+				const btn45 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
+					(el) => el.textContent?.includes("45 分钟"),
+				) as HTMLButtonElement | undefined;
+				assert.ok(btn45);
+				await act(async () => {
+					btn45.click();
+				});
+				await flush();
+				assert.ok(document.querySelector('[data-testid="home-plan-refresh-error"]'));
+				assert.ok(document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t1&minutes=30"]'));
+			},
+		);
+
+		// 反例 4：精简响应缺少 openErrorsByCourse（且非旧版全量）按格式异常处理，不误报空任务。
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json({
+					courses: [],
+					topics: [],
+					plan: [],
+					minutes: 30,
+					date: "2026-12-27",
+					stats: makeHomeSnapshot().stats,
+				}),
+			},
+			async ({ document }) => {
+				assert.ok(document.querySelector('[data-testid="home-plan-error"]'));
+				assert.equal(document.querySelector('[data-testid="home-plan-empty"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-error"]'));
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
+			},
+		);
+	});
+
+	it("exam slim snapshot: scopes open errors via openErrorsByCourse and keeps view=home on scoped refetch", async () => {
+		const mathFinal = { id: "math-final", title: "高等数学期末冲刺", goal: "稳过 85 分", examDate: "2027-01-08", minutes: 45, createdAt: 1 };
+		const probMid = { id: "prob-mid", title: "概率论小测", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const globalSlim = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathFinal, probMid],
+			topics: [
+				{ id: "t2", courseId: "math-final", title: "分部积分", stage: "guided", attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "符号易错", prerequisites: [] },
+				{ id: "other-topic", courseId: "prob-mid", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 4, reason: "其他课程", prerequisites: [] },
+			],
+			plan: [
+				{ topicId: "other-topic", title: "条件概率", kind: "repair", reason: "其他课程", minutes: 15 },
+				{ topicId: "t2", title: "分部积分", kind: "repair", reason: "优先攻克错题", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 3,
+				masteredWeek: 9,
+				correctedToday: 4,
+				due: 6,
+				openErrors: 4,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { "math-final": 1, "prob-mid": 3 },
+		});
+		const scopedSlim = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathFinal],
+			topics: [globalSlim.topics[0]!],
+			plan: [globalSlim.plan[1]!],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 2,
+				correctedToday: 1,
+				due: 1,
+				openErrors: 1,
+				delayedCorrect: 2,
+				delayedTotal: 3,
+			},
+			openErrorsByCourse: { "math-final": 1 },
+		});
+		assert.equal("questions" in globalSlim, false);
+		assert.equal("mistakes" in globalSlim, false);
+		const requests: string[] = [];
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					requests.push(url);
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "math-final") return Response.json(scopedSlim);
+					return Response.json(globalSlim);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				const scoped = requests.find((url) => url.includes("courseId=math-final"));
+				assert.ok(scoped, "exam mode still refetches the course-scoped snapshot");
+				assert.equal(new URL(scoped, "http://localhost").searchParams.get("view"), "home");
+				const mistakesLink = document.querySelector('[data-testid="home-exam-mistakes-link"]');
+				assert.match(mistakesLink?.textContent ?? "", /错题本 \(1\)/, "only the active exam course open errors are shown");
+				assert.doesNotMatch(mistakesLink?.textContent ?? "", /\(3\)|\(4\)/);
+				assert.doesNotMatch(document.querySelector('[data-testid="home-exam-tasks"]')?.textContent ?? "", /条件概率/);
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+			},
+		);
+	});
+
+	it("exam state: shows real examDate countdown, mastery progress, 3 priority tasks, complete plan, exam simulation and /mistakes", async () => {
+		const examSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [
+				{
+					id: "math-final",
+					title: "高等数学期末冲刺",
+					goal: "稳过 85 分",
+					examDate: "2027-01-08",
+					minutes: 45,
+					createdAt: 1,
+				},
+				{
+					id: "prob-mid",
+					title: "概率论小测",
+					goal: "",
+					examDate: "2027-02-01",
+					minutes: 30,
+					createdAt: 2,
+				},
+			],
+			topics: [
+				{ id: "t1", courseId: "math-final", title: "泰勒展开", stage: "mastered", attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "t2", courseId: "math-final", title: "分部积分", stage: "guided", attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "符号易错", prerequisites: [] },
+				{ id: "t3", courseId: "math-final", title: "级数收敛判别", stage: "exploring", attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "待练习", prerequisites: [] },
+				{ id: "t4", courseId: "math-final", title: "微分方程", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] },
+				{ id: "other-topic", courseId: "prob-mid", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 4, reason: "其他课程", prerequisites: [] },
+			],
+			mistakes: [
+				makeMistake("t2", "exam-q1"),
+				makeMistake("other-topic", "other-q1"),
+				makeMistake("other-topic", "other-q2"),
+			],
+			plan: [
+				{ topicId: "other-topic", title: "条件概率", kind: "repair", reason: "其他课程不应出现", minutes: 15 },
+				{ topicId: "t2", title: "分部积分", kind: "repair", reason: "优先攻克错题", minutes: 15 },
+				{ topicId: "t3", title: "级数收敛判别", kind: "review", reason: "高频考点", minutes: 15 },
+				{ topicId: "t4", title: "微分方程", kind: "learn", reason: "尚未覆盖", minutes: 15 },
+				{ topicId: "t1", title: "泰勒展开", kind: "variant", reason: "超出三项应截断", minutes: 10 },
+			],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 2,
+				openErrors: 3,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+		});
+		const scopedStats = {
+			masteredToday: 1,
+			masteredWeek: 2,
+			correctedToday: 1,
+			due: 1,
+			openErrors: 1,
+			delayedCorrect: 2,
+			delayedTotal: 3,
+		};
+		const scopedSnapshot = makeSnapshot({
+			...examSnapshot,
+			courses: examSnapshot.courses.filter((course) => course.id === "math-final"),
+			topics: examSnapshot.topics.filter((topic) => topic.courseId === "math-final"),
+			mistakes: examSnapshot.mistakes.filter((mistake) =>
+				examSnapshot.topics.some((topic) => topic.id === mistake.question.topicId && topic.courseId === "math-final"),
+			),
+			plan: examSnapshot.plan.filter((task) =>
+				examSnapshot.topics.some((topic) => topic.id === task.topicId && topic.courseId === "math-final"),
+			),
+			// 在真实接口语义下按 courseId 返回裁剪后的考试课程快照。
+			stats: scopedStats,
+		});
+		let scopedRequests = 0;
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId) {
+						assert.equal(courseId, "math-final");
+						scopedRequests += 1;
+						return Response.json(scopedSnapshot);
+					}
+					return Response.json(examSnapshot);
+				},
+			},
+			async ({ document, flush, fetchedUrls }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-countdown"]')?.textContent?.trim(),
+					"距离考试 12 天",
+				);
+				assert.match(
+					document.querySelector('[data-testid="home-exam-progress"]')?.textContent ?? "",
+					/已掌握 1 \/ 4 个知识点.*25%/,
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-sim-link"]')?.getAttribute("href"),
+					"/review?mode=exam&course=math-final&minutes=30",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-courses-link"]')?.getAttribute("href"),
+					"/review?course=math-final&minutes=30",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-mistakes-link"]')?.getAttribute("href"),
+					"/mistakes",
+				);
+
+				const taskLinks = [...document.querySelectorAll('[data-testid="home-exam-tasks"] ol a')];
+				assert.equal(taskLinks.length, 3, "exam mode shows at most 3 priority tasks");
+				assert.deepEqual(
+					taskLinks.map((a) => a.getAttribute("href")),
+					[
+						"/review?topic=t2&minutes=30&course=math-final",
+						"/review?topic=t3&minutes=30&course=math-final",
+						"/review?topic=t4&minutes=30&course=math-final",
+					],
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-tasks"] h2')?.textContent?.trim(),
+					"三项优先任务",
+				);
+				assert.doesNotMatch(
+					document.querySelector('[data-testid="home-exam-tasks"]')?.textContent ?? "",
+					/条件概率/,
+					"other course task must never enter exam priority tasks",
+				);
+				assert.match(
+					document.querySelector('[data-testid="home-exam-mistakes-link"]')?.textContent ?? "",
+					/错题本 \(1\)/,
+					"exam mistakes count only includes the active exam course",
+				);
+
+				// 考试态统计只展示带 courseId 拉取后的本课程快照，不串用其他课程数字。
+				assert.ok(scopedRequests >= 1, "exam mode refetches scoped snapshot");
+				assert.ok(fetchedUrls.some((url) => url.includes("courseId=math-final")), "scoped request carries courseId");
+				const statsSec = document.querySelector('[data-testid="home-stats-section"]');
+				assert.equal(statsSec?.getAttribute("aria-label"), "当前考试课程学习统计");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "2 / 3");
+				assert.match(statsSec?.textContent ?? "", /仅统计当前考试课程/);
+			},
+		);
+	});
+
+	it("exam scope: pending course-scoped snapshot never flashes other-course stats", async () => {
+		const globalSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [
+				{ id: "exam-course", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 },
+				{ id: "other-course", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 },
+			],
+			topics: [
+				{ id: "exam-topic", courseId: "exam-course", title: "特征值", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+				{ id: "other-topic", courseId: "other-course", title: "条件概率", stage: "guided", dueAt: 100, attempts: 1, independentCorrect: 0, activeErrors: 1, reason: "", prerequisites: [] },
+			],
+			stats: {
+				masteredToday: 6,
+				masteredWeek: 7,
+				correctedToday: 5,
+				due: 9,
+				openErrors: 8,
+				delayedCorrect: 4,
+				delayedTotal: 9,
+			},
+		});
+		const scopedSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [globalSnapshot.courses[0]!],
+			topics: [globalSnapshot.topics[0]!],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 2,
+				correctedToday: 1,
+				due: 1,
+				openErrors: 1,
+				delayedCorrect: 2,
+				delayedTotal: 3,
+			},
+		});
+		let resolveScoped!: (res: Response) => void;
+		const pending = new Promise<Response>((resolve) => {
+			resolveScoped = resolve;
+		});
+		let scopedUrl = "";
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "exam-course") {
+						scopedUrl = url;
+						return pending;
+					}
+					assert.equal(courseId, null);
+					return Response.json(globalSnapshot);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				assert.ok(scopedUrl.includes("courseId=exam-course"), "scoped request fired for active exam course");
+				assert.ok(document.querySelector('[data-testid="home-stats-loading"]'));
+				assert.match(document.querySelector('[data-testid="home-stats-loading"]')?.textContent ?? "", /当前考试课程/);
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "—");
+				assert.doesNotMatch(document.querySelector('[data-testid="home-stats-section"]')?.textContent ?? "", /1 \/ 2|2 \/ 3/);
+				resolveScoped(Response.json(scopedSnapshot));
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "2 / 3");
+			},
+		);
+	});
+
+	it("home plan handoff carries backend question, encoded id, non-preset minutes and no-question link", async () => {
+		const snapshot = makeHomeSnapshot({
+			minutes: 25,
+			date: "2026-12-27",
+			courses: [
+				{ id: "c1", title: "微积分", goal: "", minutes: 25, createdAt: 1 },
+				{ id: "c2", title: "线性代数", goal: "", minutes: 25, createdAt: 2 },
+			],
+			topics: [
+				{ id: "t1", courseId: "c1", title: "平均速度", stage: "guided", attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "先订正错题", prerequisites: [] },
+				{ id: "t3", courseId: "c2", title: "线性无关", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "开始学习", prerequisites: [] },
+			],
+			plan: [
+				{ topicId: "t1", title: "平均速度", kind: "repair", reason: "先订正第一题", minutes: 5, questionId: "q_first" },
+				{ topicId: "t1", title: "平均速度", kind: "check", reason: "后端指定第二题", minutes: 5, questionId: "q/2 题" },
+				{ topicId: "t3", title: "线性无关", kind: "learn", reason: "暂无题，可现场生成", minutes: 15 },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 1,
+				openErrors: 1,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { c1: 1, c2: 0 },
+		});
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(snapshot),
+			},
+			async ({ document }) => {
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-start"]')?.getAttribute("href"),
+					"/review?topic=t1&question=q_first&minutes=25",
+				);
+				const secondTask = document.querySelector(
+					'[data-testid="home-plan-list"] a[href="/review?topic=t1&question=q%2F2%20%E9%A2%98&minutes=25"]',
+				);
+				assert.ok(secondTask, "后端指定的第二题需按题号编码原样传到复习页");
+				const noQuestion = document.querySelector('[data-testid="home-plan-list"] a[href="/review?topic=t3&minutes=25"]');
+				assert.ok(noQuestion, "无题任务仍保留可执行的知识点入口");
+				assert.equal(
+					new URL(noQuestion.getAttribute("href") ?? "", "http://localhost").searchParams.has("question"),
+					false,
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-plan-full-link"]')?.getAttribute("href"),
+					"/review?minutes=25",
+				);
+			},
+		);
+	});
+
+	it("exam plan with a single task matches its heading and preserves exam course and minutes in links", async () => {
+		const examCourse = { id: "exam-c", title: "线代期末", goal: "", examDate: "2027-01-05", minutes: 25, createdAt: 1 };
+		const otherCourse = { id: "other-c", title: "概率期末", goal: "", examDate: "2027-02-01", minutes: 30, createdAt: 2 };
+		const examTopic = { id: "e1", courseId: "exam-c", title: "特征值", stage: "guided" as const, attempts: 2, independentCorrect: 0, activeErrors: 1, reason: "优先订正", prerequisites: [] };
+		const otherTopic = { id: "o1", courseId: "other-c", title: "条件概率", stage: "guided" as const, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "其他课程", prerequisites: [] };
+		const globalSnapshot = makeHomeSnapshot({
+			minutes: 25,
+			date: "2026-12-27",
+			courses: [examCourse, otherCourse],
+			topics: [examTopic, otherTopic],
+			plan: [
+				{ topicId: "o1", title: "条件概率", kind: "repair", reason: "不应出现", minutes: 5, questionId: "q-other" },
+				{ topicId: "e1", title: "特征值", kind: "repair", reason: "本课任务", minutes: 10, questionId: "q/题 2" },
+			],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 1,
+				correctedToday: 0,
+				due: 2,
+				openErrors: 1,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { "exam-c": 1, "other-c": 0 },
+		});
+		const scopedSnapshot = {
+			...globalSnapshot,
+			courses: [examCourse],
+			topics: [examTopic],
+			plan: [globalSnapshot.plan[1]!],
+			openErrorsByCourse: { "exam-c": 1 },
+		};
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					return Response.json(courseId ? scopedSnapshot : globalSnapshot);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				const heading = document.querySelector('[data-testid="home-exam-tasks"] h2');
+				assert.equal(heading?.textContent?.trim(), "一项优先任务");
+				assert.doesNotMatch(heading?.textContent ?? "", /三项/);
+				const taskLinks = [...document.querySelectorAll('[data-testid="home-exam-tasks"] ol a')];
+				assert.deepEqual(
+					taskLinks.map((link) => link.getAttribute("href")),
+					["/review?topic=e1&question=q%2F%E9%A2%98%202&minutes=25&course=exam-c"],
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-courses-link"]')?.getAttribute("href"),
+					"/review?course=exam-c&minutes=25",
+				);
+				assert.equal(
+					document.querySelector('[data-testid="home-exam-sim-link"]')?.getAttribute("href"),
+					"/review?mode=exam&course=exam-c&minutes=25",
+				);
+			},
+		);
+	});
+
+	it("refreshes dashboard with local timeZone when GET /api/huoran/dashboard responds", async () => {
+		const refreshed = activeDashboard();
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				dashboardResponse: async () => Response.json({ dashboard: refreshed, profileName: "林同学" }),
+				learningResponse: async () => Response.json(makeSnapshot()),
+			},
+			async ({ document, fetchedUrls }) => {
+				assert.ok(fetchedUrls.some((u) => u.startsWith("/api/huoran/dashboard?timeZone=")));
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				assert.match(document.body.textContent ?? "", /林同学/);
+			},
+		);
+	});
+});

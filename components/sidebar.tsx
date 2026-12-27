@@ -6,13 +6,33 @@ import { usePathname, useRouter } from "next/navigation";
 import { MenuShell } from "@/components/menu-shell";
 import { DeleteFolderDialog, DeleteSessionDialog, folderDeleteCopy, type DeleteDialogCopy } from "@/components/delete-session-dialog";
 import type { ChatDeleteMode, ThemeMode } from "@/src/core";
-import { DumbbellIcon, FolderPlusIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, PlusIcon, SearchIcon, SettingsIcon } from "lucide-react";
-import { ActivitySection } from "@/components/activity-dock";
+import {
+	BookOpenIcon,
+	BrainIcon,
+	ChevronDownIcon,
+	ChevronRightIcon,
+	ClipboardCheckIcon,
+	DumbbellIcon,
+	FileTextIcon,
+	FolderOpenIcon,
+	FolderPlusIcon,
+	HomeIcon,
+	NetworkIcon,
+	NotebookPenIcon,
+	PanelLeftCloseIcon,
+	PanelLeftOpenIcon,
+	PlusIcon,
+	RotateCcwIcon,
+	SearchIcon,
+	SettingsIcon,
+	XIcon,
+} from "lucide-react";
+import { ActivitySection, toBlobs, useActivity } from "@/components/activity-dock";
 import { CoverageMenuBlock } from "@/components/extraction-coverage";
-import { LhMark } from "@/components/lh-mark";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts";
-import { SettingsDialogProvider, useSettingsDialog } from "@/components/settings/settings-dialog.tsx";
+import { SettingsDialogProvider } from "@/components/settings/settings-dialog-provider.tsx";
+import { useSettingsDialog } from "@/components/settings/settings-dialog-context.tsx";
 import { Hint } from "@/components/ui/hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,8 +51,22 @@ import { PluginWidgets } from "@/components/plugins";
 import { PluginSidebarActions } from "@/components/plugin-chrome";
 import { HostContentRootContext, HostRouteLifetimeProvider } from "@/components/host-content-root";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
-import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
+import { InteractionLayersProvider, useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
+import { HuoranBrand } from "@/components/huoran/brand";
+import { HuoranThemeToggle } from "@/components/huoran/theme-toggle";
+import {
+	isLearningToolPath,
+	isNavRouteActive,
+	LEARNING_TOOL_LINKS,
+	OPEN_LEARNING_TOOLS_EVENT,
+	PRIMARY_NAV_ITEMS,
+	type LearningToolHref,
+	type OpenLearningToolsDetail,
+	type PrimaryNavHref,
+} from "@/components/huoran/navigation";
+import { CommandPalette, openCommandPalette } from "@/components/command-palette";
+import { useFormatBinding } from "@/components/shortcut-label";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -46,7 +80,7 @@ const STORAGE_KEY = "lh:sidebar-open";
 /*
  * Narrow-window behavior (owner, 2026-09-17): below SIDEBAR_AUTOCLOSE the
  * sidebar would squeeze the page below the 640px window floor (the two
- * numbers compose: 640 + 288 sidebar = 928), so it auto-closes — and
+ * numbers compose: 640 + 224 sidebar = 864), so it auto-closes — and
  * auto-RESTORES when the window widens again (owner choice: the sidebar
  * pops back, not a manual re-open). The whole behavior is one expression:
  * rendered = pref && !narrow, where pref is the persisted user choice.
@@ -62,7 +96,7 @@ const STORAGE_KEY = "lh:sidebar-open";
 import type { ChatGPTControlBridge, NativeSubscriptionControlBridge } from "@/src/core";
 import type { UpdateState } from "@/components/settings/update-settings.tsx";
 import { FilePathDropZone } from "@/components/file-path-drop-zone";
-const SIDEBAR_AUTOCLOSE = 928;
+const SIDEBAR_AUTOCLOSE = 864;
 
 // Module scope, guarded for SSR (the server has no navigator).
 const IS_ELECTRON = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
@@ -104,10 +138,11 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; overlay: boolean; toggle: () => void }>({
+const SidebarContext = createContext<{ open: boolean; overlay: boolean; toggle: () => void; close: () => void }>({
 	open: false,
 	overlay: false,
 	toggle: () => {},
+	close: () => {},
 });
 
 export function useSidebar() {
@@ -153,9 +188,10 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 
 		const stored = localStorage.getItem(STORAGE_KEY);
 		const narrowNow = window.innerWidth < SIDEBAR_AUTOCLOSE;
-		// Default: open on a wide first visit. A narrow browser starts closed
-		// so the page itself stays readable; the student can still open it.
-		setOpen(stored === null ? !narrowNow || IS_ELECTRON : stored === "1");
+		// Default: open on a wide first visit. A narrow browser always starts
+		// closed so the page stays readable even if desktop saved "1".
+		const wideDefault = stored === null || stored === "1";
+		setOpen(IS_ELECTRON ? wideDefault : (!narrowNow && wideDefault));
 		setNarrow(narrowNow);
 		setMounted(true);
 		return () => off?.();
@@ -163,9 +199,24 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 
 	// Narrow-window behavior. Electron auto-closes and restores, because the
 	// shell can widen the window. A narrow browser keeps the sidebar as an
-	// overlay so opening it does not squeeze the page.
+	// overlay and auto-closes when resizing down from desktop without
+	// overwriting the desktop preference.
+	const wasNarrowRef = useRef<boolean | null>(null);
 	useEffect(() => {
-		const onResize = () => setNarrow(window.innerWidth < SIDEBAR_AUTOCLOSE);
+		const onResize = () => {
+			const nextNarrow = window.innerWidth < SIDEBAR_AUTOCLOSE;
+			const prevNarrow = wasNarrowRef.current;
+			wasNarrowRef.current = nextNarrow;
+			setNarrow(nextNarrow);
+			if (!IS_ELECTRON && prevNarrow !== null && prevNarrow !== nextNarrow) {
+				if (nextNarrow) {
+					setOpen(false);
+				} else {
+					const stored = localStorage.getItem(STORAGE_KEY);
+					setOpen(stored === null || stored === "1");
+				}
+			}
+		};
 		onResize();
 		window.addEventListener("resize", onResize);
 		return () => window.removeEventListener("resize", onResize);
@@ -189,6 +240,16 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		});
 	}, [narrow, open]);
 
+	const close = useCallback(() => {
+		// 窄屏/手机覆盖抽屉关闭时不改写桌面侧栏偏好，窗口拉宽后桌面端仍可自动恢复。
+		if (!IS_ELECTRON && narrow) {
+			setOpen(false);
+			return;
+		}
+		localStorage.setItem(STORAGE_KEY, "0");
+		setOpen(false);
+	}, [narrow]);
+
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
 	// is the fix for the interlude bug (the listener sat on the pre-
@@ -203,7 +264,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: IS_ELECTRON ? open && !narrow : open, overlay: !IS_ELECTRON && narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: IS_ELECTRON ? open && !narrow : open, overlay: !IS_ELECTRON && narrow, toggle, close }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
 			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
@@ -223,23 +284,29 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
  *  The icon fades with the slot and is clipped by it as it collapses —
  *  no popping in either direction. */
 export function SidebarToggle() {
-	const { open, toggle } = useSidebar();
+	const { open, overlay, toggle } = useSidebar();
 	return (
 		<span
 			className={cn(
-				"sidebar-motion lh-no-drag relative flex h-9 shrink-0 overflow-hidden duration-200",
-				open ? "w-0 -mr-3" : "w-9 mr-0 lh-closed-toggle",
+				"sidebar-motion lh-no-drag relative flex shrink-0 overflow-hidden duration-200",
+				overlay ? "h-11" : "h-9",
+				open ? "w-0 -mr-3" : overlay ? "w-11 mr-0 lh-closed-toggle" : "w-9 mr-0 lh-closed-toggle",
 			)}
 		>
 			<Hint label="打开侧栏" action="toggle-sidebar">
 			<Button
 				variant="ghost"
 				size="icon"
+				data-testid="sidebar-toggle"
 				aria-label="打开侧栏"
 				aria-hidden={open}
 				tabIndex={open ? -1 : 0}
 				onClick={toggle}
-				className={cn("sidebar-motion duration-200", open ? "pointer-events-none opacity-0" : "opacity-100")}
+				className={cn(
+					"sidebar-motion duration-200",
+					overlay && "size-11",
+					open ? "pointer-events-none opacity-0" : "opacity-100",
+				)}
 			>
 				{/* Owner, round 6: size-4, SAME as the close glyph — the toggle
 				    must not grow when the sidebar is closed (it did: size-5 here).
@@ -317,6 +384,7 @@ export function SessionRow({
 	onContextMenu,
 	depth = 0,
 	compact = false,
+	touchFriendly = false,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
@@ -329,6 +397,8 @@ export function SessionRow({
 	kbdSelected?: boolean;
 	/** Right-click opens the context menu (wave 6: Rename / Delete). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+	/** 移动端覆盖抽屉启用 44px 触控行高，桌面保持既有紧凑节奏。 */
+	touchFriendly?: boolean;
 }) {
 	return (
 		<button
@@ -338,17 +408,26 @@ export function SessionRow({
 			data-testid={kbdSelected ? "session-row-kbd" : "session-row"}
 			data-session-id={chat.id}
 			className={cn(
-				"relative flex w-full items-center gap-2 pr-3 text-left hover:bg-accent",
+				"relative flex w-full cursor-pointer items-center gap-2 pr-3 text-left transition-colors duration-150 hover:bg-[var(--bg-hover)]",
 				compact ? SIDEBAR_COMPACT_ROW : "py-2",
-				active && "bg-accent",
-				kbdSelected && !active && "bg-accent/60 ring-1 ring-inset ring-border",
+				touchFriendly && "min-h-11",
+				active && "bg-[var(--bg-hover)] text-[var(--text-primary)]",
+				kbdSelected && !active && "bg-[var(--bg-hover)]/70 ring-1 ring-inset ring-border",
 			)}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
 			<SessionStatus busy={chat.busy || chat.compacting} />
 			<span className="min-w-0 flex-1">
-				<span className={cn("block truncate", sidebarNameFont(compact))}>{chat.title}</span>
-				{!compact && <span className="block text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				<span
+					className={cn(
+						"block truncate font-normal",
+						compact ? "font-ui text-[13.5px] leading-5" : "font-prose text-[14px] leading-[1.45]",
+						active ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]",
+					)}
+				>
+					{chat.title}
+				</span>
+				{!compact && <span className="mt-0.5 block truncate text-[12px] leading-[1.35] text-[var(--text-muted)]">{sessionMeta(chat)}</span>}
 			</span>
 			{/* The dumbbell rides the FAR RIGHT (owner round 6, 2026-10-05) —
 			    was left of the name; right-aligned keeps the titles flush with
@@ -378,16 +457,9 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 	return (
 		<div
 			data-testid="session-rename-row"
-			className={cn("relative flex w-full items-center bg-accent pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
+			className={cn("relative flex w-full items-center bg-[var(--bg-hover)] pr-3", compact ? SIDEBAR_COMPACT_ROW : "py-2")}
 			style={{ paddingLeft: sidebarRowBox(depth).paddingLeft }}
 		>
-			{/* NOTHING MOVES (owner, polish round): an idle row renders no
-			    status spacer (SessionStatus is null when not busy), so the
-			    title starts at the row's own px-3 — 12px in. The old rename
-			    row always carried a 14px spacer + gap + the input's border
-			    and padding, landing the text ~41px in (and the meta with
-			    it). The input here is borderless and padding-free at the
-			    exact title x; the underline is the only editing cue. */}
 			<span className="flex min-w-0 w-full flex-col">
 				<input
 					ref={inputRef}
@@ -406,9 +478,12 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 					}}
 					aria-label="重命名学习记录"
 					data-testid="session-rename-input"
-					className={cn("w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none", compact ? sidebarNameFont(true) : "lh-input")}
+					className={cn(
+						"w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none",
+						compact ? sidebarNameFont(true) : "font-prose text-[14px] leading-[1.35]",
+					)}
 				/>
-				{!compact && <span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
+				{!compact && <span className="mt-0.5 block truncate text-[12px] leading-[1.35] text-[var(--text-muted)]">{sessionMeta(chat)}</span>}
 			</span>
 		</div>
 	);
@@ -420,24 +495,130 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 export type SessionKindFilter = "teach" | "all" | "practice";
 const KIND_FILTER_KEY = "lh:session-kind-filter";
 
+const PRIMARY_NAV_ICONS: Record<PrimaryNavHref, typeof HomeIcon> = {
+	"/": HomeIcon,
+	"/courses": BookOpenIcon,
+	"/materials": FolderOpenIcon,
+	"/mistakes": NotebookPenIcon,
+	"/review": RotateCcwIcon,
+};
+
+const LEARNING_TOOL_ICONS: Record<LearningToolHref, typeof NetworkIcon> = {
+	"/atlas": NetworkIcon,
+	"/handbooks": FileTextIcon,
+	"/memory": BrainIcon,
+};
+
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
+	const formatLabel = useFormatBinding();
 	const interactions = useInteractionLayers();
-	const { open, overlay, toggle } = useSidebar();
+	const { open, overlay, toggle, close } = useSidebar();
+	const { feed } = useActivity();
+	const activeTaskCount = useMemo(() => toBlobs(feed).length, [feed]);
+	const asideRef = useRef<HTMLElement>(null);
+	const closeButtonRef = useRef<HTMLButtonElement>(null);
+	const activityAnchorRef = useRef<HTMLDivElement>(null);
+	const pendingActivityFocusRef = useRef(false);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
+	const [profileName, setProfileName] = useState<string>("学习者");
+	const pathname = usePathname();
+	const router = useRouter();
+	const { open: openSettings } = useSettingsDialog();
+	const onToolRoute = isLearningToolPath(pathname);
+	const [toolsOpen, setToolsOpen] = useState(() => onToolRoute);
+
+	const restoreToggleFocus = useCallback(() => {
+		requestAnimationFrame(() => {
+			document.querySelector<HTMLElement>('[data-testid="sidebar-toggle"]')?.focus({ preventScroll: true });
+		});
+	}, []);
+
+	const closeIfOverlay = useCallback(() => {
+		if (overlay) close();
+	}, [overlay, close]);
+
+	// 仅窄屏/手机覆盖抽屉登记为交互层，支持单次 Esc 退出并归还焦点，不改变桌面非模态侧栏语义。
+	useInteractionLayer({
+		kind: "popup",
+		enabled: overlay && open,
+		rootRef: asideRef,
+		onClose: (reason) => {
+			close();
+			if (reason === "escape") restoreToggleFocus();
+			return "closed";
+		},
+	});
+
+	// 路由切换时自动收起手机覆盖抽屉，避免返回/跳转后导航遮挡目标页面。
+	const prevPathnameRef = useRef(pathname);
+	useEffect(() => {
+		if (prevPathnameRef.current !== pathname) {
+			prevPathnameRef.current = pathname;
+			if (overlay && open) close();
+		}
+	}, [pathname, overlay, open, close]);
+
+	// 手机覆盖抽屉打开时将焦点移至顶栏关闭按钮，方便键盘与屏幕阅读器立即退出或顺次浏览。
+	const prevOverlayOpenRef = useRef(false);
+	useEffect(() => {
+		const isOverlayOpen = overlay && open;
+		if (isOverlayOpen && !prevOverlayOpenRef.current && !pendingActivityFocusRef.current) {
+			requestAnimationFrame(() => closeButtonRef.current?.focus({ preventScroll: true }));
+		}
+		prevOverlayOpenRef.current = isOverlayOpen;
+	}, [overlay, open]);
+
+	// 处于旧高级工具路由（知识地图/智能讲义/学习记忆）时自动展开「学习工具」以显式标明当前位置。
+	useEffect(() => {
+		if (onToolRoute) setToolsOpen(true);
+	}, [onToolRoute]);
+
+	// 命令面板「查看后台任务」触发时打开侧栏、展开「学习工具」并滚动定位到后台任务区块。
+	useEffect(() => {
+		const onOpenTools = (event: Event) => {
+			const detail = (event as CustomEvent<OpenLearningToolsDetail>).detail;
+			if (detail?.focusActivity) pendingActivityFocusRef.current = true;
+			if (!open) toggle();
+			setToolsOpen(true);
+			if (detail?.focusActivity) {
+				requestAnimationFrame(() => {
+					pendingActivityFocusRef.current = false;
+					const el = activityAnchorRef.current;
+					el?.scrollIntoView({ block: "nearest" });
+					el?.focus({ preventScroll: true });
+				});
+			}
+		};
+		window.addEventListener(OPEN_LEARNING_TOOLS_EVENT, onOpenTools);
+		return () => window.removeEventListener(OPEN_LEARNING_TOOLS_EVENT, onOpenTools);
+	}, [open, toggle]);
+
 	useEffect(() => {
 		const stored = window.localStorage.getItem(KIND_FILTER_KEY);
 		if (stored === "teach" || stored === "all" || stored === "practice") setKindFilter(stored);
 	}, []);
+	useEffect(() => {
+		if (!open) return;
+		let alive = true;
+		fetch("/api/huoran/memory", { cache: "no-store" })
+			.then((res) => (res.ok ? res.json() : null))
+			.then((payload: { memory?: { profile?: { name?: string } } } | null) => {
+				if (!alive) return;
+				const next = payload?.memory?.profile?.name?.trim();
+				setProfileName(next || "学习者");
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, [open]);
 	const setFilter = useCallback((f: SessionKindFilter) => {
 		setKindFilter(f);
 		window.localStorage.setItem(KIND_FILTER_KEY, f);
 	}, []);
-	const pathname = usePathname();
-	const router = useRouter();
-	const { open: openSettings } = useSettingsDialog();
 
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
@@ -480,6 +661,7 @@ function SessionsSidebar() {
 		return buildSessionTree(chats, organization, { query, include });
 	}, [chats, kindFilter, organization, query]);
 	const rows = useMemo(() => tree && flattenSessionTree(tree, isFolderOpen), [tree, isFolderOpen]);
+	const hasChats = (chats?.length ?? 0) > 0;
 	// The keyboard walk follows the visible session rows in tree order.
 	const shown = useMemo(() => rows?.flatMap((r) => r.type === "session" ? [r.session] : []) ?? null, [rows]);
 
@@ -776,10 +958,12 @@ function SessionsSidebar() {
 							chat={c}
 							depth={depth}
 							compact={compactSessionList}
+							touchFriendly={overlay}
 							active={pathname === `/chat/${c.id}`}
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
+								closeIfOverlay();
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -825,283 +1009,428 @@ function SessionsSidebar() {
 		);
 	});
 
+	const navItemClass = (active: boolean) =>
+		cn(
+			"flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors duration-150",
+			overlay ? "min-h-11 py-2.5" : "py-2",
+			active
+				? "bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]"
+				: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+		);
+
+	const profileInitial = profileName.slice(0, 1) || "学";
+
+	const sessionListContent = (
+		<>
+			{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
+				<div data-testid="session-rows">
+					{creatingFolder?.parentId === null && (
+						<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
+							onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
+					)}
+					{renderTree(tree ?? [], 0)}
+				</div>
+			)}
+			{rows !== null && rows.length === 0 && (
+				<div className="px-4 py-2 text-xs text-[var(--text-muted)]">
+					{query.trim() || kindFilter !== "all" ? "没有匹配的对话。" : "还没有对话。"}
+				</div>
+			)}
+			{organization && (
+				<div data-testid="sidebar-root-drop" aria-label="移出文件夹" data-drop-active={folderDrop.dropTarget === null}
+					className={cn("min-h-12 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-[var(--bg-hover)]")}
+					{...folderDrop.dropProps(null)} />
+			)}
+		</>
+	);
+
+	const learningToolsSection = (
+		<section data-testid="learning-tools-section" className="shrink-0 border-t border-[var(--border-hairline)]">
+			<button
+				type="button"
+				data-testid="learning-tools-toggle"
+				aria-expanded={toolsOpen}
+				aria-controls="sidebar-learning-tools-panel"
+				onClick={() => setToolsOpen((prev) => !prev)}
+				className={cn(
+					"flex w-full cursor-pointer items-center gap-2 px-3.5 text-left text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+					overlay ? "min-h-11 py-2.5" : "py-2.5",
+				)}
+			>
+				{toolsOpen ? (
+					<ChevronDownIcon className="size-3.5 shrink-0" />
+				) : (
+					<ChevronRightIcon className="size-3.5 shrink-0" />
+				)}
+				<span className="min-w-0 flex-1 truncate">学习工具</span>
+				{activeTaskCount > 0 && (
+					<span
+						data-testid="learning-tools-task-count"
+						className="lh-tabular inline-flex shrink-0 items-center gap-1 font-mono text-xs text-[var(--text-secondary)]"
+						title={`${activeTaskCount} 个后台任务进行中`}
+					>
+						<BrailleSpinner label="后台任务进行中" />
+						{activeTaskCount}
+					</span>
+				)}
+			</button>
+
+			{toolsOpen && (
+				<div
+					id="sidebar-learning-tools-panel"
+					data-testid="learning-tools-panel"
+					className={cn("pb-2", !overlay && "max-h-64 overflow-y-auto")}
+				>
+					<div className="space-y-0.5 px-3 pb-1.5">
+						<button
+							type="button"
+							data-testid="new-session-practice"
+							title="刷题巩固"
+							onClick={() => {
+								closeIfOverlay();
+								router.push("/chat/new?mode=practice");
+							}}
+							className={navItemClass(false)}
+						>
+							<ClipboardCheckIcon className="size-4 shrink-0" strokeWidth={1.75} />
+							<span className="min-w-0 truncate">刷题巩固</span>
+							<span className="sr-only">新建练习记录</span>
+						</button>
+						{LEARNING_TOOL_LINKS.map((tool) => {
+							const Icon = LEARNING_TOOL_ICONS[tool.href];
+							const active = isNavRouteActive(pathname, tool.href);
+							return (
+								<Link
+									key={tool.href}
+									href={tool.href}
+									aria-current={active ? "page" : undefined}
+									onClick={closeIfOverlay}
+									className={navItemClass(active)}
+								>
+									<Icon className="size-4 shrink-0" strokeWidth={1.75} />
+									<span className="truncate">{tool.label}</span>
+								</Link>
+							);
+						})}
+					</div>
+					<div ref={activityAnchorRef} tabIndex={-1} className="outline-none">
+						<ActivitySection />
+					</div>
+				</div>
+			)}
+		</section>
+	);
+
+	const sidebarFooter = (
+		<div className="shrink-0 space-y-2 border-t border-[var(--border-hairline)] px-3 py-2.5">
+			<HuoranThemeToggle fullWidth className={overlay ? "[&_button]:min-h-11" : undefined} />
+			<div className="flex items-center justify-between gap-2 px-0.5">
+				<div className="flex min-w-0 items-center gap-2">
+					<span
+						aria-hidden="true"
+						className="grid size-7 shrink-0 place-items-center rounded-full bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)]"
+					>
+						{profileInitial}
+					</span>
+					<span className="truncate text-sm text-[var(--text-secondary)]">{profileName}</span>
+				</div>
+				<Hint label="设置" action="open-settings" side="right">
+					<button
+						type="button"
+						onClick={() => {
+							closeIfOverlay();
+							openSettings();
+						}}
+						data-testid="settings-entry"
+						aria-label="设置"
+						className={cn(
+							"flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-xs text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+							overlay ? "min-h-11 px-3 text-sm" : "px-2 py-1.5",
+						)}
+					>
+						<SettingsIcon className="size-4" />
+						<span>设置</span>
+					</button>
+				</Hint>
+			</div>
+		</div>
+	);
+
 	return (
 		<>
 		{overlay && open && (
-			<button type="button" aria-label="关闭侧栏" className="fixed inset-0 z-30 bg-background/50" onClick={toggle} />
+			<button
+				type="button"
+				data-testid="sidebar-backdrop"
+				aria-label="关闭侧栏"
+				className="fixed inset-0 z-30 bg-black/25 dark:bg-black/45"
+				onClick={() => {
+					close();
+					restoreToggleFocus();
+				}}
+			/>
 		)}
 		<aside
+			ref={asideRef}
+			role={overlay ? "dialog" : undefined}
+			aria-modal={overlay && open ? true : undefined}
+			aria-label={overlay ? "导航侧栏" : undefined}
 			className={cn(
-				"sidebar-motion shrink-0 overflow-hidden duration-200",
-				overlay ? "fixed inset-y-0 left-0 z-40 shadow-xl" : "",
-				open ? "w-72" : "w-0",
+				"sidebar-motion shrink-0 overflow-hidden duration-200 ease-[cubic-bezier(0.2,0.8,0.2,1)]",
+				overlay ? "fixed inset-y-0 left-0 z-40 shadow-[var(--shadow-capsule)]" : "",
+				open ? (overlay ? "w-72 max-w-[85vw]" : "w-64") : "w-0",
 			)}
 			aria-hidden={!open}
 		>
-			<div className="lh-sidebar flex h-full w-72 flex-col border-r">
-				{/* LH wordmark — the owner's header; close toggle sits at the edge.
-				    Merged chrome (2026-09-17): in Electron this band is the
-				    window's drag surface and starts after the traffic lights
-				    (.lh-lights-gutter); in the browser those classes are inert. */}
-				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-4 py-3">
-					{/* The owner's mark (2026-09-17) replaces the "LH" text — still the
-					    home link, still vertically centered by the band's items-center.
-					    The 92px .lh-lights-gutter keeps it clear of the traffic lights
-					    with the lights' own edge-inset as the gap. */}
-					{/* Hover mirrors the ghost toggle buttons (owner ask, 2026-09-17):
-					    same size-9 chip geometry, same hover:bg-accent treatment. */}
-					<Hint
-						// Kept (owner, subtlety round 2026-09-25) but to the RIGHT
-						// of the logo, carrying its real shortcut: ⌘G jumps to
-						// the graph view (keyboard-shortcuts routes it to "/",
-						// the same destination as this logo).
-						label="回到工作台"
-						action="jump-graph"
-						side="right"
-					>
-						<Link
-							href="/"
-							aria-label="回到工作台"
-							className="lh-no-drag flex h-9 shrink-0 items-center justify-center gap-2 rounded-md px-1 transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
-						>
-							<LhMark className="size-6" />
-							<span className="text-[13px] tracking-[0.04em] text-foreground">豁然</span>
-						</Link>
+			<div
+				className={cn(
+					"lh-sidebar flex h-full flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-shell)]",
+					overlay ? "w-72 max-w-[85vw]" : "w-64",
+				)}
+			>
+				{/* Brand + collapse toggle — Electron drag region preserved */}
+				<div className="lh-drag lh-lights-gutter flex shrink-0 items-center justify-between px-3.5 py-3">
+					<Hint label="回到首页" side="right">
+						<span className="lh-no-drag min-w-0" onClick={closeIfOverlay}>
+							<HuoranBrand className="gap-2.5" />
+						</span>
 					</Hint>
-					<Hint label="收起侧栏" action="toggle-sidebar">
+					<Hint label={overlay ? "关闭侧栏" : "收起侧栏"} action="toggle-sidebar">
 						<Button
+							ref={closeButtonRef}
 							variant="ghost"
 							size="icon"
-							aria-label="收起侧栏"
-							onClick={toggle}
-							className="lh-no-drag"
+							data-testid="sidebar-close"
+							aria-label={overlay ? "关闭侧栏" : "收起侧栏"}
+							onClick={() => {
+								if (overlay) {
+									close();
+									restoreToggleFocus();
+								} else {
+									toggle();
+								}
+							}}
+							className={cn(
+								"lh-no-drag rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+								overlay ? "size-11" : "size-8",
+							)}
 						>
-							<PanelLeftCloseIcon className="size-4" />
+							{overlay ? <XIcon className="size-4" /> : <PanelLeftCloseIcon className="size-4" />}
 						</Button>
 					</Hint>
 				</div>
 
-				{/* Core doors always lead explicit plugin sidebar placements. */}
-				<PluginSidebarActions>
-					<button
-						type="button"
-						data-testid="new-session"
-						title="学新知识"
-						onClick={() => void newSession()}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<PlusIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">学新知识</span>
-						<span className="sr-only">新建学习记录</span>
-					</button>
-					<button
-						type="button"
-						data-testid="new-session-practice"
-						title="刷题巩固"
-						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					>
-						<DumbbellIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">刷题巩固</span>
-						<span className="sr-only">新建练习记录</span>
-					</button>
-				</PluginSidebarActions>
-
-				<div className="mb-3 space-y-0.5 px-3">
-					<Link href="/handbooks" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-						<span className="grid size-3.5 place-items-center rounded-[3px] border border-current/30 text-[9px]">讲</span>
-						智能讲义
-					</Link>
-					<Link href="/memory" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-						<span className="grid size-3.5 place-items-center rounded-[3px] border border-current/30 text-[9px]">记</span>
-						学习记忆
-					</Link>
-					<Link href="/atlas" className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-						<span className="grid size-3.5 place-items-center rounded-[3px] border border-current/30 text-[9px]">图</span>
-						知识地图
-					</Link>
-				</div>
-
-				<div className="mx-3 mb-2 flex items-center gap-2">
-					<span className="text-[11px] tracking-[0.14em] text-muted-foreground/70">学习记录</span>
-					<Hint label="搜索学习记录" action="sessions-search" side="bottom">
-					<span className="relative flex-1">
-						<Input
-							ref={searchRef}
-							data-testid="session-search"
-							value={query}
-							onChange={(e) => {
-								setQuery(e.target.value);
-								// The list reorders under the query every keystroke —
-								// a stale walk index would point at the wrong row.
-								setKbdIndex(null);
-							}}
-							// THE SEARCH OWNS THE WALK (owner, 2026-10-10 — the
-							// retired Alt+↑/↓/↵ cycle's successor): ↑/↓ cycle the
-							// filtered rows (wrap), Enter opens the walked row —
-							// or the FIRST match when nothing is walked (the
-							// quick-open pattern) — then blurs (focus returns to
-							// the app per the Enter law; the query stays for
-							// re-searching). Esc leaves the search (owner,
-							// keyboard wave): blur back to normal, and claim the
-							// key so the window Esc chain (dictation / abort)
-							// doesn't also fire.
-							onKeyDown={(e) => {
-								if (e.key === "Escape") {
-									if (!interactions.isElementEligible(e.currentTarget)) return;
-									interactions.claimEscape(e);
-									e.stopPropagation();
-									e.currentTarget.blur();
-									return;
-								}
-								// Modified keys belong to the surface (⇧↵ etc.).
-								if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-								const n = shown?.length ?? 0;
-								if (n === 0) return;
-								if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-									// The rows move, not the caret.
-									e.preventDefault();
-									const dir = e.key === "ArrowDown" ? 1 : -1;
-									setKbdIndex((i) =>
-										i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
-										);
-									return;
-								}
-								if (e.key === "Enter") {
-									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
-									if (!target) return;
-									e.preventDefault();
-									router.push(`/chat/${target.id}`);
-									setKbdIndex(null);
-									e.currentTarget.blur();
-								}
-							}}
-							placeholder="搜索…"
-							aria-label="搜索学习记录"
-							className="h-6 rounded-sm border-border bg-background pl-6 text-xs placeholder:text-muted-foreground/60"
-						/>
-						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
-					</span>
-					</Hint>
-					{organization && (
-						<Hint label="新建文件夹" side="bottom">
-							<button
-								type="button"
-								aria-label="新建文件夹"
-								data-testid="sidebar-add-folder"
-								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-							>
-								<FolderPlusIcon className="size-3.5" />
-							</button>
-						</Hint>
-					)}
-				</div>
-
-				{/* The three-way filter, HEADING THE LIST (owner round 8b,
-				    2026-10-05 — moved below the search): it scopes what the
-				    list shows, so it sits directly above it as a caption row;
-				    search stays the top muscle-memory target. Order: Teaching /
-				    Practice / All — the real modes first, "All" as the escape
-				    hatch on the right, mirroring the create-buttons above.
-				    Persisted client-side. */}
-				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="session-kind-filter">
-					{(["teach", "practice", "all"] as const).map((f) => (
+				{/* 窄屏/手机覆盖抽屉让导航、最近对话、学习工具与底部设置整体可滚动，顶栏关闭按钮常驻易退出。 */}
+				<div
+					data-testid="sidebar-scroll-body"
+					className={cn("flex min-h-0 flex-1 flex-col", overlay && "overflow-y-auto overscroll-contain")}
+				>
+					{/* Global ⌘K Command Palette trigger — borderless soft well */}
+					<div className="shrink-0 px-3 pb-2">
 						<button
-							key={f}
 							type="button"
-							data-testid={`kind-filter-${f}`}
-							onClick={() => setFilter(f)}
+							data-testid="command-palette-trigger"
+							aria-label="打开全局搜索与命令面板"
+							onClick={() => {
+								closeIfOverlay();
+								openCommandPalette();
+							}}
 							className={cn(
-								"flex-1 rounded-sm px-2 py-1 text-[11px] uppercase tracking-wider transition-colors",
-								kindFilter === f
-									? "bg-accent text-foreground"
-									: "text-muted-foreground hover:text-foreground",
+								"flex w-full cursor-pointer items-center gap-2 rounded-lg bg-[var(--bg-hover)] px-3 text-sm text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--border-hairline)] hover:text-[var(--text-secondary)]",
+								overlay ? "min-h-11" : "h-9",
 							)}
 						>
-							{f === "teach" ? "学知识" : f === "all" ? "全部" : "刷题"}
+							<SearchIcon className="size-4 shrink-0" />
+							<span className="min-w-0 flex-1 truncate text-left">搜索…</span>
+							<kbd className="lh-tabular shrink-0 font-mono text-xs text-[var(--text-muted)]">
+								{formatLabel("mod+k")}
+							</kbd>
 						</button>
-					))}
-				</div>
-				</div>
-
-				{folderFailure && (
-					<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-2 flex items-start gap-2 text-xs text-error">
-						<span className="min-w-0 flex-1">{folderFailure}</span>
-						<button type="button" onClick={clearFolderFailure} className="shrink-0 text-muted-foreground hover:text-foreground">知道了</button>
 					</div>
-				)}
 
-				{/* The bar overlays the rows (owner polish round): rules and
-				    highlights run to the edge; it shows while scrolling/hovering. */}
-				<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
-					{(creatingFolder?.parentId === null || (rows !== null && rows.length > 0)) && (
-						<div data-testid="session-rows">
-							{creatingFolder?.parentId === null && (
-								<NewFolderRow depth={0} compact={compactSessionList} onDone={() => setCreatingFolder(null)}
-									onCreate={(name) => changeFolders({ action: "create-folder", name, parentId: null })} />
-							)}
-							{renderTree(tree ?? [], 0)}
-						</div>
-					)}
-					{rows === null ? (
-						<div className="px-4 py-4 text-xs text-muted-foreground">正在加载…</div>
-					) : rows.length === 0 && (
-						<div className="px-4 py-4 text-xs text-muted-foreground">
-							{query.trim() ? "没有匹配的学习记录。" : "还没有学习记录。"}
-						</div>
-					)}
-					{/* Empty space below the list: drop here to move out of all folders. */}
-					{organization && (
-						<div data-testid="sidebar-root-drop" aria-label="移出文件夹" data-drop-active={folderDrop.dropTarget === null}
-							className={cn("min-h-16 flex-1 transition-colors", folderDrop.dropTarget === null && "bg-accent/30")}
-							{...folderDrop.dropProps(null)} />
-					)}
-				</OverlayScrollArea>
-
-					{/* Background agents (owner, sidebar round): the section is
-					    ALWAYS here — empty means empty (the header sits alone); it
-					    populates and grows when processes run. The session list is
-					    flex-1, so this pins to the bottom. Sidebar closed = the
-					    learner opted out (no ambient signal, user decision). */}
-					<ActivitySection />
-
-					{/* Settings entry (settings-app wave): same row language as
-					    New session — quiet, bottom-pinned, opens the centered
-					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
-						<Hint label="设置" action="open-settings" side="right">
-							<button
+					{/* 单一主操作「新建学习」领衔插件侧栏操作，避免与旧刷题入口并列制造双主操作。 */}
+					<div className="shrink-0 pb-1.5">
+						<PluginSidebarActions>
+							<Button
 								type="button"
-								onClick={() => openSettings()}
-								data-testid="settings-entry"
-								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								variant="default"
+								data-testid="new-session"
+								title="新建学习"
+								onClick={() => {
+									closeIfOverlay();
+									void newSession();
+								}}
+								className={cn(
+									"w-full justify-start gap-2 rounded-lg px-3 text-sm font-medium",
+									overlay ? "min-h-11" : "h-9",
+								)}
 							>
-								<SettingsIcon className="size-3" />
-								设置
-							</button>
+								<PlusIcon className="size-4 shrink-0" strokeWidth={2} />
+								<span className="min-w-0 truncate">新建学习</span>
+								<span className="sr-only">新建学习记录</span>
+							</Button>
+						</PluginSidebarActions>
+					</div>
+
+					{/* 5 Primary Modules */}
+					<nav aria-label="主导航" className="shrink-0 space-y-0.5 px-3 pb-2.5">
+						{PRIMARY_NAV_ITEMS.map((item) => {
+							const Icon = PRIMARY_NAV_ICONS[item.href];
+							const active = isNavRouteActive(pathname, item.href);
+							return (
+								<Link
+									key={item.href}
+									href={item.href}
+									aria-current={active ? "page" : undefined}
+									onClick={closeIfOverlay}
+									className={navItemClass(active)}
+								>
+									<Icon className="size-4 shrink-0" strokeWidth={1.75} />
+									<span className="truncate">{item.label}</span>
+								</Link>
+							);
+						})}
+					</nav>
+
+					<div className="mx-3.5 shrink-0 border-t border-[var(--border-hairline)]" />
+
+					{/* 最近对话 / recent sessions tree */}
+					<div className="mx-3.5 mt-3 mb-2 flex shrink-0 items-center justify-between gap-2">
+						<span className="text-xs font-medium text-[var(--text-muted)]">最近对话</span>
+						<div className="flex items-center gap-1">
+							{organization && (
+								<Hint label="新建文件夹" side="bottom">
+									<button
+										type="button"
+										aria-label="新建文件夹"
+										data-testid="sidebar-add-folder"
+										onClick={() => setCreatingFolder({ parentId: null })}
+										className={cn(
+											"flex shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
+											overlay ? "size-11" : "size-6",
+										)}
+									>
+										<FolderPlusIcon className="size-4" />
+									</button>
+								</Hint>
+							)}
+						</div>
+					</div>
+
+					{/* 无对话时不展示筛选控件，避免空列表堆叠无效工具；有对话后保留搜索与筛选。 */}
+					{hasChats && (
+					<div className="mx-3 mb-2 shrink-0">
+						<Hint label="筛选对话" action="sessions-search" side="bottom">
+							<span className="relative block">
+								<Input
+									ref={searchRef}
+									data-testid="session-search"
+									value={query}
+									onChange={(e) => {
+										setQuery(e.target.value);
+										setKbdIndex(null);
+									}}
+									onKeyDown={(e) => {
+										if (e.key === "Escape") {
+											if (!interactions.isElementEligible(e.currentTarget)) return;
+											interactions.claimEscape(e);
+											e.stopPropagation();
+											e.currentTarget.blur();
+											return;
+										}
+										if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+										const n = shown?.length ?? 0;
+										if (n === 0) return;
+										if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+											e.preventDefault();
+											const dir = e.key === "ArrowDown" ? 1 : -1;
+											setKbdIndex((i) =>
+												i === null || i >= n ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n,
+											);
+											return;
+										}
+										if (e.key === "Enter") {
+											const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
+											if (!target) return;
+											e.preventDefault();
+											closeIfOverlay();
+											router.push(`/chat/${target.id}`);
+											setKbdIndex(null);
+											e.currentTarget.blur();
+										}
+									}}
+									placeholder="筛选对话…"
+									aria-label="搜索对话"
+									className={cn(
+										"rounded-lg border-transparent bg-[var(--bg-hover)] pl-8 pr-2.5 text-sm placeholder:text-[var(--text-muted)] focus-visible:border-[var(--border-strong)] focus-visible:bg-[var(--bg-canvas)]",
+										overlay ? "h-11" : "h-9",
+									)}
+								/>
+								<SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+							</span>
 						</Hint>
 					</div>
+					)}
+
+					{/* Three-way kind filter — only when there are chats to filter */}
+					{hasChats && (
+					<div data-testid="session-kind-filter-band" className="shrink-0 pb-2">
+						<div className="mx-3 flex items-center gap-0.5 rounded-lg bg-[var(--bg-hover)] p-0.5" data-testid="session-kind-filter">
+							{(["teach", "practice", "all"] as const).map((f) => (
+								<button
+									key={f}
+									type="button"
+									data-testid={`kind-filter-${f}`}
+									onClick={() => setFilter(f)}
+									className={cn(
+										"flex-1 cursor-pointer rounded-md px-2 text-xs font-medium transition-[color,background-color,box-shadow] duration-150",
+										overlay ? "min-h-11 py-2" : "py-1",
+										kindFilter === f
+											? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+											: "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+									)}
+								>
+									{f === "teach" ? "讲解" : f === "all" ? "全部" : "刷题"}
+								</button>
+							))}
+						</div>
+					</div>
+					)}
+
+					{folderFailure && (
+						<div role="alert" data-testid="sidebar-folder-error" className="mx-3 mt-1 flex shrink-0 items-start gap-2 text-xs text-error">
+							<span className="min-w-0 flex-1">{folderFailure}</span>
+							<button type="button" onClick={clearFolderFailure} className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]">知道了</button>
+						</div>
+					)}
+
+					{/* Session tree */}
+					{overlay ? (
+						<div ref={listRef} data-testid="session-list" className="flex min-h-24 flex-col" {...folderDrop.containerProps}>
+							{sessionListContent}
+						</div>
+					) : (
+						<OverlayScrollArea scrollRef={listRef} data-testid="session-list" className="flex flex-col" {...folderDrop.containerProps}>
+							{sessionListContent}
+						</OverlayScrollArea>
+					)}
+
+					{learningToolsSection}
+					{overlay && sidebarFooter}
 				</div>
 
-				{/* The context menu (wave 6 + the extraction-UX redesign): the
-				    coverage block above, then exactly two management actions
-				    (owner ruling — no more). MenuShell owns placement/focus/arrow
-				    cycling; the dismissal effect above owns the contract. */}
+				{/* 桌面端底部固定主题切换、用户与设置；移动端随主体滚动保证小屏不被裁切。 */}
+				{!overlay && sidebarFooter}
+			</div>
+
+				{/* Context menu (sessions) */}
 				{ctxChatId !== null && (
 					<MenuShell onClose={() => { setCtxChatId(null); return "closed"; }}
 						anchorRef={ctxAnchorRef}
 						testid="session-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-56 flex-col gap-0.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-1.5 text-[13.5px] shadow-[var(--shadow-capsule)]"
 					>
-						{/* The two management actions first, then the extraction block
-						    (owner refinement round, 2026-09-24): Rename/Delete stay at the
-						    top, the coverage numbers + Extract affordance sit below the
-						    hairline — the block is info + a stateful affordance, the
-						    actions above it. Fetched on menu open (the block mounts WITH
-						    the menu); 409 = benign. Renders nothing on a failed read. */}
 						<button
 							type="button"
 							data-testid="ctx-rename"
@@ -1109,15 +1438,10 @@ function SessionsSidebar() {
 								setRenamingId(ctxChatId);
 								setCtxChatId(null);
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							重命名
 						</button>
-						{/* Export as Markdown (owner, release polish 2026-10-06): the
-					    session-markdown engine's user-facing debut — same-origin
-						    anchor download; the route's Content-Disposition names the
-						    file. Sits with the management actions, above Delete (the
-						    destructive action stays last — the danger-fence law). */}
 						<button
 							type="button"
 							data-testid="ctx-export-md"
@@ -1131,7 +1455,7 @@ function SessionsSidebar() {
 								a.click();
 								a.remove();
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							导出为 Markdown…
 						</button>
@@ -1143,7 +1467,7 @@ function SessionsSidebar() {
 								if (target) setDeleting(target);
 								setCtxChatId(null);
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-[var(--bg-hover)] hover:text-foreground"
 						>
 							删除…
 						</button>
@@ -1156,21 +1480,19 @@ function SessionsSidebar() {
 					</MenuShell>
 				)}
 
-				{/* The folder menu (approved plan): Rename, New subfolder, Delete.
-				    Delete only removes folders that are empty everywhere and
-				    otherwise explains why, keeping the menu open. */}
+				{/* The folder menu (approved plan): Rename, New subfolder, Delete. */}
 				{ctxFolderId !== null && (
 					<MenuShell onClose={() => { setCtxFolderId(null); return "closed"; }}
 						anchorRef={folderAnchorRef}
 						testid="folder-context-menu"
 						preferredSide="down"
-						menuClass="flex w-52 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
+						menuClass="flex w-56 flex-col gap-0.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-1.5 text-[13.5px] shadow-[var(--shadow-capsule)]"
 					>
 						<button
 							type="button"
 							data-testid="folder-ctx-rename"
 							onClick={() => { setRenamingFolderId(ctxFolderId); setCtxFolderId(null); }}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							重命名
 						</button>
@@ -1184,7 +1506,7 @@ function SessionsSidebar() {
 								else setFolderOpen(id, true);
 								setCreatingFolder({ parentId: id });
 							}}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-foreground transition-colors hover:bg-[var(--bg-hover)]"
 						>
 							新建子文件夹
 						</button>
@@ -1192,7 +1514,7 @@ function SessionsSidebar() {
 							type="button"
 							data-testid="folder-ctx-delete"
 							onClick={() => deleteFolder(ctxFolderId)}
-							className="flex items-center rounded-lg px-2.5 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+							className="flex cursor-pointer items-center rounded-[8px] px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-[var(--bg-hover)] hover:text-foreground"
 						>
 							删除
 						</button>
@@ -1234,6 +1556,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 				    after the content in the tree, but it's window-level so order only
 				    matters for the events it dispatches, never for DOM priority. */}
 				<KeyboardShortcuts />
+				<CommandPalette />
 				<PluginWidgets />
 				<StartupMessage />
 			</SettingsDialogProvider></InteractionLayersProvider>

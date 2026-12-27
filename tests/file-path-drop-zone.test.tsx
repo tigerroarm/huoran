@@ -14,10 +14,11 @@ afterEach(async () => { await cleanup?.(); cleanup = undefined; });
 
 /** No native DataTransfer/Selection in linkedom. These shims exercise React's
  * real bubbling handlers and the editor's logical caret contract, not OS drag. */
-async function fixture({ desktop = true, claimed = true, onContentRoot }: {
+async function fixture({ desktop = true, claimed = true, onContentRoot, localDrop }: {
 	desktop?: boolean;
 	claimed?: boolean;
 	onContentRoot?: (element: HTMLElement | null) => void;
+	localDrop?: "field" | "upload";
 } = {}) {
 	const { window: win, document: doc } = parseHTML("<html><body><div id='root'></div></body></html>");
 	let active: Element = doc.body;
@@ -33,6 +34,7 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 	const resolved: File[] = [];
 	const backingPaths = new Map<File, string | Error>();
 	const appends: string[] = [];
+	const local = { dragenter: 0, dragover: 0, dragleave: 0, drops: [] as string[] };
 	let byteReads = 0;
 	let uploads = 0;
 	let submits = 0;
@@ -57,6 +59,7 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 	Object.defineProperty(win, "lh", { configurable: true, value: bridge });
 	const { createRoot } = await import("react-dom/client");
 	const root = createRoot(doc.getElementById("root")!);
+	const isFileDrag = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes("Files");
 	function Harness() {
 		useDictationTarget((text) => appends.push(text), claimed);
 		return <>
@@ -67,6 +70,33 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 					<button type="button" data-testid="elsewhere">Elsewhere</button>
 					<div data-testid="content">Content away from the input</div>
 				</form>
+				{localDrop && (
+					<div
+						data-testid="local-dropzone"
+						onDragEnter={localDrop === "field" ? (event) => {
+							if (!isFileDrag(event)) return;
+							local.dragenter++;
+							event.preventDefault();
+						} : undefined}
+						onDragOver={(event) => {
+							if (localDrop === "field" && !isFileDrag(event)) return;
+							local.dragover++;
+							event.preventDefault();
+							if (localDrop === "field") event.dataTransfer.dropEffect = "copy";
+						}}
+						onDragLeave={localDrop === "field" ? (event) => {
+							if (!isFileDrag(event)) return;
+							local.dragleave++;
+							event.preventDefault();
+						} : undefined}
+						onDrop={(event) => {
+							event.preventDefault();
+							local.drops.push(...Array.from(event.dataTransfer.files).map((file) => file.name));
+						}}
+					>
+						<div data-testid="local-target">Local drop target</div>
+					</div>
+				)}
 			</FilePathDropZone>
 		</>;
 	}
@@ -82,8 +112,8 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 		}
 	};
 	const editor = doc.querySelector<HTMLElement>('[data-testid="editor"]')!;
-	function file(name: string, path?: string | Error) {
-		const result = new File(["synthetic bytes must never be read"], name, { type: "application/pdf" });
+	function file(name: string, path?: string | Error, type = "application/pdf") {
+		const result = new File(["synthetic bytes must never be read"], name, { type });
 		for (const method of ["text", "arrayBuffer", "stream"] as const) {
 			Object.defineProperty(result, method, { value: () => { byteReads++; throw new Error("No file content reads"); } });
 		}
@@ -104,7 +134,8 @@ async function fixture({ desktop = true, claimed = true, onContentRoot }: {
 		return event;
 	}
 	return {
-		doc, editor, appends, resolved, file, transfer, event,
+		doc, editor, appends, resolved, local, file, transfer, event,
+		localTarget: doc.querySelector<HTMLElement>('[data-testid="local-target"]'),
 		get value() { return value; },
 		get status() { return doc.querySelector('[role="status"]')?.textContent ?? ""; },
 		focusEditor(offset: number) {
@@ -251,6 +282,120 @@ test("nested enter/leave depth keeps the drop overlay until the zone is left; no
 	assert.equal(f.status, "");
 	f.assertPathOnly();
 });
+
+for (const desktop of [false, true]) {
+	test(`inner-handled image/document drops stay inside the local zone (${desktop ? "desktop" : "browser"})`, async () => {
+		const f = await fixture({ desktop, localDrop: "field" });
+		// 先在外层普通区域制造一个失败提示；后续局部拖放接管时应清除旧提示而不是叠出浏览器警告。
+		await f.event("drop", f.transfer([f.file("virtual.pdf")]));
+		assert.notEqual(f.status, "");
+		const resolvedBeforeLocal = [...f.resolved];
+		const files = [
+			f.file("photo.png", "/Users/me/photo.png", "image/png"),
+			f.file("lesson.pdf", "/Users/me/lesson.pdf", "application/pdf"),
+		];
+		const transfer = f.transfer(files);
+		const enter = await f.event("dragenter", transfer, f.localTarget!);
+		assert.equal(enter.defaultPrevented, true);
+		assert.equal(f.local.dragenter, 1);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		assert.equal(f.status, "", "子区消费 dragenter 后应清掉外层旧提示");
+		const over = await f.event("dragover", transfer, f.localTarget!);
+		assert.equal(over.defaultPrevented, true);
+		assert.equal(f.local.dragover, 1);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		const leave = await f.event("dragleave", transfer, f.localTarget!);
+		assert.equal(leave.defaultPrevented, true);
+		assert.equal(f.local.dragleave, 1);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		const drop = await f.event("drop", transfer, f.localTarget!);
+		assert.equal(drop.defaultPrevented, true);
+		assert.deepEqual(f.local.drops, ["photo.png", "lesson.pdf"]);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		assert.equal(f.status, "");
+		assert.equal(f.value, "readthis");
+		assert.deepEqual(f.appends, []);
+		assert.deepEqual(f.resolved, resolvedBeforeLocal, "局部拖放不应再解析本机路径");
+		f.assertPathOnly();
+
+		// 没有新的外层 dragenter 时直接局部 drop，也必须清掉已有外层提示并保持静默。
+		await f.event("drop", f.transfer([f.file("virtual.pdf")]));
+		assert.notEqual(f.status, "");
+		const resolvedBeforeSecond = [...f.resolved];
+		const second = await f.event("drop", f.transfer([f.file("second.png", undefined, "image/png")]), f.localTarget!);
+		assert.equal(second.defaultPrevented, true);
+		assert.deepEqual(f.local.drops, ["photo.png", "lesson.pdf", "second.png"]);
+		assert.equal(f.status, "");
+		assert.equal(f.value, "readthis");
+		assert.deepEqual(f.appends, []);
+		assert.deepEqual(f.resolved, resolvedBeforeSecond, "没有 dragenter 的局部 drop 也不应再解析路径");
+		f.assertPathOnly();
+	});
+
+	test(`outer overlay/depth reset when a local dragover/drop takes over and the next normal path drop works (${desktop ? "desktop" : "browser"})`, async () => {
+		const f = await fixture({ desktop, localDrop: "upload" });
+		const content = f.doc.querySelector('[data-testid="content"]')!;
+		const localFiles = [
+			f.file("board.png", "/Users/me/board.png", "image/png"),
+			f.file("notes.pdf", "/Users/me/notes.pdf", "application/pdf"),
+		];
+		const transfer = f.transfer(localFiles);
+		const outerEnter = await f.event("dragenter", transfer, content);
+		assert.equal(outerEnter.defaultPrevented, true);
+		assert.ok(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), "普通路径区域拖入文件先显示外层遮罩");
+
+		// 资料库式局部区只有 dragover/drop 会 preventDefault；外层 dragenter 仍会先显示遮罩。
+		const localEnter = await f.event("dragenter", transfer, f.localTarget!);
+		assert.equal(localEnter.defaultPrevented, true);
+		assert.ok(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'));
+
+		const localOver = await f.event("dragover", transfer, f.localTarget!);
+		assert.equal(localOver.defaultPrevented, true);
+		assert.equal(f.local.dragover, 1);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null, "子区消费 dragover 后应撤下外层遮罩");
+
+		const drop = await f.event("drop", transfer, f.localTarget!);
+		assert.equal(drop.defaultPrevented, true);
+		assert.deepEqual(f.local.drops, ["board.png", "notes.pdf"]);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		assert.equal(f.status, "");
+		assert.equal(f.value, "readthis");
+		assert.deepEqual(f.appends, []);
+		assert.deepEqual(f.resolved, []);
+		f.assertPathOnly();
+
+		const localLeave = await f.event("dragleave", transfer, f.localTarget!);
+		assert.equal(localLeave.defaultPrevented, false);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+
+		// 移出局部区后，外层 depth 已归零；下一次普通路径拖放仍可显示遮罩并在放下时按原逻辑处理。
+		f.focusEditor(4);
+		const nextTransfer = f.transfer([f.file("chapter.pdf", "/docs/chapter.pdf", "application/pdf")]);
+		const nextEnter = await f.event("dragenter", nextTransfer, content);
+		assert.equal(nextEnter.defaultPrevented, true);
+		assert.ok(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'));
+		const nextOver = await f.event("dragover", nextTransfer, content);
+		assert.equal(nextOver.defaultPrevented, true);
+		assert.equal(nextTransfer.dropEffect, "copy");
+		const nextLeave = await f.event("dragleave", nextTransfer, content);
+		assert.equal(nextLeave.defaultPrevented, false);
+		assert.equal(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'), null);
+		await f.event("dragenter", nextTransfer, content);
+		assert.ok(f.doc.querySelector('[data-testid="file-path-drop-indicator"]'));
+		const nextDrop = await f.event("drop", nextTransfer, content);
+		assert.equal(nextDrop.defaultPrevented, true);
+		if (desktop) {
+			assert.equal(f.value, `read ${quoteFilePath("/docs/chapter.pdf")} this`);
+			assert.deepEqual(f.resolved, [nextTransfer.files[0]]);
+			assert.equal(f.status, "");
+		} else {
+			assert.equal(f.value, "readthis");
+			assert.deepEqual(f.resolved, []);
+			assert.match(f.status, /浏览器里不能直接读取本机文件路径/);
+		}
+		f.assertPathOnly();
+	});
+}
 
 test("the host content root reports the real main column and clears on unmount", async () => {
 	const seen: (HTMLElement | null)[] = [];

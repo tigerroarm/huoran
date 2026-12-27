@@ -301,7 +301,7 @@ export function Home({
 						dictationSlot={<DictationBar dictation={dictation} />}
 						turns={[] as TurnUsage[]}
 						leadingSlot={
-							<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
+							<div className="flex items-center gap-0.5 rounded-[9px] bg-[var(--bg-hover)] p-0.5" data-testid="home-mode-switch">
 								{(["teach", "practice"] as const).map((m) => (
 									<button
 										key={m}
@@ -309,13 +309,13 @@ export function Home({
 										data-testid={`home-mode-${m}`}
 										onClick={() => setMode(m)}
 										className={
-											"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+											"flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12.5px] font-medium transition-[color,background-color,box-shadow] duration-150 " +
 											(mode === m
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground")
+												? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+												: "text-[var(--text-muted)] hover:text-[var(--text-primary)]")
 										}
 									>
-										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}
+										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3.5" /> : null}
 										{m === "teach" ? "学知识" : "刷题"}
 									</button>
 								))}

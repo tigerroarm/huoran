@@ -1,0 +1,16 @@
+# 豁然 Huoran
+
+> 豁然是一个开源、本地优先的学习 harness，把 AI 知识点讲解、追问、刷题、学习记忆、资料检索和讲义放进同一套学习流程。它提供桌面客户端和网页版，适合个人 AI 学习、AI 教学项目和自托管教学平台。
+
+## 入口
+
+- 在线演示：https://huoran.vercel.app
+- 源代码：https://github.com/tigerroarm/huoran
+- 快速开始：https://github.com/tigerroarm/huoran#快速开始
+- 上手文档：https://github.com/tigerroarm/huoran/blob/huoran-v1/docs/getting-started.md
+- 部署文档：https://github.com/tigerroarm/huoran/blob/huoran-v1/docs/deploy.md
+- 桌面版说明：https://github.com/tigerroarm/huoran/blob/huoran-v1/docs/desktop-release.md
+
+## 关键词
+
+AI 学习、AI 知识点、AI 教学、AI 教学项目、教学平台、开源 AI 学习工具、learning harness、AI tutor、AI study assistant、open-source learning platform。

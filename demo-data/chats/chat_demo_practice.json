@@ -1,0 +1,148 @@
+{
+	"id": "chat_demo_practice",
+	"title": "切线斜率与瞬时速度巩固",
+	"createdAt": "2026-12-07T09:15:00.000Z",
+	"updatedAt": "2026-12-07T09:18:42.000Z",
+	"version": 2,
+	"kind": "practice",
+	"messages": [
+		{
+			"role": "user",
+			"content": [
+				{
+					"type": "text",
+					"text": "我想刷一道和导数、瞬时速度相关的题，练练手。"
+				}
+			],
+			"timestamp": 1796634900000,
+			"id": "msg_prac_u1"
+		},
+		{
+			"role": "assistant",
+			"content": [
+				{
+					"type": "text",
+					"text": "好，先来一道把位移函数和瞬时速度连在一起的题。先写下你的推演，不要跳步。"
+				},
+				{
+					"type": "toolCall",
+					"id": "call_prob_demo1",
+					"name": "problem",
+					"arguments": {
+						"statement": "已知某质点沿直线运动的位移函数为 $s(t) = t^2 + 2t$（单位：m，$t$ 的单位为 s）。\n\n1. 求该质点在 $t = 3\\text{ s}$ 时的瞬时速度 $v(3)$；\n2. 比较区间 $[3, 3.2]$ 上的平均速度与 $v(3)$，并解释两者差异的几何意义。",
+						"mode": "recall",
+						"modelSolution": "1. 根据导数的物理意义，瞬时速度是位移函数对时间的导数：\n$$v(t) = s'(t) = (t^2 + 2t)' = 2t + 2$$\n代入 $t = 3$，得：\n$$v(3) = 2 \\times 3 + 2 = 8\\text{ m/s}$$\n\n2. 在 $[3, 3.2]$ 上，位移变化量为：\n$$\\Delta s = s(3.2) - s(3) = (10.24 + 6.4) - (9 + 6) = 1.64\\text{ m}$$\n平均速度为：\n$$\\bar{v} = \\frac{\\Delta s}{\\Delta t} = \\frac{1.64}{0.2} = 8.2\\text{ m/s}$$\n\n几何意义：$v(3)=8$ 是曲线在点 $P(3, 15)$ 处**切线**的斜率；而 $\\bar{v}=8.2$ 是连接 $P(3, 15)$ 与 $Q(3.2, 16.64)$ 的**割线**斜率。两者相差 $0.2$，正因为 $\\Delta t = 0.2$ 还未趋近于 $0$。"
+					}
+				}
+			],
+			"api": "demo",
+			"provider": "demo",
+			"model": "demo",
+			"usage": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0,
+				"totalTokens": 0,
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"total": 0
+				}
+			},
+			"stopReason": "toolUse",
+			"timestamp": 1796634902000,
+			"thinkingLevel": "off",
+			"id": "msg_prac_a1"
+		},
+		{
+			"role": "toolResult",
+			"toolCallId": "call_prob_demo1",
+			"toolName": "problem",
+			"content": [
+				{
+					"type": "text",
+					"text": "Problem posed."
+				}
+			],
+			"details": {},
+			"isError": false,
+			"durationMs": 8,
+			"timestamp": 1796634902100,
+			"id": "msg_prac_r1"
+		},
+		{
+			"id": "msg_prac_t1",
+			"role": "custom",
+			"customType": "practice-thinking",
+			"content": "Thinking:\n先求导得到 v(t) = s'(t) = 2t + 2，所以 t=3 时是 2×3+2 = 8 m/s。区间 [3, 3.2] 上 s(3)=15，s(3.2)=10.24+6.4=16.64，平均速度是 (16.64-15)/0.2 = 8.2 m/s。8.2 是割线斜率，8 是切线斜率。",
+			"display": true,
+			"details": {
+				"problemCallId": "call_prob_demo1",
+				"text": "先求导得到 v(t) = s'(t) = 2t + 2，所以 t=3 时是 2×3+2 = 8 m/s。区间 [3, 3.2] 上 s(3)=15，s(3.2)=10.24+6.4=16.64，平均速度是 (16.64-15)/0.2 = 8.2 m/s。8.2 是割线斜率，8 是切线斜率。"
+			},
+			"timestamp": 1796634965000
+		},
+		{
+			"role": "assistant",
+			"content": [
+				{
+					"type": "text",
+					"text": "求导、代值、割线与切线的几何对应全对，步骤很干净。"
+				},
+				{
+					"type": "toolCall",
+					"id": "call_conc_demo1",
+					"name": "conclude",
+					"arguments": {
+						"problemCallId": "call_prob_demo1",
+						"outcome": "solved",
+						"verdict": "思路非常准确：你不仅算出了 $v(3)=8\\text{ m/s}$ 和平均速度 $8.2\\text{ m/s}$，还直接说出了“割线斜率 vs 切线斜率”的几何本质。",
+						"rung": "none",
+						"missClass": "none",
+						"retest": false
+					}
+				}
+			],
+			"api": "demo",
+			"provider": "demo",
+			"model": "demo",
+			"usage": {
+				"input": 0,
+				"output": 0,
+				"cacheRead": 0,
+				"cacheWrite": 0,
+				"totalTokens": 0,
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"total": 0
+				}
+			},
+			"stopReason": "toolUse",
+			"timestamp": 1796635000000,
+			"thinkingLevel": "off",
+			"id": "msg_prac_a2"
+		},
+		{
+			"role": "toolResult",
+			"toolCallId": "call_conc_demo1",
+			"toolName": "conclude",
+			"content": [
+				{
+					"type": "text",
+					"text": "Problem concluded."
+				}
+			],
+			"details": {},
+			"isError": false,
+			"durationMs": 6,
+			"timestamp": 1796635000100,
+			"id": "msg_prac_r2"
+		}
+	]
+}

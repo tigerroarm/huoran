@@ -173,7 +173,7 @@ function MermaidInline({ chart }: { chart: string }) {
 		);
 	}
 	if (error !== null) {
-		return <MermaidError chart={chart} error={error} retry={() => setAttempt((a) => a + 1)} displayOnly={displayOnly} />;
+		return <MermaidError chart={chart} error={error} hasFallback={false} retry={() => setAttempt((a) => a + 1)} displayOnly={displayOnly} />;
 	}
 	return (
 		// data-streamdown="mermaid" keeps the house CSS hook (the svg

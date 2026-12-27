@@ -17,7 +17,7 @@ function authorized(request: Request): boolean {
 function error(message: string, status: number) { return Response.json({ error: message }, { status, headers: HEADERS }); }
 export async function subscriptionControlsResponse(request: Request): Promise<Response> {
 	if (!webSubscriptionsEnabled()) return error("Web subscription controls are unavailable in desktop-owned mode.", 404);
-	if (!authorized(request)) return error("Subscription controls require a same-origin LearnHarness request.", 403);
+	if (!authorized(request)) return error("Subscription controls require a same-origin Huoran request.", 403);
 	try {
 		if (request.method === "GET") return Response.json(await webSubscriptionStatus(), { headers: HEADERS });
 		if (request.method !== "POST") return error("Unsupported method.", 405);

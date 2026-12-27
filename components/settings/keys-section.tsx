@@ -30,6 +30,8 @@ import {
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 	CUSTOM_PROVIDER,
 	normalizeBaseUrl,
+	providerDisplayLabel,
+	providerDocsUrl,
 	type AuthKeyStatus,
 	type AuthProviderInfo,
 	type CustomModel,
@@ -38,7 +40,7 @@ import {
 import { SettingsGroup } from "./controls.tsx";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
-import { ProviderMenuList } from "./model-menu.tsx";
+import { ProviderMenuList, providerMenuResults } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { MenuShell } from "@/components/menu-shell";
@@ -140,15 +142,26 @@ export function classifyKeys(
 }
 
 /** A key row names its credential, not whichever provider sorts first.
- * Pi exposes Zen and Go separately but both read OPENCODE_API_KEY. */
+ * Pi exposes Zen and Go separately but both read OPENCODE_API_KEY; this app's
+ * default setup binds OpenCode Go, so the shared row names Go explicitly. */
 export function providerKeyLabel(id: string, providers: readonly ProviderKeyInfo[] | undefined): string | undefined {
 	const matches = providers?.filter((p) => p.envVar === id);
-	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode (Zen / Go)";
+	if (matches?.some((p) => p.id === "opencode") && matches.some((p) => p.id === "opencode-go")) return "OpenCode Go（与 Zen 共用 Key）";
 	if (providers?.some((p) => p.legacyEnvVar === id)) {
 		if (id === "QWEN_TOKEN_PLAN_API_KEY") return "Qwen Token Plan";
 		if (id === "QWEN_TOKEN_PLAN_CN_API_KEY") return "Qwen Token Plan CN";
 	}
-	return matches?.[0]?.label;
+	const first = matches?.[0];
+	return first ? providerDisplayLabel(first) : undefined;
+}
+
+function providerDocsForEnv(
+	envVar: string,
+	providers: readonly ProviderKeyInfo[] | undefined,
+): string | undefined {
+	const matches = providers?.filter((provider) => provider.envVar === envVar) ?? [];
+	const preferred = matches.find((provider) => provider.id === "opencode-go") ?? matches[0];
+	return preferred ? providerDocsUrl(preferred.id) : undefined;
 }
 
 function localizedMask(masked: string): string {
@@ -221,8 +234,9 @@ function KeyTableRow({
 	if (expanded && !envOwned) {
 		return (
 			<div data-testid={testid}>
-				<div className="flex items-center gap-2 rounded-sm px-1 py-1.5" data-testid={`${testid}-editor`}>
-					<span className="shrink-0 font-ui text-xs text-foreground">{label}</span>
+				{/* 移动端(<md)将服务名、全宽 44px 输入框与操作按钮折行排布，防止长服务名与密钥输入互相挤压；md 起恢复单行内联表格。 */}
+				<div className="flex flex-wrap items-center gap-2 rounded-sm px-1 py-1.5 md:flex-nowrap" data-testid={`${testid}-editor`}>
+					<span className="w-full min-w-0 break-words font-ui text-xs text-foreground md:w-auto md:shrink-0">{label}</span>
 					<input
 						type="text"
 						value={value}
@@ -235,14 +249,14 @@ function KeyTableRow({
 						data-testid={`${testid}-input`}
 						disabled={busy}
 						autoFocus
-						className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+						className="h-7 min-h-11 min-w-0 flex-1 basis-full rounded-sm border border-border bg-background px-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0 md:basis-auto md:px-1.5"
 					/>
 					<button
 						type="button"
 						onClick={() => void save()}
 						disabled={busy || !value.trim()}
 						data-testid={`${testid}-save`}
-						className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+						className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline md:min-h-0 md:px-0"
 					>
 						保存
 					</button>
@@ -251,7 +265,7 @@ function KeyTableRow({
 						onClick={onCancel}
 						disabled={busy}
 						data-testid={`${testid}-cancel`}
-						className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
+						className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline md:min-h-0 md:px-0"
 					>
 						取消
 					</button>
@@ -261,7 +275,7 @@ function KeyTableRow({
 							onClick={() => void remove()}
 							disabled={busy}
 							data-testid={`${testid}-delete`}
-							className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline"
+							className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline md:min-h-0 md:px-0"
 						>
 							删除
 						</button>
@@ -276,6 +290,7 @@ function KeyTableRow({
 		);
 	}
 
+	const statusText = keyStatusLine(status);
 	return (
 		<div data-testid={testid} className={envOwned ? "opacity-40" : undefined}>
 			<button
@@ -283,30 +298,34 @@ function KeyTableRow({
 				aria-expanded={expanded}
 				data-testid={`${testid}-row`}
 				onClick={() => !envOwned && onToggle()}
-				className={`flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left ${
+				className={`flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm px-1 py-2 text-left md:min-h-0 md:flex-nowrap md:py-1.5 ${
 					envOwned ? "cursor-default" : "cursor-pointer transition-colors hover:bg-accent/50"
 				}`}
 			>
-				<span className="font-ui text-xs text-foreground">{label}</span>
-				<span className="flex items-center gap-2">
+				<span className="min-w-0 break-words font-ui text-xs text-foreground">{label}</span>
+				<span className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 md:shrink-0 md:flex-nowrap">
 					{docsUrl && (
 						<a
 							href={docsUrl}
 							target="_blank"
 							rel="noreferrer"
 							onClick={(e) => e.stopPropagation()}
-							className="text-[10px] text-muted-foreground/60 underline-offset-2 hover:text-foreground hover:underline"
+							className="shrink-0 whitespace-nowrap text-xs text-muted-foreground/75 underline-offset-2 hover:text-foreground hover:underline md:text-[10px] md:text-muted-foreground/60"
 						>
 							获取密钥 ↗
 						</a>
 					)}
-					<span data-testid={`${testid}-status`} className="font-mono text-[11px] text-muted-foreground">
-						{keyStatusLine(status)}
+					<span
+						data-testid={`${testid}-status`}
+						title={statusText}
+						className="min-w-0 max-w-full truncate font-mono text-[11px] text-muted-foreground"
+					>
+						{statusText}
 					</span>
 				</span>
 			</button>
 			{error && (
-				<p role="alert" data-testid={`${testid}-error`} className="pl-6 text-xs text-error">
+				<p role="alert" data-testid={`${testid}-error`} className="pl-1 text-xs text-error md:pl-6">
 					{error}
 				</p>
 			)}
@@ -347,10 +366,9 @@ function AddProviderRow({
 				aria-expanded={open}
 				data-testid="add-provider"
 				onClick={() => setOpen((v) => !v)}
-				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left font-ui text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+				className="flex min-h-11 w-full items-center justify-between gap-3 rounded-sm px-1 py-2 text-left font-ui text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground md:min-h-0 md:py-1.5"
 			>
 				<span>+ 添加服务商</span>
-				{addable.length > 0 && <span className="font-mono text-[11px]">{addable.length}</span>}
 			</button>
 			{open && (
 				<MenuShell
@@ -358,12 +376,12 @@ function AddProviderRow({
 					testid="add-provider-menu"
 					onClose={() => { setOpen(false); return "closed"; }}
 					preferredSide="down"
-					menuClass="flex w-72 flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+					menuClass="flex w-72 max-w-[calc(100vw-1rem)] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
 				>
 					{/* Close on pick (owner, fix wave): a chosen provider ends
 					    the dropdown — the paste row is the next step. */}
 					<ProviderMenuList
-						providers={addable}
+						providers={providerMenuResults("", addable)}
 						onPick={(p) => {
 							setOpen(false);
 							onPick(p);
@@ -511,7 +529,7 @@ export function KeysSection({
 					<KeyTableRow
 						key={status.id}
 						label={providerKeyLabel(status.id, providers) ?? status.info?.label ?? status.id}
-						docsUrl={status.info?.docsUrl}
+						docsUrl={status.info?.docsUrl ?? providerDocsForEnv(status.id, providers)}
 						status={status}
 						expanded={openRow === status.id}
 						onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
@@ -580,29 +598,43 @@ export function KeysSection({
 				{addingEditors.map(provider => (
 					<div key={provider.id} hidden={adding?.id !== provider.id} inert={adding?.id !== provider.id}
 						style={{ display: adding?.id === provider.id ? undefined : "none" }}
-						className="flex items-center gap-2 rounded-sm px-1 py-1.5" data-testid={`key-${provider.id}-editor`}>
-						<span className="shrink-0 font-ui text-xs text-foreground">{provider.label}</span>
-						<AddProviderEditor provider={provider} active={adding?.id === provider.id} onSave={(v) => void saveNewProvider(provider, v)} onCancel={() => discardProviderEditor(provider.id)} error={addError} />
+						className="flex flex-wrap items-center gap-2 rounded-sm px-1 py-1.5 md:flex-nowrap" data-testid={`key-${provider.id}-editor`}>
+						<span className="min-w-0 break-words font-ui text-xs text-foreground md:shrink-0">{providerDisplayLabel(provider)}</span>
+						<AddProviderEditor provider={provider} docsUrl={providerDocsUrl(provider.id)} active={adding?.id === provider.id} onSave={(v) => void saveNewProvider(provider, v)} onCancel={() => discardProviderEditor(provider.id)} error={addError} />
 					</div>
 				))}
 				{unknownRows.length > 0 && <div data-testid="group-unknown-keys">
-					{unknownRows.map((status) => <div key={status.id} data-testid={`unknown-${status.id}`} className="flex items-center justify-between gap-3 px-1 py-1.5 opacity-40">
-						<span className="font-mono text-xs text-foreground">{status.id}</span>
-						<span className="font-mono text-[11px] text-muted-foreground">{localizedMask(status.masked ?? "")}</span>
+					{unknownRows.map((status) => <div key={status.id} data-testid={`unknown-${status.id}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 py-1.5 opacity-40 md:flex-nowrap">
+						<span className="min-w-0 break-all font-mono text-xs text-foreground">{status.id}</span>
+						<span className="min-w-0 max-w-full truncate font-mono text-[11px] text-muted-foreground md:shrink-0">{localizedMask(status.masked ?? "")}</span>
 					</div>)}
 				</div>}
 			</SettingsGroup>
 
 			<SettingsGroup label="订阅" testid="group-subscriptions">
-				<SubscriptionConnections />
+				<details data-testid="subscription-connections-details" className="px-1">
+					<summary className="min-h-11 cursor-pointer py-3 leading-5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 md:py-1.5 md:leading-normal">
+						使用已有账号登录（可选）
+					</summary>
+					<div className="mt-2 border-t border-border pt-3">
+						<SubscriptionConnections />
+					</div>
+				</details>
 			</SettingsGroup>
 
 			<SettingsGroup label="外部 CLI" testid="group-external-cli">
-				<ClaudeCodeInstallationStatus />
+				<details data-testid="external-cli-details" className="px-1">
+					<summary className="min-h-11 cursor-pointer py-3 leading-5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 md:py-1.5 md:leading-normal">
+						使用本机命令行工具（可选）
+					</summary>
+					<div className="mt-2 border-t border-border pt-3">
+						<ClaudeCodeInstallationStatus />
+					</div>
+				</details>
 			</SettingsGroup>
 
 			{(["Dictation", "Search"] as const).map((group) => <SettingsGroup key={group} label={group === "Dictation" ? "语音输入" : "搜索"} testid={group === "Dictation" ? "group-dictation" : "group-search"}>
-				{toolRows.filter((status) => group === "Dictation" ? status.id === "DEEPGRAM_API_KEY" : status.id !== "DEEPGRAM_API_KEY").map((status) => (
+				{group === "Dictation" && toolRows.filter((status) => status.id === "DEEPGRAM_API_KEY").map((status) => (
 					<KeyTableRow
 						key={status.id}
 						label={status.info?.label ?? status.id}
@@ -631,6 +663,36 @@ export function KeysSection({
 						>Deepgram 控制台</a>创建一个权限不低于 Member 的 API 密钥，然后在上方添加。
 					</p>
 				</>}
+				{group === "Search" && <>
+					<p data-testid="free-search-note" className="px-1 pb-1 text-xs leading-relaxed text-muted-foreground">
+						DuckDuckGo 免费联网搜索已默认启用，无需密钥。
+					</p>
+					<details data-testid="advanced-search-keys" className="px-1">
+						<summary className="min-h-11 cursor-pointer py-3 leading-5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 md:py-1.5 md:leading-normal">
+							可选：接入其他搜索 API
+						</summary>
+						<div className="pt-1">
+							{toolRows.filter((status) => status.id !== "DEEPGRAM_API_KEY").map((status) => (
+								<KeyTableRow
+									key={status.id}
+									label={status.info?.label ?? status.id}
+									docsUrl={status.info?.docsUrl}
+									status={status}
+									expanded={openRow === status.id}
+									onToggle={() => setOpenRow(openRow === status.id ? null : status.id)}
+									onSave={async (v) => {
+										const err = await saveKey(status.id, v);
+										if (!err) setOpenRow(null);
+										return err;
+									}}
+									onCancel={() => setOpenRow(null)}
+									onDelete={() => deleteKey(status.id)}
+									testid={`key-${status.id.toLowerCase()}`}
+								/>
+							))}
+						</div>
+					</details>
+				</>}
 			</SettingsGroup>)}
 
 		</div>
@@ -641,12 +703,14 @@ export function KeysSection({
  *  beneath the Add row until saved or cancelled. */
 function AddProviderEditor({
 	provider,
+	docsUrl,
 	active,
 	onSave,
 	onCancel,
 	error,
 }: {
 	provider: ProviderKeyInfo;
+	docsUrl?: string;
 	active: boolean;
 	onSave: (value: string) => void;
 	onCancel: () => void;
@@ -660,6 +724,17 @@ function AddProviderEditor({
 	}, [active, interactions]);
 	return (
 		<>
+			{docsUrl && (
+				<a
+					href={docsUrl}
+					target="_blank"
+					rel="noreferrer"
+					className="shrink-0 whitespace-nowrap text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+					data-testid={`key-${provider.id}-docs`}
+				>
+					获取 Key ↗
+				</a>
+			)}
 			<input
 				ref={inputRef}
 				type="text"
@@ -672,14 +747,14 @@ function AddProviderEditor({
 				aria-label={`${provider.label} 密钥`}
 				data-testid={`key-${provider.id}-input`}
 				autoFocus={active}
-				className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				className="h-7 min-h-11 min-w-0 flex-1 basis-full rounded-sm border border-border bg-background px-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0 md:basis-auto md:px-1.5"
 			/>
 			<button
 				type="button"
 				onClick={() => value.trim() && onSave(value)}
 				disabled={!value.trim()}
 				data-testid={`key-${provider.id}-save`}
-				className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+				className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline md:min-h-0 md:px-0"
 			>
 				保存
 			</button>
@@ -687,7 +762,7 @@ function AddProviderEditor({
 				type="button"
 				onClick={onCancel}
 				data-testid={`key-${provider.id}-cancel`}
-				className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
+				className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline md:min-h-0 md:px-0"
 			>
 				取消
 			</button>
@@ -702,7 +777,7 @@ function AddProviderEditor({
 
 /** One donor editor for first setup and Settings; setup omits offline pin and
  * disconnect controls, while authentication/revisions/manual IDs stay identical. */
-export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise<void> }) {
+export function CustomEndpointSetup({ onSaved, onCancel }: { onSaved: () => void | Promise<void>; onCancel?: () => void }) {
 	const [status, setStatus] = useState<CustomStatus | null>(null);
 	const [error, setError] = useState(false);
 	async function reload() {
@@ -710,8 +785,8 @@ export function CustomEndpointSetup({ onSaved }: { onSaved: () => void | Promise
 		catch { setError(true); }
 	}
 	useEffect(() => { void reload(); }, []);
-	if (!status || error) return <div className="text-xs">{error ? "无法加载自定义接口配置。" : "正在加载自定义接口配置…"}{error && <button onClick={() => void reload()}>重试</button>}</div>;
-	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={reload} />;
+	if (!status || error) return <div className="flex items-center gap-3 text-sm" role="status">{error ? "无法加载自定义接口配置。" : "正在加载自定义接口配置…"}{error && <button onClick={() => void reload()}>重试</button>}{onCancel && <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={onCancel}>返回选择</button>}</div>;
+	return <CustomEndpointEditor key={status.revision} setup revision0={status.revision} authMode0={status.authMode} keySource0={status.keySource} keyReuseRequired0={status.keyReuseRequired} baseUrl0={status.baseUrl} keyPresent={status.keyPresent} models={status.models} overrides={status.overrides} manualModels0={status.manualModels} onSaved={onSaved} onPinsSaved={reload} onReload={reload} onCancel={onCancel ?? reload} />;
 }
 
 /** The custom endpoint's status row (shown once configured); clicking re-opens the editor. */
@@ -733,10 +808,10 @@ function CustomEndpointRow({
 				data-testid="custom-endpoint-row-btn"
 				aria-expanded={expanded}
 				onClick={onToggle}
-				className="flex w-full items-center justify-between gap-3 rounded-sm px-1 py-1.5 text-left cursor-pointer transition-colors hover:bg-accent/50"
+				className="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-sm px-1 py-2 text-left cursor-pointer transition-colors hover:bg-accent/50 md:min-h-0 md:flex-nowrap md:py-1.5"
 			>
-				<span className="font-ui text-xs text-foreground">自定义接口</span>
-				<span data-testid="custom-endpoint-status" className="max-w-[60%] truncate font-mono text-[11px] text-muted-foreground">
+				<span className="shrink-0 font-ui text-xs text-foreground">自定义接口</span>
+				<span data-testid="custom-endpoint-status" title={line} className="min-w-0 max-w-full truncate font-mono text-[11px] text-muted-foreground md:max-w-[60%]">
 					{line}
 				</span>
 			</button>
@@ -913,9 +988,9 @@ function CustomEndpointEditor({
 	}
 
 	return (
-		<div data-testid="custom-endpoint-editor" className="flex flex-col gap-2 rounded-sm px-1 py-1.5">
-			<div className="flex items-center gap-2">
-				<span className="shrink-0 font-ui text-xs text-foreground">自定义接口</span>
+		<div data-testid="custom-endpoint-editor" className={setup ? "flex flex-col gap-3" : "flex flex-col gap-2 rounded-sm px-1 py-1.5"}>
+			<div className={setup ? "flex flex-col gap-2" : "flex flex-wrap items-center gap-2 md:flex-nowrap"}>
+				<span className={setup ? "font-ui text-sm font-medium text-foreground" : "shrink-0 font-ui text-xs text-foreground"}>{setup ? "接口地址（Base URL）" : "自定义接口"}</span>
 				<input
 					ref={baseUrlRef}
 					type="text"
@@ -926,10 +1001,12 @@ function CustomEndpointEditor({
 					data-testid="custom-baseurl-input"
 					disabled={busy}
 					autoFocus={active}
-					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-h-11 min-w-0 flex-1 basis-full rounded-sm border border-border bg-background px-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0 md:basis-auto md:px-1.5"}
 				/>
 			</div>
+			{setup && <label htmlFor="setup-custom-models" className="font-ui text-sm font-medium text-foreground">模型 ID（可选）</label>}
 			<input
+				id={setup ? "setup-custom-models" : undefined}
 				type="text"
 				value={manualModels}
 				onChange={(e) => setManualModels(e.target.value)}
@@ -937,16 +1014,16 @@ function CustomEndpointEditor({
 				aria-label="自定义接口模型 ID"
 				data-testid="custom-models-input"
 				disabled={busy}
-				className="h-7 min-w-0 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+				className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-h-11 w-full min-w-0 rounded-sm border border-border bg-background px-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0 md:px-1.5"}
 			/>
-			<label className="flex items-center gap-2 text-xs">认证方式
-				<select aria-label="自定义接口认证方式" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
+			<label className={setup ? "flex items-center justify-between gap-2 text-sm" : "flex flex-wrap items-center gap-2 text-xs"}>认证方式
+				<select className={setup ? "h-10 rounded-lg border border-border bg-card px-3 text-sm" : "min-h-11 max-w-full rounded-sm border border-border bg-background px-2 text-xs md:min-h-0 md:border-0 md:bg-transparent md:px-0"} aria-label="自定义接口认证方式" data-testid="custom-auth-mode" value={authMode} disabled={busy || pinsBusy} onChange={(e) => { setAuthMode(e.target.value as "keyless" | "apiKey"); setReuseKey(false); }}>
 					<option value="keyless">无需密钥</option><option value="apiKey">API 密钥</option>
 				</select>
 			</label>
 			{authMode === "apiKey" && keySource === "env" && <p className="text-[11px] text-muted-foreground" data-testid="custom-env-owned">当前密钥由环境变量提供。要更换，请修改环境变量。</p>}
 			{authMode === "apiKey" && keyPresent && (changedTarget || keyReuseRequired) && <label className="text-[11px]"><input type="checkbox" data-testid="custom-reuse-key" checked={reuseKey} onChange={(e) => setReuseKey(e.target.checked)} /> 允许为此 URL 复用现有有效密钥</label>}
-			<div className="flex items-center gap-2">
+			<div className={setup ? "flex flex-wrap items-center gap-3" : "flex flex-wrap items-center gap-2 md:flex-nowrap"}>
 				{authMode === "apiKey" && <input
 					type="password"
 					value={key}
@@ -958,26 +1035,27 @@ function CustomEndpointEditor({
 					aria-label="自定义接口 API 密钥"
 					data-testid="custom-key-input"
 					disabled={busy || pinsBusy || keySource === "env"}
-					className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+					className={setup ? "h-11 w-full rounded-lg border border-border bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring" : "h-7 min-h-11 min-w-0 flex-1 basis-full rounded-sm border border-border bg-background px-2 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0 md:basis-auto md:px-1.5"}
 				/>}
+				{setup && <button type="button" onClick={onCancel} disabled={busy} data-testid="custom-cancel" className="min-h-10 rounded-lg px-3 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">返回选择</button>}
 				<button
 					type="button"
 					onClick={() => void save()}
 					disabled={busy || pinsBusy || !canConnect}
 					data-testid="custom-save"
-					className="shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+					className={setup ? "ml-auto min-h-10 rounded-lg bg-primary px-4 font-ui text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline md:min-h-0 md:px-0"}
 				>
-					{busy ? "正在连接…" : "连接"}
+					{busy ? "正在连接…" : setup ? "连接，继续" : "连接"}
 				</button>
-				<button
+				{!setup && <button
 					type="button"
 					onClick={onCancel}
 					disabled={busy}
 					data-testid="custom-cancel"
-					className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline"
+					className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-muted-foreground/70 underline-offset-2 hover:text-foreground hover:underline md:min-h-0 md:px-0"
 				>
 					取消
-				</button>
+				</button>}
 				{/* Disconnect rides beside Connect, exactly the stored-key rows' Delete:
 				    quiet text, one click, no confirm — and only once there IS an
 				    endpoint (a fresh add has nothing to delete). */}
@@ -987,7 +1065,7 @@ function CustomEndpointEditor({
 						onClick={async () => { setBusy(true); const err = await onDelete(revision); if (err) setError(err); setBusy(false); }}
 						disabled={busy || pinsBusy}
 						data-testid="custom-delete"
-						className="shrink-0 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline"
+						className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-muted-foreground/70 underline-offset-2 hover:text-error hover:underline md:min-h-0 md:px-0"
 					>
 						断开
 					</button>
@@ -995,14 +1073,14 @@ function CustomEndpointEditor({
 			</div>
 			{!setup && models.length > 0 && (
 				<div className="flex flex-col gap-1" data-testid="custom-pins">
-					<div className="flex max-h-56 flex-col gap-1 overflow-y-auto pr-1">
+					<div className="flex max-h-56 flex-col gap-2 overflow-y-auto pr-1 md:gap-1">
 						{models.map((m) => {
 							const d = draftOf(m);
 							return (
-								<div key={m.id} className="flex items-center gap-2" data-testid={pinTestid("custom-pin-row", m.id)}>
-									<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={m.id}>
+								<div key={m.id} className="flex flex-wrap items-center gap-2 md:flex-nowrap" data-testid={pinTestid("custom-pin-row", m.id)}>
+									<span className="w-full min-w-0 flex-1 basis-full truncate font-mono text-[11px] text-foreground md:w-auto md:basis-auto" title={m.id}>
 										{m.id}
-										<span className="block text-[10px] text-muted-foreground">上下文：{d.context.trim() ? "手动设置" : m.context ? `上报值 ${m.context}` : `回退值 ${CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW}`} · 输出：{d.maxTokens.trim() ? "手动设置" : m.maxTokens ? `上报值 ${m.maxTokens}` : `回退值 ${CUSTOM_MODEL_DEFAULT_MAX_TOKENS}`}</span>
+										<span className="block truncate text-[10px] text-muted-foreground">上下文：{d.context.trim() ? "手动设置" : m.context ? `上报值 ${m.context}` : `回退值 ${CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW}`} · 输出：{d.maxTokens.trim() ? "手动设置" : m.maxTokens ? `上报值 ${m.maxTokens}` : `回退值 ${CUSTOM_MODEL_DEFAULT_MAX_TOKENS}`}</span>
 									</span>
 									<input
 										type="text"
@@ -1013,7 +1091,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} 的上下文窗口（token 数）`}
 										data-testid={pinTestid("custom-pin-context", m.id)}
 										disabled={pinsBusy}
-										className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										className="h-7 min-h-11 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0"
 									/>
 									<input
 										type="text"
@@ -1024,7 +1102,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} 的最大输出 token 数`}
 										data-testid={pinTestid("custom-pin-maxtokens", m.id)}
 										disabled={pinsBusy}
-										className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										className="h-7 min-h-11 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50 md:min-h-0"
 									/>
 									<select
 										value={d.reasoning}
@@ -1032,7 +1110,7 @@ function CustomEndpointEditor({
 										aria-label={`${m.id} 是否支持推理强度`}
 										data-testid={pinTestid("custom-pin-reasoning", m.id)}
 										disabled={pinsBusy}
-										className="h-7 shrink-0 rounded-sm border border-border bg-background px-1 font-ui text-[11px] text-foreground outline-none focus:border-muted-foreground/50"
+										className="h-7 min-h-11 min-w-0 max-w-full flex-1 rounded-sm border border-border bg-background px-1 font-ui text-[11px] text-foreground outline-none focus:border-muted-foreground/50 md:min-h-0 md:flex-none md:shrink-0"
 									>
 										<option value="">推理强度：采用上报值</option>
 										<option value="on">推理强度：支持</option>
@@ -1053,17 +1131,17 @@ function CustomEndpointEditor({
 							onClick={() => void savePins()}
 							disabled={pinsBusy || !dirty}
 							data-testid="custom-pins-save"
-							className="ml-auto shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
+							className="ml-auto inline-flex min-h-11 shrink-0 items-center px-2 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline md:min-h-0 md:px-0"
 						>
 							{pinsBusy ? "正在保存…" : "保存限制"}
 						</button>
 					</div>
 				</div>
 			)}
-			<div className="flex flex-col gap-1 text-[11px] text-muted-foreground" data-testid="custom-help">
-				{!setup && models.length > 0 && <p data-testid="custom-budget-help">这里的上限不会改变后端的上下文大小。留空时会先采用上报的限制，再回退到默认值（上下文 8192 / 输出 4096）。自定义接口的价格未知。</p>}
+			{!setup && <div className="flex flex-col gap-1 text-[11px] text-muted-foreground" data-testid="custom-help">
+				{models.length > 0 && <p data-testid="custom-budget-help">这里的上限不会改变后端的上下文大小。留空时会先采用上报的限制，再回退到默认值（上下文 8192 / 输出 4096）。自定义接口的价格未知。</p>}
 				<p data-testid="custom-reasoning-help">这里的推理支持只是一项能力声明。即使选择“关闭”，也未必能停用自定义后端的默认思考。</p>
-			</div>
+			</div>}
 			{(error || pinsError) && <button type="button" data-testid="custom-reload" onClick={() => void onReload()} className="text-left text-xs underline">重新加载配置</button>}
 			{error && (
 				<p role="alert" data-testid="custom-error" className="text-xs text-error">

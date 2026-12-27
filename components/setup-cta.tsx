@@ -16,9 +16,11 @@
  */
 
 import { useEffect, useState } from "react";
-import { CUSTOM_PROVIDER, MODEL_SLOTS, type AuthKeyStatus, type ModelCatalogResponse } from "@/src/core";
+import { ImageIcon } from "lucide-react";
+import { CUSTOM_PROVIDER, type AuthKeyStatus, type ModelCatalogEntry, type ModelCatalogResponse } from "@/src/core";
 import { classifyKeys, type ProviderKeyInfo } from "@/components/settings/keys-section";
 import { useModelCatalog } from "@/components/model-catalog";
+import { Button } from "@/components/ui/button";
 
 /** Pure: does a MODEL-PROVIDER key exist among the statuses? Reuses
  *  classifyKeys (the keys section's own classification — no drift):
@@ -38,19 +40,105 @@ export function hasProviderKey(
 	);
 }
 
-/** Completeness is saved identity, not current provider availability. */
+/** 与后端 slotsConfigured 保持一致：只需已保存主力模型（strong.model），即可完成提问、讲解、刷题；
+ *  轻量模型未单独指定时自动回退主力模型，视觉模型按需启用。 */
 export function savedSlotsConfigured(slots: ModelCatalogResponse["slots"] | undefined): boolean {
-	return MODEL_SLOTS.every((slot) => !!slots?.[slot]?.model);
+	return Boolean(slots?.strong?.model);
+}
+
+/** 仅当目录条目明确声明支持 image 输入时返回 true，不为未知或纯文字模型假报视觉能力。 */
+export function modelSupportsImage(
+	models: readonly ModelCatalogEntry[] | undefined,
+	selection: { provider: string; id: string } | null | undefined,
+): boolean {
+	if (!models || !selection) return false;
+	const entry = models.find((m) => m.provider === selection.provider && m.id === selection.id);
+	return Boolean(entry?.input.includes("image"));
+}
+
+/** 当前模型配置是否已具备看图/读 PDF 能力：
+ *  - 目录尚未加载时返回 true，避免加载中误报提示；
+ *  - 已显式配置视觉槽（vision.model），或主力模型本身声明支持图片输入。 */
+export function hasVisionCapability(catalog: ModelCatalogResponse | undefined): boolean {
+	if (!catalog) return true;
+	if (catalog.slots.vision?.model) return true;
+	return modelSupportsImage(catalog.models, catalog.slots.strong?.model);
+}
+
+/** 按需提示：只有实际携带图片（needsImage=true）且当前为纯文字配置时才返回提示文案；
+ *  纯文字提问、讲解与刷题绝不弹出视觉提示。 */
+export function visionCapabilityHint(
+	catalog: ModelCatalogResponse | undefined,
+	needsImage: boolean,
+): string | null {
+	if (!needsImage || !catalog) return null;
+	if (!savedSlotsConfigured(catalog.slots)) return null;
+	if (hasVisionCapability(catalog)) return null;
+	return "当前配置为纯文字模型，发送图片或阅读 PDF 时请先启用视觉模型。";
 }
 
 /** Keep the last known completeness during connection invalidation, but
  * follow ordinary slot repairs as soon as their shared snapshot arrives. */
 export function useModelSetup(initialConfigured: boolean) {
-	const { catalog } = useModelCatalog();
+	const { catalog, failed } = useModelCatalog();
 	const [lastConfigured, setLastConfigured] = useState(initialConfigured);
 	const configured = catalog ? savedSlotsConfigured(catalog.slots) : lastConfigured;
 	useEffect(() => { if (catalog) setLastConfigured(savedSlotsConfigured(catalog.slots)); }, [catalog]);
-	return { catalog, configured, zeroKeys: catalog ? !catalog.providers.some((p) => p.keyPresent) : false };
+	return {
+		catalog,
+		catalogFailed: failed,
+		configured,
+		zeroKeys: catalog ? !catalog.providers.some((p) => p.keyPresent) : false,
+		visionReady: hasVisionCapability(catalog),
+	};
+}
+
+/** 客户端图片场景的按需视觉能力提示 hook。 */
+export function useVisionCapability(needsImage: boolean) {
+	const { catalog } = useModelCatalog();
+	return {
+		visionReady: hasVisionCapability(catalog),
+		hint: visionCapabilityHint(catalog, needsImage),
+	};
+}
+
+/** 仅在携带图片且当前缺少视觉能力时展示的轻量内联提示；支持传入 catalog 用于纯渲染/测试。 */
+export function VisionCapabilityNotice({
+	needsImage,
+	onEnableVision,
+	catalog: suppliedCatalog,
+}: {
+	needsImage: boolean;
+	onEnableVision?: () => void;
+	catalog?: ModelCatalogResponse;
+}) {
+	const { catalog: liveCatalog } = useModelCatalog();
+	const hint = visionCapabilityHint(suppliedCatalog ?? liveCatalog, needsImage);
+	if (!hint) return null;
+	return (
+		<div
+			role="status"
+			data-testid="vision-capability-notice"
+			className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+		>
+			<span className="flex min-w-0 items-center gap-2 text-foreground">
+				<ImageIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+				<span>{hint}</span>
+			</span>
+			{onEnableVision && (
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					data-testid="vision-capability-enable"
+					onClick={onEnableVision}
+					className="min-h-11 sm:min-h-8"
+				>
+					启用视觉模型
+				</Button>
+			)}
+		</div>
+	);
 }
 
 /** A known unavailable route needs an explicit replacement, never an

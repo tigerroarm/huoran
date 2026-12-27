@@ -4,6 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import type { ArtifactPartProps } from "@/src/core";
+import { rememberLearnerOutcome } from "./tool-call-card";
 
 /**
  * The LIVE tool-input card (owner, streaming round 2026-10-01): what a
@@ -42,11 +43,13 @@ const ACTIVITY_LABELS: Record<string, string> = {
 	ask_user_question: "正在出题…",
 	explain: "正在出题…",
 	recall: "正在出题…",
-	study_ui: "正在画讲解画布…",
+	study_ui: "正在整理图文讲解…",
 	show_image: "正在打开图片…",
 	problem: "正在出练习题…",
 	conclude: "正在揭晓这道题…",
 	remember_learner: "正在记下学习记忆…",
+	study_plan: "正在查看学习计划…",
+	calculate: "正在计算验算…",
 	search_knowledge: "正在查你的资料…",
 	list_sessions: "正在查看学习记录…",
 	list_propositions: "正在查看知识地图…",
@@ -69,24 +72,31 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 
 	const hasInput = p.input != null && Object.keys(inp).length > 0;
 	const activity = activityLabel(tool);
+	const memoryStatus = tool === "remember_learner" ? rememberLearnerOutcome(p) : null;
 
 	return (
 		<details
 			data-testid="live-tool-card"
 			data-tool={tool}
-			className="group my-1 w-full max-w-2xl select-none"
+			data-status={memoryStatus?.status}
+			className="group mx-auto my-1 w-full max-w-2xl select-none"
 		>
 			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
 				<BrailleSpinner label={`${activity} · 实时`} />
 				<Shimmer duration={1} className="text-xs">
 					{activity}
 				</Shimmer>
+				{memoryStatus && (
+					<span data-testid="remember-learner-status" className={`shrink-0 ${memoryStatus.className}`}>
+						{memoryStatus.label}
+					</span>
+				)}
 				{arg && <span className="truncate">{arg}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
-			<div className="mt-2 rounded-xl border bg-card p-3 text-xs">
+			<div className="mt-2 rounded-[10px] border bg-card p-3 text-xs">
 				<div className="mb-1 font-medium uppercase tracking-wide text-muted-foreground">输入（生成中）</div>
-				<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
+				<pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed">
 					{hasInput ? JSON.stringify(p.input, null, 2) : "…"}
 				</pre>
 			</div>

@@ -26,6 +26,7 @@ import {
 	ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { studyPlanLinkContextFromParts } from "@/components/ai-elements/study-link";
 import { PathText } from "@/components/file-path-chip";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -40,6 +41,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
 import { clearOpeningPrompt, readOpeningPromptEntry, stashOpeningPrompt, OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { clearOpeningImages, readOpeningImages, toOpeningImageAttachments, type HomeOpeningImage } from "@/components/huoran/opening-prompt";
 import { forwardDockWheel, useDockHeight } from "@/components/dock-height";
 import { createDockMorph, createDockWidthMorph } from "@/components/dock-morph";
 import { useAppearance } from "@/components/settings/appearance";
@@ -72,7 +74,7 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, DumbbellIcon, MessageCircleQuestionIcon, WaypointsIcon } from "lucide-react";
+import { ArrowRightIcon, BookmarkCheckIcon, BookmarkPlusIcon, DumbbellIcon, MessageCircleQuestionIcon, SparklesIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -116,6 +118,7 @@ import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
 	activeProblemOf,
+	needsContinuation,
 	pendingQuestionOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
@@ -155,8 +158,8 @@ const DOCK = "mx-auto w-full max-w-[46rem] px-4";
 // mounted while the question owns the band so widening fades it back.
 const MARGIN_GAP = 16;
 const MARGIN_MIN_W = 220;
-// The dock overlay's gradient band (h-24) — part of the reserved tail.
-const GRADIENT_H = 96;
+// The dock overlay's gradient band (h-12) — part of the reserved tail.
+const GRADIENT_H = 48;
 // Fold thresholds (owner, scroll round 1, tuned round 3): pixel distance
 // from the bottom — position, not velocity. Leave the bottom → the box
 // folds (visual only); reach it again → it re-opens. 96 (was 64, owner
@@ -231,6 +234,24 @@ export function retryFailedResponse(
 /** useLayoutEffect that is silent during SSR (client components still render on the server in Next). */
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
+/** Automatic continuation may only send when the catalog confirms a usable
+ *  model route. An SSR-configured session waits for the catalog's key truth
+ *  instead of firing a request a deleted key would refuse; an unconfigured
+ *  session is known unavailable immediately. A failed catalog read falls back
+ *  to the SSR configured flag so a transient catalog failure never disables
+ *  configured users' continuation. */
+export type AutoContinuationAvailability = "ready" | "unavailable" | "pending";
+export function autoContinueAvailability(input: {
+	catalogLoaded: boolean;
+	catalogFailed: boolean;
+	configured: boolean;
+	modelUsable: boolean;
+}): AutoContinuationAvailability {
+	if (input.catalogLoaded) return input.modelUsable ? "ready" : "unavailable";
+	if (input.catalogFailed) return input.configured ? "ready" : "unavailable";
+	return input.configured ? "pending" : "unavailable";
+}
+
 /** A wake-pipeline steer message: user-role delivery whose metadata marks it
  * as a sub-agent result — rendered as an artifact card, never a bubble. */
 /** The quiet system line (custom-message scheme rendering): centered, muted,
@@ -251,7 +272,7 @@ function SystemLine({ children, testId }: { children: React.ReactNode; testId?: 
  * host-managed submission evaluation. The spinner keeps its identity. */
 export function PendingTurnIndicator({ evaluating }: { evaluating: boolean }) {
 	return (
-		<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+		<span className="flex items-center gap-2 font-ui text-[13px] font-medium text-muted-foreground">
 			<BrailleSpinner label={evaluating ? "正在看" : "正在想"} />
 			<Shimmer duration={1}>{evaluating ? "正在看…" : "正在想…"}</Shimmer>
 		</span>
@@ -277,6 +298,7 @@ export function Chat({
 	initiallyCompacting = false,
 	initialConfigured = false,
 	kind = "teach",
+	direct = false,
 }: {
 	chatId: string;
 	title: string;
@@ -287,6 +309,8 @@ export function Chat({
 	 *  renders no phase chip (no probe→teach arc applies) and a Practice
 	 *  tag rides the header instead. */
 	kind?: "teach" | "practice";
+	/** 首页“问答”的直接答疑会话：保留消息、工具与图解，只切换为问答状态，不展示探查/计划阶段。 */
+	direct?: boolean;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -301,6 +325,8 @@ export function Chat({
 	 *  only decides whether the pill rides the composer. */
 	initialConfigured?: boolean;
 }) {
+	// 刷题标记优先；直接问答不进入系统课的探查、计划与讲解阶段。
+	const directSession = direct && kind !== "practice";
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -357,6 +383,11 @@ export function Chat({
 	const textTarget = (): Extract<PluginSubmissionTarget, { type: "text" }> | undefined => surfaceTarget ? { type: "text", sessionId: chatId, sessionKind: kind === "practice" ? "practice" : "teaching", surfaceTarget, channels: ["content"] } : undefined;
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
+	// 计划入口只认同一条 assistant 消息里真实完成的 tool-study_plan，避免跨消息把外部链接误改成本地链接。
+	const studyLinkContexts = useMemo(
+		() => messages.map((message) => message.role === "assistant" ? studyPlanLinkContextFromParts(message.parts) : undefined),
+		[messages],
+	);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 
@@ -546,21 +577,6 @@ export function Chat({
 		},
 		[abortInFlightTurn, dismissQuestion, dismissProblem, closeAbortAsk],
 	);
-	// Mount continuation: if the stored transcript ends with a fulfilled tool
-	// (a job result landed while no client was open), resume the lesson — the
-	// SDK's sendAutomaticallyWhen only fires inside addToolOutput, so reloads
-	// need this nudge. Once per mount; the turn that follows ends in text (or
-	// a pending question), so no loop. NEVER while a turn is already running
-	// server-side — that would double-run the teacher (the server would 409
-	// it; the poll below resumes instead).
-	const mountContinuation = useRef(false);
-	useEffect(() => {
-		if (mountContinuation.current) return;
-		mountContinuation.current = true;
-		if (!turnInFlight) continueIfOwed(initialMessages);
-		// mount-only by design (turnInFlight read at initial value)
-	}, []);
-
 	const pendingPlugin = pendingPluginQuestionOf(canonicalMessages);
 	const unreadablePlugin = pluginQuestionCallsOf(canonicalMessages).find(call => call.status === "unreadable");
 	const pluginOwnsDock = !!pendingPlugin || !!unreadablePlugin;
@@ -698,10 +714,10 @@ export function Chat({
 	const textRef = useRef("");
 	const imagesRef = useRef<{ type: "image"; data: string; mimeType: string }[]>([]);
 	const [composerImages, setComposerImages] = useState<{ type: "image"; data: string; mimeType: string }[]>([]);
-	const setImages = (next: { type: "image"; data: string; mimeType: string }[]) => {
+	const setImages = useCallback((next: { type: "image"; data: string; mimeType: string }[]) => {
 		imagesRef.current = next;
 		setComposerImages(next);
-	};
+	}, []);
 	const composerEditRevision = useRef(0);
 	const applyText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
@@ -712,19 +728,104 @@ export function Chat({
 	}, []);
 	// Saved slot completeness is live, but the session's selected route
 	// comes from its own ordinary model control, never today's Strong pin.
-	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
+	const { catalog, catalogFailed, configured, zeroKeys } = useModelSetup(initialConfigured);
 	const catalogRef = useRef(catalog);
 	catalogRef.current = catalog;
 	const [selectedModel, setSelectedModel] = useState<string | undefined>();
 	const recordSelectedModel = useCallback((model: string | undefined) => { submissionModel.observe(model); setSelectedModel(model); }, [submissionModel]);
 	const [setupOpen, setSetupOpen] = useState(false);
+
+	// Auto-continuation eligibility reads the live model truth. 未配模型时只
+	// 标记“待续”，绝不自动发必然 503 的请求或自动弹连接弹窗；连接模型后
+	// 也要等用户明确点“继续”才恢复。
+	// 组件挂载拿到的是共享目录缓存时，先等本轮 /api/models 复验回来再判定
+	// 密钥真值，避免删除密钥后的陈旧快照触发必然失败的续讲。
+	const initialCatalogRef = useRef(catalog);
+	const catalogRevalidated = catalog !== undefined && (initialCatalogRef.current === undefined || catalog !== initialCatalogRef.current);
+	const selectedProvider = selectedModel?.includes(":") ? selectedModel.slice(0, selectedModel.indexOf(":")) : undefined;
+	const activeProvider = selectedProvider ?? catalog?.slots.strong?.model.provider;
+	const activeProviderKeyless = !!catalog && !!activeProvider && !catalog.providers.some((provider) => provider.id === activeProvider && provider.keyPresent);
+	const modelUsable = configured && !zeroKeys && !activeProviderKeyless && !selectedModelUnavailable(catalog, selectedModel);
+	const continuationAvailability = autoContinueAvailability({
+		catalogLoaded: catalogRevalidated,
+		catalogFailed,
+		configured,
+		modelUsable,
+	});
+	const continuationAvailabilityRef = useRef(continuationAvailability);
+	continuationAvailabilityRef.current = continuationAvailability;
+	const [continuationWithheld, setContinuationWithheldState] = useState(false);
+	const continuationWithheldRef = useRef(false);
+	const setContinuationWithheld = useCallback((next: boolean) => {
+		if (continuationWithheldRef.current === next) return;
+		continuationWithheldRef.current = next;
+		setContinuationWithheldState(next);
+	}, []);
+	const latestContinuationRecordRef = useRef<readonly LhMessage[]>(initialMessages);
+	const deferredAutoRecordRef = useRef<readonly LhMessage[] | null>(null);
+	const autoContinueIfOwed = useCallback((record: readonly LhMessage[]) => {
+		latestContinuationRecordRef.current = record;
+		if (!needsContinuation(record)) {
+			deferredAutoRecordRef.current = null;
+			setContinuationWithheld(false);
+			return;
+		}
+		const availability = continuationAvailabilityRef.current;
+		if (availability === "pending") {
+			// 目录仍在加载（SSR 已配置）：先等密钥真值，不抢发必然失败的请求。
+			deferredAutoRecordRef.current = record;
+			return;
+		}
+		deferredAutoRecordRef.current = null;
+		if (availability === "unavailable") {
+			setContinuationWithheld(true);
+			return;
+		}
+		if (continuationWithheldRef.current) return; // 用户连接模型后必须显式继续
+		void continueIfOwed(record);
+	}, [continueIfOwed, setContinuationWithheld]);
+	// Mount continuation: configured sessions still resume an owed tool tail
+	// automatically; unconfigured ones only withhold it for an explicit resume.
+	const mountContinuation = useRef(false);
+	useEffect(() => {
+		if (mountContinuation.current) return;
+		mountContinuation.current = true;
+		if (!turnInFlight) autoContinueIfOwed(initialMessages);
+		// mount-only by design (turnInFlight read at initial value)
+	}, []);
+	// 目录加载完成后，把等待中的已配置续讲补发；加载期间密钥被删则转为待明确继续。
+	useEffect(() => {
+		const deferred = deferredAutoRecordRef.current;
+		if (!deferred || continuationAvailability === "pending") return;
+		if (continuationAvailability === "unavailable") {
+			deferredAutoRecordRef.current = null;
+			setContinuationWithheld(true);
+			return;
+		}
+		if (turnInFlight || status === "submitted" || status === "streaming") return;
+		deferredAutoRecordRef.current = null;
+		if (continuationWithheldRef.current) return;
+		const record = latestContinuationRecordRef.current;
+		if (needsContinuation(record)) void continueIfOwed(record);
+	}, [continuationAvailability, turnInFlight, status, continueIfOwed, setContinuationWithheld]);
+	// History still owes a turn while no usable model exists → withhold until
+	// the learner connects and explicitly resumes; resolved history clears it.
+	useEffect(() => {
+		if (!needsContinuation(canonicalMessages)) {
+			setContinuationWithheld(false);
+			return;
+		}
+		if (continuationAvailability === "unavailable") setContinuationWithheld(true);
+	}, [continuationAvailability, canonicalMessages, setContinuationWithheld]);
 	/** The last explicitly-sent draft (composer send): the
 	 *  refusal flow restores it into the composer, where it waits for the
 	 *  learner to re-send (Save never auto-sends, owner 2026-10-09).
 	 *  Auto-continuations (probe answers) never set it — their refusal
 	 *  opens recovery with no replay. */
 	const draftRef = useRef<string | null>(null);
+	const draftImagesRef = useRef<{ type: "image"; data: string; mimeType: string }[]>([]);
 	const openingDraftRef = useRef<string | null>(null);
+	const openingImagesRef = useRef<HomeOpeningImage[]>([]);
 	const [openingError, setOpeningError] = useState(false);
 	const openingMountedRef = useRef(false);
 	useEffect(() => {
@@ -825,17 +926,27 @@ export function Chat({
 			}, attempt.accepted, undefined, attempt.refused);
 		});
 	};
-	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string) => boolean) => {
+	const prepareText = (
+		supplied?: string,
+		openingAccepted?: () => void,
+		beforePost?: (captured: string) => boolean,
+		suppliedImages?: readonly { type: "image"; data: string; mimeType: string }[],
+	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		let captured = "", capturedRevision = 0;
-		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: imagesRef.current.map((image) => ({ ...image })) } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		return runSubmission(target, () => {
+			capturedRevision = composerEditRevision.current;
+			const nextImages = suppliedImages ? suppliedImages.map((image) => ({ ...image })) : imagesRef.current.map((image) => ({ ...image }));
+			return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: nextImages } };
+		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("请输入内容或添加图片。你写的内容已保留。");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
+			draftImagesRef.current = prepared.content.images.map((image) => ({ ...image }));
 			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) { applyText(""); setImages([]); } openingAccepted?.(); attempt.accepted(); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
@@ -843,30 +954,44 @@ export function Chat({
 		});
 	};
 
-	const deliverOpeningPrompt = (prompt: string, captureNative = false) => {
+	const deliverOpeningPrompt = (prompt: string, captureNative = false, initialImages?: readonly HomeOpeningImage[]) => {
 		let submitted = prompt;
+		const openingImages = initialImages ? toOpeningImageAttachments(initialImages) : (captureNative ? [] : openingImagesRef.current);
 		openingDraftRef.current = prompt;
+		if (openingImages.length > 0) openingImagesRef.current = openingImages;
 		// Persist uncertainty BEFORE the POST: another mount must restore,
 		// not race the still-arriving request. No storage means no auto-send.
-		if (!stashOpeningPrompt(chatId, prompt, true)) {
+		if (prompt && !stashOpeningPrompt(chatId, prompt, true)) {
 			applyText(prompt);
+			if (openingImages.length > 0 && imagesRef.current.length === 0) setImages(openingImages);
 			setOpeningError(true);
 			return;
 		}
 		setOpeningError(false);
 		draftRef.current = prompt; // The existing 503 flow must restore it too.
-		void prepareText(captureNative ? undefined : prompt, () => {
-			clearOpeningPrompt(chatId);
-			openingDraftRef.current = null;
-			if (draftRef.current === submitted) draftRef.current = null;
-		}, captured => {
-			submitted = captured; openingDraftRef.current = captured;
-			const saved = stashOpeningPrompt(chatId, captured, true);
-			if (!saved) setOpeningError(true);
-			return saved;
-		}).then(accepted => {
-			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt && !textRef.current) {
-				applyText(prompt);
+		if (openingImages.length > 0) draftImagesRef.current = openingImages;
+		void prepareText(
+			captureNative ? undefined : prompt,
+			() => {
+				clearOpeningPrompt(chatId);
+				clearOpeningImages(chatId);
+				openingDraftRef.current = null;
+				openingImagesRef.current = [];
+				if (draftRef.current === submitted) draftRef.current = null;
+				draftImagesRef.current = [];
+			},
+			captured => {
+				submitted = captured; openingDraftRef.current = captured;
+				if (!captured && (captureNative ? imagesRef.current.length : openingImages.length) > 0) return true;
+				const saved = stashOpeningPrompt(chatId, captured, true);
+				if (!saved) setOpeningError(true);
+				return saved;
+			},
+			captureNative ? undefined : (openingImages.length > 0 ? openingImages : undefined),
+		).then(accepted => {
+			if (!accepted && openingMountedRef.current && openingDraftRef.current === prompt) {
+				if (!textRef.current && prompt) applyText(prompt);
+				if (openingImages.length > 0 && imagesRef.current.length === 0) setImages(openingImages);
 			}
 		});
 	};
@@ -879,32 +1004,49 @@ export function Chat({
 			() => {
 				sentInitial.current = true;
 				const entry = readOpeningPromptEntry(chatId);
+				const stashedImages = toOpeningImageAttachments(readOpeningImages(chatId));
 				const prompt = initialPrompt || entry?.text; // Legacy links still work.
-				if (!initialPromptOwed(initialMessages, prompt)) {
-					if (initialMessages.some(m => m.role === "user" || m.role === "assistant")) clearOpeningPrompt(chatId);
+				const hasConversation = initialMessages.some(m => m.role === "user" || m.role === "assistant");
+				if (!initialPromptOwed(initialMessages, prompt) && !(stashedImages.length > 0 && !hasConversation)) {
+					if (hasConversation) {
+						clearOpeningPrompt(chatId);
+						clearOpeningImages(chatId);
+					}
 					return;
 				}
-				openingDraftRef.current = prompt!;
+				const openingText = prompt ?? "";
+				openingDraftRef.current = openingText;
+				openingImagesRef.current = stashedImages;
 				if (entry?.attempted || initiallyInFlight) {
-					applyText(prompt!); // Interrupted start: the learner explicitly resends.
+					if (openingText) applyText(openingText); // Interrupted start: the learner explicitly resends.
+					if (stashedImages.length > 0 && imagesRef.current.length === 0) setImages(stashedImages);
 					return;
 				}
-				deliverOpeningPrompt(prompt!);
+				deliverOpeningPrompt(openingText, false, stashedImages);
 			},
 		);
-	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText]);
+	}, [chatId, initialPrompt, initialMessages, initiallyInFlight, surfaceTarget, deliverOpeningPrompt, applyText, setImages]);
 
 	useEffect(() => {
 		if (!hasConfirmedConversation) return;
 		clearOpeningPrompt(chatId);
+		clearOpeningImages(chatId);
 		// A later canonical read may confirm a lost acknowledgment. Clear
 		// only the unchanged recovered draft, never the learner's newer work.
 		const opening = openingDraftRef.current;
 		if (opening !== null && textRef.current === opening) applyText("");
 		if (draftRef.current === opening) draftRef.current = null;
+		const openingImages = openingImagesRef.current;
+		if (openingImages.length > 0 && imagesRef.current.length === openingImages.length && imagesRef.current.every((img, i) => img.data === openingImages[i]?.data && img.mimeType === openingImages[i]?.mimeType)) {
+			setImages([]);
+		}
+		if (draftImagesRef.current.length > 0 && openingImages.length > 0 && draftImagesRef.current.length === openingImages.length && draftImagesRef.current.every((img, i) => img.data === openingImages[i]?.data && img.mimeType === openingImages[i]?.mimeType)) {
+			draftImagesRef.current = [];
+		}
 		openingDraftRef.current = null;
+		openingImagesRef.current = [];
 		setOpeningError(false);
-	}, [chatId, hasConfirmedConversation, applyText]);
+	}, [chatId, hasConfirmedConversation, applyText, setImages]);
 
 	// THE BYOK REFUSAL (owner, 2026-09-22): a send that lands the server's
 	// 503 models_not_configured envelope renders as the SETUP FLOW, never
@@ -929,13 +1071,20 @@ export function Chat({
 		// the draft restore, and the dialog open all land TOGETHER after the
 		// record refetch (the honest truth minus the refused send).
 		let cancelled = false;
+		let snapshot = canonicalMessages;
 		void (async () => {
-			try { await readRecord({ isCurrent: () => !cancelled }); }
+			try { snapshot = (await readRecord({ isCurrent: () => !cancelled }))?.messages ?? snapshot; }
 			catch { /* refusal handling still restores the draft on a failed read */ }
 			if (cancelled) return;
+			// 拒绝后仍需显式继续，连接模型不得自动补发这次被拒的自动续讲。
+			if (needsContinuation(snapshot)) setContinuationWithheld(true);
 			if (draftRef.current !== null) {
-				if (!textRef.current) applyText(draftRef.current);
+				if (!textRef.current && draftRef.current) applyText(draftRef.current);
 				draftRef.current = null;
+			}
+			if (draftImagesRef.current.length > 0) {
+				if (imagesRef.current.length === 0) setImages(draftImagesRef.current);
+				draftImagesRef.current = [];
 			}
 			clearError();
 			if (keyRefused && catalogRef.current?.providers.some((p) => p.keyPresent)) openModelPicker();
@@ -1074,6 +1223,45 @@ export function Chat({
 		window.addEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), toggleQuestionThread);
 	}, [toggleQuestionThread]);
+	const [bookmarkState, setBookmarkState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+	const bookmarkTimerRef = useRef<number | null>(null);
+	useEffect(() => () => {
+		if (bookmarkTimerRef.current !== null) window.clearTimeout(bookmarkTimerRef.current);
+	}, []);
+	const latestTeachingMessageId = useMemo(() => {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const msg = messages[i];
+			if (msg && msg.role === "assistant" && msg.id) return msg.id;
+		}
+		return undefined;
+	}, [messages]);
+	const handleBookmarkStuck = useCallback(async () => {
+		if (bookmarkState === "saving") return;
+		setBookmarkState("saving");
+		if (bookmarkTimerRef.current !== null) window.clearTimeout(bookmarkTimerRef.current);
+		try {
+			const res = await fetch("/api/huoran/memory", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					kind: "weakness",
+					title: titleText.trim() || "待巩固概念",
+					detail: `在「${titleText.trim() || "当前学习"}」学习过程中主动标记为卡点，需要稍后重点复习与检验。`,
+					confidence: 0.78,
+					sourceChatId: chatId,
+					tags: [kind === "practice" ? "刷题卡点" : "讲解卡点"],
+				}),
+			});
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			setBookmarkState("saved");
+		} catch {
+			setBookmarkState("error");
+		}
+		bookmarkTimerRef.current = window.setTimeout(() => {
+			setBookmarkState("idle");
+			bookmarkTimerRef.current = null;
+		}, 2500);
+	}, [bookmarkState, chatId, kind, titleText]);
 	// Advancing the lesson does not close or disable an old conversation.
 	const sideActions = useMemo(() => createSideQuestionActions({ open: openSideThread }), [openSideThread]);
 	const selectionActions = useMemo(() => [citeAction, ...sideActions], [citeAction, sideActions]);
@@ -1130,6 +1318,19 @@ export function Chat({
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
+	const owedContinuation = needsContinuation(canonicalMessages);
+	const showContinueOwed = owedContinuation && continuationWithheld && continuationAvailability === "ready" && sendAllowed && !busy;
+	const continueOwed = () => {
+		if (!sendAllowed || busy) return;
+		if (continuationAvailabilityRef.current !== "ready") {
+			if (continuationAvailabilityRef.current === "unavailable") setSetupOpen(true);
+			return;
+		}
+		if (!needsContinuation(canonicalMessages)) return;
+		void send({ type: "continue" }).then((accepted) => {
+			if (accepted) setContinuationWithheld(false);
+		});
+	};
 	const pendingTextTarget = textTarget();
 	const pendingTextInput = !!pendingTextTarget && !!pluginManager?.hasPendingSubmissionInput(pendingTextTarget);
 	const pendingThinkingTarget = thinkingTarget();
@@ -1179,8 +1380,8 @@ export function Chat({
 		// lastAssistantMessageIsCompleteWithToolCalls check.
 		// Current model truth also guards retained/live failures: canonical
 		// sync must never automatically replace a reply that failed to save.
-		continueIfOwed(record.messages);
-	}, [readRecord, continueIfOwed]);
+		autoContinueIfOwed(record.messages);
+	}, [readRecord, autoContinueIfOwed]);
 
 	// The settled terminal's other half (stream-reattach wave): the
 	// transport resolved turn-settled — no turn running, the record is
@@ -1647,8 +1848,8 @@ export function Chat({
 		    dock overlays the column bottom (outside the scroller); a spacer in
 		    the transcript reserves its height. data-session-surface scopes the
 		    session's reading rules (no-wrap inline code/math, globals.css). */}
-		<div data-session-surface="" className="flex h-dvh">
-			<div className="flex min-w-0 flex-1 flex-col">
+		<div data-session-surface="" className="flex h-dvh bg-[var(--bg-shell)]">
+			<div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
 				{/* The top bar is its own block (owner, top-fade round 4): in flow
 				    above the scroller on the plain page background — no gradient. Its
 				    bottom outline (border-b border-border) matches the one that
@@ -1695,7 +1896,7 @@ export function Chat({
 								data-plugin-chrome-title
 								aria-label="学习记录标题"
 								title="重命名这次学习记录"
-								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent font-title text-3xl tracking-tight caret-current outline-none [field-sizing:content]"
+								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent py-0.5 font-title text-xl leading-tight tracking-tight caret-current outline-none [field-sizing:content] sm:text-2xl"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
 							    the right edge; clicks here commit via the header
@@ -1717,7 +1918,7 @@ export function Chat({
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 py-0.5 text-left font-title text-xl leading-tight tracking-tight transition-colors hover:bg-accent sm:text-2xl"
 						>
 							{titleText}
 							</button>
@@ -1730,7 +1931,7 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
-					{planTree && (
+					{!directSession && planTree && (
 						<Hint label={planOpen ? "收起计划" : "打开完整计划"} side="bottom">
 							<button
 								type="button"
@@ -1741,7 +1942,7 @@ export function Chat({
 									setPlanOpen((open) => !open);
 								}}
 								className={cn(
-									"lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium uppercase tracking-wide transition-colors",
+									"lh-no-drag flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px] font-medium transition-colors",
 									planOpen
 										? "border-border bg-accent text-foreground"
 										: "border-border/80 text-muted-foreground hover:border-border hover:text-foreground",
@@ -1761,39 +1962,43 @@ export function Chat({
 				    run behind it would lie. */}
 					{kind !== "practice" && <CoverageRing chatId={chatId} refreshKey={coverageTick} />}
 					{/* Practice sessions: no phase arc — a quiet Practice tag
-					    instead of the phase chip. */}
+					    instead of the phase chip. Direct Q&A has its own quiet
+					    status label; course phases stay folded from transcript. */}
 					{kind === "practice" ? (
 						<span
 							data-testid="phase-chip"
 							data-phase="practice"
 							aria-hidden="true"
-							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+							className="pointer-events-none flex shrink-0 select-none items-center gap-1 text-[12.5px] font-medium text-muted-foreground"
 						>
-							<DumbbellIcon className="size-3" />
+							<DumbbellIcon className="size-3.5" />
 							练习
 						</span>
 					) : (
-						<PhaseChip phase={phases.at(-1) ?? "probe"} />
+						<PhaseChip phase={directSession ? "direct" : phases.at(-1) ?? "probe"} />
 					)}
-					<nav aria-label="学习入口" className="lh-no-drag hidden items-center gap-2 text-xs text-muted-foreground md:flex">
-						<Link href="/" className="hover:text-foreground">工作台</Link>
-						<Link href="/handbooks" className="hover:text-foreground">讲义</Link>
-						<Link href="/memory" className="hover:text-foreground">记忆</Link>
+					<nav aria-label="学习入口" className="lh-no-drag hidden shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-muted-foreground md:flex">
+						<Link href="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">工作台</Link>
+						<Link href="/handbooks" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">讲义</Link>
+						<Link href="/memory" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">记忆</Link>
 					</nav>
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
 				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
-				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
+				<Conversation className="h-full min-w-0 flex-1" initial="instant" resize="instant" contextRef={scrollContextRef}>
 					<SessionMessageNavigation />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<ConversationContent className="min-h-full gap-0 p-0">
-						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
+						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-5 pt-6`}>
+							<div className="mx-auto flex w-full max-w-[50rem] flex-1 flex-col gap-6">
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="新开一页"
-									description="写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"
+									description={directSession
+										? "直接写下你的问题，我会结合资料讲清楚。"
+										: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"}
 								/>
 							)}
 
@@ -1805,7 +2010,7 @@ export function Chat({
 									// PROTOCOL" §4). Key fallback: legacy transcripts (pre id-hygiene)
 									// can still hold empty ids — the index keeps keys unique for them.
 									<SubagentSteerCard key={m.id || `m-${mi}`} message={m} />
-								) : m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
+								) : !directSession && m.role === "user" && m.parts.some((p) => p.type === "data-probe-handoff") ? (
 								// The probe→teach handoff wake (custom-message scheme): the
 								// PLANNING DIVIDER IS the seam (owner ruling 2026-09-26 — it
 								// replaced the "Preparing your plan…" system line; the marker
@@ -1839,15 +2044,13 @@ export function Chat({
 											case "data-practice-thinking":
 												return <ThinkingCard key={pi} data={part.data as PracticeThinkingData} />;
 											case "data-practice-next":
-												// The learner's move-on signal (owner round 16): a compact
-												// centered mono-caps line — chrome, the dismissal register.
 												return (
 													<div
 														key={pi}
 														data-testid="practice-next-line"
-														className="my-4 flex items-center justify-center gap-1.5 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground"
+														className="my-4 flex items-center justify-center gap-1.5 font-ui text-[12.5px] font-medium text-muted-foreground"
 													>
-														<ArrowRightIcon className="size-3" />
+														<ArrowRightIcon className="size-3.5" />
 														下一题
 													</div>
 												);
@@ -1858,25 +2061,7 @@ export function Chat({
 								</Fragment>
 							) : (
 									<Fragment key={m.id || `m-${mi}`}>
-									{/* THE INFERRED TEACH SEAM (owner ruling 2026-09-26, the verdict
-									death): teaching begins where the FIRST nodeId-tagged quiz is
-									posed — the fold (phaseTimeline, the same derivation the phase chip
-									reads) flips to teach exactly AT this assistant group. STEP-LEVEL
-									since owner round 8 (2026-10-05 — the stacked-dividers bug): the
-									plan presentation often lives in the SAME message, an earlier
-									provider step than the quiz call, and the old message-level seam
-									drew this divider before the plan too (Planning and Teaching
-									stacked back-to-back, nothing between). teachStepIndex finds the
-									step boundary governing the flip call: -1 = the message's first
-									step → prepend before the whole block (this branch); a later
-									index → the divider renders AT that part boundary in the loop
-									below (replacing the plain step hairline — a labeled phase rule
-									supersedes it). The boundary check (this index flips, the
-									previous didn't) still guarantees exactly ONE divider per session.
-									PREPENDED, never a replacement branch: the teach group is a real
-									message with content — a replacement ternary swallowed the entire
-									first lesson block (the Lacan session, 2026-09-27). */}
-									{m.role === "assistant" &&
+									{!directSession && m.role === "assistant" &&
 									mi > 0 &&
 									phases[mi] === "teach" &&
 									phases[mi - 1] !== "teach" &&
@@ -1884,36 +2069,16 @@ export function Chat({
 										<PhaseDivider key={`teach-${m.id || `m-${mi}`}`} phase="teach" />
 									) : null}
 									{m.role === "user" ? (
-										/* THE DOCUMENT ROW (owner round, 2026-10-05): no right-aligned
-										    bubble — the transcript reads as a document. User text is a
-										    full-width quote block: muted "You" label, muted rail,
-										    FULL-opacity text (learner words are content, not whisper).
-										    Distinguished from user thinking at a glance: thinking is
-										    collapsed + 50% italic; this is upright and present.
-										    User text renders plain — the model's LaTeX pipeline is not
-										    applied to learner-authored text ($ stays $, no surprises).
-										    Rendered WITHOUT the Message wrapper — that is the bubble. */
-											<div
-										data-testid="user-message"
-										data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}
-										/* THE DOCUMENT, ALL-IN (owner rounds two+three, 2026-10-07):
-										    no chat side — the user message is a full-width card-color
-										    BAND, the IDENTICAL geometry as the thinking rows: 5px band
-										    padding, the left gap matches it, the rail fills the 3ch
-										    inset (the band is the authorship mark against the agent's
-										    transparent prose). The "You" label stays — one register
-										    with the thinking labels. */
-										className="my-2 w-full border-l-[calc(3ch-14px)] border-muted-foreground/30 bg-card py-1 pl-[14px] pr-4 font-ui text-xs"
-									>
-												{/* The rail GROUPS (owner round 4, 2026-10-05): the YOU heading
-												    sits INSIDE the rail, same mono-xs register and same 1ch
-												    rail as the thinking rows — one quote geometry. */}
-												<div className="font-medium uppercase tracking-wide text-muted-foreground">你</div>
-												<div className="lh-prose whitespace-pre-wrap text-foreground">
-													<PathText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
-												</div>
-												<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
+										<div
+											data-testid="user-message"
+											data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}
+											className="my-1 ml-auto w-fit max-w-[85%] rounded-[18px] bg-[var(--bg-elevated)] px-5 py-3.5 text-[15.5px] leading-[1.68] text-[var(--text-primary)]"
+										>
+											<div className="lh-prose whitespace-pre-wrap text-[15.5px] leading-[1.68] text-[var(--text-primary)]">
+												<PathText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
 											</div>
+											<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
+										</div>
 									) : (
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
@@ -1924,7 +2089,7 @@ export function Chat({
 												// The step boundary where teaching begins (round 8): when
 												// the teach flip happens in a LATER step, its PhaseDivider
 												// replaces this boundary's plain hairline.
-												const teachBoundary =
+												const teachBoundary = !directSession &&
 													m.role === "assistant" &&
 													mi > 0 &&
 													phases[mi] === "teach" &&
@@ -1954,7 +2119,7 @@ export function Chat({
 														const anchor = sourceId && sourceTextParts.get(sourceId) === part.id ? messageAnchorId(sourceId) : undefined;
 														return (
 															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
-																<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
+																<MessageResponse streaming={streamingMarkdown} studyLinkContext={studyLinkContexts[mi]}>{part.text}</MessageResponse>
 															</div>
 														);
 													}
@@ -1973,6 +2138,8 @@ export function Chat({
 													case "data-plan-block":
 														// The plan in the chat (wave 4): a frozen snapshot
 														// block — rendered as carried, never re-derived.
+														// 问答不展示计划入口，避免出现课程诊断式按钮。
+														if (directSession) return null;
 														return (
 															<PlanBlock
 																key={pi}
@@ -2040,7 +2207,7 @@ export function Chat({
 						    the THINKING placeholder by construction (the gate sits
 						    BEFORE beginTurn; the settle kick runs after endTurn). */}
 							{compacting && (
-								<span className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
+								<span className="flex items-center gap-2 font-ui text-[13px] font-medium text-muted-foreground">
 									<BrailleSpinner label="正在整理上下文" />
 									<Shimmer duration={1}>正在整理上下文…</Shimmer>
 								</span>
@@ -2059,6 +2226,7 @@ export function Chat({
 									)}
 								</div>
 							)}
+							</div>
 						</div>
 
 						{/* The dock's reserved tail (DockOverlay reports its height):
@@ -2112,7 +2280,7 @@ export function Chat({
 					onSubmitThinking={submitThinking}
 					chatId={chatId}
 					onModelChange={recordSelectedModel}
-					plan={hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
+					plan={!directSession && hasPlan ? <PlanMarginalia messages={messages} /> : undefined}
 					onOpenPlan={() => setPlanOpen(true)}
 					requiresReveal={requiresReveal}
 					readingThinking={readingThinkingSeed.value}
@@ -2127,8 +2295,84 @@ export function Chat({
 					dictationSlot={<DictationBar dictation={dictation} disabled={pluginOwnsDock && !pluginMicAvailable} />}
 					dictationCancel={dictation.cancel}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+					actionCapsule={
+						messages.length > 0 ? (
+							<div
+								data-testid="floating-action-capsule"
+								data-print-hidden="true"
+								className="pointer-events-auto mb-2.5 flex justify-center"
+							>
+								<div className="lh-capsule inline-flex items-center gap-0.5 p-1">
+									<button
+										type="button"
+										onClick={() => openSideThread({
+											anchor: { kind: "composer" },
+											sourceMessageId: latestTeachingMessageId,
+										})}
+										className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+									>
+										<MessageCircleQuestionIcon className="size-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+										追问
+									</button>
+									<span className="h-3.5 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
+									<button
+										type="button"
+										onClick={() => { void handleBookmarkStuck(); }}
+										disabled={bookmarkState === "saving"}
+										aria-live="polite"
+										className={cn(
+											"inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium transition-colors disabled:opacity-60",
+											bookmarkState === "saved"
+												? "bg-[var(--semantic-mastered-bg)] text-[var(--semantic-mastered)]"
+												: bookmarkState === "error"
+													? "bg-[var(--semantic-stuck-bg)] text-[var(--semantic-stuck)]"
+													: "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]",
+										)}
+									>
+										{bookmarkState === "saved"
+											? <BookmarkCheckIcon className="size-3.5" aria-hidden="true" />
+											: <BookmarkPlusIcon className="size-3.5 text-[var(--semantic-stuck)]" aria-hidden="true" />}
+										{bookmarkState === "saved"
+											? "已记入卡点"
+											: bookmarkState === "error"
+												? "保存失败"
+												: bookmarkState === "saving"
+													? "正在记入…"
+													: "记入卡点"}
+									</button>
+									<span className="h-3.5 w-px bg-[var(--border-hairline)]" aria-hidden="true" />
+									<button
+										type="button"
+										onClick={() => {
+											void prepareText(
+												`围绕「${titleText.trim() || "刚才讲的内容"}」，给我出一道能检验是否真正理解的题，先别给答案。`,
+											);
+										}}
+										className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 font-ui text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+									>
+										<SparklesIcon className="size-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+										出题检验
+									</button>
+								</div>
+							</div>
+						) : undefined
+					}
 					setupCta={
-						zeroKeys ? (
+						showContinueOwed ? (
+							<div className="pointer-events-auto mb-2 flex justify-center">
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									data-testid="continue-owed"
+									onClick={continueOwed}
+									className="min-h-11 px-3 sm:min-h-7"
+								>
+									<ArrowRightIcon aria-hidden="true" className="size-3" />
+									继续上次讲解
+								</Button>
+							</div>
+						) : zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
 						) : (
 							!configured && (
@@ -2245,7 +2489,7 @@ export function Chat({
 						onClose={() => setFigureFocus(null)}
 					/>
 				)}
-				{planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
+				{!directSession && planOpen && <PlanPopup messages={messages} onClose={() => setPlanOpen(false)} />}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{citationEdit && (
 					<CitationCommentPopover
@@ -2447,6 +2691,7 @@ export function DockOverlay({
 	onOpenPlan,
 	dictationSlot,
 	dictationCancel,
+	actionCapsule,
 	setupCta,
 	queuedSteers,
 }: {
@@ -2521,6 +2766,8 @@ export function DockOverlay({
 	/** The queued-steer indicator's lines (composer steering, 2026-10-03):
 	 *  already filtered by visibleQueuedSteers — only undrained steers. */
 	queuedSteers: QueuedSteerLine[];
+	/** Compact floating matte bottom action capsule shown above the composer when no dock owns the band. */
+	actionCapsule?: React.ReactNode;
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
@@ -2936,13 +3183,14 @@ export function DockOverlay({
 
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
-			<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
-			<div ref={blockRef} className="relative bg-background pb-5">
+			<div className="h-12 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/85 to-transparent" />
+			<div ref={blockRef} className="relative bg-[var(--bg-canvas)] pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} className={DOCK} style={adaptedW ? { maxWidth: adaptedW } : undefined}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}
-					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-2xl border bg-card px-4 py-3 text-sm">已保存的学习记录没能同步。 <Button type="button" variant="ghost" onClick={onRetrySync}>重新同步</Button></div>}
+					{!ownsDock && actionCapsule}
+					{reconciliation === "failed" && <div role="alert" className="mb-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-sm">已保存的学习记录没能同步。 <Button type="button" variant="ghost" onClick={onRetrySync}>重新同步</Button></div>}
 					{/* The queued-steer indicator (owner spec 2026-10-03): quiet
 					    one-liners above the shell - right-aligned to where its corner
 					    rounding starts, truncated, no background, no container. A
@@ -2971,7 +3219,7 @@ export function DockOverlay({
 							claim={revealPending}
 						/>
 					)}
-					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
+					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--shadow-capsule)]">
 						{preparationStatus}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
@@ -2997,6 +3245,7 @@ export function DockOverlay({
 									reveal={revealPending}
 									phase={phase}
 									onExpand={expandAndReveal}
+									onCollapse={() => setExpanded(false)}
 									onSubmit={onSubmitAnswer}
 									onPrepareSubmission={onPrepareBuiltin}
 									hasPendingInput={onBuiltinPendingInput}
@@ -3078,10 +3327,10 @@ export function DockOverlay({
 						data-testid="plan-marginalia"
 						onClick={onOpenPlan}
 						style={{ left: `calc(50% + ${dockW / 2 + MARGIN_GAP}px)` }}
-						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-[filter,opacity] duration-300 ease-out ${
+						className={`absolute bottom-5 right-4 top-0 cursor-pointer transition-opacity duration-300 ease-out ${
 							expanded && flankW >= MARGIN_MIN_W
-								? "pointer-events-auto opacity-100 blur-0"
-								: "pointer-events-none opacity-0 blur-md"
+								? "pointer-events-auto opacity-100"
+								: "pointer-events-none opacity-0"
 						}`}
 					>
 						{plan}

@@ -20,7 +20,7 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	} as unknown as GraphSnapshot;
 	let graphReads = 0;
 	const globals = {
-		window: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
+		window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 		Element: dom.window.Element, Node: dom.window.Node, SVGElement: dom.window.SVGElement,
 		navigator: { maxTouchPoints: 0, userAgent: "fixture" }, IS_REACT_ACT_ENVIRONMENT: true,
 		ResizeObserver: class { observe() {} disconnect() {} },
@@ -37,6 +37,7 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 				case "/api/graph/render-settings": return Response.json({});
 				case "/api/graph/status": return Response.json({ runs: [] });
 				case "/api/graph/costs": return Response.json(null);
+				case "/api/huoran/memory": return Response.json({ memory: { entries: [] } });
 				default: throw new Error(`Unexpected fixture fetch: ${input}`);
 			}
 		},
@@ -108,7 +109,7 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 	);
 	try {
 		await act(async () => render({}));
-		await act(async () => live.onAppearanceChange({ theme: dawn.id, colors: { text: "#123456" }, fontFamily: "Georgia", sessionNameSerif: false }));
+		await act(async () => live.onAppearanceChange({ theme: dawn.id, colors: { text: "#123456" }, fontFamily: "Georgia", sessionNameSerif: true }));
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
 		// Simulate <html> rewritten by a refreshed layout before provider effects.
 		document.documentElement.className = "dark";
@@ -117,6 +118,7 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 		assert.equal(document.documentElement.classList.contains("light"), true);
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
 		assert.match(document.documentElement.style.getPropertyValue("--font-prose"), /Georgia/);
+		assert.equal(document.documentElement.style.getPropertyValue("--font-title"), "var(--font-editorial)");
 		await act(async () => live.onAppearanceChange({ theme: dawn.id }));
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), dawn.colors.text);
 		assert.equal(document.documentElement.style.getPropertyValue("--font-prose"), "");

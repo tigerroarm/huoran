@@ -112,12 +112,12 @@ it("does not make ordinary transcript/static MessageResponse controls display-on
 });
 
 it("keeps invalid Mermaid heading/message and source visible with no disclosure or retry", () => {
-	const html = renderToStaticMarkup(<MermaidError displayOnly chart={"invalid <chart>\nA --> B"} error="Parse error on line 1" retry={() => assert.fail("static errors never retry")} />);
+	const html = renderToStaticMarkup(<MermaidError displayOnly chart={"invalid <chart>\nA --> B"} error="Parse error on line 1" hasFallback={false} retry={() => assert.fail("static errors never retry")} />);
 	const doc = parseHTML(`<html><body>${html}</body></html>`).document;
 	assert.ok(doc.body.textContent?.includes("图表渲染失败")); assert.ok(doc.body.textContent?.includes("Parse error on line 1"));
 	assert.equal(doc.querySelector("pre")?.textContent, "invalid <chart>\nA --> B"); assert.equal(doc.querySelector("chart"), null);
 	noControls(doc);
-	const interactive = renderToStaticMarkup(<MermaidError chart="broken" error="bad" retry={() => {}} />);
+	const interactive = renderToStaticMarkup(<MermaidError chart="broken" error="bad" hasFallback={false} retry={() => {}} />);
 	assert.match(interactive, /<details/); assert.match(interactive, /查看图表源码/); assert.match(interactive, />重试</);
 });
 
