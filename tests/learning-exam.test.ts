@@ -636,7 +636,7 @@ test("v6 档案原地迁移到 v7 保留试卷、作答与原始数据", t => {
 	future.close();
 	const futureBefore = readFileSync(futureFile);
 	assert.throws(() => new LearningLedger(futureFile), /较新的版本/);
-	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /请先在课程页/);
+	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /较新的版本.*升级豁然/);
 	const futureInspector = new DatabaseSync(futureFile, { readOnly: true });
 	try {
 		assert.equal(Number(futureInspector.prepare("PRAGMA user_version").get()?.user_version), 8);

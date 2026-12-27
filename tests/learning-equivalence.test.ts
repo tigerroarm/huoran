@@ -321,6 +321,33 @@ test("考试冻结原题号与选项顺序，等价卡片不推高掌握，错�
 	assert.deepEqual(run({ action: "exam-get", examId: exam.id }, T0 + 50).exam!.attempts!.map(a => a.questionId), [storedQ1!.id, storedQ2!.id]);
 });
 
+test("暂停刚交过的题不会让换序卡片立即成为新变式，24 小时后正常验证", t => {
+	const { store, run } = withStore(t);
+	const courseId = run({ action: "import", pack: pack("重新选题", [{ title: "乘法", prompts: [
+		question("计算 2×3=？", ["5", "6"], 1),
+		question("计算　2×3＝？", ["6", "5"], 0),
+		question("计算 3×4=？", ["11", "12"], 1),
+	] }]) }, T0).courseId!;
+	const [a, b, c] = store.questions(courseId);
+	const answer = (q: StoredQuestion, at: number) => {
+		const sessionId = run({ action: "start", questionId: q.id }, at).sessionId!;
+		return run({ action: "answer", sessionId, choice: q.answer }, at).attempt!;
+	};
+	answer(c!, T0);
+	answer(a!, T0 + 1);
+	run({ action: "pause-question", questionId: a!.id, paused: true }, T0 + 2);
+	const snapshot = (now: number) => homeLearningSnapshot(store, { now, timeZone: "Asia/Shanghai" });
+	assert.equal(snapshot(T0 + 3).topics[0]!.attempts, 1);
+	assert.equal(snapshot(T0 + 3).plan[0]?.kind, "check");
+	assert.match(snapshot(T0 + 3).plan[0]!.reason, /刚练过内容相同/);
+	assert.equal(answer(b!, T0 + 3).assistance, "repeat");
+	assert.equal(snapshot(T0 + 4).topics[0]!.stage, "independent");
+	const later = T0 + DAY_MS + 3;
+	assert.equal(snapshot(later).plan[0]?.kind, "variant");
+	assert.equal(answer(b!, later).assistance, "none");
+	assert.equal(snapshot(later).topics[0]!.stage, "transfer");
+});
+
 test("刚看过解答就暂停原题，排课仍能避开换序卡片并在满一天后恢复", t => {
 	const { store, run } = withStore(t);
 	const courseId = run({ action: "import", pack: pack("临时跳过", [{ title: "个位数乘法", prompts: [

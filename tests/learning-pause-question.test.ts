@@ -926,7 +926,7 @@ test("v5 档案原地迁移到 v7 后可暂停旧题，未知未来版本拒写�
 	future.close();
 	const before = readFileSync(futureFile);
 	assert.throws(() => new LearningLedger(futureFile), /较新的版本/);
-	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /请先在课程页/);
+	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /较新的版本.*升级豁然/);
 	const after = new DatabaseSync(futureFile, { readOnly: true });
 	try {
 		assert.equal(Number(after.prepare("PRAGMA user_version").get()?.user_version), 8);

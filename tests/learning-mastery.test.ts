@@ -485,6 +485,29 @@ test("真实作答的首次掌握依据跳过换序复现的旧题，保留真�
 	assert.equal(typeof item.dueAt, "number");
 });
 
+test("明细只读请求区分旧档和过新的档案，均不写库", async () => {
+	resetLearning();
+	const file = learningFile();
+	try {
+		for (const [version, code, message] of [[6, "upgrade_ledger", /课程页/], [8, "upgrade_app", /升级豁然/]] as const) {
+			const db = new DatabaseSync(file);
+			db.exec(`PRAGMA user_version=${version}`);
+			db.close();
+			const before = fs.readFileSync(file);
+			const response = get("");
+			assert.equal(response.status, 409);
+			const body = await response.json();
+			assert.equal(body.code, code);
+			assert.match(body.error, message);
+			assert.deepEqual(fs.readFileSync(file), before);
+		}
+	} finally {
+		const db = new DatabaseSync(file);
+		db.exec("PRAGMA user_version=7");
+		db.close();
+	}
+});
+
 test("严格校验参数、公开示范拒绝访问且无档案时不创建文件", async () => {
 	resetLearning();
 	seed((store) => {

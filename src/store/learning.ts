@@ -106,6 +106,12 @@ CREATE INDEX IF NOT EXISTS summary_questions ON questions(topic_id, id);
 `;
 
 const SCHEMA_VERSION = 7;
+
+export class LearningSchemaError extends Error {
+	constructor(readonly code: "upgrade_ledger" | "upgrade_app") {
+		super(code === "upgrade_app" ? "学习档案来自较新的版本，请先升级豁然。" : "请先在课程页打开并升级学习档案。");
+	}
+}
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), body TEXT NOT NULL, schedule TEXT);
@@ -148,7 +154,8 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
-			if (readOnly && version !== SCHEMA_VERSION) throw new Error("请先在课程页打开并升级学习档案。");
+			if (Number(version) > SCHEMA_VERSION) throw new LearningSchemaError("upgrade_app");
+			if (readOnly && version !== SCHEMA_VERSION) throw new LearningSchemaError("upgrade_ledger");
 			if (version !== SCHEMA_VERSION) this.#upgrade();
 		} catch (error) {
 			this.#db.close();
@@ -160,7 +167,7 @@ export class LearningLedger {
 		try {
 			// 另一个窗口可能已经完成升级，先在写锁内重新核对版本。
 			const version = Number(this.#db.prepare("PRAGMA user_version").get()?.user_version);
-			if (version > SCHEMA_VERSION) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			if (version > SCHEMA_VERSION) throw new LearningSchemaError("upgrade_app");
 			if (!Number.isInteger(version) || version < 0) throw new Error("无法识别学习档案版本。");
 			if (version < SCHEMA_VERSION) {
 				this.#db.exec(SCHEMA);
@@ -292,6 +299,18 @@ export class LearningLedger {
 		for (const row of rows) {
 			const view = activeQuestionView(row, now, windowMs);
 			if (view) views.set(String(row.question_id), view);
+		}
+		return views;
+	}
+	/** 暂停会撤回成绩贡献，但刚交过的同题仍属重做。只把时间用于选题，绝不把停用题带回作答历史。 */
+	planningExposures(now: number, windowMs: number) {
+		const views = new Map<string, QuestionViewEvidence | { at: number; assistance: "repeat" }>(this.recentQuestionViews(now, windowMs));
+		const rows = this.#db.prepare(`SELECT a.question_id, max(a.at) AS at
+			FROM attempts a INDEXED BY recent_activity JOIN paused_questions p ON p.question_id=a.question_id
+			WHERE a.at > ? AND a.at <= ? GROUP BY a.question_id`).all(now - windowMs, now);
+		for (const row of rows) {
+			const id = String(row.question_id);
+			if (!views.has(id)) views.set(id, { at: Number(row.at), assistance: "repeat" });
 		}
 		return views;
 	}

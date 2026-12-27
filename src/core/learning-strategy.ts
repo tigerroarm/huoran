@@ -292,8 +292,8 @@ interface QuestionActivity {
 interface SelectedQuestion {
 	question?: PlanningQuestion;
 	recent?: QuestionActivity;
-	/** 看过答案或提示会限制独立作答，不能为此虚构一次答题。 */
-	viewed: boolean;
+	/** 看过解答或刚练过暂停题只限制近期独立性，不能为此虚构一次答题。 */
+	viewed?: "help" | "repeat";
 	/** 题库中确实只有选中的这一道题。 */
 	onlyQuestion: boolean;
 	/** 选中的题已经在最近一次失误后独立答对。 */
@@ -324,6 +324,9 @@ function planReason(
 	const suffix = sprint ? "（考试冲刺）" : "";
 	const { question, recent, onlyQuestion, selectedAlreadyIndependent, otherQuestionsRecent,
 		onlySameQuestion, openErrors } = selected;
+	if (selected.viewed === "repeat") {
+		return `刚练过内容相同的题。间隔 24 小时后再做，才算独立作答${suffix}`;
+	}
 	if (selected.viewed) {
 		return `看过这道题的提示或答案。可以先练习，间隔 24 小时再独立作答${suffix}`;
 	}
@@ -412,7 +415,7 @@ export interface PlanLearningInput {
 	questions: PlanningQuestion[];
 	attempts: PlanningAttempt[];
 	/** 错题本和已交卷报告的查看时间，与实际作答分开传入。 */
-	questionViews?: ReadonlyMap<string, { at: number }>;
+	questionViews?: ReadonlyMap<string, { at: number; assistance?: "hint" | "solution" | "repeat" }>;
 	/** 所有题都被学生暂停的知识点不占预算，仍保留其前置关系。 */
 	fullyPausedTopicIds?: ReadonlySet<string>;
 	/** 题库按题目内容算出的证据键；同一知识点内等价卡片共享，首页只读轻量摘要。 */
@@ -518,12 +521,12 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	}
 	const recentQuestionKeys = new Set<string>();
 	const recentByQuestionKey = new Map<string, QuestionActivity>();
-	const viewed = new Set<string>();
+	const viewed = new Map<string, "help" | "repeat">();
 	for (const [id, view] of input.questionViews ?? []) {
 		if (view.at <= input.now && input.now - view.at < DAY_MS) {
 			const key = questionContentKeyById.get(id) ?? activeByDigest.get(rawKeyOf(id));
 			if (!key) continue;
-			viewed.add(key);
+			if (viewed.get(key) !== "help") viewed.set(key, view.assistance === "repeat" ? "repeat" : "help");
 			recentQuestionKeys.add(key);
 		}
 	}
@@ -646,7 +649,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 			...(question ? { question } : {}),
 			...(selectedKey !== undefined && recentByQuestionKey.has(selectedKey)
 				? { recent: recentByQuestionKey.get(selectedKey) } : {}),
-			viewed: selectedKey !== undefined && viewed.has(selectedKey),
+			viewed: selectedKey === undefined ? undefined : viewed.get(selectedKey),
 			onlyQuestion,
 			selectedAlreadyIndependent,
 			otherQuestionsRecent,

@@ -6,6 +6,7 @@ import type { WeeklyMasteryItem, WeeklyMasteryReport } from "../core/learning-ma
 import { DAY_MS, createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
 import {
 	LearningLedger,
+	LearningSchemaError,
 	learningFile,
 	type WeeklyMasteryAttemptRow,
 	type WeeklyMasteryCandidateRow,
@@ -110,6 +111,7 @@ function buildItem(row: WeeklyMasteryCandidateRow, attempts: readonly WeeklyMast
 }
 
 function failure(error: unknown) {
+	if (error instanceof LearningSchemaError) return Response.json({ error: error.message, code: error.code }, { status: 409, headers });
 	if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status, headers });
 	if (error instanceof z.ZodError) return Response.json({ error: "请核对课程和分页参数。" }, { status: 400, headers });
 	console.error("[learning-mastery]", error instanceof Error ? error.name : "unknown");

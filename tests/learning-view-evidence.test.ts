@@ -318,7 +318,7 @@ test("v1-v5 原地迁移到 v7 保留旧证据并拒绝未知未来版本", t =>
 	future.close();
 	const futureBefore = readFileSync(futureFile);
 	assert.throws(() => new LearningLedger(futureFile), /较新的版本/);
-	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /请先在课程页/);
+	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /较新的版本.*升级豁然/);
 	const inspector = new DatabaseSync(futureFile, { readOnly: true });
 	try {
 		assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 8);

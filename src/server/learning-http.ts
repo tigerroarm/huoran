@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LearningSchemaError } from "../store/learning.ts";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import { isPublicDemo } from "./public-demo.ts";
@@ -49,6 +50,7 @@ const quizRequest = z.discriminatedUnion("source", [
 const headers = { "Cache-Control": "private, no-store" };
 
 function failure(error: unknown, storageRead = false) {
+	if (error instanceof LearningSchemaError) return Response.json({ error: error.message, code: error.code }, { status: 409, headers });
 	if (error instanceof CustomBodyLimitError) return Response.json({ error: "内容太大，请拆分后重试。" }, { status: 413, headers });
 	if (error instanceof LearningError) return Response.json({ error: error.message, code: error.code }, { status: error.status, headers });
 	// GET 不解析请求体；读到损坏的 JSON 是档案故障，不能误报成提交内容有误。

@@ -114,7 +114,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		topics: activeTopics,
 		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
 		attempts: attempts.filter(attempt => activeTopicIds.has(attempt.topicId)),
-		questionViews: store.recentQuestionViews(now, DAY_MS),
+		questionViews: store.planningExposures(now, DAY_MS),
 		fullyPausedTopicIds: store.fullyPausedTopicIds(options.courseId),
 		questionKeys: store.questionEvidenceKeys(options.courseId),
 		minutes, now, date: options.planningDate ?? date,
@@ -141,7 +141,9 @@ export function homeLearningSnapshot(store: LearningLedger, options: SnapshotOpt
 		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
 		index.filter(question => historyTopicIds.has(question.topicId)),
 		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
-	return { ...progress, openErrorsByCourse: Object.fromEntries(openErrorsByCourse) };
+	const hasArchivedHistory = options.courseId === undefined && context.historyTopics.some(t => !visibleTopicIds.has(t.id));
+	return { ...progress, openErrorsByCourse: Object.fromEntries(openErrorsByCourse),
+		...(hasArchivedHistory && { hasArchivedHistory: true }) };
 }
 
 export function reviewLearningSnapshot(store: LearningLedger, options: SnapshotOptions): ReviewLearningSnapshot {

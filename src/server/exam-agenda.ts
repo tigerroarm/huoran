@@ -52,7 +52,7 @@ export function learningAgendaGet(request: Request): Response {
 				topics: store.topics(courseId),
 				questions: store.questionIndex(courseId),
 				attempts: store.attemptIndex(courseId),
-				questionViews: store.recentQuestionViews(now, DAY_MS),
+				questionViews: store.planningExposures(now, DAY_MS),
 				fullyPausedTopicIds: store.fullyPausedTopicIds(courseId),
 				questionKeys: store.questionEvidenceKeys(courseId),
 				now,
