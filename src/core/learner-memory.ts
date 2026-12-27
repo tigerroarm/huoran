@@ -297,21 +297,26 @@ function memoryConceptKey(entry: MemoryRef): string | undefined {
 	return (isKnowledgeStateKind(entry.kind) ? "knowledge" : entry.kind) + ":" + conceptIdKey(entry.conceptId);
 }
 
-/** 先看完所有明确编号，避免先读到的同名课程把后面的无编号记录吸走。 */
-function identityIndex(entries: readonly MemoryRef[]) {
-	const byTitle = new Map<string, string | null>();
-	for (const entry of entries) {
-		const concept = memoryConceptKey(entry);
-		if (!concept) continue;
-		const title = memoryTitleKey(entry);
-		const previous = byTitle.get(title);
-		byTitle.set(title, previous === undefined || previous === concept ? concept : null);
+/** 读档时按已有身份分组。改名、删除另一门同名课程都不能替旧记录确定归属。 */
+function storedIdentity(entry: MemoryRef): string {
+	const concept = memoryConceptKey(entry);
+	return concept ? "concept:" + concept : "title:" + memoryTitleKey(entry);
+}
+
+/** 主动更新时，只有一方缺少编号且标题候选唯一才允许兼容旧记录。 */
+function entryIndex(entries: readonly LearnerMemoryEntry[], target: MemoryRef): number {
+	const identity = storedIdentity(target);
+	const exact = entries.findIndex(entry => storedIdentity(entry) === identity);
+	if (exact >= 0) return exact;
+	const title = memoryTitleKey(target);
+	let index = -1;
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i]!;
+		if (memoryTitleKey(entry) !== title) continue;
+		if (index >= 0 || (target.conceptId && entry.conceptId)) return -1;
+		index = i;
 	}
-	return (entry: MemoryRef) => {
-		const title = memoryTitleKey(entry);
-		const concept = memoryConceptKey(entry) ?? byTitle.get(title);
-		return concept ? "concept:" + concept : "title:" + title;
-	};
+	return index;
 }
 
 export function isLearnerMemoryEntryCurrent(
@@ -709,10 +714,8 @@ function mergeIntoEntries(
 	incoming: LearnerMemoryEntry,
 	options: MergeOptions,
 ): LearnerMemoryEntry[] {
-	const identify = identityIndex([...entries, incoming]);
-	const key = identify(incoming);
 	const next = [...entries];
-	const index = next.findIndex(entry => identify(entry) === key);
+	const index = entryIndex(entries, incoming);
 	if (index < 0) next.push(incoming);
 	else next[index] = mergeSameConcept(next[index]!, incoming, options).entry;
 	return next;
@@ -745,10 +748,9 @@ export function normalizeLearnerMemory(raw: unknown): LearnerMemory {
 			const diff = (Date.parse(a.entry.updatedAt) || 0) - (Date.parse(b.entry.updatedAt) || 0);
 			return diff !== 0 ? diff : a.index - b.index;
 		});
-	const identify = identityIndex(normalized);
 	const folded = new Map<string, LearnerMemoryEntry>();
 	for (const { entry } of chronological) {
-		const key = identify(entry);
+		const key = storedIdentity(entry);
 		const existing = folded.get(key);
 		const merged = existing ? mergeSameConcept(existing, entry, {
 			eventAt: entry.updatedAt,
@@ -847,9 +849,7 @@ export function findMemoryEntry(
 	const kind = ref.kind;
 	if (kind) {
 		const target = { kind, title: text(ref.title, MAX_TITLE) ?? "", conceptId };
-		const identify = identityIndex([...memory.entries, target]);
-		const key = identify(target);
-		return memory.entries.find(entry => identify(entry) === key);
+		return memory.entries[entryIndex(memory.entries, target)];
 	}
 	const matches = memory.entries.filter(entry => conceptId
 		? entry.conceptId && conceptIdKey(entry.conceptId) === conceptIdKey(conceptId)
