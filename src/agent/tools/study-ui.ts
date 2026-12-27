@@ -27,7 +27,7 @@ const barItemSchema = Type.Object({
 	])),
 });
 
-const attentionExample = "本实验把固定的四个分数同乘 √d_k，除回 √d_k 后权重不随维度变化。这是人为构造。对随机输入，稳定方差不能保证分数分布或权重不变。";
+const attentionExample = "主图把固定的四个分数同乘 √d_k，除回 √d_k 后权重不随维度变化。这是人为构造。对随机输入，稳定方差不能保证分数分布或权重不变。可展开下方独立的方差实验，先猜再切换一维和二维。";
 const secantLimit = "本例 Δt≠0 时差商 Δs/Δt=2+Δt。Δt→0 时，差商的极限是导数 2，斜率误差 |Δt| 的极限是 0。";
 
 const blockSchema = Type.Object({
@@ -126,6 +126,7 @@ const EXPLORER_OPERATIONS: Record<StudyUiExplorerPreset, readonly string[]> = {
 		"拖动 d_k 滑块（1..512）",
 		"点击常见维度 1/4/16/64/256/512",
 		"切换不缩放（Q·Kᵀ）或除以 √d_k",
+		"展开“方差相同，分布也一样吗？”小实验，先预测二维缩放点积等于零的概率，提交后切换一维和二维看分布。此实验独立于主图的 d_k 滑块",
 	],
 	"quadratic-parabola": [
 		"拖动 a、h、k 滑块",
@@ -159,7 +160,7 @@ const EXPLORER_CONSTRAINTS: Record<StudyUiExplorerPreset, readonly string[]> = {
 		"注意力权重为 softmax(Q·Kᵀ/√d_k)；不缩放时为 softmax(Q·Kᵀ)",
 		attentionExample,
 		"若 q、k 的所有分量相互独立、零均值、单位方差，则点积方差为 d_k，缩放后方差为 1。相同方差不推出相同分布，也不保证每次的权重相同。不能用最大权重断定梯度消失",
-		"反例：所有分量独立且等概率取 ±1。缩放点积在 d_k=1 时只取 ±1，在 d_k=2 时可取 −√2、0、√2，方差同为 1，分布却不同",
+		"小实验中所有分量独立且等概率取 ±1。缩放点积在 d_k=1 时只取 ±1，在 d_k=2 时可取 −√2、0、√2，各自概率为 1/4、1/2、1/4，方差同为 1，分布却不同。学生要先自己试时，标题和正文都不要提前揭晓结果",
 		"d_k 范围 1..512；使用固定的 4 个 token 示例分数",
 	],
 	"quadratic-parabola": [

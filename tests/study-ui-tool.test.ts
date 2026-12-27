@@ -243,6 +243,8 @@ describe("study_ui explorer 返回契约", () => {
 		assert.match(explorer[2]!.constraints.join(" "), /除回 √d_k 后权重不随维度变化/);
 		assert.match(explorer[2]!.constraints.join(" "), /相同方差不推出相同分布/);
 		assert.match(explorer[2]!.constraints.join(" "), /d_k=2 时可取 −√2、0、√2/);
+		assert.match(explorer[2]!.operations.join(" "), /先预测.*切换一维和二维.*独立于主图/);
+		assert.match(explorer[2]!.constraints.join(" "), /各自概率为 1\/4、1\/2、1\/4/);
 		for (const entry of explorer) {
 			assert.ok(entry.operations.length > 0);
 			assert.ok(entry.constraints.length > 0);
