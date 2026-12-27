@@ -203,7 +203,7 @@ export type LearningCommand =
 	| { action: "reference"; sessionId: string }
 	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }
 	| { action: "understood"; topicId: string }
-	| { action: "generate"; topicId: string; variantOf?: string }
+	| { action: "generate"; topicId: string; variantOf?: string; selfCheckAttemptId?: string }
 	| { action: "import"; pack: unknown }
 	| { action: "continue-course"; pack: LearningBuiltinPack }
 	| { action: "exam-start"; courseId: string }

@@ -78,7 +78,7 @@ await app.setPolicy({
 | 创建、更新和归档 | `create` 提交课程与知识点。`update` 提交目标、考试日期和分钟数。`archive` 提交课程 ID 和 `archived` 布尔值 |
 | 导入课程包 | `import` 的 `pack` 可以是导数 `"calculus"`、欧姆定律 `"ohms-law"`、二分查找 `"binary-search"`，或[版本 1 课程包对象](../src/core/course-pack.ts)。每次导入会创建新副本。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
 | 继续内置课 | `await app.send({ action: "continue-course", pack: "ohms-law" })` 返回 `courseId` 和 `courseState`。三门内置课都支持。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果 |
-| 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
+| 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`。仅在确认按自查建议练习时额外传 `selfCheckAttemptId` |
 | 暂停和恢复 | `pause-question` 提交 `questionId` 和布尔值 `paused`。SDK 使用 `await app.setQuestionPaused(questionId, true)` 暂停，传 `false` 恢复 |
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
 | 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷。`exam-refresh` 仅刷新未交卷且尚未锁定答案的试卷 |
@@ -126,6 +126,10 @@ await app.setPolicy({
 返回值的 `review` 包含 `judgment`、`feedback` 和 `nextStep`。判定值 `sound`、`concept` 和 `calculation` 分别表示思路成立、概念或方法有误、计算或执行时出现疏漏。`insufficient` 表示还需要学生补充理由。`reference` 表示题目或参考解法需要核对。题库判分保持原样，评语不会替代作答证据。
 
 已有评语保存在该次作答的 `reasoningReview` 字段。再次请求会返回 `cached: true`，不重复调用模型。没有可用模型且无缓存时返回 503。不要在预取或后台刷新时调用检查接口。
+
+学生确认使用眼前的自查建议出题后，调用 `app.send({ action: "generate", topicId, variantOf: questionId, selfCheckAttemptId: attemptId })`。该作答须属于指定原题和知识点，已选对且批阅判定为 `concept`。只提交编号，服务端从当前学习空间读取 `nextStep`。发给模型的数据包含这条建议、原题题干、课程名、目标、知识点和相关教材摘录，不附带作答编号、学生作答、评语正文或历史错因标签。普通变式不读取这条建议。
+
+新题必须有一个与正确答案不同的干扰项及对应的错因。模型给出精确数值算式时，本机同时核对正确和易混方法的计算结果与选项。核对用的下标和算式不会写入题库。检查不保证自然语言题意和解法正确。模型无法区分两种方法或算式与选项矛盾时返回 422，保留原作答和评语。
 
 ## 教材定位
 
