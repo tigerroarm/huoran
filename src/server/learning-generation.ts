@@ -355,7 +355,8 @@ export async function generatePracticeQuestion(
 	} catch (error) {
 		if (signal.aborted) throw new LearningError("出题已中止，可以重新生成。", 502);
 		if (deadline.aborted) throw new LearningError("出题超时，请稍后重试。", 502);
-		const code = error instanceof LessonModelError && error.code === "auth" ? "auth" : undefined;
+		const code = error instanceof LessonModelError && (error.code === "auth" || error.code === "model_unavailable")
+			? error.code : undefined;
 		throw new LearningError("出题未完成。" + lessonModelMessage(error), 502, code);
 	}
 	// 异步等待期间材料可能被删除、重新校对或从磁盘改写，必须拒绝旧摘录入库。

@@ -730,7 +730,7 @@ export function ReviewWorkspace({
 		} catch (error) {
 			if (token !== generationSeqRef.current) return;
 			setGenerateError(error instanceof LearningApiError
-				? { message: error.message, settings: error.status === 503 || error.code === "auth" }
+				? { message: error.message, settings: error.status === 503 || error.code === "auth" || error.code === "model_unavailable" }
 				: { message: "没能连接到学习服务，请检查网络后重试。" });
 		} finally {
 			if (token === generationSeqRef.current) {
