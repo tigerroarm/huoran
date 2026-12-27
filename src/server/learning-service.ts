@@ -179,13 +179,31 @@ function uncorrectedErrorPattern(store: LearningLedger, question: StoredQuestion
 	return pattern;
 }
 
+/** 只允许学生明确选择已展示的自查建议。批阅结果和原题关系均取自档案，不接受前端提供的评语。 */
+function variantFocus(store: LearningLedger, question: StoredQuestion | undefined, attemptId?: string) {
+	if (!attemptId) {
+		const errorPattern = question && uncorrectedErrorPattern(store, question);
+		return errorPattern ? { errorPattern } : undefined;
+	}
+	if (!question) throw new LearningError("按自查建议练习需要指定原题。");
+	const attempt = required(store.attempt(attemptId), "找不到这次作答。");
+	if (attempt.questionId !== question.id || attempt.topicId !== question.topicId) {
+		throw new LearningError("这次作答与原题不匹配。");
+	}
+	const review = attempt.reasoningReview;
+	if (!attempt.correct || review?.judgment !== "concept" || !review.nextStep.trim()) {
+		throw new LearningError("这次作答没有可用的概念自查建议，可以直接生成普通变式。", 409);
+	}
+	return { selfCheck: review.nextStep };
+}
+
 export async function runLearningCommand(input: LearningCommand, signal: AbortSignal): Promise<LearningResult> {
 	if (input.action !== "generate") return withLedger(store => runLocalCommand(store, input, Date.now()), true);
 	// 网络与最终入库前都持锁；不在 SQLite 事务中等待异步，所有退出路径统一释放。
 	const release = acquireGenerationLock(input.topicId);
 	if (!release) throw new LearningError("这个知识点正在生成新题，请稍候再试。", 409);
 	try {
-		const { course, topic, original, errorPattern } = withLedger(store => {
+		const { course, topic, original, focus } = withLedger(store => {
 			const topic = required(store.topic(input.topicId), "找不到这个知识点。");
 			const course = required(store.course(topic.courseId), "找不到这门课程。");
 			if (course.archivedAt !== undefined) throw new LearningError("课程已归档，无法生成新题。", 409);
@@ -198,13 +216,10 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 				throw new LearningError("这道题已暂停，恢复后才能生成变式。", 409);
 			}
 			if (original && original.topicId !== topic.id) throw new LearningError("原题与知识点不匹配。");
-			// 仅学生显式指定原题生成变式时携带该题尚未订正的错因标签，不发送任何作答明细。
-			const errorPattern = input.variantOf && original
-				? uncorrectedErrorPattern(store, original)
-				: undefined;
-			return { course, topic, original, errorPattern };
+			const focus = variantFocus(store, input.variantOf ? original : undefined, input.selfCheckAttemptId);
+			return { course, topic, original, focus };
 		});
-		const question = await generatePracticeQuestion(course, topic, original?.prompt, signal, errorPattern);
+		const question = await generatePracticeQuestion(course, topic, original?.prompt, signal, focus);
 		return withLedger(store => {
 			const currentCourse = store.course(course.id);
 			if (!currentCourse) throw new LearningError("课程已失效，无法保存新题。", 409);

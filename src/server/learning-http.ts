@@ -34,7 +34,7 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("reference"), sessionId: id }),
 	z.strictObject({ action: z.literal("answer"), sessionId: id, choice, reasoning }),
 	z.strictObject({ action: z.literal("understood"), topicId: id }),
-	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional() }),
+	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional(), selfCheckAttemptId: id.optional() }),
 	z.strictObject({ action: z.literal("import"), pack: z.unknown() }),
 	z.strictObject({ action: z.literal("continue-course"), pack: z.enum(LEARNING_BUILTIN_PACKS) }),
 	z.strictObject({ action: z.literal("exam-start"), courseId: id }),

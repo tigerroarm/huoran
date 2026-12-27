@@ -9,7 +9,7 @@ import type { LearningLedger, OpenSessionHelp, StoredQuestion, StoredSession } f
 export { replayTopic };
 
 export class LearningError extends Error {
-	constructor(message: string, readonly status = 400, readonly code?: "session_closed" | "exam_changed") { super(message); }
+	constructor(message: string, readonly status = 400, readonly code?: "session_closed" | "exam_changed" | "auth") { super(message); }
 }
 
 export function required<T>(item: T | undefined, message: string): T {

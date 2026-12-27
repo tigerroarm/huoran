@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -105,10 +105,11 @@ export interface ReviewPracticeCardProps {
 	onAnswered?: (attempt: GradedAttempt) => void;
 	/** 点击继续下一题（或完成本轮）。 */
 	onContinue?: () => void;
-	/** 请求生成当前题目的变式题（由父组件执行先 generate 再 start）。 */
-	onGenerateVariant?: (question: PracticeQuestion) => Promise<void> | void;
+	/** 请求生成当前题目的变式题（由父组件执行先 generate 再 start）；显式确认按自查建议出题时传入本次 attemptId。 */
+	onGenerateVariant?: (question: PracticeQuestion, selfCheckAttemptId?: string) => Promise<void> | void;
 	/** 正在生成变式题时禁用重复触发。 */
 	generatingVariant?: boolean;
+	variantNotice?: ReactNode;
 	/** 允许测试注入自定义 fetch，默认使用全局 fetch。 */
 	fetchImpl?: typeof fetch;
 	/** 嵌入已有卡片（如错题本条目）时去掉自身边框与内边距，避免卡片套卡片。 */
@@ -142,6 +143,7 @@ export function ReviewPracticeCard({
 	onContinue,
 	onGenerateVariant,
 	generatingVariant = false,
+	variantNotice,
 	fetchImpl,
 	embedded = false,
 	paused = question.pausedAt !== undefined,
@@ -172,6 +174,8 @@ export function ReviewPracticeCard({
 			previous[attemptId] === judgment ? previous : { ...previous, [attemptId]: judgment },
 		);
 	};
+	// 按 attemptId 隔离自查练题确认态，避免切题或换作答记录时串用旧确认。
+	const [selfCheckConfirmAttemptId, setSelfCheckConfirmAttemptId] = useState<string | null>(null);
 
 	const [referenceLoading, setReferenceLoading] = useState(false);
 	const [referenceRecorded, setReferenceRecorded] = useState(false);
@@ -198,6 +202,9 @@ export function ReviewPracticeCard({
 	const solutionButtonRef = useRef<HTMLButtonElement>(null);
 	const referenceButtonRef = useRef<HTMLButtonElement>(null);
 	const firstOptionRef = useRef<HTMLButtonElement>(null);
+	const selfCheckTriggerRef = useRef<HTMLButtonElement>(null);
+	const selfCheckConfirmRef = useRef<HTMLButtonElement>(null);
+	const pendingSelfCheckFocusRef = useRef<"confirm" | "trigger" | "retry" | null>(null);
 	const pendingFocusTargetRef = useRef<"restart" | "recovered" | null>(null);
 	const pendingFocusTriggerRef = useRef<ConflictTrigger | null>(null);
 	const locked = attempt !== null;
@@ -383,6 +390,8 @@ export function ReviewPracticeCard({
 		setReferenceExcerptLoading(false);
 		setReferenceExcerptError(null);
 		setReferencePanelOpen(true);
+		pendingSelfCheckFocusRef.current = null;
+		setSelfCheckConfirmAttemptId(null);
 		if (lockedAttempt) {
 			startSeqRef.current += 1;
 			setStarting(false);
@@ -621,6 +630,28 @@ export function ReviewPracticeCard({
 		: null;
 	const referenceDisputed = showImmediateFeedback && attemptJudgment === "reference";
 	const conceptNeedsCheck = showImmediateFeedback && attemptJudgment === "concept";
+	const canPracticeSelfCheck = showImmediateFeedback && attempt.correct && conceptNeedsCheck && !!onGenerateVariant && !paused;
+	const selfCheckConfirmOpen = canPracticeSelfCheck && selfCheckConfirmAttemptId === attempt.id;
+	const isSelfCheckGenerating = generatingVariant && selfCheckConfirmOpen;
+
+	const handleCancelSelfCheck = () => {
+		if (generatingVariant) return;
+		pendingSelfCheckFocusRef.current = "trigger";
+		setSelfCheckConfirmAttemptId(null);
+	};
+
+	// 领取焦点时按钮必须已挂载且可用。请求失败不换题时，键盘可以原地重试。
+	useEffect(() => {
+		if (generatingVariant || !canPracticeSelfCheck) return;
+		const focus = pendingSelfCheckFocusRef.current;
+		pendingSelfCheckFocusRef.current = null;
+		if (focus === "confirm" && selfCheckConfirmOpen) selfCheckConfirmRef.current?.focus();
+		if (focus === "trigger" && !selfCheckConfirmOpen) selfCheckTriggerRef.current?.focus();
+		if (focus === "retry" && selfCheckConfirmOpen && document.activeElement === document.body) {
+			selfCheckConfirmRef.current?.focus();
+		}
+	}, [selfCheckConfirmOpen, generatingVariant, canPracticeSelfCheck]);
+
 	// 辅助标记取本地查看记录与服务端判定的更强者：看过提示/解法后即使服务端漏标，也绝不显示为独立完成。
 	const effectiveAssistance: GradedAttempt["assistance"] =
 		attempt?.assistance === "solution" || viewedSolutionRef.current
@@ -1181,6 +1212,80 @@ export function ReviewPracticeCard({
 						className="mt-3"
 					/>
 
+					{canPracticeSelfCheck && (
+						<div className="mt-2 min-w-0">
+							{selfCheckConfirmOpen ? (
+								<div
+									role="group"
+									aria-label="确认按自查建议练一题"
+									onKeyDown={(event) => {
+										if (event.key === "Escape" && !generatingVariant) {
+											event.preventDefault();
+											event.stopPropagation();
+											handleCancelSelfCheck();
+										}
+									}}
+									className="flex min-w-0 flex-col gap-2 border-l-2 border-[var(--border-strong)] pl-3"
+								>
+									<p className="min-w-0 break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+										当前模型将收到上面的自查建议、原题题干、课程名、目标、知识点及相关教材摘录，可能消耗额度。不会另附你的作答或整段评语。
+									</p>
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											ref={selfCheckConfirmRef}
+											type="button"
+											size="sm"
+											data-testid="practice-self-check-confirm"
+											className="min-h-11 sm:min-h-8"
+											disabled={generatingVariant}
+											aria-busy={isSelfCheckGenerating || undefined}
+											onClick={() => {
+												pendingSelfCheckFocusRef.current = "retry";
+												void onGenerateVariant?.(question, attempt.id);
+											}}
+										>
+											{isSelfCheckGenerating ? (
+												<Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+											) : (
+												<SparklesIcon className="size-3.5" aria-hidden="true" />
+											)}
+											{isSelfCheckGenerating ? "正在生成…" : "确认生成"}
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											data-testid="practice-self-check-cancel"
+											className="min-h-11 text-[var(--text-secondary)] sm:min-h-8"
+											disabled={generatingVariant}
+											onClick={handleCancelSelfCheck}
+										>
+											取消
+										</Button>
+									</div>
+								</div>
+							) : (
+								<Button
+									ref={selfCheckTriggerRef}
+									type="button"
+									variant="outline"
+									size="sm"
+									data-testid="practice-self-check-btn"
+									className="h-auto min-h-11 max-w-full py-1.5 whitespace-normal text-xs sm:min-h-8 sm:py-1"
+									disabled={generatingVariant}
+									onClick={() => {
+										pendingSelfCheckFocusRef.current = "confirm";
+										setSelfCheckConfirmAttemptId(attempt.id);
+									}}
+								>
+									<SparklesIcon className="size-3.5" aria-hidden="true" />
+									按建议练一题
+								</Button>
+							)}
+						</div>
+					)}
+
+					{variantNotice}
 					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
 					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
 						<div className="flex flex-wrap items-center gap-2">
@@ -1192,9 +1297,14 @@ export function ReviewPracticeCard({
 									data-testid="practice-variant-btn"
 									className="min-h-11 sm:min-h-9"
 									disabled={generatingVariant}
-									onClick={() => void onGenerateVariant(question)}
+									aria-busy={(generatingVariant && !selfCheckConfirmOpen) || undefined}
+									onClick={() => {
+										pendingSelfCheckFocusRef.current = null;
+										setSelfCheckConfirmAttemptId(null);
+										void onGenerateVariant(question);
+									}}
 								>
-									{generatingVariant ? (
+									{generatingVariant && !selfCheckConfirmOpen ? (
 										<Loader2Icon className="size-3.5 animate-spin" />
 									) : (
 										<SparklesIcon className="size-3.5" />
@@ -1215,6 +1325,7 @@ export function ReviewPracticeCard({
 							<Button
 								type="button"
 								data-testid="practice-continue-btn"
+								disabled={generatingVariant}
 								className="min-h-11 w-full sm:min-h-9 sm:w-auto"
 								onClick={onContinue}
 							>

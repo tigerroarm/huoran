@@ -22,6 +22,7 @@ import { isCourseArchived } from "./course-helpers";
 import { ExamAgenda, ExamAgendaToggle } from "./exam-agenda";
 import {
 	fetchReviewLearningSnapshot,
+	LearningApiError,
 	resolveClientTimeZone,
 	sendLearningCommand,
 } from "./review-api";
@@ -130,7 +131,7 @@ export function ReviewWorkspace({
 	const [roundFinished, setRoundFinished] = useState<boolean>(false);
 
 	const [generating, setGenerating] = useState<boolean>(false);
-	const [generateError, setGenerateError] = useState<string | null>(null);
+	const [generateError, setGenerateError] = useState<{ message: string; settings?: boolean } | null>(null);
 
 	const nextRoundIdRef = useRef(1);
 	const roundRef = useRef<ReviewRound | null>(null);
@@ -659,6 +660,8 @@ export function ReviewWorkspace({
 	};
 
 	const handleContinue = () => {
+		if (generatingRef.current) return;
+		setGenerateError(null);
 		touchedRef.current = true;
 		activitySeqRef.current += 1;
 		if (safeIndex < queue.length - 1) {
@@ -672,7 +675,11 @@ export function ReviewWorkspace({
 	 * 无题时生成新题，或针对某题生成变式题：
 	 * 严格遵循“先 POST generate -> 拿到 questionId -> 刷新快照获取题目详情 -> 切换焦点自动 start”流程。
 	 */
-	const handleGenerateQuestion = async (topicId: string, variantOf?: string) => {
+	const handleGenerateQuestion = async (
+		topicId: string,
+		variantOf?: string,
+		selfCheckAttemptId?: string,
+	) => {
 		if (generatingRef.current) return;
 		beginForegroundActivity();
 		generatingRef.current = true;
@@ -687,12 +694,13 @@ export function ReviewWorkspace({
 					action: "generate",
 					topicId,
 					...(variantOf ? { variantOf } : {}),
+					...(selfCheckAttemptId ? { selfCheckAttemptId } : {}),
 				},
 				fetchImpl,
 			);
 			if (token !== generationSeqRef.current) return;
 			if (!result.questionId) {
-				setGenerateError("题目生成返回为空，请重试。");
+				setGenerateError({ message: "题目生成返回为空，请重试。" });
 				return;
 			}
 			const fetched = await fetchAndApplySnapshot(
@@ -702,7 +710,7 @@ export function ReviewWorkspace({
 			if (token !== generationSeqRef.current) return;
 			if (fetched.status === "stale") return;
 			if (fetched.status === "error") {
-				setGenerateError(fetched.message || "题目已生成，但刷新题库失败，请重试。");
+				setGenerateError({ message: fetched.message || "题目已生成，但刷新题库失败，请刷新今日安排。" });
 				return;
 			}
 			if (version !== contextVersionRef.current) return;
@@ -721,7 +729,9 @@ export function ReviewWorkspace({
 			applyRound({ queue: built.queue, isRedo: false });
 		} catch (error) {
 			if (token !== generationSeqRef.current) return;
-			setGenerateError(error instanceof Error ? error.message : "生成练习题失败，请稍后重试。");
+			setGenerateError(error instanceof LearningApiError
+				? { message: error.message, settings: error.status === 503 || error.code === "auth" }
+				: { message: "没能连接到学习服务，请检查网络后重试。" });
 		} finally {
 			if (token === generationSeqRef.current) {
 				generatingRef.current = false;
@@ -939,12 +949,24 @@ export function ReviewWorkspace({
 					onRedoWrong={startRedoFromRecords}
 					onGenerateQuestion={(topicId) => void handleGenerateQuestion(topicId)}
 					generatingQuestion={generating}
-					generateError={generateError}
+					generateError={generateError?.message}
 				/>
 			</div>
 		);
 	}
 
+	const generateNotice = generateError && (
+		<div role="alert" data-testid="review-generate-error"
+			className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--semantic-stuck)]">
+			<span className="min-w-0 break-words">{generateError.message}</span>
+			{generateError.settings && (
+				<Link href="/settings" className="inline-flex min-h-11 items-center text-xs font-medium underline underline-offset-4 sm:min-h-8">
+					检查模型配置
+				</Link>
+			)}
+		</div>
+	);
+	const generatingFromAnswer = currentItem?.question && recordsByKey[currentItem.key] && !roundFinished;
 	const currentCourseTopics = snapshot.topics.filter(
 		(topic) => !courseId || topic.courseId === courseId,
 	);
@@ -1170,21 +1192,7 @@ export function ReviewWorkspace({
 				)}
 			</section>
 
-			{generateError && (
-				<div
-					role="alert"
-					data-testid="review-generate-error"
-					className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--semantic-stuck)]"
-				>
-					<span>{generateError}</span>
-					<Link
-						href="/settings"
-						className="text-xs font-medium underline underline-offset-4 hover:opacity-80"
-					>
-						检查模型配置
-					</Link>
-				</div>
-			)}
+			{!generatingFromAnswer && generateNotice}
 
 			{/* 主体双栏：专注作答 + 队列栏；直达暂停题时只保留主区提示 */}
 			<div className={cn("grid gap-6", !hidePausedQueueAside && "lg:grid-cols-[260px_minmax(0,1fr)]")}>
@@ -1216,10 +1224,11 @@ export function ReviewWorkspace({
 								hasNext={safeIndex < queue.length - 1}
 								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
 								onContinue={handleContinue}
-								onGenerateVariant={(question: PracticeQuestion) =>
-									handleGenerateQuestion(question.topicId, question.id)
+								onGenerateVariant={(question: PracticeQuestion, selfCheckAttemptId?: string) =>
+									handleGenerateQuestion(question.topicId, question.id, selfCheckAttemptId)
 								}
 								generatingVariant={generating}
+								variantNotice={generatingFromAnswer ? generateNotice : undefined}
 								fetchImpl={fetchImpl}
 							/>
 						) : (
@@ -1266,6 +1275,7 @@ export function ReviewWorkspace({
 											variant="outline"
 											className="min-h-11 sm:min-h-9"
 											onClick={handleContinue}
+											disabled={generating}
 										>
 											先跳过看下一项
 										</Button>
@@ -1366,7 +1376,10 @@ export function ReviewWorkspace({
 												type="button"
 												data-testid={`queue-item-${idx}`}
 												aria-current={isCurrent ? "step" : undefined}
+												disabled={generating}
 												onClick={() => {
+													if (generatingRef.current) return;
+													setGenerateError(null);
 													setActiveIndex(idx);
 													setRoundFinished(false);
 												}}
