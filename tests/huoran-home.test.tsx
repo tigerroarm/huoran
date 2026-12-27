@@ -21,6 +21,7 @@ import {
 	examSimulationHref,
 	isHomeLearningSnapshot,
 	isLearningSnapshot,
+	isScopedExamSnapshotValid,
 	mapSpeechErrorMessage,
 	parseCalendarDateUtcMs,
 	parseDashboardRefreshPayload,
@@ -1029,10 +1030,39 @@ describe("home-state pure contracts", () => {
 		assert.equal(activeExam.course.id, "exam");
 		assert.equal(snapshotNeedsExamScope(globalSnapshot, activeExam), true);
 		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse, examCourse] }), activeExam), true);
-		// 反例：已按考试课程返回或非考试态不再触发额外拉取。
+		// 仅剩一门可见考试课但全局快照包含隐藏归档历史时，也必须按考试课程重新拉取。
+		const singleWithArchived = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse],
+			hasArchivedHistory: true,
+		});
+		assert.equal(snapshotNeedsExamScope(singleWithArchived, activeExam), true);
+		assert.equal(snapshotNeedsExamScope(singleWithArchived, null), false, "非考试态保留含归档历史的全局统计");
+		// 反例：无归档历史（缺省或 false）、已按考试课程返回或非考试态不再触发额外拉取。
+		assert.equal(snapshotNeedsExamScope(makeHomeSnapshot({ date: "2026-12-27", courses: [examCourse] }), activeExam), false);
+		assert.equal(snapshotNeedsExamScope(makeHomeSnapshot({ date: "2026-12-27", courses: [examCourse], hasArchivedHistory: false }), activeExam), false);
 		assert.equal(snapshotNeedsExamScope(makeSnapshot({ date: "2026-12-27", courses: [examCourse] }), activeExam), false);
 		assert.equal(snapshotNeedsExamScope(globalSnapshot, null), false);
 		assert.equal(snapshotNeedsExamScope(makeSnapshot({ courses: [otherCourse] }), activeExam), true);
+
+		// 按 courseId 拉取后的范围完整性校验：拒绝仍带归档历史、跨课、多课或无有效考试课的异常响应。
+		const validScoped = makeHomeSnapshot({ date: "2026-12-27", courses: [examCourse] });
+		assert.equal(isScopedExamSnapshotValid(validScoped, "exam"), true);
+		assert.equal(isScopedExamSnapshotValid({ ...validScoped, hasArchivedHistory: false }, "exam"), true);
+		assert.equal(isScopedExamSnapshotValid(singleWithArchived, "exam"), false);
+		assert.equal(isScopedExamSnapshotValid(makeHomeSnapshot({ date: "2026-12-27", courses: [examCourse, otherCourse] }), "exam"), false);
+		assert.equal(isScopedExamSnapshotValid(makeHomeSnapshot({ date: "2026-12-27", courses: [otherCourse] }), "exam"), false);
+		assert.equal(isScopedExamSnapshotValid(makeHomeSnapshot({ date: "2026-12-27", courses: [] }), "exam"), false);
+		assert.equal(
+			isScopedExamSnapshotValid(
+				makeHomeSnapshot({
+					date: "2026-12-27",
+					courses: [{ id: "exam", title: "已取消考试日期", goal: "", minutes: 30, createdAt: 1 }],
+				}),
+				"exam",
+			),
+			false,
+		);
 	});
 
 	it("validates slim home snapshots and normalizes legacy full snapshots without fabricating question banks", () => {
@@ -1040,8 +1070,26 @@ describe("home-state pure contracts", () => {
 		assert.equal(isHomeLearningSnapshot(slim), true);
 		const parsed = parseHomeLearningSnapshot(slim);
 		assert.deepEqual(parsed, slim);
+		assert.equal(parsed !== null && "hasArchivedHistory" in parsed, false, "缺省时不补写 hasArchivedHistory 字段");
 		assert.equal(parsed !== null && "questions" in parsed, false);
 		assert.equal(parsed !== null && "mistakes" in parsed, false);
+
+		// 透传 hasArchivedHistory（true / false）并剥离未知多余字段，同时拒绝非布尔脏值。
+		const slimArchived = makeHomeSnapshot({ openErrorsByCourse: { c1: 2 }, hasArchivedHistory: true });
+		assert.equal(isHomeLearningSnapshot(slimArchived), true);
+		const parsedArchived = parseHomeLearningSnapshot({ ...slimArchived, extraIgnored: "noise" });
+		assert.deepEqual(parsedArchived, slimArchived);
+		assert.equal(parsedArchived?.hasArchivedHistory, true);
+		assert.equal(parsedArchived !== null && "extraIgnored" in parsedArchived, false);
+
+		const slimNotArchived = makeHomeSnapshot({ openErrorsByCourse: { c1: 2 }, hasArchivedHistory: false });
+		assert.equal(isHomeLearningSnapshot(slimNotArchived), true);
+		assert.deepEqual(parseHomeLearningSnapshot(slimNotArchived), slimNotArchived);
+
+		for (const badFlag of ["true", 1, null, {}]) {
+			assert.equal(isHomeLearningSnapshot({ ...slim, hasArchivedHistory: badFlag }), false);
+			assert.equal(parseHomeLearningSnapshot({ ...slim, hasArchivedHistory: badFlag }), null);
+		}
 
 		// 反例：缺映射、映射为数组/空值/非数字/负数、旧坏统计字段均拒绝。
 		assert.equal(isHomeLearningSnapshot({ ...slim, openErrorsByCourse: undefined }), false);
@@ -2974,6 +3022,538 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(fetchedUrls.some((u) => u.startsWith("/api/huoran/dashboard?timeZone=")));
 				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
 				assert.match(document.body.textContent ?? "", /林同学/);
+			},
+		);
+	});
+
+	it("exam scope with archived history: single active exam course refetches scoped snapshot so weekly mastery, detail, correction and delayed review exclude archived courses", async () => {
+		const mathCourse = { id: "math-calc", title: "高等数学·微分学", goal: "稳过期末", examDate: "2027-01-08", minutes: 30, createdAt: 1 };
+		const mathTopic = {
+			id: "t_cont",
+			courseId: "math-calc",
+			title: "判断函数在一点是否连续",
+			stage: "mastered" as const,
+			attempts: 4,
+			independentCorrect: 4,
+			activeErrors: 0,
+			reason: "",
+			prerequisites: [],
+		};
+		// 复现真实归档场景：在学课仅剩一门考试课，但另两门已归档，全局 view=home 带 hasArchivedHistory: true 且数字混入归档历史。
+		const globalArchivedPolluted = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: [mathTopic],
+			plan: [{ topicId: "t_cont", title: mathTopic.title, kind: "review", reason: "到期复习", minutes: 10 }],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 14,
+				correctedToday: 3,
+				due: 4,
+				openErrors: 1,
+				delayedCorrect: 17,
+				delayedTotal: 17,
+			},
+			openErrorsByCourse: { "math-calc": 1 },
+			hasArchivedHistory: true,
+		});
+		// 按 courseId 筛选后的快照不带 hasArchivedHistory，所有统计仅限考试课。
+		const scopedExamOnly = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: [mathTopic],
+			plan: [{ topicId: "t_cont", title: mathTopic.title, kind: "review", reason: "到期复习", minutes: 10 }],
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 12,
+				correctedToday: 1,
+				due: 2,
+				openErrors: 1,
+				delayedCorrect: 12,
+				delayedTotal: 12,
+			},
+			openErrorsByCourse: { "math-calc": 1 },
+		});
+		let resolveScoped!: (res: Response) => void;
+		const pendingScoped = new Promise<Response>((resolve) => {
+			resolveScoped = resolve;
+		});
+		const learningRequests: string[] = [];
+		const masteryRequests: string[] = [];
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					learningRequests.push(url);
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "math-calc") return pendingScoped;
+					return Response.json(globalArchivedPolluted);
+				},
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					return Response.json(makeMasteryReport({
+						date: "2026-12-27",
+						from: "2026-12-21",
+						total: 12,
+						nextOffset: 10,
+						items: [makeMasteryItem({
+							topicId: "t_cont",
+							topicTitle: "判断函数在一点是否连续",
+							courseId: "math-calc",
+							courseTitle: "高等数学·微分学",
+						})],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				assert.equal(learningRequests.length, 2, "单门考试课含归档历史时必须自动发起 scoped 拉取");
+				assert.equal(new URL(learningRequests[1]!, "http://localhost").searchParams.get("courseId"), "math-calc");
+				// scoped 未返回前绝不闪现全局 14 / 3 / 17/17，也不提前挂出明细按钮。
+				assert.ok(document.querySelector('[data-testid="home-stats-loading"]'));
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-toggle"]'), null);
+
+				resolveScoped(Response.json(scopedExamOnly));
+				await flush();
+				// scoped 返回后，7 天新增数字、今日订正、待复习、今日新掌握与延迟复习全部只看考试课。
+				assert.equal(document.querySelector('[data-testid="home-stats-loading"]'), null);
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "12");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "12 / 12");
+				assert.doesNotMatch(document.querySelector('[data-testid="home-stats-section"]')?.textContent ?? "", /14|17 \/ 17/);
+
+				// 点开 7 天新增明细：请求带上 courseId=math-calc，明细总数 12 与首页数字 12 一致。
+				const toggle = document.querySelector('[data-testid="weekly-mastery-toggle"]') as HTMLButtonElement | null;
+				assert.ok(toggle);
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 1);
+				assert.deepEqual(
+					new URL(masteryRequests[0]!, "http://localhost").searchParams.getAll("courseId"),
+					["math-calc"],
+				);
+				assert.match(document.querySelector('[data-testid="weekly-mastery-panel"]')?.textContent ?? "", /共 12 个知识点/);
+			},
+		);
+	});
+
+	it("exam scope with archived history: zero exam stats never flash archived non-zero numbers and show zero-mastery help", async () => {
+		const mathCourse = { id: "math-zero", title: "概率论期末", goal: "", examDate: "2027-01-08", minutes: 30, createdAt: 1 };
+		const globalWithArchived = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: [{ id: "p1", courseId: "math-zero", title: "条件概率", stage: "new", attempts: 0, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: {
+				masteredToday: 2,
+				masteredWeek: 5,
+				correctedToday: 3,
+				due: 1,
+				openErrors: 0,
+				delayedCorrect: 6,
+				delayedTotal: 7,
+			},
+			openErrorsByCourse: { "math-zero": 0 },
+			hasArchivedHistory: true,
+		});
+		const scopedZero = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: globalWithArchived.topics,
+			stats: {
+				masteredToday: 0,
+				masteredWeek: 0,
+				correctedToday: 0,
+				due: 0,
+				openErrors: 0,
+				delayedCorrect: 0,
+				delayedTotal: 0,
+			},
+			openErrorsByCourse: { "math-zero": 0 },
+		});
+		let resolveScoped!: (res: Response) => void;
+		const pendingScoped = new Promise<Response>((resolve) => {
+			resolveScoped = resolve;
+		});
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					return courseId === "math-zero" ? pendingScoped : Response.json(globalWithArchived);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-toggle"]'), null);
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-zero-help-toggle"]'), null);
+
+				resolveScoped(Response.json(scopedZero));
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-due"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-today"]')?.textContent?.trim(), "0");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "0 / 0");
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-toggle"]'), null);
+				assert.ok(document.querySelector('[data-testid="weekly-mastery-zero-help-toggle"]'));
+			},
+		);
+	});
+
+	it("exam scope with archived history: scope failure or abnormal archived payload never flashes archived stats and never retries infinitely", async () => {
+		const mathCourse = { id: "math-fail", title: "高数期末", goal: "", examDate: "2027-01-08", minutes: 30, createdAt: 1 };
+		const globalWithArchived = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: [{ id: "m1", courseId: "math-fail", title: "泰勒公式", stage: "guided", attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: {
+				masteredToday: 1,
+				masteredWeek: 14,
+				correctedToday: 3,
+				due: 2,
+				openErrors: 0,
+				delayedCorrect: 17,
+				delayedTotal: 17,
+			},
+			openErrorsByCourse: { "math-fail": 0 },
+			hasArchivedHistory: true,
+		});
+
+		// 反例 1：scoped 请求返回 500 -> 显示范围错误，统计保持 "—"，绝不回退显示全局 14，且只请求一次不循环。
+		let scopedCalls500 = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "math-fail") {
+						scopedCalls500 += 1;
+						return new Response("Server Error", { status: 500 });
+					}
+					return Response.json(globalWithArchived);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush(80);
+				assert.equal(scopedCalls500, 1, "scoped 失败后不得无限重试");
+				assert.equal(document.querySelector('[data-testid="home-stats-loading"]'), null);
+				assert.ok(document.querySelector('[data-testid="home-stats-error"]'));
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "—");
+				assert.doesNotMatch(document.querySelector('[data-testid="home-stats-section"]')?.textContent ?? "", /14|17 \/ 17/);
+			},
+		);
+
+		// 反例 2：scoped 响应异常仍携带 hasArchivedHistory: true -> 拒绝落地，报错且不卡永久加载、不闪现 14、不循环。
+		let scopedCallsPolluted = 0;
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (courseId === "math-fail") {
+						scopedCallsPolluted += 1;
+						return Response.json(globalWithArchived);
+					}
+					return Response.json(globalWithArchived);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush(80);
+				assert.equal(scopedCallsPolluted, 1, "异常带归档历史的 scoped 响应不得触发无限重试");
+				assert.equal(document.querySelector('[data-testid="home-stats-loading"]'), null, "异常响应后不应卡在永久加载态");
+				assert.ok(document.querySelector('[data-testid="home-stats-error"]'));
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "—");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "—");
+				assert.doesNotMatch(document.querySelector('[data-testid="home-stats-section"]')?.textContent ?? "", /14|17 \/ 17/);
+			},
+		);
+	});
+
+	it("exam scope with archived history: background refresh, course switch, archive/restore and stale responses stay scoped", async () => {
+		const source = createControlledSource();
+		const mathCourse = { id: "math-exam", title: "高等数学·微分学", goal: "", examDate: "2027-01-10", minutes: 30, createdAt: 1 };
+		const physicsCourse = { id: "physics-exam", title: "大学物理期末", goal: "", examDate: "2027-01-04", minutes: 30, createdAt: 2 };
+		const plainCourse = { id: "plain-course", title: "线性代数日常", goal: "", minutes: 30, createdAt: 3 };
+		const mathTopic = { id: "m1", courseId: "math-exam", title: "洛必达法则", stage: "mastered" as const, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] };
+		const physicsTopic = { id: "p1", courseId: "physics-exam", title: "动量守恒", stage: "mastered" as const, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] };
+		const plainTopic = { id: "pl1", courseId: "plain-course", title: "矩阵秩", stage: "guided" as const, attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] };
+
+		type Phase =
+			| "initial-math"
+			| "bg-math-updated"
+			| "bg-scoped-fail"
+			| "bg-scoped-archived-anomaly"
+			| "restored-physics"
+			| "rearchived-physics"
+			| "archived-all-exams";
+		let phase: Phase = "initial-math";
+		const requests: string[] = [];
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				source,
+				learningResponse: async (url) => {
+					requests.push(url);
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (phase === "archived-all-exams") {
+						// 考试课全部归档、仅剩非考试课且含归档历史 -> 回访态保留全局归档统计，无需 scoped 请求。
+						assert.equal(courseId, null);
+						return Response.json(makeHomeSnapshot({
+							date: "2026-12-27",
+							courses: [plainCourse],
+							topics: [plainTopic],
+							plan: [{ topicId: "pl1", title: "矩阵秩", kind: "learn", reason: "继续学习", minutes: 15 }],
+							stats: { masteredToday: 1, masteredWeek: 18, correctedToday: 4, due: 1, openErrors: 0, delayedCorrect: 20, delayedTotal: 22 },
+							openErrorsByCourse: { "plain-course": 0 },
+							hasArchivedHistory: true,
+						}));
+					}
+					if (phase === "restored-physics") {
+						if (courseId === "physics-exam") {
+							return Response.json(makeHomeSnapshot({
+								date: "2026-12-27",
+								courses: [physicsCourse],
+								topics: [physicsTopic],
+								stats: { masteredToday: 1, masteredWeek: 4, correctedToday: 0, due: 1, openErrors: 0, delayedCorrect: 4, delayedTotal: 5 },
+								openErrorsByCourse: { "physics-exam": 0 },
+							}));
+						}
+						// 归档恢复了更近的物理考试课（另仍有第 3 门归档课），自动切课并限定到 physics-exam。
+						return Response.json(makeHomeSnapshot({
+							date: "2026-12-27",
+							courses: [mathCourse, physicsCourse],
+							topics: [mathTopic, physicsTopic],
+							stats: { masteredToday: 5, masteredWeek: 20, correctedToday: 5, due: 5, openErrors: 0, delayedCorrect: 25, delayedTotal: 25 },
+							openErrorsByCourse: { "math-exam": 0, "physics-exam": 0 },
+							hasArchivedHistory: true,
+						}));
+					}
+					if (courseId === "math-exam") {
+						if (phase === "bg-scoped-fail") return new Response("Upstream Error", { status: 500 });
+						if (phase === "bg-scoped-archived-anomaly") {
+							return Response.json(makeHomeSnapshot({
+								date: "2026-12-27",
+								courses: [mathCourse],
+								topics: [mathTopic],
+								stats: { masteredToday: 9, masteredWeek: 99, correctedToday: 9, due: 9, openErrors: 0, delayedCorrect: 99, delayedTotal: 99 },
+								openErrorsByCourse: { "math-exam": 0 },
+								hasArchivedHistory: true,
+							}));
+						}
+						const updated = phase === "bg-math-updated" || phase === "rearchived-physics";
+						return Response.json(makeHomeSnapshot({
+							date: "2026-12-27",
+							courses: [mathCourse],
+							topics: [mathTopic],
+							stats: {
+								masteredToday: updated ? 1 : 0,
+								masteredWeek: updated ? 13 : 12,
+								correctedToday: updated ? 2 : 1,
+								due: 1,
+								openErrors: 0,
+								delayedCorrect: updated ? 13 : 12,
+								delayedTotal: updated ? 13 : 12,
+							},
+							openErrorsByCourse: { "math-exam": 0 },
+						}));
+					}
+					// 全局 view=home：仅剩 math-exam 一门可见课，但带 hasArchivedHistory: true。
+					return Response.json(makeHomeSnapshot({
+						date: "2026-12-27",
+						courses: [mathCourse],
+						topics: [mathTopic],
+						stats: { masteredToday: 3, masteredWeek: 15, correctedToday: 5, due: 3, openErrors: 0, delayedCorrect: 19, delayedTotal: 19 },
+						openErrorsByCourse: { "math-exam": 0 },
+						hasArchivedHistory: true,
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "12");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "1");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "12 / 12");
+
+				// 1. 背景刷新遇到单门考试课 + hasArchivedHistory: true，先全局再 scoped 原子提交，不闪现 15。
+				requests.length = 0;
+				phase = "bg-math-updated";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(requests.length, 2);
+				assert.equal(new URL(requests[0]!, "http://localhost").searchParams.get("courseId"), null);
+				assert.equal(new URL(requests[1]!, "http://localhost").searchParams.get("courseId"), "math-exam");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "13");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "13 / 13");
+
+				// 2. 背景 scoped 失败与异常带 hasArchivedHistory: true：均保留原值 13，不闪现 15/99，不循环重试。
+				requests.length = 0;
+				phase = "bg-scoped-fail";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(requests.length, 2);
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "13");
+				assert.equal(document.querySelector('[data-testid="home-stats-error"]'), null);
+
+				requests.length = 0;
+				phase = "bg-scoped-archived-anomaly";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(140);
+				assert.equal(requests.length, 2, "异常带归档历史的背景响应不得循环重试");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "13");
+
+				// 3. 归档恢复更近的物理考试课：切课并限定统计到 physics-exam。
+				requests.length = 0;
+				phase = "restored-physics";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(requests.length, 2);
+				assert.equal(new URL(requests[1]!, "http://localhost").searchParams.get("courseId"), "physics-exam");
+				assert.match(document.querySelector("h1")?.textContent ?? "", /大学物理期末/);
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "4");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "4 / 5");
+
+				// 4. 物理课再次归档后只剩数学课 + hasArchivedHistory: true：切回数学课并限定统计。
+				requests.length = 0;
+				phase = "rearchived-physics";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(requests.length, 2);
+				assert.equal(new URL(requests[1]!, "http://localhost").searchParams.get("courseId"), "math-exam");
+				assert.match(document.querySelector("h1")?.textContent ?? "", /高等数学·微分学/);
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "13");
+
+				// 5. 考试课归档后只剩普通课（带 hasArchivedHistory: true）：切回回访态且只需 1 次全局请求。
+				requests.length = 0;
+				phase = "archived-all-exams";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(requests.length, 1);
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "18");
+			},
+		);
+	});
+
+	it("exam scope with archived history: stale background scoped response resolving after a newer minutes switch is discarded", async () => {
+		const source = createControlledSource();
+		const mathCourse = { id: "math-stale", title: "高等数学·微分学", goal: "", examDate: "2027-01-08", minutes: 30, createdAt: 1 };
+		const mathTopic = { id: "m1", courseId: "math-stale", title: "隐函数求导", stage: "mastered" as const, attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] };
+		const globalWithArchived = makeHomeSnapshot({
+			date: "2026-12-27",
+			minutes: 30,
+			courses: [mathCourse],
+			topics: [mathTopic],
+			stats: { masteredToday: 1, masteredWeek: 14, correctedToday: 3, due: 2, openErrors: 0, delayedCorrect: 17, delayedTotal: 17 },
+			openErrorsByCourse: { "math-stale": 0 },
+			hasArchivedHistory: true,
+		});
+		let scopedCalls = 0;
+		let resolveSlowBgScoped!: (res: Response) => void;
+		const slowBgScoped = new Promise<Response>((resolve) => {
+			resolveSlowBgScoped = resolve;
+		});
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				source,
+				learningResponse: async (url) => {
+					const params = new URL(url, "http://localhost").searchParams;
+					const courseId = params.get("courseId");
+					const minutes = params.get("minutes");
+					if (courseId === "math-stale" && minutes === "15") {
+						return Response.json(makeHomeSnapshot({
+							date: "2026-12-27",
+							minutes: 15,
+							courses: [mathCourse],
+							topics: [mathTopic],
+							stats: { masteredToday: 0, masteredWeek: 12, correctedToday: 2, due: 1, openErrors: 0, delayedCorrect: 12, delayedTotal: 12 },
+							openErrorsByCourse: { "math-stale": 0 },
+						}));
+					}
+					if (courseId === "math-stale") {
+						scopedCalls += 1;
+						if (scopedCalls === 1) {
+							return Response.json(makeHomeSnapshot({
+								date: "2026-12-27",
+								minutes: 30,
+								courses: [mathCourse],
+								topics: [mathTopic],
+								stats: { masteredToday: 0, masteredWeek: 11, correctedToday: 1, due: 1, openErrors: 0, delayedCorrect: 11, delayedTotal: 11 },
+								openErrorsByCourse: { "math-stale": 0 },
+							}));
+						}
+						// 第二次是背景刷新发起的 scoped 请求，挂起模拟慢响应。
+						return slowBgScoped;
+					}
+					return Response.json(globalWithArchived);
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "11");
+
+				// 触发背景刷新：全局带 hasArchivedHistory: true，随后发起慢 scoped 请求。
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(110);
+				assert.equal(scopedCalls, 2, "背景刷新应已发出 scoped 请求并处于在途状态");
+
+				// 慢背景 scoped 尚未返回，用户切到 15 分钟并立即拿到最新 scoped 结果。
+				const btn15 = [...document.querySelectorAll('[data-testid="home-time-selector"] button')].find(
+					(el) => el.textContent?.includes("15 分钟"),
+				) as HTMLButtonElement | undefined;
+				assert.ok(btn15);
+				assert.equal(btn15.disabled, false);
+				await act(async () => { btn15.click(); });
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "12");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "12 / 12");
+				assert.equal(btn15.getAttribute("aria-checked"), "true");
+
+				// 迟到的旧背景 scoped 响应此时才回来：必须丢弃，不得覆盖 12 / 2 / 12/12 与 15 分钟。
+				await act(async () => {
+					resolveSlowBgScoped(Response.json(makeHomeSnapshot({
+						date: "2026-12-27",
+						minutes: 30,
+						courses: [mathCourse],
+						topics: [mathTopic],
+						stats: { masteredToday: 9, masteredWeek: 99, correctedToday: 9, due: 9, openErrors: 0, delayedCorrect: 99, delayedTotal: 99 },
+						openErrorsByCourse: { "math-stale": 0 },
+					})));
+				});
+				await flush();
+				assert.equal(document.querySelector('[data-testid="home-stat-mastered-week"]')?.textContent?.trim(), "12");
+				assert.equal(document.querySelector('[data-testid="home-stat-corrected-today"]')?.textContent?.trim(), "2");
+				assert.equal(document.querySelector('[data-testid="home-stat-delayed"]')?.textContent?.trim(), "12 / 12");
+				assert.equal(btn15.getAttribute("aria-checked"), "true");
 			},
 		);
 	});

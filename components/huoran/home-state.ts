@@ -2,7 +2,7 @@ import {
 	isLearningReviewDue,
 	scheduledReviewAt,
 	type HomeDashboardData,
-	type HomeLearningSnapshot,
+	type HomeLearningSnapshot as CoreHomeLearningSnapshot,
 	type LearningCourse,
 	type LearningSnapshot,
 	type LearningTopic,
@@ -16,8 +16,13 @@ import {
 
 export type HomeViewMode = "first" | "returning" | "exam";
 
-/** 首页精简快照契约由 core 公开定义；此处仅保留旧导入路径的兼容再导出。 */
-export type { HomeLearningSnapshot };
+/**
+ * 首页精简快照契约由 core 公开定义；兼容透传服务端可选的 hasArchivedHistory 标记：
+ * 全局 view=home 含隐藏归档历史时为 true，按 courseId 筛选后不带该字段。
+ */
+export type HomeLearningSnapshot = CoreHomeLearningSnapshot & {
+	hasArchivedHistory?: boolean;
+};
 
 /** 兼容旧版全量快照；首页读取后统一归一化为精简结构再进入状态。 */
 export type HomeSnapshot = HomeLearningSnapshot | LearningSnapshot;
@@ -162,6 +167,10 @@ export function isHomeLearningSnapshot(raw: unknown): raw is HomeLearningSnapsho
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
 	const obj = raw as Record<string, unknown>;
 	if (!hasValidSnapshotBase(obj)) return false;
+	// 归档历史标记为可选布尔值；非布尔脏值直接拒绝，避免误判为“无隐藏归档”而泄漏全局统计。
+	if (obj.hasArchivedHistory !== undefined && typeof obj.hasArchivedHistory !== "boolean") {
+		return false;
+	}
 	return isOpenErrorsByCourse(obj.openErrorsByCourse);
 }
 
@@ -194,6 +203,10 @@ function pickHomeSnapshot(snapshot: HomeLearningSnapshot): HomeLearningSnapshot 
 		date: snapshot.date,
 		stats: snapshot.stats,
 		openErrorsByCourse: { ...snapshot.openErrorsByCourse },
+		// 仅在服务端显式返回布尔值时透传，缺省时保持不带字段，兼容旧接口与按 courseId 筛选后的快照。
+		...(typeof snapshot.hasArchivedHistory === "boolean"
+			? { hasArchivedHistory: snapshot.hasArchivedHistory }
+			: {}),
 	};
 }
 
@@ -208,6 +221,9 @@ export function parseHomeLearningSnapshot(raw: unknown): HomeLearningSnapshot | 
 		return isHomeLearningSnapshot(raw) ? pickHomeSnapshot(raw) : null;
 	}
 	if (!isLearningSnapshot(raw)) return null;
+	if (obj.hasArchivedHistory !== undefined && typeof obj.hasArchivedHistory !== "boolean") {
+		return null;
+	}
 	return {
 		courses: raw.courses,
 		topics: raw.topics,
@@ -216,6 +232,9 @@ export function parseHomeLearningSnapshot(raw: unknown): HomeLearningSnapshot | 
 		date: raw.date,
 		stats: raw.stats,
 		openErrorsByCourse: deriveOpenErrorsByCourse(raw),
+		...(typeof obj.hasArchivedHistory === "boolean"
+			? { hasArchivedHistory: obj.hasArchivedHistory }
+			: {}),
 	};
 }
 
@@ -306,13 +325,34 @@ export function deriveHomeStats(
 	};
 }
 
-/** 考试态快照若仍包含其他课程，需按当前考试课程重新拉取后再展示统计。 */
+/**
+ * 考试态快照若仍包含其他可见课程，或服务端标明全局统计混入了隐藏归档课程历史，
+ * 均需按当前考试课程重新拉取后再展示统计；未携带 hasArchivedHistory 时保留原有逻辑。
+ */
 export function snapshotNeedsExamScope(
 	snapshot: HomeSnapshot,
 	activeExam: ActiveExamSummary | null,
 ): boolean {
 	if (!activeExam) return false;
+	if ("hasArchivedHistory" in snapshot && snapshot.hasArchivedHistory === true) return true;
 	return snapshot.courses.some((course) => course.id !== activeExam.course.id);
+}
+
+/**
+ * 校验按 courseId 拉取的考试课程快照确实已收窄到目标考试课：
+ * 拒绝仍带 hasArchivedHistory、包含其他课程、或不含目标有效考试课的响应，
+ * 避免服务端异常或并发归档时用污染/空课程快照覆盖首页状态。
+ */
+export function isScopedExamSnapshotValid(
+	snapshot: HomeLearningSnapshot,
+	courseId: string,
+	nowMs: number = Date.now(),
+): boolean {
+	if (snapshot.hasArchivedHistory === true) return false;
+	if (snapshot.courses.some((course) => course.id !== courseId)) return false;
+	const scopedExam = selectActiveExam(snapshot, nowMs);
+	if (!scopedExam || scopedExam.course.id !== courseId) return false;
+	return !snapshotNeedsExamScope(snapshot, scopedExam);
 }
 
 export function buildDashboardApiUrl(timeZone?: string | null): string {

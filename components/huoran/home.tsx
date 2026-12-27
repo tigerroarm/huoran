@@ -54,6 +54,7 @@ import {
 	detectSpeechSupport,
 	examSimulationHref,
 	formatLocalCalendarDate,
+	isScopedExamSnapshotValid,
 	mapSpeechErrorMessage,
 	parseDashboardRefreshPayload,
 	parseHomeLearningSnapshot,
@@ -248,21 +249,23 @@ export function HuoranHome({
 		const seq = ++learningReqSeqRef.current;
 		foregroundInFlightRef.current = true;
 		if (isInitialMount) initialLoadInFlightRef.current = true;
+		const scopedCourseId = courseId?.trim() || null;
 		setPlanRefreshError(null);
 		if (preserveExisting) {
 			setRefreshingMinutes(true);
-			if (courseId) setScopeError(null);
+			if (scopedCourseId) setScopeError(null);
 		} else {
+			examScopeRequestedRef.current = null;
 			setLearning({ status: "loading" });
 			setScopeError(null);
 		}
-		const scopedPreserveMessage = courseId
+		const scopedPreserveMessage = scopedCourseId
 			? "暂时无法读取本课程统计，已保留当前内容。"
 			: "切换时段失败，已保留当前学习计划。";
 		try {
 			const tz = localTimeZoneRef.current ?? detectLocalTimeZone();
 			localTimeZoneRef.current = tz;
-			const res = await fetch(buildLearningApiUrl(tz, minutes, courseId), {
+			const res = await fetch(buildLearningApiUrl(tz, minutes, scopedCourseId), {
 				cache: "no-store",
 				signal: controller.signal,
 			});
@@ -270,7 +273,7 @@ export function HuoranHome({
 			if (!res.ok) {
 				if (preserveExisting) {
 					setPlanRefreshError(scopedPreserveMessage);
-					if (courseId) setScopeError(scopedPreserveMessage);
+					if (scopedCourseId) setScopeError(scopedPreserveMessage);
 				} else {
 					setLearning({ status: "error", message: "暂时无法读取学习计划，请稍后重试。" });
 				}
@@ -281,10 +284,22 @@ export function HuoranHome({
 			const snapshot = parseHomeLearningSnapshot(data);
 			if (!snapshot) {
 				if (preserveExisting) {
-					setPlanRefreshError(courseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
-					if (courseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
+					setPlanRefreshError(scopedCourseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
+					if (scopedCourseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
 				} else {
 					setLearning({ status: "error", message: "学习计划数据格式异常，请稍后重试。" });
+				}
+				return;
+			}
+			// 按考试课拉取时必须核对返回确实已收窄到目标课程且未混入归档历史，
+			// 防止服务端异常仍返回全局/跨课数据时污染统计或卡在永久加载态。
+			if (scopedCourseId && !isScopedExamSnapshotValid(snapshot, scopedCourseId)) {
+				const message = "本课程统计范围异常，已保留当前内容。";
+				if (preserveExisting) {
+					setPlanRefreshError(message);
+					setScopeError(message);
+				} else {
+					setLearning({ status: "error", message });
 				}
 				return;
 			}
@@ -308,8 +323,8 @@ export function HuoranHome({
 				return;
 			}
 			if (preserveExisting) {
-				setPlanRefreshError(courseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
-				if (courseId) setScopeError("网络异常，未能读取本课程统计。");
+				setPlanRefreshError(scopedCourseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
+				if (scopedCourseId) setScopeError("网络异常，未能读取本课程统计。");
 			} else {
 				setLearning({ status: "error", message: "暂时无法读取学习计划，请检查连接后重试。" });
 			}
@@ -328,8 +343,8 @@ export function HuoranHome({
 	/**
 	 * 收到 learning-changed / 断线重连 / 跨本地日时的安静后台刷新：
 	 * 1. 先请求全局 view=home（不带旧 courseId），避免原考试课程归档或取消考试日期后被旧范围卡住；
-	 * 2. 若最新全局快照存在未过期考试且含其他课程，在同一刷新流程内立刻按新考试课程重新限定后再原子提交，
-	 *    防止其他课程统计污染考试态或陷入重复限定循环；
+	 * 2. 若最新全局快照存在未过期考试且含其他可见课程或隐藏归档历史（hasArchivedHistory），
+	 *    在同一刷新流程内立刻按新考试课程重新限定后再原子提交，防止其他/归档课程统计污染考试态或陷入重复限定循环；
 	 * 3. 背景失败静默保留当前数据，不切 loading、不报切换时段错误，不丢失用户输入与手选时长。
 	 */
 	const refreshHomeInBackground = useCallback(async (): Promise<boolean> => {
@@ -372,9 +387,8 @@ export function HuoranHome({
 				// 范围限定未成功时保留当前已渲染数据，绝不用未限定全局快照污染考试态统计。
 				return false;
 			}
-			const scopedExam = selectActiveExam(scopedSnapshot);
-			if (scopedExam && snapshotNeedsExamScope(scopedSnapshot, scopedExam)) {
-				// 防守：服务端异常仍返回多课快照时拒绝污染当前统计，并记录已尝试范围避免请求循环。
+			if (!isScopedExamSnapshotValid(scopedSnapshot, nextExam.course.id)) {
+				// 防守：服务端异常仍返回含归档历史/多课/跨课快照时拒绝污染当前统计，并记录已尝试范围避免请求循环。
 				examScopeRequestedRef.current = nextExam.course.id;
 				return false;
 			}
@@ -505,7 +519,7 @@ export function HuoranHome({
 		&& view.activeExam !== null
 		&& snapshotNeedsExamScope(learning.snapshot, view.activeExam);
 
-	// 考试态专用：首屏全量快照若含其他课程，按当前考试课程重新拉取，统计与任务都不串课。
+	// 考试态专用：首屏全量快照若含其他可见课程或隐藏归档历史，按当前考试课程重新拉取，统计与任务都不串课。
 	useEffect(() => {
 		if (learning.status !== "ready") return;
 		const activeExam = view.activeExam;
