@@ -512,7 +512,17 @@ export async function handleChatInput(
 	const rememberLearner = createGuardedRememberLearner((input) => {
 		// scope 只用于本轮工具边界判断，不写入学习记忆条目。
 		const { scope: _scope, ...fact } = input;
-		return rememberLearnerFact({ ...fact, sourceChatId: chatId });
+		const entry = rememberLearnerFact({ ...fact, sourceChatId: chatId });
+		// 旧证据胜出时，本次观察可能只进入了历史。工具不能向学生宣称当前状态已改变。
+		if (entry.pendingConflict || entry.supersededByPractice || entry.kind !== fact.kind ||
+			entry.detail !== fact.detail.replace(/\s+/g, " ").trim()) {
+			return {
+				saved: false,
+				reason: "evidence_conflict",
+				message: "未更新当前记忆。已有更可靠的记录或知识点归属不明，不能声称已保存或已掌握，也不要改名重复写入。",
+			};
+		}
+		return entry;
 	}, planMemoryTurnState);
 
 	// The input's native appends (pure; the honest 400 for an answer with no

@@ -36,7 +36,15 @@ import {
 import { useAppearance } from "@/components/settings/appearance";
 import { useSettingsDialog } from "@/components/settings/settings-dialog-context.tsx";
 import { useFormatBinding } from "@/components/shortcut-label";
-import { kbdEventForAction, MEMORY_KIND_LABEL, type ChatListItem, type HandbookSummary, type LearnerMemory } from "@/src/core";
+import {
+	isLearnerMemoryEntryCurrent,
+	isVerifiedMastery,
+	kbdEventForAction,
+	MEMORY_KIND_LABEL,
+	type ChatListItem,
+	type HandbookSummary,
+	type LearnerMemory,
+} from "@/src/core";
 
 export const OPEN_COMMAND_PALETTE_EVENT = "lh:open-command-palette";
 
@@ -188,8 +196,8 @@ export function CommandPalette() {
 		}
 	}, [openSettings]);
 
-	// 只读视图里的此前记录已被练习推翻，不进入当前卡点计数或命令搜索。
-	const activeMemoryEntries = (data.memory?.entries ?? []).filter((e) => !e.supersededByPractice);
+	// 只读视图里的此前记录与待确认记录不进入当前卡点计数或命令搜索。
+	const activeMemoryEntries = (data.memory?.entries ?? []).filter((e) => isLearnerMemoryEntryCurrent(e));
 	const stuckEntries = activeMemoryEntries
 		.filter((e) => e.kind === "misconception" || e.kind === "weakness")
 		.sort((a, b) => b.confidence - a.confidence || b.updatedAt.localeCompare(a.updatedAt));
@@ -364,10 +372,12 @@ export function CommandPalette() {
 						<Command.Group heading="卡点与学习记忆" className={GROUP_DIVIDER_CLASS}>
 							{visibleMemoryEntries.map((entry) => {
 								const isStuck = entry.kind === "misconception" || entry.kind === "weakness";
+								const verifiedMastery = isVerifiedMastery(entry);
+								const unverifiedModelStrength = entry.kind === "strength" && !verifiedMastery;
 								return (
 									<PaletteItem
 										key={entry.id}
-										value={`记忆 ${entry.title} ${entry.detail} ${MEMORY_KIND_LABEL[entry.kind]}`}
+										value={`记忆 ${entry.title} ${entry.detail} ${MEMORY_KIND_LABEL[entry.kind]}${unverifiedModelStrength ? " 模型推测已会 待验证" : ""}`}
 										onSelect={() => run(() => router.push("/memory"))}
 										icon={
 											<span
@@ -375,14 +385,18 @@ export function CommandPalette() {
 												style={{
 													background: isStuck
 														? "var(--semantic-stuck)"
-														: entry.kind === "strength"
+														: verifiedMastery
 															? "var(--semantic-mastered)"
 															: "var(--text-muted)",
 												}}
 											/>
 										}
 										label={entry.title}
-										meta={`${MEMORY_KIND_LABEL[entry.kind]} · ${Math.round(entry.confidence * 100)}%`}
+										meta={
+											unverifiedModelStrength
+												? "模型推测已会 · 待验证"
+												: `${MEMORY_KIND_LABEL[entry.kind]} · ${Math.round(entry.confidence * 100)}%`
+										}
 									/>
 								);
 							})}

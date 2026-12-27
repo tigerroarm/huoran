@@ -25,6 +25,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import {
 	MISTAKES_ENTRY_HREF,
@@ -38,6 +39,8 @@ import { Button } from "@/components/ui/button";
 import {
 	LEARNING_STAGE_LABEL,
 	MEMORY_KIND_LABEL,
+	isLearnerMemoryEntryCurrent,
+	isVerifiedMastery,
 	type HandbookBlock,
 	type HandbookChapter,
 	type HandbookRecord,
@@ -100,9 +103,9 @@ function rankMemoryEntries(entries: LearnerMemoryEntry[], topicText: string): {
 	items: Array<{ entry: LearnerMemoryEntry; related: boolean }>;
 	stuckCount: number;
 } {
-	// 已被结构化练习推翻的旧结论只作此前记录展示，不参与当前卡点与记忆排序。
+	// 已被练习更新或待确认的条目不参与当前卡点与记忆排序。
 	const topicTokens = tokenizeText(topicText);
-	const scored = entries.filter((entry) => !entry.supersededByPractice).map((entry) => {
+	const scored = entries.filter((entry) => isLearnerMemoryEntryCurrent(entry)).map((entry) => {
 		const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
 		const haystack = `${entry.title} ${entry.detail} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
 		let overlap = 0;
@@ -140,71 +143,407 @@ export function HandbookReader({
 	return <HandbookReaderContent key={initial.id} initial={initial} memory={memory} />;
 }
 
+type ActiveTask =
+	| { kind: "generate"; chapterIndex: number }
+	| { kind: "rewrite"; chapterIndex: number };
+
+type LocalError = {
+	kind: "generate" | "rewrite" | "conflict" | "cancel_unconfirmed";
+	message: string;
+	chapterIndex?: number;
+};
+
+type TaskBaseline = {
+	chapterCount: number;
+	recordStatus: HandbookRecord["status"];
+	recordUpdatedAt: string;
+	failureKey: string;
+	chapterId?: string;
+	chapterUpdatedAt?: string;
+	chapterBlocksJson?: string;
+};
+
+const CANCEL_VERIFY_DELAYS_MS = [0, 180, 420] as const;
+const CANCEL_VERIFY_BUDGET_MS = 2500;
+
+function failureFingerprint(record: HandbookRecord): string {
+	if (record.status !== "failed" && !record.failure && !record.error) return "";
+	return JSON.stringify({
+		status: record.status,
+		code: record.failure?.code ?? null,
+		stage: record.failure?.stage ?? null,
+		chapterIndex: record.failure?.chapterIndex ?? null,
+		at: record.failure?.at ?? null,
+		message: record.failure?.message ?? record.error ?? null,
+	});
+}
+
+function buildTaskBaseline(record: HandbookRecord, rewriteIndex?: number): TaskBaseline {
+	const existing = typeof rewriteIndex === "number"
+		? record.chapters.find((chapter) => chapter.index === rewriteIndex)
+		: undefined;
+	return {
+		chapterCount: record.chapters.length,
+		recordStatus: record.status,
+		recordUpdatedAt: record.updatedAt,
+		failureKey: failureFingerprint(record),
+		chapterId: existing?.id,
+		chapterUpdatedAt: existing?.updatedAt,
+		chapterBlocksJson: existing ? JSON.stringify(existing.blocks) : undefined,
+	};
+}
+
+function isFreshFailure(latest: HandbookRecord, baseline: TaskBaseline): boolean {
+	if (latest.status !== "failed") return false;
+	if (baseline.recordStatus !== "failed") return true;
+	return latest.updatedAt !== baseline.recordUpdatedAt
+		|| failureFingerprint(latest) !== baseline.failureKey;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<boolean> {
+	if (ms <= 0) return Promise.resolve(!signal.aborted);
+	if (signal.aborted) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve(true);
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; memory?: LearnerMemory }) {
 	const [record, setRecord] = useState(initial);
-	const [working, setWorking] = useState(false);
+	const [activeTask, setActiveTask] = useState<ActiveTask | null>(null);
+	const [cancelling, setCancelling] = useState(false);
 	const [autoContinue, setAutoContinue] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [localError, setLocalError] = useState<LocalError | null>(null);
+	const [notice, setNotice] = useState<string | null>(null);
 	const [activeChapter, setActiveChapter] = useState(0);
 	const running = useRef(false);
+	const abortRef = useRef<AbortController | null>(null);
+	const verifyAbortRef = useRef<AbortController | null>(null);
+	const taskSeqRef = useRef(0);
+	const mountedRef = useRef(true);
+	const failureAlertRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			taskSeqRef.current += 1;
+			abortRef.current?.abort();
+			verifyAbortRef.current?.abort();
+		};
+	}, []);
+
+	const isStaleTask = (seq: number) => !mountedRef.current || taskSeqRef.current !== seq;
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
-	const ready = done >= total;
+	const writtenSet = useMemo(() => new Set(record.chapters.map((chapter) => chapter.index)), [record.chapters]);
+	const nextChapterIndex = useMemo(() => {
+		const idx = record.outline.findIndex((_, index) => !writtenSet.has(index));
+		return idx >= 0 ? idx : done;
+	}, [record.outline, writtenSet, done]);
+	const allWritten = total > 0 && done >= total;
+	const hasMoreChaptersAfterNext = !allWritten
+		&& record.outline.some((_, index) => index !== nextChapterIndex && !writtenSet.has(index));
+	const working = activeTask !== null;
+	const isRewriting = activeTask?.kind === "rewrite";
+	const rewritingIndex = activeTask?.kind === "rewrite" ? activeTask.chapterIndex : null;
+	const isGeneratingNext = activeTask?.kind === "generate" || (autoContinue && !allWritten);
 	const progressPct = total > 0 ? Math.round((done / total) * 100) : 0;
 	const skeletonCount = record.chapters.filter((chapter) => chapter.generatedBy === "template").length;
+
+	const persistedFailureMessage = record.failure?.message
+		?? record.error
+		?? (record.status === "failed" ? "讲义生成没有完成，已完成的章节仍可阅读，请重试。" : null);
+	const failureMessage = localError?.message ?? persistedFailureMessage;
+	// 生成/重写或自动续写中隐藏旧失败，重试开始后立即回到写作态。
+	const displayError = working || autoContinue ? null : failureMessage;
+
+	const failedChapterIndex = localError
+		? localError.chapterIndex
+		: record.status === "failed" && typeof record.failure?.chapterIndex === "number"
+			? record.failure.chapterIndex
+			: undefined;
+	const failedRewriteChapter = displayError && typeof failedChapterIndex === "number"
+		? record.chapters.find((chapter) => chapter.index === failedChapterIndex) ?? null
+		: null;
+	const failedNextChapter = !allWritten && !working && !autoContinue && Boolean(displayError) && !failedRewriteChapter;
+	const isComplete = allWritten && !working && !displayError && record.status !== "failed";
+
+	const failureAnnouncementKey = displayError
+		? localError
+			? `local:${localError.kind}:${localError.chapterIndex ?? ""}:${localError.message}`
+			: `persisted:${record.updatedAt}:${record.failure?.at ?? ""}:${record.failure?.code ?? ""}:${record.failure?.chapterIndex ?? ""}:${displayError}`
+		: null;
+	const lastFailureKeyRef = useRef<string | null>(failureAnnouncementKey);
+
+	useEffect(() => {
+		const prev = lastFailureKeyRef.current;
+		lastFailureKeyRef.current = failureAnnouncementKey;
+		if (!failureAnnouncementKey || failureAnnouncementKey === prev) return;
+		const alertEl = failureAlertRef.current;
+		if (!alertEl) return;
+		if (typeof alertEl.scrollIntoView === "function") {
+			const reduceMotion = typeof window !== "undefined"
+				&& window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			alertEl.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+			alertEl.focus?.({ preventScroll: true });
+		} else {
+			alertEl.focus?.();
+		}
+	}, [failureAnnouncementKey]);
+
+	const statusText = cancelling
+		? "服务端尚未确认取消，正在核对…"
+		: isRewriting
+			? `正在重写第 ${rewritingIndex! + 1} 章`
+			: autoContinue
+				? "每章完成后保存"
+				: working
+					? "本章完成后暂停"
+					: localError?.kind === "cancel_unconfirmed"
+						? "已中止请求，待核对"
+						: localError?.kind === "conflict"
+							? "已有请求进行中"
+							: failedRewriteChapter
+								? (record.failure?.code === "cancelled" && !localError
+									? `已取消重写第 ${failedRewriteChapter.index + 1} 章`
+									: `第 ${failedRewriteChapter.index + 1} 章重写失败`)
+								: record.failure?.code === "cancelled" && !localError
+									? "已取消本次生成"
+									: displayError
+										? "上次未完成"
+										: done === 0
+											? "目录已就绪"
+											: !allWritten
+												? "已暂停"
+												: null;
 
 	const rankedMemory = useMemo(
 		() => rankMemoryEntries(memory?.entries ?? [], `${record.topic} ${record.title}`),
 		[memory?.entries, record.topic, record.title],
 	);
+	const pendingMemory = useMemo(
+		() => (memory?.entries ?? []).filter((entry) => Boolean(entry.pendingConflict)),
+		[memory?.entries],
+	);
 	const previousMemory = useMemo(
 		() => (memory?.entries ?? [])
-			.filter((entry) => Boolean(entry.supersededByPractice))
+			.filter((entry) => Boolean(entry.supersededByPractice) && !entry.pendingConflict)
 			.sort((a, b) => (b.supersededByPractice?.at ?? 0) - (a.supersededByPractice?.at ?? 0)),
 		[memory?.entries],
 	);
 
-	const generate = async () => {
-		if (running.current) return;
-		running.current = true;
-		setWorking(true);
-		setError(null);
+	const verifyAfterCancel = async (task: ActiveTask, baseline: TaskBaseline, seq: number) => {
+		verifyAbortRef.current?.abort();
+		const verifyController = new AbortController();
+		verifyAbortRef.current = verifyController;
+		const budgetTimer = setTimeout(() => verifyController.abort(), CANCEL_VERIFY_BUDGET_MS);
+		let sawValidResponse = false;
+		let latestChanged: HandbookRecord | null = null;
 		try {
-			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, { method: "POST" });
-			const data = await response.json() as { handbook?: HandbookRecord; added?: boolean; pending?: boolean; error?: string };
-			if (!response.ok || !data.handbook) {
+			for (const delayMs of CANCEL_VERIFY_DELAYS_MS) {
+				const shouldContinue = await sleepWithSignal(delayMs, verifyController.signal);
+				if (isStaleTask(seq)) return;
+				if (!shouldContinue || verifyController.signal.aborted) break;
+				let response: Response;
+				try {
+					response = await fetch(`/api/huoran/handbooks/${record.id}`, {
+						cache: "no-store",
+						signal: verifyController.signal,
+					});
+				} catch {
+					if (isStaleTask(seq)) return;
+					if (verifyController.signal.aborted) break;
+					continue;
+				}
+				const data = await response.json().catch(() => null) as { handbook?: HandbookRecord; error?: string } | null;
+				if (isStaleTask(seq)) return;
+				if (!response.ok || !data?.handbook) continue;
+
+				sawValidResponse = true;
+				const latest = data.handbook;
+				if (latest.updatedAt !== baseline.recordUpdatedAt) {
+					latestChanged = latest;
+				}
+
+				if (isFreshFailure(latest, baseline)) {
+					setRecord(latest);
+					if (task.kind === "rewrite" && typeof latest.failure?.chapterIndex !== "number") {
+						setLocalError({
+							kind: "rewrite",
+							chapterIndex: task.chapterIndex,
+							message: latest.failure?.message ?? latest.error ?? "这一章重写未完成，原章仍可阅读。",
+						});
+					} else {
+						setLocalError(null);
+					}
+					return;
+				}
+
+				const targetChapter = latest.chapters.find((chapter) => chapter.index === task.chapterIndex);
+				const completedInRace = task.kind === "generate"
+					? latest.chapters.length > baseline.chapterCount || Boolean(targetChapter)
+					: Boolean(
+						targetChapter
+						&& (
+							targetChapter.updatedAt !== baseline.chapterUpdatedAt
+							|| targetChapter.id !== baseline.chapterId
+							|| JSON.stringify(targetChapter.blocks) !== baseline.chapterBlocksJson
+						),
+					);
+				if (completedInRace) {
+					setRecord(latest);
+					setLocalError(null);
+					setNotice(
+						task.kind === "rewrite"
+							? `取消前第 ${task.chapterIndex + 1} 章已完成重写并保存，已显示最新内容。`
+							: `取消前第 ${task.chapterIndex + 1} 章已完成并保存，已停止继续生成。`,
+					);
+					return;
+				}
+			}
+
+			if (isStaleTask(seq)) return;
+			if (latestChanged) setRecord(latestChanged);
+			setLocalError({
+				kind: "cancel_unconfirmed",
+				chapterIndex: task.kind === "rewrite" ? task.chapterIndex : undefined,
+				message: sawValidResponse
+					? task.kind === "rewrite"
+						? `已中止本地请求，服务端尚未确认取消；第 ${task.chapterIndex + 1} 章原内容仍可阅读，请稍后刷新核对。`
+						: "已中止本地请求，服务端尚未确认取消；已完成章节仍可阅读，请稍后刷新核对。"
+					: "已中止本地请求，但未能核对讲义最新状态，请刷新确认后再继续。",
+			});
+		} finally {
+			clearTimeout(budgetTimer);
+			if (verifyAbortRef.current === verifyController) verifyAbortRef.current = null;
+		}
+	};
+
+	const generate = async () => {
+		if (running.current || allWritten) return;
+		const seq = ++taskSeqRef.current;
+		verifyAbortRef.current?.abort();
+		const task: ActiveTask = { kind: "generate", chapterIndex: nextChapterIndex };
+		const baseline = buildTaskBaseline(record);
+		running.current = true;
+		setActiveTask(task);
+		setCancelling(false);
+		setLocalError(null);
+		setNotice(null);
+		const controller = new AbortController();
+		abortRef.current = controller;
+		try {
+			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
+				method: "POST",
+				signal: controller.signal,
+			});
+			const data = await response.json().catch(() => null) as {
+				handbook?: HandbookRecord;
+				added?: boolean;
+				pending?: boolean;
+				error?: string;
+			} | null;
+			if (isStaleTask(seq)) return;
+			if (!response.ok || !data?.handbook) {
 				setAutoContinue(false);
-				setError(data.error ?? "这一章没写出来。可以再试一次。");
+				if (controller.signal.aborted && response.status !== 409) {
+					await verifyAfterCancel(task, baseline, seq);
+					return;
+				}
+				if (data?.handbook) setRecord(data.handbook);
+				setLocalError({
+					kind: response.status === 409 ? "conflict" : "generate",
+					message: data?.error ?? (
+						response.status === 409
+							? "当前已有其他请求正在写入这本讲义，请稍后再试。"
+							: "这一章没写出来，可以再试一次。"
+					),
+				});
 				return;
 			}
 			if (data.handbook.status === "failed") {
 				setAutoContinue(false);
 				setRecord(data.handbook);
-				setError(data.handbook.error || "这一章没写出来。可以再试一次。");
+				setLocalError(null);
 				return;
 			}
 			if (data.pending) {
 				setAutoContinue(false);
 				setRecord(data.handbook);
-				setError("这一章还在写。稍等一下再试。");
+				setLocalError({
+					kind: "conflict",
+					message: data.error ?? "当前已有章节正在生成，请稍后再试。",
+				});
 				return;
 			}
 			setRecord(data.handbook);
+			setLocalError(null);
+			if (controller.signal.aborted) {
+				setAutoContinue(false);
+				setNotice(`取消前第 ${task.chapterIndex + 1} 章已完成并保存，已停止继续生成。`);
+			} else if (data.handbook.chapters.length >= data.handbook.outline.length || data.added === false) {
+				setAutoContinue(false);
+			}
 		} catch {
+			if (isStaleTask(seq)) return;
 			setAutoContinue(false);
-			setError("网络断了，写到一半的内容还在。");
+			if (controller.signal.aborted) {
+				await verifyAfterCancel(task, baseline, seq);
+				return;
+			}
+			setLocalError({ kind: "generate", message: "网络断了，写到一半的内容还在。" });
 		} finally {
-			running.current = false;
-			setWorking(false);
+			if (abortRef.current === controller) abortRef.current = null;
+			if (taskSeqRef.current === seq) {
+				running.current = false;
+				if (mountedRef.current) {
+					setCancelling(false);
+					setActiveTask(null);
+				}
+			}
+		}
+	};
+
+	const startAutoContinue = () => {
+		if (running.current || working || cancelling || allWritten) return;
+		setAutoContinue(true);
+		void generate();
+	};
+
+	const retryNextChapter = () => {
+		if (running.current || working || cancelling || allWritten) return;
+		setAutoContinue(false);
+		void generate();
+	};
+
+	const cancelOperation = () => {
+		setAutoContinue(false);
+		const controller = abortRef.current;
+		if (controller && !controller.signal.aborted) {
+			setCancelling(true);
+			controller.abort();
 		}
 	};
 
 	useEffect(() => {
-		if (!autoContinue || ready || error || working) return;
+		if (!autoContinue || allWritten || working || cancelling || running.current) return;
+		if (localError || record.status === "failed") {
+			setAutoContinue(false);
+			return;
+		}
 		void generate();
 		// Only explicit consent in the current reader allows another chapter.
-	}, [record.chapters.length, ready, error, working, autoContinue]);
+	}, [record.chapters.length, record.status, allWritten, working, cancelling, autoContinue, localError]);
 
 	useEffect(() => {
 		if (typeof IntersectionObserver === "undefined" || record.chapters.length === 0) return;
@@ -229,33 +568,96 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 
 	const rewrite = async (index: number) => {
 		if (running.current) return;
+		const seq = ++taskSeqRef.current;
+		verifyAbortRef.current?.abort();
+		const task: ActiveTask = { kind: "rewrite", chapterIndex: index };
+		const baseline = buildTaskBaseline(record, index);
 		running.current = true;
-		setWorking(true);
+		setActiveTask(task);
+		setCancelling(false);
 		setAutoContinue(false);
+		setLocalError(null);
+		setNotice(null);
+		const controller = new AbortController();
+		abortRef.current = controller;
 		try {
-			const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
+			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ index }),
+				signal: controller.signal,
 			});
-			if (!rewritten.ok) {
-				setError("没能从这一章重写。已经写好的内容还在。");
+			const data = await response.json().catch(() => null) as {
+				handbook?: HandbookRecord;
+				added?: boolean;
+				pending?: boolean;
+				error?: string;
+			} | null;
+			if (isStaleTask(seq)) return;
+			if (!response.ok || !data?.handbook) {
+				if (controller.signal.aborted && response.status !== 409) {
+					await verifyAfterCancel(task, baseline, seq);
+					return;
+				}
+				if (data?.handbook) setRecord(data.handbook);
+				setLocalError({
+					kind: response.status === 409 ? "conflict" : "rewrite",
+					chapterIndex: index,
+					message: data?.error ?? (
+						response.status === 409
+							? "当前已有其他请求正在写入这本讲义，请稍后再试。"
+							: "没能重写这一章，原章仍可阅读。"
+					),
+				});
 				return;
 			}
-			const response = await fetch(`/api/huoran/handbooks/${record.id}`);
-			const data = await response.json() as { handbook?: HandbookRecord };
-			if (data.handbook) {
-				setError(null);
+			if (data.handbook.status === "failed") {
 				setRecord(data.handbook);
-				setAutoContinue(true);
-			} else {
-				setError("重写已经开始，但没能重新读到这本讲义。");
+				if (typeof data.handbook.failure?.chapterIndex === "number") {
+					setLocalError(null);
+				} else {
+					setLocalError({
+						kind: "rewrite",
+						chapterIndex: index,
+						message: data.handbook.failure?.message ?? data.handbook.error ?? "没能重写这一章，原章仍可阅读。",
+					});
+				}
+				return;
+			}
+			if (data.pending) {
+				setRecord(data.handbook);
+				setLocalError({
+					kind: "conflict",
+					chapterIndex: index,
+					message: data.error ?? "当前已有章节正在生成，请稍后再试。",
+				});
+				return;
+			}
+			setRecord(data.handbook);
+			setLocalError(null);
+			if (controller.signal.aborted) {
+				setNotice(`取消前第 ${index + 1} 章已完成重写并保存，已显示最新内容。`);
 			}
 		} catch {
-			setError("网络断了，已保存的内容还在。");
+			if (isStaleTask(seq)) return;
+			if (controller.signal.aborted) {
+				await verifyAfterCancel(task, baseline, seq);
+				return;
+			}
+			setLocalError({
+				kind: "rewrite",
+				chapterIndex: index,
+				message: "网络断了，原章仍可阅读。",
+			});
 		} finally {
-			running.current = false;
-			setWorking(false);
+			if (abortRef.current === controller) abortRef.current = null;
+			if (taskSeqRef.current === seq) {
+				running.current = false;
+				if (mountedRef.current) {
+					setCancelling(false);
+					setActiveTask(null);
+				}
+			}
 		}
 	};
 
@@ -292,65 +694,78 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 							className="h-full transition-[width] duration-300"
 							style={{
 								width: `${progressPct}%`,
-								backgroundColor: ready ? "var(--semantic-mastered)" : "var(--accent-primary)",
+								backgroundColor: isComplete
+									? "var(--semantic-mastered)"
+									: displayError
+										? "var(--semantic-stuck)"
+										: "var(--accent-primary)",
 							}}
 						/>
 					</div>
 
-					{!ready && (
+					{(!allWritten || isRewriting || Boolean(statusText)) && (
 						<div data-print-hidden="true" className="mt-4 flex flex-col gap-2">
-							<Button
-								type="button"
-								variant={autoContinue ? "outline" : "default"}
-								size="sm"
-								disabled={!autoContinue && working}
-								onClick={() => {
-									if (autoContinue) setAutoContinue(false);
-									else {
-										setError(null);
-										setAutoContinue(true);
-									}
-								}}
-							>
-								{autoContinue ? <PauseIcon /> : <PlayIcon />}
-								{autoContinue ? "暂停写作" : done === 0 ? "开始写作" : "继续写作"}
-							</Button>
-							<span role="status" className="text-xs text-[var(--text-secondary)]">
-								{!autoContinue && working ? "本章完成后暂停" : autoContinue ? "每章完成后保存" : done === 0 ? "目录已就绪，开始后逐章生成" : "已暂停，已完成章节仍可阅读"}
-							</span>
+							{!allWritten && (
+								<Button
+									type="button"
+									variant={autoContinue ? "outline" : "default"}
+									size="sm"
+									disabled={!autoContinue && (working || cancelling)}
+									onClick={() => {
+										if (autoContinue) setAutoContinue(false);
+										else startAutoContinue();
+									}}
+								>
+									{autoContinue ? <PauseIcon /> : <PlayIcon />}
+									{autoContinue ? "暂停写作" : done === 0 ? "开始写作" : "继续写作"}
+								</Button>
+							)}
+							{(working || autoContinue) && (
+								<Button type="button" variant="outline" size="sm" disabled={cancelling} onClick={cancelOperation}>
+									<XCircleIcon />
+									{cancelling ? "正在取消…" : isRewriting ? "取消重写" : "取消生成"}
+								</Button>
+							)}
+							{statusText && (
+								<span role="status" className="text-xs text-[var(--text-secondary)]">
+									{statusText}
+								</span>
+							)}
 						</div>
 					)}
 
 					<ol className="mt-4 space-y-1">
 						{record.outline.map((item, index) => {
-							const written = index < done;
-							const generatingThis = index === done && working;
+							const written = writtenSet.has(index);
+							const activeTarget = activeTask?.chapterIndex === index || (!written && index === nextChapterIndex && autoContinue);
+							const failedThis = !working && (
+								failedRewriteChapter?.index === index
+								|| (failedNextChapter && index === nextChapterIndex)
+							);
 							const isActive = activeChapter === index && written;
 							const label = (
 								<>
 									<span
 										className="lh-tabular mt-0.5 shrink-0 font-mono text-[13px]"
 										style={{
-											color: isActive
-												? "var(--accent-primary)"
-												: written
-													? "var(--text-muted)"
-													: "var(--text-muted)",
+											color: isActive ? "var(--accent-primary)" : "var(--text-muted)",
 										}}
 									>
 										{String(index + 1).padStart(2, "0")}
 									</span>
-									<InlineHostMarkdown text={item.title} className="min-w-0 flex-1 leading-[1.45]" />
+									<PlainMathText text={item.title} className="min-w-0 flex-1 leading-[1.45]" />
 									<span
 										className="mt-1.5 size-1.5 shrink-0 rounded-full"
 										style={{
-											backgroundColor: isActive
+											backgroundColor: activeTarget
 												? "var(--accent-primary)"
-												: written
-													? "var(--semantic-mastered)"
-													: generatingThis
+												: failedThis
+													? "var(--semantic-stuck)"
+													: isActive
 														? "var(--accent-primary)"
-														: "var(--border-strong)",
+														: written
+															? "var(--semantic-mastered)"
+															: "var(--border-strong)",
 										}}
 									/>
 								</>
@@ -429,24 +844,93 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 
 					</header>
 
-					{(error || record.error) && (
+					{displayError && (
 						<div
+							ref={failureAlertRef}
+							tabIndex={-1}
 							role="alert"
-							className="mt-6 rounded-[10px] border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-[13.5px] text-[var(--text-primary)]"
+							data-testid="handbook-failure"
+							className="mt-6 scroll-mt-6 rounded-lg border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--text-primary)]"
 						>
-							<p className="text-[var(--semantic-stuck)]">{error || record.error}</p>
-							{!ready && (
-								<button
-									type="button"
-									onClick={() => {
-										setError(null);
-										setAutoContinue(true);
-									}}
-									className="mt-2 text-[13px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
-								>
-									再试一次
-								</button>
-							)}
+							<p className="text-[var(--semantic-stuck)]">{displayError}</p>
+							{failedRewriteChapter ? (
+								<>
+									{localError?.kind !== "cancel_unconfirmed" && localError?.kind !== "conflict" && (
+										<p className="mt-1 text-sm text-[var(--text-secondary)]">
+											第 {failedRewriteChapter.index + 1} 章《<PlainMathText text={failedRewriteChapter.title} />》
+											{record.failure?.code === "cancelled" && !localError
+												? "本次重写已取消，原章仍可阅读。"
+												: "重写失败，原章仍可阅读。"}
+										</p>
+									)}
+									<div className="mt-2.5 flex flex-wrap items-center gap-2">
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={working || cancelling}
+											onClick={() => void rewrite(failedRewriteChapter.index)}
+										>
+											<RefreshCwIcon />
+											重试第 {failedRewriteChapter.index + 1} 章
+										</Button>
+									</div>
+								</>
+							) : !allWritten ? (
+								<>
+									{localError?.kind !== "cancel_unconfirmed" && localError?.kind !== "conflict" && (
+										<p className="mt-1 text-sm text-[var(--text-secondary)]">
+											第 {nextChapterIndex + 1} 章《<PlainMathText text={record.outline[nextChapterIndex]?.title ?? ""} />》尚未完成，已完成 {done} / {total} 章仍可阅读。
+										</p>
+									)}
+									<div className="mt-2.5 flex flex-wrap items-center gap-2">
+										{hasMoreChaptersAfterNext ? (
+											<>
+												<Button
+													type="button"
+													variant="default"
+													size="sm"
+													disabled={working || cancelling}
+													onClick={startAutoContinue}
+												>
+													<RefreshCwIcon />
+													重试本章并继续写作
+												</Button>
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={working || cancelling}
+													onClick={retryNextChapter}
+												>
+													只重试这一章
+												</Button>
+											</>
+										) : (
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={working || cancelling}
+												onClick={retryNextChapter}
+											>
+												<RefreshCwIcon />
+												重试本章
+											</Button>
+										)}
+									</div>
+								</>
+							) : null}
+						</div>
+					)}
+
+					{notice && !displayError && !working && !autoContinue && (
+						<div
+							role="status"
+							data-testid="handbook-status-notice"
+							className="mt-6 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3 text-sm text-[var(--text-secondary)]"
+						>
+							{notice}
 						</div>
 					)}
 
@@ -514,37 +998,81 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 											<TargetIcon className="size-3.5" /> 出题检验
 										</Link>
 									</div>
-									{!working && (!autoContinue || ready) && <ConfirmInline
-										trigger={
-											<span className="inline-flex items-center gap-1">
-												<RefreshCwIcon className="size-3" /> 重写本章
+									{rewritingIndex === chapter.index ? (
+										<div className="flex items-center gap-2">
+											<span className="inline-flex items-center gap-1.5 text-sm text-[var(--text-secondary)]">
+												<Loader2Icon className="size-3.5 animate-spin text-[var(--accent-primary)]" />
+												正在重写本章…
 											</span>
-										}
-										ariaLabel={`重写第 ${chapter.index + 1} 章`}
-										prompt={`从第 ${chapter.index + 1} 章起重写？`}
-										confirmLabel="确认重写"
-										tone="default"
-										triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-										onConfirm={() => rewrite(chapter.index)}
-									/>}
+											<Button
+												type="button"
+												variant="outline"
+												size="xs"
+												disabled={cancelling}
+												onClick={cancelOperation}
+											>
+												{cancelling ? "取消中…" : "取消重写"}
+											</Button>
+										</div>
+									) : !working && !autoContinue ? (
+										<ConfirmInline
+											trigger={
+												<span className="inline-flex items-center gap-1">
+													<RefreshCwIcon className="size-3" /> 重写本章
+												</span>
+											}
+											ariaLabel={`仅重写第 ${chapter.index + 1} 章`}
+											prompt={`仅重写第 ${chapter.index + 1} 章？`}
+											confirmLabel="确认重写本章"
+											tone="default"
+											triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+											onConfirm={() => {
+												void rewrite(chapter.index);
+											}}
+										/>
+									) : null}
 								</footer>
 							</section>
 						))}
 
-						{!ready && (
+						{!allWritten && (
 							<section data-print-hidden="true" className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
 								<div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
-									{working || autoContinue ? <Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" /> : <PauseIcon className="size-4 text-[var(--text-muted)]" />}
-									{working
-										? `正在撰写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}`
-										: autoContinue ? "准备撰写下一章…" : "尚未生成的章节"}
+									{isGeneratingNext
+										? <Loader2Icon className="size-4 shrink-0 animate-spin text-[var(--accent-primary)]" />
+										: failedNextChapter
+											? <AlertCircleIcon className="size-4 shrink-0 text-[var(--semantic-stuck)]" />
+											: <PauseIcon className="size-4 shrink-0 text-[var(--text-muted)]" />}
+									<span className="min-w-0">
+										{activeTask?.kind === "generate" ? (
+											<>
+												正在撰写第 {activeTask.chapterIndex + 1} 章：
+												<PlainMathText text={record.outline[activeTask.chapterIndex]?.title ?? ""} />
+											</>
+										) : isGeneratingNext ? (
+											"准备撰写下一章…"
+										) : failedNextChapter ? (
+											<>
+												第 {nextChapterIndex + 1} 章尚未完成：
+												<PlainMathText text={record.outline[nextChapterIndex]?.title ?? ""} />
+											</>
+										) : (
+											`剩余 ${total - done} 章尚未生成`
+										)}
+									</span>
 								</div>
 								<p className="mt-2 text-[13px] text-[var(--text-secondary)]">
-									{working || autoContinue
-										? "每写完一章会自动保存。暂停会在当前章写完后生效。"
-										: "已完成的章节会保留；点击上方写作按钮才会继续生成。"}
+									{isGeneratingNext
+										? "每章完成后自动保存；暂停在本章结束后生效。"
+										: isRewriting
+											? `正在重写第 ${rewritingIndex! + 1} 章，完成后不会自动续写。`
+											: failedNextChapter
+												? hasMoreChaptersAfterNext
+													? "点击上方“重试本章并继续写作”继续生成后续章节，或“只重试这一章”单章重试。"
+													: "点击上方“重试本章”重新生成本章。"
+												: "点击左侧写作按钮后逐章生成。"}
 								</p>
-								{(working || autoContinue) && <div className="mt-5 space-y-2.5">
+								{isGeneratingNext && <div className="mt-5 space-y-2.5">
 									<div className="h-2.5 w-3/4 rounded bg-[var(--border-hairline)]" />
 									<div className="h-2.5 w-full rounded bg-[var(--border-hairline)]" />
 									<div className="h-2.5 w-5/6 rounded bg-[var(--border-hairline)]" />
@@ -552,7 +1080,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 							</section>
 						)}
 
-						{ready && (
+						{isComplete && (
 							<section
 								data-print-hidden="true"
 								className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-6 text-center"
@@ -604,6 +1132,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						</h2>
 						<p className="lh-tabular mt-0.5 font-mono text-xs text-[var(--text-muted)]">
 							{rankedMemory.stuckCount} 个当前卡点 · {rankedMemory.items.length} 条当前记忆
+							{pendingMemory.length > 0 ? ` · ${pendingMemory.length} 条待确认` : ""}
 							{previousMemory.length > 0 ? ` · ${previousMemory.length} 条此前记录` : ""}
 						</p>
 					</div>
@@ -616,7 +1145,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				</div>
 
 				{rankedMemory.items.length === 0 ? (
-					previousMemory.length === 0 ? (
+					previousMemory.length === 0 && pendingMemory.length === 0 ? (
 						<div className="rounded-[12px] bg-[var(--bg-canvas)] px-4 py-6 text-center">
 							<p className="text-[13.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
 							<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">
@@ -635,6 +1164,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						{rankedMemory.items.map(({ entry, related }) => {
 							const tone = KIND_ACCENT[entry.kind];
 							const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
+							const unverifiedModelStrength = isUnverifiedModelStrength(entry);
 							return (
 								<article
 									key={entry.id}
@@ -645,10 +1175,17 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										<div className="flex items-center justify-between gap-2">
 											<span
 												className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
-												style={{ backgroundColor: tone.badgeBg, color: tone.badgeText }}
+												style={
+													unverifiedModelStrength
+														? { backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }
+														: { backgroundColor: tone.badgeBg, color: tone.badgeText }
+												}
 											>
-												<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.bar }} />
-												{MEMORY_KIND_LABEL[entry.kind]}
+												<span
+													className="size-1.5 rounded-full"
+													style={{ backgroundColor: unverifiedModelStrength ? "var(--border-strong)" : tone.bar }}
+												/>
+												{unverifiedModelStrength ? "待验证 · 模型推测已会" : MEMORY_KIND_LABEL[entry.kind]}
 											</span>
 											{related && (
 												<span className="font-mono text-[12px] text-[var(--accent-primary)]">相关</span>
@@ -661,6 +1198,11 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										<p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.55] text-[var(--text-secondary)]">
 											{entry.detail}
 										</p>
+										{unverifiedModelStrength && (
+											<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
+												仅模型观察，尚未经你确认或练习验证，暂不视为稳定掌握。
+											</p>
+										)}
 
 										<dl className="mt-3 space-y-1 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
 											<div className="flex items-start justify-between gap-2">
@@ -691,6 +1233,8 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 											</div>
 										</dl>
 
+										<MemoryHistoryDetails history={entry.history} />
+
 										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[13px]">
 											<Link
 												href="/memory"
@@ -712,6 +1256,52 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 					</div>
 				)}
 
+				{pendingMemory.length > 0 && (
+					<section
+						data-testid="handbook-conflict-section"
+						className="mt-4 space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
+					>
+						<div>
+							<h3 className="text-sm font-semibold text-[var(--text-primary)]">待确认记录</h3>
+							<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+								这些旧记录暂时无法确定归属，不参与当前讲义推荐；可前往学习记忆改具体标题或删除。
+							</p>
+						</div>
+						{pendingMemory.map((entry) => (
+							<article
+								key={entry.id}
+								data-testid="handbook-conflict-record"
+								className="rounded-lg border border-[var(--semantic-stuck)]/35 bg-[var(--bg-canvas)] p-3.5"
+							>
+								<div className="flex items-center justify-between gap-2">
+									<span
+										className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+										style={{ backgroundColor: "var(--semantic-stuck-bg)", color: "var(--semantic-stuck)" }}
+									>
+										<span className="size-1.5 rounded-full" style={{ backgroundColor: "var(--semantic-stuck)" }} />
+										待确认 · {memoryKindDisplayLabel(entry)}
+									</span>
+								</div>
+								<h4 className="mt-2 text-sm font-medium leading-5 text-[var(--text-primary)]">
+									{entry.title}
+								</h4>
+								<p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">
+									{entry.detail}
+								</p>
+								<MemoryHistoryDetails history={entry.history} />
+								<div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+									<span className="text-xs text-[var(--text-muted)]">
+										来源：{memorySourceLabel(entry)} · 暂未计入当前记忆
+									</span>
+									<Link href="/memory" className="text-xs font-medium text-[var(--accent-primary)] hover:underline">
+										修改或删除
+									</Link>
+								</div>
+							</article>
+						))}
+					</section>
+				)}
+
 				{previousMemory.length > 0 && (
 					<section
 						data-testid="handbook-previous-section"
@@ -720,7 +1310,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						<div>
 							<h3 className="text-sm font-semibold text-[var(--text-primary)]">此前记录</h3>
 							<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
-								已被最新练习推翻，不再作为当前记忆，也不会用于讲义；仍可在学习记忆查看、修改或删除。
+								已被最新练习结果更新，仅作历史练习记录保留，不再作为当前记忆，也不会用于讲义；仍可在学习记忆查看、修改或删除。
 							</p>
 						</div>
 						{previousMemory.map((entry) => {
@@ -734,16 +1324,11 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									<div className="flex items-center justify-between gap-2">
 										<span
 											className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-											style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+											style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
 										>
 											<span className="size-1.5 rounded-full" style={{ backgroundColor: "var(--border-strong)" }} />
 											此前记录 · {MEMORY_KIND_LABEL[entry.kind]}
 										</span>
-										{entry.history && entry.history.length > 0 && (
-											<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-												更早 {entry.history.length} 条
-											</span>
-										)}
 									</div>
 									<h4 className="mt-2 text-sm font-medium leading-5 text-[var(--text-primary)]">
 										{entry.title}
@@ -763,6 +1348,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									{practice?.reason && (
 										<p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{practice.reason}</p>
 									)}
+									<MemoryHistoryDetails history={entry.history} />
 									<div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
 										<span className="text-xs text-[var(--text-muted)]">
 											来源：{memorySourceLabel(entry)} · 我的确认：{isLearnerConfirmed(entry) ? "此前确认过" : "还没确认"}
@@ -935,7 +1521,7 @@ function HandbookQuizBlock({
 								>
 									{formatOptionLabel(index, option.label)}
 								</span>
-								<InlineHostMarkdown text={option.text} className="min-w-0 flex-1 leading-6" />
+								<PlainMathText text={option.text} className="min-w-0 flex-1 leading-6" />
 								{optionIsRight && (
 									<CheckCircle2Icon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
 								)}
@@ -1246,13 +1832,13 @@ function Block({
 						borderTopWidth: cardFlipped ? "2px" : "1px",
 					}}
 				>
-					<div className="flex w-full items-center justify-between text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
+					<span className="flex w-full items-center justify-between text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 						<span>{cardFlipped ? "背面 · 答案" : "正面 · 提示"}</span>
 						<span>点击翻面</span>
-					</div>
-					<div className="mt-3 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
-						<InlineHostMarkdown text={cardFlipped ? current.back : current.front} />
-					</div>
+					</span>
+					<span className="mt-3 block w-full min-w-0 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
+						<PlainMathText text={cardFlipped ? current.back : current.front} />
+					</span>
 				</button>
 
 				{cards.length > 1 && (
@@ -1366,14 +1952,60 @@ function Block({
 	);
 }
 
-function isLearnerConfirmed(entry: LearnerMemoryEntry): boolean {
+function MemoryHistoryDetails({ history }: { history: LearnerMemoryEntry["history"] }) {
+	if (!history || history.length === 0) return null;
+	return (
+		<details className="mt-2.5 text-xs text-[var(--text-secondary)]">
+			<summary className="cursor-pointer select-none py-0.5 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
+				更早 {history.length} 条记录
+			</summary>
+			<ul className="mt-1.5 space-y-2 border-l border-[var(--border-hairline)] pl-3">
+				{history.map((revision, index) => (
+					<li key={`${revision.id ?? "rev"}-${revision.updatedAt}-${index}`}>
+						<p className="leading-5 text-[var(--text-secondary)]">
+							<span className="font-medium text-[var(--text-primary)]">{revision.title}</span>
+							<span className="lh-tabular ml-1.5 font-mono text-[var(--text-muted)]">
+								{memoryKindDisplayLabel(revision)} · {memorySourceLabel(revision)} · {formatDate(revision.updatedAt)}
+							</span>
+						</p>
+						<p className="mt-0.5 leading-5 text-[var(--text-muted)]">{revision.detail}</p>
+					</li>
+				))}
+			</ul>
+		</details>
+	);
+}
+
+function isLearnerConfirmed(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): boolean {
 	return entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
 }
 
-function memorySourceLabel(entry: LearnerMemoryEntry): string {
+function isUnverifiedModelStrength(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): boolean {
+	return entry.kind === "strength" && !isVerifiedMastery(entry);
+}
+
+function memoryKindDisplayLabel(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): string {
+	return isUnverifiedModelStrength(entry) ? "模型推测已会" : MEMORY_KIND_LABEL[entry.kind];
+}
+
+function memorySourceLabel(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): string {
 	if (entry.source === "answer" || entry.evidence?.source === "answer") return "练习作答";
 	if (isLearnerConfirmed(entry)) return "你记下的";
 	return "模型观察";
+}
+
+function formatDate(value: string): string {
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return "";
+	return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(date);
 }
 
 function practiceSummary(entry: LearnerMemoryEntry): string {

@@ -32,6 +32,13 @@ export const LEARNER_MEMORY_KINDS: readonly LearnerMemoryKind[] = [
 	"episode",
 ];
 
+/** 同一知识概念的三种互斥当前状态。 */
+export type KnowledgeMemoryKind = "strength" | "weakness" | "misconception";
+
+export function isKnowledgeStateKind(kind: LearnerMemoryKind): kind is KnowledgeMemoryKind {
+	return kind === "strength" || kind === "weakness" || kind === "misconception";
+}
+
 /**
  * 记忆来源。模型工具默认写 model；学习者手动编辑/确认写 learner；
  * 答题链路后续写入 answer（答对/答错证据）。
@@ -81,10 +88,18 @@ export interface LearnerMemoryPracticeSupersession {
 	reason: string;
 }
 
+export type LearnerMemoryConflictReason = "ambiguous_candidates" | "conflicting_current_states";
+
+/** 只读视图派生：同一概念存在歧义候选或多条互斥当前状态，暂不作为当前记忆。 */
+export interface LearnerMemoryConflict {
+	reason: LearnerMemoryConflictReason;
+	relatedIds: string[];
+}
+
 export interface LearnerMemoryEntry {
 	id: string;
 	kind: LearnerMemoryKind;
-	/** 稳定概念标识；同一概念跨天更新/冲突消解优先用它，缺省按精确规范化标题匹配。 */
+	/** 稳定概念标识；同一概念跨天更新/冲突消解优先用它，缺省按保守核心标题匹配。 */
 	conceptId?: string;
 	title: string;
 	detail: string;
@@ -106,6 +121,11 @@ export interface LearnerMemoryEntry {
 	 * 旧记录仍保留在 entries 里，学生仍可查看、修改或删除。
 	 */
 	supersededByPractice?: LearnerMemoryPracticeSupersession;
+	/**
+	 * 只读视图派生：保守身份匹配出现多个候选或同身份存在互斥当前状态时，
+	 * 暂不把该条目当作当前记忆/待攻克；同样不落盘、不接受 HTTP 指定。
+	 */
+	pendingConflict?: LearnerMemoryConflict;
 }
 
 export interface LearnerProfile {
@@ -236,24 +256,73 @@ export function normalizeMemoryConceptId(value: unknown): string | undefined {
 }
 
 function conceptIdKey(value: string): string {
-	return value.normalize("NFKC").toLowerCase();
+	return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** 只规范化全角 ASCII 与句末标点。NFKC 会把数学上标和下标折成普通数字。 */
+export function normalizeMemoryTitle(value: string): string {
+	return value.normalize("NFC")
+		.replace(/[！-～]/g, character => String.fromCharCode(character.charCodeAt(0) - 0xfee0))
+		.trim().replace(/\s+/g, " ").toLowerCase()
+		.replace(/[。!?,，、;；：:]+$/u, "").trim();
 }
 
 /**
- * 标题回退只做精确规范化（大小写、全半角、首尾标点/空白），不做语义猜测
- * 或子串匹配，避免把“加法交换律”和“加法结合律”这类不同知识点误合并。
+ * 兼容老档案里没有编号的两类标题。只接受明确标点分开的状态，或恰好有两个
+ * 完整比较对象的表述。不要剥离学科名中的“独立”“混淆”等词，不猜近义词。
  */
-export function normalizeMemoryTitle(value: string): string {
-	return value
-		.normalize("NFKC")
-		.trim()
-		.replace(/\s+/g, " ")
-		.toLowerCase()
-		.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
+function knowledgeCoreKey(title: string): string {
+	let normalized = normalizeMemoryTitle(title);
+	const colon = normalized.indexOf(":");
+	if (colon > 0 && ["薄弱点", "已掌握", "已经掌握", "容易出错", "误解"].includes(normalized.slice(0, colon).trim())) {
+		normalized = normalized.slice(colon + 1).trim() || normalized;
+	}
+	const verb = ["混淆", "分不清", "能够独立区分", "能独立区分", "能够区分", "能区分", "区分"].find(prefix => normalized.startsWith(prefix));
+	if (!verb) return normalized;
+	const parts = normalized.slice(verb.length).split(/[和与]/u).map(part => part.trim());
+	if (parts.length !== 2 || parts.some(part => !part || /[，,。;:、]/u.test(part))) return normalized;
+	return parts.join("与");
 }
 
-function titleKey(entry: Pick<LearnerMemoryEntry, "title">): string {
-	return normalizeMemoryTitle(entry.title);
+type MemoryRef = Pick<LearnerMemoryEntry, "kind" | "title" | "conceptId">;
+
+function memoryTitleKey(entry: MemoryRef): string {
+	const knowledge = isKnowledgeStateKind(entry.kind);
+	const title = knowledge ? knowledgeCoreKey(entry.title) : normalizeMemoryTitle(entry.title);
+	return (knowledge ? "knowledge" : entry.kind) + ":" + (title || entry.title);
+}
+
+function memoryConceptKey(entry: MemoryRef): string | undefined {
+	if (!entry.conceptId) return undefined;
+	return (isKnowledgeStateKind(entry.kind) ? "knowledge" : entry.kind) + ":" + conceptIdKey(entry.conceptId);
+}
+
+/** 读档时按已有身份分组。改名、删除另一门同名课程都不能替旧记录确定归属。 */
+function storedIdentity(entry: MemoryRef): string {
+	const concept = memoryConceptKey(entry);
+	return concept ? "concept:" + concept : "title:" + memoryTitleKey(entry);
+}
+
+/** 主动更新时，只有一方缺少编号且标题候选唯一才允许兼容旧记录。 */
+function entryIndex(entries: readonly LearnerMemoryEntry[], target: MemoryRef): number {
+	const identity = storedIdentity(target);
+	const exact = entries.findIndex(entry => storedIdentity(entry) === identity);
+	if (exact >= 0) return exact;
+	const title = memoryTitleKey(target);
+	let index = -1;
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i]!;
+		if (memoryTitleKey(entry) !== title) continue;
+		if (index >= 0 || (target.conceptId && entry.conceptId)) return -1;
+		index = i;
+	}
+	return index;
+}
+
+export function isLearnerMemoryEntryCurrent(
+	entry: Pick<LearnerMemoryEntry, "supersededByPractice" | "pendingConflict">,
+): boolean {
+	return !entry.supersededByPractice && !entry.pendingConflict;
 }
 
 function normalizeEvidence(raw: unknown): LearnerMemoryEvidence | undefined {
@@ -405,43 +474,60 @@ function practiceSupersessionFor(
 	};
 }
 
-/**
- * 只读视图派生：为与结构化练习冲突的当前结论加 supersededByPractice 标记，
- * 并为“标题与唯一知识点精确一致但缺 conceptId”的旧记忆补上可复用 conceptId。
- * 只按 conceptId 或精确规范化标题唯一匹配，不语义猜测、不跨课程混用。
- */
+/** 课程证据和冲突说明仅供当前读取使用。明确编号优先，不能借用其他同名课的成绩。 */
 export function annotateLearnerMemory(memory: LearnerMemory, topics: readonly LearningTopic[]): LearnerMemory {
-	const byConceptId = new Map<string, LearningTopic>();
-	const byTitle = new Map<string, LearningTopic[]>();
+	const byId = new Map<string, LearningTopic>();
+	const byTitle = new Map<string, LearningTopic | null>();
 	for (const topic of topics) {
-		const conceptKey = conceptIdKey(topic.id);
-		if (!byConceptId.has(conceptKey)) byConceptId.set(conceptKey, topic);
+		byId.set(conceptIdKey(topic.id), topic);
 		const title = normalizeMemoryTitle(topic.title);
-		if (!title) continue;
-		const list = byTitle.get(title);
-		if (list) list.push(topic);
-		else byTitle.set(title, [topic]);
+		if (title) byTitle.set(title, byTitle.has(title) ? null : topic);
 	}
-	const entries = memory.entries.map((entry): LearnerMemoryEntry => {
-		const { supersededByPractice: _ignored, ...base } = entry;
-		if (topics.length === 0) return base;
-		const conceptTopic = base.conceptId ? byConceptId.get(conceptIdKey(base.conceptId)) : undefined;
-		const titleMatches = byTitle.get(titleKey(base));
-		// 同名知识点出现在多个课程/条目时保持不确定，不能按标题猜着跨课程混合。
-		const titleTopic = titleMatches?.length === 1 ? titleMatches[0] : undefined;
-		const topic = conceptTopic ?? titleTopic;
-		if (!topic) return base;
-		const next: LearnerMemoryEntry = base.conceptId ? { ...base } : { ...base, conceptId: topic.id };
-		const supersession = practiceSupersessionFor(next, topic);
-		if (supersession) next.supersededByPractice = supersession;
-		return next;
+	const entries = applyLearnerMemoryConflictMarkers(memory.entries.map(withoutViewMarkers)).map((entry) => {
+		if (entry.pendingConflict || !isKnowledgeStateKind(entry.kind)) return entry;
+		const topic = entry.conceptId ? byId.get(conceptIdKey(entry.conceptId)) : byTitle.get(normalizeMemoryTitle(entry.title));
+		if (!topic) return entry;
+		const supersession = practiceSupersessionFor(entry, topic);
+		return {
+			...entry,
+			conceptId: entry.conceptId ?? topic.id,
+			...(supersession ? { supersededByPractice: supersession } : {}),
+		};
 	});
 	return { ...memory, entries };
 }
 
-function withoutPracticeMarker(entry: LearnerMemoryEntry): LearnerMemoryEntry {
-	if (!entry.supersededByPractice) return entry;
-	const { supersededByPractice: _ignored, ...rest } = entry;
+/** 只隔离未明确归属的记录。同名但不同编号的两门课程仍有各自独立的当前结论。 */
+export function applyLearnerMemoryConflictMarkers(entries: readonly LearnerMemoryEntry[]): LearnerMemoryEntry[] {
+	const byTitle = new Map<string, string[]>();
+	const byId = new Map<string, string[]>();
+	const add = (map: Map<string, string[]>, key: string, id: string) => {
+		const ids = map.get(key);
+		if (!ids) map.set(key, [id]);
+		else if (ids.length < 9) ids.push(id);
+	};
+	for (const entry of entries) {
+		if (!isKnowledgeStateKind(entry.kind) || entry.supersededByPractice) continue;
+		add(byTitle, memoryTitleKey(entry), entry.id);
+		const concept = memoryConceptKey(entry);
+		if (concept) add(byId, concept, entry.id);
+	}
+	return entries.map(entry => {
+		if (!isKnowledgeStateKind(entry.kind) || !isLearnerMemoryEntryCurrent(entry)) return entry;
+		const concept = memoryConceptKey(entry);
+		const group = concept ? byId.get(concept) : byTitle.get(memoryTitleKey(entry));
+		if (!group || group.length <= 1) return entry;
+		// 长期档案可能有很多同名记录，界面只需要一小组可核对的对象。
+		return { ...entry, pendingConflict: {
+			reason: concept ? "conflicting_current_states" : "ambiguous_candidates",
+			relatedIds: group.filter(id => id !== entry.id).slice(0, 8),
+		} };
+	});
+}
+
+function withoutViewMarkers(entry: LearnerMemoryEntry): LearnerMemoryEntry {
+	if (!entry.supersededByPractice && !entry.pendingConflict) return entry;
+	const { supersededByPractice: _practice, pendingConflict: _conflict, ...rest } = entry;
 	return rest;
 }
 
@@ -485,18 +571,12 @@ export function createMemoryRevision(
 	return archiveMemoryRevision(entry, replacedAt, replacedBy, reason);
 }
 
-function sameIdentity(existing: LearnerMemoryEntry, incoming: LearnerMemoryEntry): boolean {
-	const existingConcept = existing.conceptId ? conceptIdKey(existing.conceptId) : undefined;
-	const incomingConcept = incoming.conceptId ? conceptIdKey(incoming.conceptId) : undefined;
-	if (existingConcept && incomingConcept) return existingConcept === incomingConcept;
-	// 只有一方有 conceptId 时，仍允许用精确规范化标题回退；不同 conceptId 永不合并。
-	return titleKey(existing) === titleKey(incoming);
-}
-
 interface MergeOptions {
 	eventAt: string;
 	/** 归一化旧档案时，低置信旧条目也进 history，避免静默丢失。 */
 	archiveIgnored?: boolean;
+	/** 旧 JSON 归一化合并时，同层替换的审计原因记为 merged。 */
+	legacyFold?: boolean;
 }
 
 type MergeResult =
@@ -511,6 +591,11 @@ function appendHistory(
 	return revisions.length > 0 ? { ...entry, history: revisions } : entry;
 }
 
+function withResolvedConceptId(entry: LearnerMemoryEntry, conceptId: string | undefined): LearnerMemoryEntry {
+	if (!conceptId || entry.conceptId) return entry;
+	return { ...entry, conceptId };
+}
+
 function mergeSameConcept(
 	existing: LearnerMemoryEntry,
 	incoming: LearnerMemoryEntry,
@@ -518,15 +603,18 @@ function mergeSameConcept(
 ): MergeResult {
 	const incomingVerified = isVerifiedMemoryEntry(incoming);
 	const existingVerified = isVerifiedMemoryEntry(existing);
-	const sameClaim = existing.kind === incoming.kind && existing.detail === incoming.detail;
+	const sameClaim = existing.kind === incoming.kind && existing.detail === incoming.detail && existing.title === incoming.title;
+	const defaultReason: LearnerMemoryRevisionReason = options.legacyFold ? "merged" : "updated";
 
 	// 低置信模型猜测不能覆盖更可靠的当前结论。保留既有行为：直接忽略，连 history 都不写。
 	if (!incomingVerified && incoming.confidence < 0.35 && existing.confidence >= 0.35) {
 		if (!options.archiveIgnored) return { action: "unchanged", entry: existing };
-		const revision = archiveMemoryRevision(incoming, options.eventAt, existing.id, "conflict");
+		const conceptId = existing.conceptId ?? incoming.conceptId;
+		const current = withResolvedConceptId(existing, conceptId);
+		const revision = archiveMemoryRevision(withResolvedConceptId(incoming, conceptId), options.eventAt, existing.id, "conflict");
 		return {
 			action: "kept",
-			entry: appendHistory(existing, [...(existing.history ?? []), revision]),
+			entry: appendHistory(current, [...(current.history ?? []), revision]),
 		};
 	}
 
@@ -548,6 +636,7 @@ function mergeSameConcept(
 				}
 			}
 		}
+		const conceptId = existing.conceptId ?? incoming.conceptId;
 		const winner: LearnerMemoryEntry = {
 			...incoming,
 			id: existing.id,
@@ -556,10 +645,11 @@ function mergeSameConcept(
 			// 同一结论的重复证据可以保留旧来源/标签，不丢已有审计线索。
 			sourceChatId: incoming.sourceChatId ?? existing.sourceChatId,
 			...(incoming.tags ? { tags: incoming.tags } : existing.tags ? { tags: existing.tags } : {}),
-			...(existing.conceptId && !incoming.conceptId ? { conceptId: existing.conceptId } : {}),
+			...(conceptId ? { conceptId } : {}),
 			history: [
 				...(existing.history ?? []),
-				archiveMemoryRevision(existing, options.eventAt, existing.id, "updated"),
+				...(incoming.history ?? []),
+				archiveMemoryRevision(withResolvedConceptId(existing, conceptId), options.eventAt, existing.id, defaultReason),
 			],
 		};
 		return { action: "replaced", entry: winner };
@@ -571,7 +661,7 @@ function mergeSameConcept(
 	const existingStuck = isStuckMemoryKind(existing.kind);
 
 	let replace = false;
-	let reason: LearnerMemoryRevisionReason = "updated";
+	let reason: LearnerMemoryRevisionReason = defaultReason;
 
 	if (incomingStrength && existingStuck) {
 		// 模型自报“会了”不能覆盖卡点；只有学习者确认或答题证据才能解除卡点。
@@ -594,38 +684,29 @@ function mergeSameConcept(
 		}
 	}
 
+	const conceptId = existing.conceptId ?? incoming.conceptId;
 	if (replace) {
 		const winner: LearnerMemoryEntry = {
 			...incoming,
 			id: existing.id,
 			createdAt: existing.createdAt,
 			updatedAt: options.eventAt,
-			...(incoming.conceptId || existing.conceptId ? { conceptId: incoming.conceptId ?? existing.conceptId } : {}),
+			...(conceptId ? { conceptId } : {}),
 			history: [
 				...(existing.history ?? []),
 				...(incoming.history ?? []),
-				archiveMemoryRevision(existing, options.eventAt, existing.id, reason),
+				archiveMemoryRevision(withResolvedConceptId(existing, conceptId), options.eventAt, existing.id, reason),
 			],
 		};
 		return { action: "replaced", entry: winner };
 	}
 
-	const revision = archiveMemoryRevision(incoming, options.eventAt, existing.id, reason);
+	const current = withResolvedConceptId(existing, conceptId);
+	const revision = archiveMemoryRevision(withResolvedConceptId(incoming, conceptId), options.eventAt, existing.id, reason);
 	return {
 		action: "kept",
-		entry: appendHistory(existing, [...(existing.history ?? []), revision]),
+		entry: appendHistory(current, [...(current.history ?? []), revision]),
 	};
-}
-
-function findIdentityIndex(entries: readonly LearnerMemoryEntry[], incoming: LearnerMemoryEntry): number {
-	// 先找显式 conceptId 精确匹配，再按精确规范化标题回退，不靠模糊词面猜测。
-	if (incoming.conceptId) {
-		const key = conceptIdKey(incoming.conceptId);
-		const exact = entries.findIndex((entry) => entry.conceptId && conceptIdKey(entry.conceptId) === key);
-		if (exact >= 0) return exact;
-		return entries.findIndex((entry) => !entry.conceptId && titleKey(entry) === titleKey(incoming));
-	}
-	return entries.findIndex((entry) => titleKey(entry) === titleKey(incoming));
 }
 
 function mergeIntoEntries(
@@ -633,12 +714,11 @@ function mergeIntoEntries(
 	incoming: LearnerMemoryEntry,
 	options: MergeOptions,
 ): LearnerMemoryEntry[] {
-	const index = findIdentityIndex(entries, incoming);
-	if (index < 0) return [...entries, incoming];
-	const existing = entries[index]!;
-	const result = mergeSameConcept(existing, incoming, options);
-	if (result.action === "unchanged") return [...entries];
-	return entries.map((entry, i) => (i === index ? result.entry : entry));
+	const next = [...entries];
+	const index = entryIndex(entries, incoming);
+	if (index < 0) next.push(incoming);
+	else next[index] = mergeSameConcept(next[index]!, incoming, options).entry;
+	return next;
 }
 
 function sortEntriesNewestFirst(entries: LearnerMemoryEntry[]): LearnerMemoryEntry[] {
@@ -668,14 +748,18 @@ export function normalizeLearnerMemory(raw: unknown): LearnerMemory {
 			const diff = (Date.parse(a.entry.updatedAt) || 0) - (Date.parse(b.entry.updatedAt) || 0);
 			return diff !== 0 ? diff : a.index - b.index;
 		});
-	let folded: LearnerMemoryEntry[] = [];
+	const folded = new Map<string, LearnerMemoryEntry>();
 	for (const { entry } of chronological) {
-		folded = mergeIntoEntries(folded, entry, {
+		const key = storedIdentity(entry);
+		const existing = folded.get(key);
+		const merged = existing ? mergeSameConcept(existing, entry, {
 			eventAt: entry.updatedAt,
 			archiveIgnored: true,
-		});
+			legacyFold: true,
+		}).entry : entry;
+		folded.set(key, withResolvedConceptId(merged, entry.conceptId));
 	}
-	const entries = sortEntriesNewestFirst(folded);
+	const entries = sortEntriesNewestFirst([...folded.values()]);
 	return {
 		version: MEMORY_VERSION,
 		updatedAt: validDate(root.updatedAt) ?? now,
@@ -749,7 +833,7 @@ export function upsertMemoryEntry(
 	const entries = sortEntriesNewestFirst(mergeIntoEntries(memory.entries, entry, {
 		eventAt: now,
 		archiveIgnored: false,
-	})).map(withoutPracticeMarker);
+	})).map(withoutViewMarkers);
 	return {
 		...memory,
 		updatedAt: now,
@@ -759,16 +843,18 @@ export function upsertMemoryEntry(
 
 export function findMemoryEntry(
 	memory: LearnerMemory,
-	ref: { conceptId?: string; title: string },
+	ref: { conceptId?: string; title: string; kind?: LearnerMemoryKind },
 ): LearnerMemoryEntry | undefined {
 	const conceptId = normalizeMemoryConceptId(ref.conceptId);
-	if (conceptId) {
-		const key = conceptIdKey(conceptId);
-		const exact = memory.entries.find((entry) => entry.conceptId && conceptIdKey(entry.conceptId) === key);
-		if (exact) return exact;
+	const kind = ref.kind;
+	if (kind) {
+		const target = { kind, title: text(ref.title, MAX_TITLE) ?? "", conceptId };
+		return memory.entries[entryIndex(memory.entries, target)];
 	}
-	const key = normalizeMemoryTitle(ref.title);
-	return memory.entries.find((entry) => titleKey(entry) === key);
+	const matches = memory.entries.filter(entry => conceptId
+		? entry.conceptId && conceptIdKey(entry.conceptId) === conceptIdKey(conceptId)
+		: normalizeMemoryTitle(entry.title) === normalizeMemoryTitle(ref.title));
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function memoryCountByKind(memory: LearnerMemory, kind: LearnerMemoryKind): number {
@@ -784,7 +870,7 @@ export function removeLearnerMemoryEntry(
 	return {
 		...memory,
 		updatedAt: now,
-		entries: memory.entries.filter((entry) => entry.id !== id).map(withoutPracticeMarker),
+		entries: memory.entries.filter((entry) => entry.id !== id).map(withoutViewMarkers),
 	};
 }
 
@@ -867,7 +953,7 @@ interface ScoredEntry {
 
 function selectContextEntries(memory: LearnerMemory, query: string): ScoredEntry[] {
 	// 模型/讲义提示词不消费被结构化练习证据推翻的旧结论。
-	const eligible = memory.entries.filter((entry) => entry.confidence >= 0.35 && !entry.supersededByPractice);
+	const eligible = memory.entries.filter((entry) => entry.confidence >= 0.35 && isLearnerMemoryEntryCurrent(entry));
 	const queryTokens = tokenizeMemoryText(query);
 	if (queryTokens.length === 0) {
 		const selected: ScoredEntry[] = [];
@@ -941,7 +1027,8 @@ export function learnerMemoryContext(
 	query = "",
 	courseForEntry?: (entry: LearnerMemoryEntry) => string | undefined,
 ): string {
-	const activeEntries = memory.entries.filter((entry) => !entry.supersededByPractice);
+	const entries = applyLearnerMemoryConflictMarkers(memory.entries);
+	const activeEntries = entries.filter((entry) => isLearnerMemoryEntryCurrent(entry));
 	if (activeEntries.length === 0 && Object.keys(memory.profile).length === 0) return "";
 	const titleLine = "# 学习记忆（只用来调整讲法，不要逐条复述给学生）";
 	const profile = [
@@ -954,14 +1041,15 @@ export function learnerMemoryContext(
 	const principles =
 		"使用原则：先补记忆里明确记过的易错点，但不要因为记过某条就把学生当成已经掌握；" +
 		"来源标记“学习者确认”或“答题证据”优先于“模型观察”，模型观察和模型自报不能当作已验证掌握。" +
+		"strength、weakness、misconception 是同一知识概念的互斥当前状态。不要因为同名就混用不同课程中的知识点。" +
 		"更新同一知识点时复用条目里的概念标识（conceptId），即使这次换了标题也不要新建重复条目；" +
-		"没有概念标识时按原题标题精确更新，不要新建近义重复条目或跨课程猜合并。" +
+		"没有概念标识时沿用原题标题，不要新建近义重复条目或跨课程猜合并。" +
 		"如果学生这次的说法和记忆冲突，以这次为准并调用 remember_learner 更新；旧记录保留在审计历史中，不再作为当前状态。";
 
 	const fixedLength = [titleLine, profileLine, principles].filter(Boolean).join("\n\n").length + 100;
 	let remaining = Math.max(120, MAX_CONTEXT_BUDGET - fixedLength);
 	const linesByKind = new Map<LearnerMemoryKind, string[]>();
-	for (const { entry } of selectContextEntries(memory, query)) {
+	for (const { entry } of selectContextEntries({ ...memory, entries }, query)) {
 		// 课程名只用于标明出处，不改变记忆排序，并与正文共用字符预算。
 		const fullLine = formatContextLine(entry, courseForEntry?.(entry));
 		if (fullLine.length + 1 > remaining) {

@@ -185,6 +185,19 @@ export function recordReference(store: LearningLedger, session: StoredSession,
 	return { materialRef: { ...materialRef } };
 }
 
+const GENERIC_FEEDBACK = new Set(["无", "未知", "不确定", "不正确", "错误", "回答错误", "计算错误", "答案错误", "选择错误", "选项错误", "错误选项", "所选答案与题目给出的解法不符"]);
+
+/** 只在交卷后补充新作答。完整短评才能聚合，不截断长解释，也不折叠数学上下标。 */
+function selectedErrorPattern(question: StoredQuestion, choice: number): string | undefined {
+	const supplied = question.errorPatterns?.[choice]?.trim();
+	if (supplied) return supplied;
+	if (question.source !== "generated") return undefined;
+	const feedback = question.errors?.[choice]?.trim().replace(/\s+/g, " ").replace(/[。！!]+$/u, "").trim();
+	if (!feedback || feedback.length > 60 || GENERIC_FEEDBACK.has(feedback)) return undefined;
+	if (/\p{C}/u.test(feedback) || !/\p{Script=Han}/u.test(feedback)) return undefined;
+	return feedback;
+}
+
 /** 生成一条判题记录；类别由调用方按服务端时序判定，或先写入占位类别等待统一重放。 */
 export function buildAttempt(topic: LearningTopic, session: StoredSession, question: StoredQuestion,
 	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number,
@@ -193,7 +206,7 @@ export function buildAttempt(topic: LearningTopic, session: StoredSession, quest
 		throw new LearningError("请选择这道题中的一个选项。");
 	}
 	const correct = input.choice === question.answer;
-	const errorPattern = !correct ? question.errorPatterns?.[input.choice]?.trim() : undefined;
+	const errorPattern = !correct ? selectedErrorPattern(question, input.choice) : undefined;
 	return {
 		id: session.id, topicId: topic.id, questionId: question.id, at,
 		choice: input.choice, answer: question.answer, correct,

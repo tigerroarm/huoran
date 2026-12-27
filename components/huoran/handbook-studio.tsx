@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
-import { ArrowRightIcon, BookOpenIcon, Loader2Icon, SparklesIcon, Trash2Icon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRightIcon, BookOpenIcon, Loader2Icon, SparklesIcon, Trash2Icon, XCircleIcon } from "lucide-react";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
-import type { HandbookSummary } from "@/src/core";
+import { Button } from "@/components/ui/button";
+import type { HandbookRecord, HandbookSummary } from "@/src/core";
 
 const IDEAS = [
 	"导数为什么能表示瞬时速度",
@@ -22,36 +23,106 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 	const [audience, setAudience] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [createNotice, setCreateNotice] = useState<string | null>(null);
+	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [confirmingId, setConfirmingId] = useState<string | null>(null);
 	const composingRef = useRef(false);
+	const creatingRef = useRef(false);
+	const abortRef = useRef<AbortController | null>(null);
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	const create = async () => {
 		const value = topic.trim();
-		if (value.length < 2 || busy) return;
+		if (value.length < 2 || creatingRef.current) return;
+		creatingRef.current = true;
 		setBusy(true);
 		setError(null);
+		setCreateNotice(null);
+		const controller = new AbortController();
+		abortRef.current = controller;
+		let navigated = false;
 		try {
 			const response = await fetch("/api/huoran/handbooks", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ topic: value, audience: audience.trim() || undefined }),
+				signal: controller.signal,
 			});
-			const data = await response.json() as { handbook?: { id: string }; error?: string };
-			if (!response.ok || !data.handbook) {
-				setError(data.error ?? "讲义没建成，再试一次。");
-				setBusy(false);
+			const data = await response.json().catch(() => null) as {
+				handbook?: Partial<HandbookRecord> & { id: string };
+				error?: string;
+			} | null;
+			if (!mountedRef.current) return;
+			if (!response.ok || !data?.handbook) {
+				if (controller.signal.aborted) {
+					setCreateNotice("已取消目录生成，原题已保留。");
+					return;
+				}
+				setError(data?.error ?? "讲义没建成，再试一次。");
 				return;
 			}
+			if (controller.signal.aborted) {
+				const created = data.handbook;
+				const summary: HandbookSummary = {
+					id: created.id,
+					title: created.title ?? value,
+					topic: created.topic ?? value,
+					status: created.status ?? "outline",
+					chapterCount: Array.isArray(created.chapters) ? created.chapters.length : 0,
+					totalChapters: Array.isArray(created.outline) ? created.outline.length : 0,
+					updatedAt: created.updatedAt ?? new Date().toISOString(),
+				};
+				setHandbooks((current) => [summary, ...current.filter((item) => item.id !== summary.id)]);
+				setCreateNotice("取消前目录已生成，已保存在下方列表，原题仍保留。");
+				return;
+			}
+			navigated = true;
 			router.push(`/handbooks/${data.handbook.id}`);
 		} catch {
+			if (!mountedRef.current) return;
+			if (controller.signal.aborted) {
+				setCreateNotice("已取消目录生成，原题已保留。");
+				return;
+			}
 			setError("网络断了，讲义没建成。");
-			setBusy(false);
+		} finally {
+			if (abortRef.current === controller) abortRef.current = null;
+			if (!navigated) {
+				creatingRef.current = false;
+				if (mountedRef.current) setBusy(false);
+			}
+		}
+	};
+
+	const cancelCreate = () => {
+		const controller = abortRef.current;
+		if (controller && !controller.signal.aborted) {
+			controller.abort();
 		}
 	};
 
 	const remove = async (id: string) => {
-		setHandbooks((current) => current.filter((item) => item.id !== id));
-		await fetch(`/api/huoran/handbooks/${id}`, { method: "DELETE" });
+		setDeleteError(null);
+		try {
+			const response = await fetch(`/api/huoran/handbooks/${id}`, { method: "DELETE" });
+			const data = await response.json().catch(() => null) as { deleted?: boolean; error?: string } | null;
+			if (!mountedRef.current) return;
+			if (!response.ok || data?.deleted === false) {
+				setDeleteError(data?.error ?? "删除讲义失败，原讲义仍保留。");
+				return;
+			}
+			setHandbooks((current) => current.filter((item) => item.id !== id));
+		} catch {
+			if (!mountedRef.current) return;
+			setDeleteError("网络断了，删除讲义失败，原讲义仍保留。");
+		}
 	};
 
 	return (
@@ -65,7 +136,12 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						</div>
 						<textarea
 							value={topic}
-							onChange={(event) => setTopic(event.target.value)}
+							onChange={(event) => {
+								setTopic(event.target.value);
+								if (error) setError(null);
+								if (createNotice) setCreateNotice(null);
+							}}
+							disabled={busy}
 							onCompositionStart={() => {
 								composingRef.current = true;
 							}}
@@ -82,15 +158,26 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 							}}
 							rows={3}
 							placeholder="想弄懂哪一章？写具体一点，比如：导数为什么能表示瞬时速度。"
-							className="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[16px] leading-[1.68] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+							className="mt-2 w-full resize-none bg-transparent px-3 py-2 text-[16px] leading-[1.68] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] disabled:opacity-60"
 						/>
 						<div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] px-2 pb-1.5 pt-2.5">
 							<input
+								type="text"
 								value={audience}
-								onChange={(event) => setAudience(event.target.value)}
+								onChange={(event) => {
+									setAudience(event.target.value);
+									if (error) setError(null);
+								}}
+								disabled={busy}
 								placeholder="给谁看？（可留空）高二 / 大一 / 考研"
-								className="min-w-[180px] flex-1 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)]"
+								className="min-w-[180px] flex-1 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] disabled:opacity-60"
 							/>
+							{busy && (
+								<Button type="button" variant="outline" size="sm" onClick={cancelCreate}>
+									<XCircleIcon />
+									取消生成
+								</Button>
+							)}
 							<button
 								type="button"
 								onClick={() => void create()}
@@ -104,8 +191,13 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						</div>
 					</div>
 					{error && (
-						<p role="alert" className="mt-2 px-1 text-[13.5px] text-[var(--semantic-stuck)]">
+						<p role="alert" className="mt-2 px-1 text-sm text-[var(--semantic-stuck)]">
 							{error}
+						</p>
+					)}
+					{createNotice && !error && (
+						<p role="status" className="mt-2 px-1 text-sm text-[var(--text-secondary)]">
+							{createNotice}
 						</p>
 					)}
 					<div className="mt-4 flex flex-wrap gap-2">
@@ -113,8 +205,13 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 							<button
 								key={idea}
 								type="button"
-								onClick={() => setTopic(idea)}
-								className="rounded-full bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+								disabled={busy}
+								onClick={() => {
+									setTopic(idea);
+									setError(null);
+									setCreateNotice(null);
+								}}
+								className="rounded-full bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
 							>
 								{idea}
 							</button>
@@ -159,6 +256,16 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 					</span>
 				</div>
 
+				{deleteError && (
+					<p
+						role="alert"
+						data-testid="handbook-list-error"
+						className="mt-4 rounded-lg border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-2.5 text-sm text-[var(--semantic-stuck)]"
+					>
+						{deleteError}
+					</p>
+				)}
+
 				{handbooks.length === 0 ? (
 					<div className="mt-6 rounded-[14px] bg-[var(--bg-elevated)] px-6 py-16 text-center">
 						<BookOpenIcon className="mx-auto size-5 text-[var(--text-muted)]" />
@@ -169,8 +276,13 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						{handbooks.map((handbook, index) => {
 							const ratio = handbook.totalChapters > 0 ? handbook.chapterCount / handbook.totalChapters : 0;
 							const pct = Math.round(ratio * 100);
-							const complete = handbook.status === "ready" || (handbook.totalChapters > 0 && handbook.chapterCount >= handbook.totalChapters);
-							const accentColor = complete ? "var(--semantic-mastered)" : "var(--accent-primary)";
+							const failed = handbook.status === "failed";
+							const complete = !failed && (handbook.status === "ready" || (handbook.totalChapters > 0 && handbook.chapterCount >= handbook.totalChapters));
+							const accentColor = failed
+								? "var(--semantic-stuck)"
+								: complete
+									? "var(--semantic-mastered)"
+									: "var(--accent-primary)";
 							return (
 								<article
 									key={handbook.id}
@@ -185,7 +297,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 
 									<div className="flex items-start justify-between gap-3">
 										<span className="lh-tabular font-mono text-[12px] font-medium text-[var(--text-muted)]">
-											{String(index + 1).padStart(2, "0")} · {complete ? "已完成" : "未完成"}
+											{String(index + 1).padStart(2, "0")} · {failed ? "上次未完成" : complete ? "已完成" : "未完成"}
 										</span>
 										<ConfirmInline
 											trigger={<Trash2Icon className="size-4" />}
@@ -222,7 +334,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 											href={`/handbooks/${handbook.id}`}
 											className="mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--accent-primary)]"
 										>
-											{handbook.status === "ready" ? "打开讲义" : "查看进度"} <ArrowRightIcon className="size-4" />
+											{failed ? "查看并重试" : complete ? "打开讲义" : "查看进度"} <ArrowRightIcon className="size-4" />
 										</Link>
 									</div>
 								</article>

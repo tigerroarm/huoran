@@ -410,6 +410,10 @@ export function buildReviewQueue(
 		// 明确指定到暂停题：不渲染该题，也不拿其它计划题顶替，由页面提示回课程恢复。
 		if (focused && isQuestionPaused(focused)) return [];
 		const items: ReviewQueueItem[] = [];
+		const usedQuestionIds = new Set<string>();
+		const budgetMinutes =
+			Number.isFinite(snapshot.minutes) && snapshot.minutes > 0 ? snapshot.minutes : undefined;
+		let remainingMinutes = budgetMinutes;
 		let focusedTaskIndex = -1;
 		if (focused) {
 			// 首页计划任务同时携带 topic + question 时沿用任务本身的原因与时长；
@@ -421,6 +425,7 @@ export function buildReviewQueue(
 				);
 			}
 			const focusedTask = focusedTaskIndex >= 0 ? snapshot.plan[focusedTaskIndex] : undefined;
+			const focusedMinutes = focusedTask?.minutes ?? 2;
 			const topic = topicMap.get(focused.topicId);
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
 			items.push(
@@ -429,42 +434,59 @@ export function buildReviewQueue(
 					fallbackTitle: focusedTask?.title ?? "做这道题",
 					kind: focusedTask?.kind ?? "single",
 					reason: focusedTask?.reason || "先自己试一次，提交后会保存这次作答。",
-					minutes: focusedTask?.minutes ?? 2,
+					minutes: focusedMinutes,
 					question: focused,
 				}),
 			);
+			usedQuestionIds.add(focused.id);
+			if (remainingMinutes !== undefined) {
+				const spent = Number.isFinite(focusedMinutes) && focusedMinutes > 0 ? focusedMinutes : 0;
+				remainingMinutes = Math.max(0, remainingMinutes - spent);
+			}
 		}
-		// 其余今日安排作为可顺延执行的后续任务，跳过同一道题避免重复、排除暂停题；
+		// 其余今日安排作为可顺延执行的后续任务，跳过重复题、排除暂停题，并按剩余预算裁剪（不修改原快照）；
 		// 指定课程时只保留该课程任务，避免跨课程串入队列。
 		for (const [idx, task] of snapshot.plan.entries()) {
+			if (remainingMinutes !== undefined && remainingMinutes <= 0) break;
 			if (idx === focusedTaskIndex) continue;
 			if (focused && task.questionId === focused.id) continue;
 			const topic = topicMap.get(task.topicId);
 			if (options.courseId && topic && topic.courseId !== options.courseId) continue;
 			let question: PracticeQuestion | undefined;
 			if (task.questionId) {
+				if (usedQuestionIds.has(task.questionId)) continue;
 				const pinned = questionMap.get(task.questionId);
 				if (pinned && isQuestionPaused(pinned)) continue;
 				question = pinned;
 			} else {
-				if (hasPausedTopicQuestion(task.topicId) && availableTopicQuestions(task.topicId).length === 0) {
+				const available = availableTopicQuestions(task.topicId);
+				if (available.length === 0 && hasPausedTopicQuestion(task.topicId)) {
 					continue;
 				}
-				question = snapshot.questions.find(
-					(q) => q.topicId === task.topicId && q.id !== focused?.id && !isQuestionPaused(q),
-				);
+				if (available.length > 0) {
+					question = available.find((q) => !usedQuestionIds.has(q.id));
+					if (!question) continue;
+				}
 			}
+			const taskMinutes = Number.isFinite(task.minutes) && task.minutes > 0 ? task.minutes : 0;
+			const allocatedMinutes =
+				remainingMinutes !== undefined ? Math.min(taskMinutes, remainingMinutes) : task.minutes;
+			if (remainingMinutes !== undefined && allocatedMinutes <= 0) continue;
 			const course = topic ? courseMap.get(topic.courseId) : undefined;
+			if (question) usedQuestionIds.add(question.id);
 			items.push(
 				makeQueueItem(`plan:${task.topicId}:${task.questionId ?? idx}`, topic, course, {
 					topicId: task.topicId,
 					fallbackTitle: task.title,
 					kind: task.kind,
 					reason: task.reason,
-					minutes: task.minutes,
+					minutes: allocatedMinutes,
 					question,
 				}),
 			);
+			if (remainingMinutes !== undefined) {
+				remainingMinutes = Math.max(0, remainingMinutes - allocatedMinutes);
+			}
 		}
 		return items;
 	}

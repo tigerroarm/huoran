@@ -38,7 +38,7 @@ const { writeSettings } = await import("../src/store/settings.ts");
 const { generatePracticeQuestion } = await import("../src/server/learning-generation.ts");
 const { generateMaterialOutline, MaterialOutlineError } = await import("../src/server/material-outline.ts");
 const { importLearningMaterial } = await import("../src/server/learning-materials.ts");
-const { createHandbook, generateNextChapter } = await import("../src/server/huoran-handbooks.ts");
+const { HandbookGenerationError, createHandbook, generateNextChapter } = await import("../src/server/huoran-handbooks.ts");
 const { learningPost } = await import("../src/server/learning-http.ts");
 const { withLedger } = await import("../src/server/learning-service.ts");
 const { LearningError } = await import("../src/server/learning-session.ts");
@@ -428,9 +428,11 @@ test("讲义目录与章节的单独模型调用分别落一条实际终态用�
 	assert.equal(rows[0]!.usage.outputTokens, 12);
 
 	fetchHandler = () => sseResponse("{\"summary\":\"坏章节\"}", 32, 13);
-	const next = await generateNextChapter(handbook.id);
-	assert.ok(next);
-	assert.equal(next.added, true);
+	const failed = await generateNextChapter(handbook.id);
+	assert.ok(failed);
+	assert.equal(failed.added, false);
+	assert.equal(failed.record.status, "failed");
+	assert.equal(failed.record.failure?.code, "invalid_output");
 	rows = readRows();
 	assert.equal(rows.length, 2);
 	assert.equal(rows[1]!.operation, "handbook_chapter");
@@ -438,10 +440,29 @@ test("讲义目录与章节的单独模型调用分别落一条实际终态用�
 	assert.equal(rows[1]!.usage.outputTokens, 13);
 	assert.equal(networkCalls > 0, true);
 
-	// 未配置模型时没有实际调用，也不伪造记录。
+	fetchHandler = () => sseResponse(JSON.stringify({
+		summary: "本章摘要",
+		blocks: [
+			{ type: "section", title: "小节一", body: "正文一" },
+			{ type: "section", title: "小节二", body: "正文二" },
+		],
+	}), 33, 14);
+	const next = await generateNextChapter(handbook.id);
+	assert.ok(next);
+	assert.equal(next.added, true);
+	assert.equal(next.record.failure, undefined);
+	rows = readRows();
+	assert.equal(rows.length, 3);
+	assert.equal(rows[2]!.operation, "handbook_chapter");
+	assert.equal(rows[2]!.usage.inputTokens, 33);
+	assert.equal(rows[2]!.usage.outputTokens, 14);
+
+	// 未配置模型时没有实际调用，也不伪造记录；创建目录明确失败。
 	clearRows();
 	writeSettings({ version: 1 });
-	const noModel = await createHandbook({ topic: "无模型" });
-	assert.equal(noModel.status, "outline");
+	await assert.rejects(
+		createHandbook({ topic: "无模型" }),
+		(error: unknown) => error instanceof HandbookGenerationError && error.failure.code === "model_unconfigured",
+	);
 	assert.equal(readRows().length, 0);
 });
