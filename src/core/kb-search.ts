@@ -135,6 +135,7 @@ interface TokenizedQuery {
 interface IndexedEntry {
 	doc: KbDocument;
 	bodyTf: Map<string, number>;
+	assignedVariables: Set<string>;
 	bodyLen: number;
 	headingSet: Set<string>;
 	headingLower: string;
@@ -249,15 +250,30 @@ function equationTerms(text: string): string[] {
 	const compact = text.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu, digits => "^" + [...digits].map(d => superscripts.indexOf(d)).join(""))
 		.normalize("NFKC").replace(/÷/gu, "/").replace(/×|·/gu, "*").replace(/−/gu, "-")
 		.replace(/\\frac\{([a-zA-Z0-9]+)\}\{([a-zA-Z0-9]+)\}/g, "$1/$2")
-		.replace(/\^\{(\d+)\}/g, "^$1").replace(/[ \t]+/g, " ").replace(/ ?([=+*/^()-]) ?/g, "$1");
+		.replace(/\^\{(\d+)\}/g, "^$1").replace(/[ \t]+/g, " ").replace(/ ?([=+*/^-]) ?/g, "$1")
+		.replace(/\( +/g, "(").replace(/ +\)/g, ")");
 	const terms: string[] = [];
-	for (const [token] of compact.matchAll(/[a-zA-Z0-9_.=+*/^()-]+/g)) {
-		const [left, right, extra] = token.split("=");
-		if (left && right && extra === undefined && token.length <= 160 && /[a-zA-Z]/.test(token)) {
-			terms.push(token.replace(/\.$/, ""));
+	for (const [raw] of compact.matchAll(/[a-zA-Z0-9_.=+*/^()-]+/g)) {
+		if (raw.length > 160 || !raw.includes("=") || !/[a-zA-Z]/.test(raw)) continue;
+		let token = raw.replace(/\.$/, "");
+		// 只剥整体括号。像 (a+b)=(c+d) 这样左右各自成组的等式必须保留原来的运算顺序。
+		while (token.startsWith("(") && token.endsWith(")")) {
+			let depth = 1;
+			for (let i = 1; i < token.length - 1 && depth > 0; i++) {
+				if (token[i] === "(") depth++;
+				if (token[i] === ")") depth--;
+			}
+			if (depth !== 1) break;
+			token = token.slice(1, -1);
 		}
+		const [left, right, extra] = token.split("=");
+		if (left && right && extra === undefined) terms.push(token);
 	}
 	return terms;
+}
+
+function assignedVariable(term: string): string | undefined {
+	return /^([a-z](?:_?\d+)?)=[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[a-z]*$/i.exec(term)?.[1];
 }
 
 function extractMathCanonicalTerms(text: string): string[] {
@@ -862,13 +878,17 @@ export function createKbIndex(input: {
 		const formulaSet = new Set(tokenizeDocument(doc.formulaText));
 
 		const uniqueDocTerms = new Set<string>([...bodyTf.keys(), ...headingSet, ...fileSet, ...formulaSet]);
+		const assignedVariables = new Set<string>();
 		for (const term of uniqueDocTerms) {
 			df.set(term, (df.get(term) ?? 0) + 1);
+			const variable = assignedVariable(term);
+			if (variable) assignedVariables.add(variable);
 		}
 
 		entries.push({
 			doc,
 			bodyTf,
+			assignedVariables,
 			bodyLen,
 			headingSet,
 			headingLower: normalizeForMatch(headings),
@@ -935,8 +955,22 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 
 	const q = tokenizeQuery(rawQuery);
 	if (q.primary.length === 0 && q.fallback.length === 0 && q.phrases.length === 0) return [];
-	// 具体编号和等式有明确的检索对象。仅前缀、数字片段或变量相同的资料不能冒充原文。
-	const exactTokens = q.primary.filter(term => term.includes("=") || /^[a-z][a-z0-9]*-\d{2,}(?:-[a-z0-9]+)*$/.test(term));
+	// 编号与公式分别核对，不能让一条常见公式替一条查无此号的记录背书。
+	const identifiers = q.primary.filter(term => /^[a-z][a-z0-9]*-\d{2,}(?:-[a-z0-9]+)*$/.test(term));
+	const equations = q.primary.filter(term => term.includes("="));
+	// 有独立检索词时，U=12V、x=-2.5 可能是题设。没有主题时仍须命中原值。
+	const values = new Map<string, string>();
+	const formulas: string[] = [];
+	for (const equation of equations) {
+		const variable = assignedVariable(equation);
+		if (variable) values.set(equation, variable);
+		else formulas.push(equation);
+	}
+	const assignments = [...values.keys()];
+	const exactTokens = [...identifiers, ...formulas];
+	const subjectTerms = assignments.length && !exactTokens.length
+		? q.primary.filter(term => term.length > 1 && !assignments.some(value => value.toLowerCase().includes(term.toLowerCase())))
+		: [];
 
 	const totalDocs = index.entries.length;
 	const rawLower = normalizeForMatch(rawQuery);
@@ -947,9 +981,15 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		const { doc } = entry;
 		if (sourceFilter && doc.sourceId !== sourceFilter) continue;
 		if (allowedKinds && !allowedKinds.has(doc.kind)) continue;
-		if (exactTokens.length && !exactTokens.some(term => entry.bodyTf.has(term) || entry.fileSet.has(term))) continue;
+		const contains = (term: string) => entry.bodyTf.has(term) || entry.fileSet.has(term);
+		if (identifiers.length && !identifiers.some(contains)) continue;
+		if (formulas.length && !formulas.some(contains)) continue;
+		// 可以召回通用定律，但不能用另一组参数的例题冒充题设。
+		if (assignments.some(term => entry.assignedVariables.has(values.get(term)!) && !contains(term))) continue;
+		const valueMatch = assignments.length > 0 && assignments.every(contains);
+		if (assignments.length && !exactTokens.length && !valueMatch && !subjectTerms.some(contains)) continue;
 
-		let score = 0;
+		let score = valueMatch ? 4 : 0;
 		const matched = new Set<string>();
 		let primaryMatches = 0;
 		let currentPrimaryRun = 0;
@@ -1046,7 +1086,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		// 只有零散一个二元组/单字碰撞时视为不相关，返回空而不是给假引用；
 		// 连续主词命中（完整中文术语）或较高覆盖率仍可正常召回。
 		const primaryCoverage = q.primary.length > 0 ? primaryMatches / q.primary.length : 0;
-		const hasSubstantialMatch = exactTokens.length > 0 || phraseHits > 0
+		const hasSubstantialMatch = exactTokens.length > 0 || valueMatch || phraseHits > 0
 			|| primaryCoverage >= 0.5
 			|| maxPrimaryRun >= 2
 			|| (primaryMatches >= 3 && primaryCoverage >= 0.3);
