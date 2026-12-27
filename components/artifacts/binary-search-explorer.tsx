@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
 	CheckCircle2Icon,
 	CheckIcon,
@@ -11,9 +12,13 @@ import {
 	XIcon,
 } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
-import { HostMarkdown } from "@/components/host-markdown";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+// 仅当 caption 含公式记号（$）时按需加载 HostMarkdown，避免免密钥短课首屏静态打包 streamdown/katex。
+const LazyHostMarkdown = dynamic(
+	() => import("@/components/host-markdown").then((mod) => mod.HostMarkdown),
+);
 
 /** 固定演示数据：升序数组与两个目标数（56 存在，30 触发未找到边界）。 */
 export const BINARY_SEARCH_ARRAY = [2, 5, 8, 12, 16, 23, 38, 56] as const;
@@ -73,7 +78,7 @@ function BinarySearchCaption({ text }: { text: string }) {
 	}
 	return (
 		<div className="text-sm leading-6 text-[var(--text-secondary)] [&_p]:m-0">
-			<HostMarkdown text={text} />
+			<LazyHostMarkdown text={text} />
 		</div>
 	);
 }
