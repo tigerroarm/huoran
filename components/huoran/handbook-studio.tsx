@@ -98,7 +98,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 								className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-ink)] px-4.5 py-2 text-[13.5px] font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-35"
 							>
 								{busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
-								{busy ? "先排目录…" : "生成讲义"}
+								{busy ? "先排目录…" : "生成目录"}
 								{!busy && <ArrowRightIcon className="size-4" />}
 							</button>
 						</div>
@@ -185,7 +185,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 
 									<div className="flex items-start justify-between gap-3">
 										<span className="lh-tabular font-mono text-[12px] font-medium text-[var(--text-muted)]">
-											{String(index + 1).padStart(2, "0")} · {complete ? "已完成" : "撰写中"}
+											{String(index + 1).padStart(2, "0")} · {complete ? "已完成" : "未完成"}
 										</span>
 										<ConfirmInline
 											trigger={<Trash2Icon className="size-4" />}
@@ -222,7 +222,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 											href={`/handbooks/${handbook.id}`}
 											className="mt-4 inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--text-primary)] transition-colors hover:text-[var(--accent-primary)]"
 										>
-											{handbook.status === "ready" ? "打开讲义" : "接着写"} <ArrowRightIcon className="size-4" />
+											{handbook.status === "ready" ? "打开讲义" : "查看进度"} <ArrowRightIcon className="size-4" />
 										</Link>
 									</div>
 								</article>
