@@ -54,6 +54,7 @@ export interface ExamAgendaInput {
 	questions: PlanningQuestion[];
 	attempts: PlanningAttempt[];
 	questionViews?: PlanLearningInput["questionViews"];
+	pendingHelpIds?: PlanLearningInput["pendingHelpIds"];
 	fullyPausedTopicIds?: PlanLearningInput["fullyPausedTopicIds"];
 	questionKeys?: PlanLearningInput["questionKeys"];
 	now: number;
@@ -215,6 +216,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			questions,
 			attempts,
 			questionViews: input.questionViews,
+			pendingHelpIds: input.pendingHelpIds,
 			fullyPausedTopicIds: input.fullyPausedTopicIds,
 			questionKeys: input.questionKeys,
 			minutes: todayMinutes,
@@ -299,6 +301,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			attempts,
 			questionKeys: input.questionKeys,
 			minutes: courseDaily,
+			pendingHelpIds: input.pendingHelpIds,
 			now: syntheticNow,
 			date,
 		}, policy);

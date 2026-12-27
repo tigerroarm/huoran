@@ -293,7 +293,8 @@ interface SelectedQuestion {
 	question?: PlanningQuestion;
 	recent?: QuestionActivity;
 	/** 看过解答或刚练过暂停题只限制近期独立性，不能为此虚构一次答题。 */
-	viewed?: "help" | "repeat";
+	viewed?: "help" | "repeat" | "pending";
+	pendingError: boolean;
 	/** 题库中确实只有选中的这一道题。 */
 	onlyQuestion: boolean;
 	/** 选中的题已经在最近一次失误后独立答对。 */
@@ -324,6 +325,9 @@ function planReason(
 	const suffix = sprint ? "（考试冲刺）" : "";
 	const { question, recent, onlyQuestion, selectedAlreadyIndependent, otherQuestionsRecent,
 		onlySameQuestion, openErrors } = selected;
+	if (selected.viewed === "pending") {
+		return `这次练习已看过提示或解法。先提交，再间隔 24 小时独立重做${suffix}`;
+	}
 	if (selected.viewed === "repeat") {
 		return `刚练过内容相同的题。间隔 24 小时后再做，才算独立作答${suffix}`;
 	}
@@ -332,6 +336,7 @@ function planReason(
 	}
 	switch (kind) {
 		case "review":
+			if (recent) return `这道题刚练过。间隔 24 小时后再做，才算独立复习${suffix}`;
 			return `已到复习时间，先完成到期复习${suffix}`;
 		case "learn":
 			return question
@@ -343,6 +348,9 @@ function planReason(
 				return `有 ${count} 道未解决的错题，但当前没有可用题目，先回顾原题解析并补充题目${suffix}`;
 			}
 			if (!openErrors.includes(question.id)) {
+				if (selected.pendingError) {
+					return `先练另一道题。原错题已用过帮助，提交后再间隔 24 小时独立订正${suffix}`;
+				}
 				if (openErrors.some((id) => recentKeys.has(contentKey(id)))) {
 					return `先加练同一知识点。原题间隔 24 小时后再独立订正${suffix}`;
 				}
@@ -416,6 +424,8 @@ export interface PlanLearningInput {
 	attempts: PlanningAttempt[];
 	/** 错题本和已交卷报告的查看时间，与实际作答分开传入。 */
 	questionViews?: ReadonlyMap<string, { at: number; assistance?: "hint" | "solution" | "repeat" }>;
+	/** 未交会话主动查看帮助的原题 ID，不按内容扩散到已过 24 小时的等价题。 */
+	pendingHelpIds?: ReadonlySet<string>;
 	/** 所有题都被学生暂停的知识点不占预算，仍保留其前置关系。 */
 	fullyPausedTopicIds?: ReadonlySet<string>;
 	/** 题库按题目内容算出的证据键；同一知识点内等价卡片共享，首页只读轻量摘要。 */
@@ -653,7 +663,7 @@ function planLearningInternal(
 	const selectQuestion = (candidate: PlanCandidate, used: ReadonlySet<string>): SelectedQuestion => {
 		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
 		const openErrors = candidate.topic.activeErrors > 0 ? openErrorsFor(candidate.topic.id) : [];
-		const available = topicQuestions.filter((q) => !recentQuestionKeys.has(contentKeyOf(q)));
+		const available = topicQuestions.filter((q) => !input.pendingHelpIds?.has(q.id) && !recentQuestionKeys.has(contentKeyOf(q)));
 		const pool = available.length ? available : topicQuestions;
 		const independent = independentQuestionsFor(candidate.topic.id);
 		const avoidIds = candidate.kind === "variant" ? independent : undefined;
@@ -670,7 +680,9 @@ function planLearningInternal(
 			...(question ? { question } : {}),
 			...(selectedKey !== undefined && recentByQuestionKey.has(selectedKey)
 				? { recent: recentByQuestionKey.get(selectedKey) } : {}),
-			viewed: selectedKey === undefined ? undefined : viewed.get(selectedKey),
+			viewed: question && input.pendingHelpIds?.has(question.id) ? "pending"
+				: selectedKey === undefined ? undefined : viewed.get(selectedKey),
+			pendingError: openErrors.some(id => input.pendingHelpIds?.has(id)),
 			onlyQuestion,
 			selectedAlreadyIndependent,
 			otherQuestionsRecent,
@@ -687,8 +699,8 @@ function planLearningInternal(
 
 			const selected = selectQuestion(candidate, usedQuestions);
 			const kind = resolveTaskKind(candidate.kind, selected);
-			// 刚看过答案的题先让位给能独立完成的任务。其余到期复习仍优先安排。
-			if (!allowDeferred && (selected.viewed || (kind !== "review" && selected.recent?.correct))) {
+			// 到期但只能重做的题也先让位，避免短时计划反复消耗在无法独立完成的复习上。
+			if (!allowDeferred && (selected.viewed || selected.recent?.correct)) {
 				deferred.push(candidate);
 				continue;
 			}

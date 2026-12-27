@@ -312,6 +312,18 @@ export class LearningLedger {
 			const id = String(row.question_id);
 			if (!views.has(id)) views.set(id, { at: Number(row.at), assistance: "repeat" });
 		}
+		// 锁定后、交卷揭晓后各有一次重做窗口。只投影已作答的题号和时间，不读取答案或推断得分。
+		const examRows = this.#db.prepare(`WITH exposed AS (
+			SELECT json_extract(a.value,'$.questionId') AS question_id,
+				coalesce(e.submitted_at, json_extract(a.value,'$.lockedAt')) AS at
+			FROM exams e, json_each(e.body,'$.answers') a
+			WHERE e.submitted_at IS NULL OR (e.submitted_at > ? AND e.submitted_at <= ?)
+		) SELECT question_id, max(at) AS at FROM exposed WHERE at > ? AND at <= ? GROUP BY question_id`)
+			.all(now - windowMs, now, now - windowMs, now);
+		for (const row of examRows) {
+			const id = String(row.question_id);
+			if (!views.has(id)) views.set(id, { at: Number(row.at), assistance: "repeat" });
+		}
 		return views;
 	}
 	courses() { return this.#read<LearningCourse>("SELECT body FROM courses ORDER BY rowid DESC"); }
@@ -451,18 +463,18 @@ export class LearningLedger {
 	openSession(questionId: string) {
 		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];
 	}
-	/** 批量读取等价题的未交卷会话，只取帮助判定字段；数组通过 json_each 传入避免占位符膨胀。 */
-	openSessionHelp(questionIds: readonly string[]): OpenSessionHelp[] {
-		if (questionIds.length === 0) return [];
-		const rows = this.#db.prepare(`SELECT
+	/** 按题判分时只读等价题；排课时扫描未交会话的部分索引，避免为每道候选题单独查库。 */
+	openSessionHelp(questionIds?: readonly string[]): (OpenSessionHelp & { questionId: string })[] {
+		if (questionIds?.length === 0) return [];
+		const rows = this.#db.prepare(`SELECT question_id,
 				json_extract(body,'$.started') AS started,
 				json_extract(body,'$.assistance') AS assistance,
 				CASE json_type(body,'$.viewed') WHEN 'false' THEN 0 WHEN 'true' THEN 1 END AS viewed,
 				json_extract(body,'$.viewedKind') AS viewed_kind,
 				json_extract(body,'$.viewedAt') AS viewed_at
 			FROM sessions INDEXED BY one_pending
-			WHERE closed=0 AND question_id IN (SELECT value FROM json_each(?))`)
-			.all(JSON.stringify(questionIds)) as Array<Record<string, unknown>>;
+			WHERE closed=0 ${questionIds ? "AND question_id IN (SELECT value FROM json_each(?))" : ""}`)
+			.all(...(questionIds ? [JSON.stringify(questionIds)] : [])) as Array<Record<string, unknown>>;
 		return rows.map(row => {
 			const help: OpenSessionHelp = {
 				started: Number(row.started),
@@ -473,7 +485,7 @@ export class LearningLedger {
 			else if (row.viewed === 1) help.viewed = true;
 			if (row.viewed_kind === "hint" || row.viewed_kind === "solution") help.viewedKind = row.viewed_kind;
 			if (typeof row.viewed_at === "number" && Number.isFinite(row.viewed_at)) help.viewedAt = row.viewed_at;
-			return help;
+			return { questionId: String(row.question_id), ...help };
 		});
 	}
 	session(id: string) { return this.#read<StoredSession>("SELECT body FROM sessions WHERE id=? AND closed=0", id)[0]; }

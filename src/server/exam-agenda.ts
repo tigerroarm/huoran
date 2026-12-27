@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import { planExamAgenda } from "../core/exam-agenda.ts";
-import { DAY_MS, validStudyDate } from "../core/study-stats.ts";
+import { validStudyDate } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
-import { LearningError } from "./learning-session.ts";
+import { LearningError, planningAssistance } from "./learning-session.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
 const headers = { "Cache-Control": "private, no-store" };
@@ -52,7 +52,7 @@ export function learningAgendaGet(request: Request): Response {
 				topics: store.topics(courseId),
 				questions: store.questionIndex(courseId),
 				attempts: store.attemptIndex(courseId),
-				questionViews: store.planningExposures(now, DAY_MS),
+				...planningAssistance(store, now),
 				fullyPausedTopicIds: store.fullyPausedTopicIds(courseId),
 				questionKeys: store.questionEvidenceKeys(courseId),
 				now,
