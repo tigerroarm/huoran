@@ -49,6 +49,93 @@ function compactText(value: string | null | undefined): string {
 	return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
+const ENGLISH_STOP_WORDS = new Set([
+	"a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "for", "from",
+	"with", "as", "is", "are", "am", "was", "were", "be", "been", "being", "it", "its",
+	"this", "that", "these", "those", "which", "who", "whom", "whose", "what", "how", "why",
+	"when", "where", "can", "could", "should", "would", "will", "shall", "may", "might", "do",
+	"does", "did", "has", "have", "had", "into", "about", "than", "then", "not", "no", "also",
+	"very", "if", "but", "so", "such", "some", "any", "all", "each", "every", "both", "more",
+	"most", "other", "another", "only", "just", "too", "please", "s", "t", "d", "m", "re",
+	"ve", "ll",
+]);
+
+const CHINESE_STOP_WORDS = new Set([
+	"的", "了", "着", "过", "是", "在", "有", "和", "与", "或", "或者", "以及",
+	"而", "而且", "但", "但是", "不过", "因为", "所以", "如果", "那么", "就",
+	"都", "也", "很", "还", "又", "再", "被", "把", "给", "从", "到", "对",
+	"对于", "关于", "为", "为了", "之", "其", "中", "里", "上", "下", "这",
+	"那", "这个", "那个", "这些", "那些", "它", "他", "她", "我", "你", "您",
+	"我们", "你们", "他们", "自己", "会", "能", "要", "需要", "应该", "可能",
+	"已经", "正在", "一个", "一种", "一些", "什么", "为什么", "为何", "怎么",
+	"怎样", "怎么样", "如何", "是否", "是不是", "有没有", "能不能", "可不可以",
+	"可以", "请问", "请", "帮我", "告诉", "介绍", "解释", "说明", "一下",
+	"哪个", "哪些", "哪里", "哪种", "多少", "吗", "呢", "啊", "吧", "呀", "嘛", "啦",
+]);
+
+const WORD_SEGMENTER = new Intl.Segmenter("zh-CN", { granularity: "word" });
+
+function normalizeMatchText(value: string): string {
+	return value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** 查询词项：按空白/标点切分后做中文词切分，去掉中英文疑问/虚词，合并连续单字中文词元。 */
+function queryMatchTerms(query: string): string[] {
+	const terms: string[] = [];
+	const seen = new Set<string>();
+	const add = (term: string) => {
+		if (!term || seen.has(term)) return;
+		seen.add(term);
+		terms.push(term);
+	};
+	for (const chunk of normalizeMatchText(query).split(/[\s\p{P}\p{S}]+/u)) {
+		let pendingHan = "";
+		const flushHan = () => {
+			add(pendingHan);
+			pendingHan = "";
+		};
+		for (const part of WORD_SEGMENTER.segment(chunk)) {
+			const token = normalizeMatchText(part.segment);
+			if (!part.isWordLike || !token || ENGLISH_STOP_WORDS.has(token) || CHINESE_STOP_WORDS.has(token) || !/[\p{L}\p{N}]/u.test(token)) {
+				flushHan();
+				continue;
+			}
+			if (/^\p{Script=Han}$/u.test(token)) {
+				pendingHan += token;
+				continue;
+			}
+			flushHan();
+			add(token);
+		}
+		flushHan();
+	}
+	return terms;
+}
+
+function textContainsTerm(text: string, term: string): boolean {
+	if (/^[a-z0-9]+$/.test(term)) {
+		return new RegExp(`(?:^|[^a-z0-9])${term}(?:$|[^a-z0-9])`).test(text);
+	}
+	return text.includes(term);
+}
+
+/** 只看标题与摘要：合计覆盖严格多数；英文多词查询还要求标题至少覆盖 2 个核心词，URL 不作为证据。 */
+function matchesQueryTerms(terms: string[], title: string, description: string): boolean {
+	if (terms.length < 2) return true;
+	const titleText = normalizeMatchText(title);
+	const haystack = normalizeMatchText(`${title} ${description}`);
+	const required = Math.floor(terms.length / 2) + 1;
+	let covered = 0;
+	let titleCovered = 0;
+	for (const term of terms) {
+		if (textContainsTerm(haystack, term)) covered++;
+		if (textContainsTerm(titleText, term)) titleCovered++;
+	}
+	if (covered < required) return false;
+	const englishOnly = terms.every((term) => /^[a-z0-9]+$/.test(term));
+	return !englishOnly || terms.length < 3 || titleCovered >= 2;
+}
+
 function plainTextFromHtml(value: string): string {
 	if (!value) return "";
 	const { document } = parseHTML(`<html><body>${value}</body></html>`);
@@ -341,6 +428,7 @@ export function bingRssProvider(fetchFn: SearchFetch = fetch, options: SearchAda
 					const root = document.documentElement;
 					if (!root || root.tagName.toLowerCase() !== "rss") throw new Error("Bing RSS 搜索响应无效");
 					const limit = normalizeCount(count);
+					const terms = queryMatchTerms(query);
 					const hits: SearchHit[] = [];
 					const seen = new Set<string>();
 					for (const item of Array.from(document.querySelectorAll("item")) as Element[]) {
@@ -348,6 +436,7 @@ export function bingRssProvider(fetchFn: SearchFetch = fetch, options: SearchAda
 						if (!resultUrl || seen.has(resultUrl)) continue;
 						const title = compactText(item.querySelector("title")?.textContent).slice(0, MAX_TITLE_CHARS) || resultUrl;
 						const description = plainTextFromHtml(compactText(item.querySelector("description")?.textContent));
+						if (!matchesQueryTerms(terms, title, description)) continue;
 						seen.add(resultUrl);
 						hits.push({ title, url: resultUrl, snippet: withSourceLabel("Bing RSS", description) });
 						if (hits.length >= limit) break;

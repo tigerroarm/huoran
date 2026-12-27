@@ -1585,6 +1585,12 @@ function TimeBudgetSelector({
 	disabled: boolean;
 	onSelect: (minutes: number) => void;
 }) {
+	const options =
+		activeMinutes !== null
+		&& activeMinutes > 0
+		&& !(TIME_BUDGET_OPTIONS as readonly number[]).includes(activeMinutes)
+			? [...TIME_BUDGET_OPTIONS, activeMinutes].sort((a, b) => a - b)
+			: TIME_BUDGET_OPTIONS;
 	return (
 		<div
 			role="radiogroup"
@@ -1592,7 +1598,7 @@ function TimeBudgetSelector({
 			data-testid="home-time-selector"
 			className="inline-flex flex-wrap items-center gap-1"
 		>
-			{TIME_BUDGET_OPTIONS.map((mins) => {
+			{options.map((mins) => {
 				const selected = activeMinutes === mins;
 				return (
 					<button

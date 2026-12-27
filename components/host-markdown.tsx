@@ -58,3 +58,19 @@ export function HostMarkdown({ text }: { text: string }) {
 		</MarkdownDisplayOnlyContext.Provider>
 	);
 }
+
+/** Compact inline generated text (list items, options, titles): reuse the
+ * display-only Markdown/KaTeX pipeline, flatten block children to inline flow,
+ * and inherit surrounding typography instead of .lh-prose defaults. */
+export function InlineHostMarkdown({ text, className }: { text: string; className?: string }) {
+	return (
+		<div
+			className={cn(
+				"inline min-w-0 [&_div]:inline [&_p]:inline [&_p]:m-0 [&_.lh-prose]:[font-family:inherit]! [&_.lh-prose]:[font-size:inherit]! [&_.lh-prose]:[line-height:inherit]!",
+				className,
+			)}
+		>
+			<HostMarkdown text={text} />
+		</div>
+	);
+}

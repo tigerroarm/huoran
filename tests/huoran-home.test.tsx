@@ -2241,6 +2241,50 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
+	it("time budget selector: includes a non-preset active budget in sorted order and does not duplicate presets", async () => {
+		const baseSnapshot = makeSnapshot({
+			courses: [{ id: "c1", title: "高等数学", goal: "", minutes: 25, createdAt: 1 }],
+			plan: [{ topicId: "t1", title: "导数", kind: "review", reason: "到期复习", minutes: 15 }],
+		});
+		const radioState = (document: Document) => {
+			const radios = [...document.querySelectorAll('[data-testid="home-time-selector"] [role="radio"]')];
+			return {
+				labels: radios.map((el) => el.textContent?.trim()),
+				checked: radios.map((el) => el.getAttribute("aria-checked")),
+			};
+		};
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json({ ...baseSnapshot, minutes: 25 }),
+			},
+			async ({ document }) => {
+				assert.deepEqual(radioState(document), {
+					labels: ["10 分钟", "15 分钟", "25 分钟", "30 分钟", "45 分钟", "60 分钟"],
+					checked: ["false", "false", "true", "false", "false", "false"],
+				});
+			},
+		);
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json({ ...baseSnapshot, minutes: 30 }),
+			},
+			async ({ document }) => {
+				assert.deepEqual(radioState(document), {
+					labels: TIME_BUDGET_OPTIONS.map((mins) => `${mins} 分钟`),
+					checked: ["false", "false", "true", "false", "false"],
+				});
+			},
+		);
+	});
+
 	it("returning slim snapshot: reads view=home payload without question banks and shows per-course mistakes", async () => {
 		const requested: string[] = [];
 		const slim = makeHomeSnapshot({
