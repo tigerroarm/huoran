@@ -33,6 +33,7 @@ export const STUDY_UI_EXPLORER_PRESETS = [
 	"attention-weights",
 	"quadratic-parabola",
 	"binary-search",
+	"ohms-law",
 ] as const;
 
 export type StudyUiExplorerPreset = (typeof STUDY_UI_EXPLORER_PRESETS)[number];
@@ -171,8 +172,9 @@ function finiteNumber(value: unknown): number | undefined {
 
 function normalizeExplorerPreset(value: unknown): StudyUiExplorerPreset {
 	const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
-	// 二分查找只认结构化 preset 精确值，不能靠正文关键词猜测，避免把普通讲解误换成该演示。
+	// 二分查找与欧姆定律只认结构化 preset 精确值，不能靠正文关键词猜测，避免把普通讲解误换成该演示。
 	if (raw === "binary-search") return "binary-search";
+	if (raw === "ohms-law") return "ohms-law";
 	if (raw === "flux-induction" || /flux|faraday|lenz|感应|磁通|楞次/.test(raw)) {
 		return "flux-induction";
 	}
@@ -227,6 +229,8 @@ function stripMermaidFence(value: string): string {
 
 function explorerDefaults(preset: StudyUiExplorerPreset): { min: number; max: number; step: number; initial: number } {
 	switch (preset) {
+		case "ohms-law":
+			return { min: 0, max: 12, step: 1, initial: 6 };
 		case "flux-induction":
 			return { min: 0, max: 6.28, step: 0.08, initial: 1.04 };
 		case "attention-weights":
@@ -265,6 +269,25 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 	if (type === "explorer") {
 		const preset = normalizeExplorerPreset(item.preset);
 		const defaults = explorerDefaults(preset);
+		const title = text(item.title, MAX_TITLE);
+		const caption = text(item.caption ?? item.body ?? item.note, 600);
+		if (preset === "ohms-law") {
+			const rawInitial = finiteNumber(item.initial);
+			// 欧姆定律演示固定为电压滑块 0..12 V、1 V 步进；忽略模型给的范围和标签，防止与前端约定及公式口径冲突。
+			const initial = rawInitial === undefined
+				? defaults.initial
+				: Math.min(defaults.max, Math.max(defaults.min, Math.round(rawInitial)));
+			return {
+				type: "explorer",
+				title,
+				preset,
+				caption,
+				min: defaults.min,
+				max: defaults.max,
+				step: defaults.step,
+				initial,
+			};
+		}
 		const rawMin = finiteNumber(item.min);
 		const rawMax = finiteNumber(item.max);
 		const rawStep = finiteNumber(item.step);
@@ -283,9 +306,9 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 		const initial = Math.min(max, Math.max(min, initialBase));
 		return {
 			type: "explorer",
-			title: text(item.title, MAX_TITLE),
+			title,
 			preset,
-			caption: text(item.caption ?? item.body ?? item.note, 600),
+			caption,
 			paramLabel: text(item.paramLabel, 60),
 			min,
 			max,
