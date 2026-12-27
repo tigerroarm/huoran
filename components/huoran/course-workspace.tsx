@@ -65,7 +65,13 @@ import { CoursePracticeManager } from "./course-practice-manager";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
-import { continueCalculusCourse } from "./continue-calculus";
+import { continueBuiltinCourse } from "./continue-calculus";
+import {
+	BuiltinCoursePicker,
+	DEFAULT_BUILTIN_COURSE_PACK,
+	getBuiltinCourseOption,
+	type BuiltinCoursePack,
+} from "./builtin-course-picker";
 import { buildMaterialUrl } from "./material-types";
 
 type OpenPanel = "none" | "create" | "import";
@@ -137,7 +143,7 @@ function RelatedLinkIcon({ linkKey }: { linkKey: (typeof COURSE_RELATED_LINKS)[n
  * 课程学习主工作台：
  * - 读写 /api/huoran/learning（GET 快照，POST LearningCommand）
  * - 支持新建/编辑课程、浏览知识点前置关系与真实掌握证据、按需生成练习题
- * - 支持课程包 JSON 导出/导入与免配置载入内置导数课程
+ * - 支持课程包 JSON 导出/导入与免配置载入三门内置离线课程（导数、欧姆定律、二分查找）
  * - 支持 /courses?id=xxx 直达与选中同步
  */
 export function CourseWorkspace({
@@ -183,7 +189,10 @@ export function CourseWorkspace({
 		: null;
 	const handledArrivalRef = useRef<string | null>(initialArrivalToken);
 
-	const [calculusBusy, setCalculusBusy] = useState(false);
+	const [selectedBuiltinPack, setSelectedBuiltinPack] = useState<BuiltinCoursePack>(
+		DEFAULT_BUILTIN_COURSE_PACK,
+	);
+	const [builtinBusy, setBuiltinBusy] = useState(false);
 	const [pageError, setPageError] = useState<string | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [focusRestoreNonce, setFocusRestoreNonce] = useState(0);
@@ -208,8 +217,8 @@ export function CourseWorkspace({
 	const snapshotRequestSeqRef = useRef(0);
 	const snapshotAbortRef = useRef<AbortController | null>(null);
 	const archiveBusyRef = useRef<string | null>(null);
-	const calculusBusyRef = useRef(false);
-	const calculusAbortRef = useRef<AbortController | null>(null);
+	const builtinBusyRef = useRef(false);
+	const builtinAbortRef = useRef<AbortController | null>(null);
 	const unmountedRef = useRef(false);
 
 	const fetchSnapshot = useCallback(
@@ -277,9 +286,9 @@ export function CourseWorkspace({
 			unmountedRef.current = true;
 			snapshotAbortRef.current?.abort();
 			snapshotRequestSeqRef.current += 1;
-			calculusAbortRef.current?.abort();
-			calculusAbortRef.current = null;
-			calculusBusyRef.current = false;
+			builtinAbortRef.current?.abort();
+			builtinAbortRef.current = null;
+			builtinBusyRef.current = false;
 		};
 	}, []);
 
@@ -560,18 +569,19 @@ export function CourseWorkspace({
 		}
 	};
 
-	const handleStartCalculus = async () => {
-		// 同步防双击锁：内置导数课程入口统一走 continue-course，避免重复创建或并发连点。
-		if (calculusBusyRef.current) return;
-		calculusBusyRef.current = true;
-		setCalculusBusy(true);
+	const handleStartBuiltinCourse = async (pack: BuiltinCoursePack) => {
+		// 同步防双击锁：三门内置离线课入口统一走 continue-course，避免重复创建或并发连点。
+		if (builtinBusyRef.current) return;
+		const packMeta = getBuiltinCourseOption(pack);
+		builtinBusyRef.current = true;
+		setBuiltinBusy(true);
 		setPageError(null);
 		setStatusMessage(null);
 		const controller = new AbortController();
-		calculusAbortRef.current = controller;
+		builtinAbortRef.current = controller;
 		try {
-			const res = await continueCalculusCourse(controller.signal);
-			if (unmountedRef.current || controller.signal.aborted || calculusAbortRef.current !== controller) {
+			const res = await continueBuiltinCourse(pack, controller.signal);
+			if (unmountedRef.current || controller.signal.aborted || builtinAbortRef.current !== controller) {
 				return;
 			}
 			if (!res.ok) {
@@ -591,7 +601,7 @@ export function CourseWorkspace({
 			if (unmountedRef.current || controller.signal.aborted) return;
 			const effectiveCourses = updated?.courses ?? snapshot?.courses ?? [];
 			if (!effectiveCourses.some((item) => item.id === courseId)) {
-				setPageError("内置导数课程已就绪，但刷新课程列表失败，请稍后重试。");
+				setPageError(`内置${packMeta.shortTitle}课程已就绪，但刷新课程列表失败，请稍后重试。`);
 				return;
 			}
 			selectedIdRef.current = courseId;
@@ -599,7 +609,7 @@ export function CourseWorkspace({
 			syncCourseIdToUrl(courseId);
 
 			const title =
-				effectiveCourses.find((item) => item.id === courseId)?.title ?? "导数基础";
+				effectiveCourses.find((item) => item.id === courseId)?.title ?? packMeta.fallbackTitle;
 
 			if (courseState === "created") {
 				setStatusMessage(`已新建并打开内置课程「${title}」，免配置即可直接开始练习。`);
@@ -614,12 +624,12 @@ export function CourseWorkspace({
 				);
 			}
 		} finally {
-			if (calculusAbortRef.current === controller) {
-				calculusAbortRef.current = null;
+			if (builtinAbortRef.current === controller) {
+				builtinAbortRef.current = null;
 			}
-			calculusBusyRef.current = false;
+			builtinBusyRef.current = false;
 			if (!unmountedRef.current) {
-				setCalculusBusy(false);
+				setBuiltinBusy(false);
 			}
 		}
 	};
@@ -782,23 +792,15 @@ export function CourseWorkspace({
 						<span>批阅报告</span>
 					</Button>
 
-					{/* 空态时由下方唯一主行动载入内置课程，避免同一屏重复两个相同入口 */}
+					{/* 空态时由下方唯一主行动载入内置离线课程，避免同一屏重复两个相同入口 */}
 					{courses.length > 0 && (
-						<Button
-							type="button"
-							variant="outline"
-							data-testid="course-start-calculus-header"
-							disabled={calculusBusy}
-							onClick={() => void handleStartCalculus()}
-							className="min-h-11 sm:min-h-9"
-						>
-							{calculusBusy ? (
-								<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
-							) : (
-								<BookOpenIcon aria-hidden="true" className="size-4" />
-							)}
-							<span>{calculusBusy ? "载入中…" : "内置导数课程"}</span>
-						</Button>
+						<BuiltinCoursePicker
+							placement="header"
+							selectedPack={selectedBuiltinPack}
+							busy={builtinBusy}
+							onSelectPack={setSelectedBuiltinPack}
+							onStart={(pack) => void handleStartBuiltinCourse(pack)}
+						/>
 					)}
 				</div>
 			</header>
@@ -927,23 +929,16 @@ export function CourseWorkspace({
 				>
 					<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">开始第一门课程</h2>
 					<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
-						先载入内置导数课程；也可以从上方新建课程或导入课程包。
+						直接载入内置离线课程（导数、欧姆定律、二分查找，每门 4 个知识点、12 题）；也可以从上方新建课程或导入课程包。
 					</p>
 					<div className="mt-4 flex flex-wrap items-center gap-3">
-						<Button
-							type="button"
-							data-testid="course-empty-start-calculus"
-							disabled={calculusBusy}
-							onClick={() => void handleStartCalculus()}
-							className="min-h-11 sm:min-h-9"
-						>
-							{calculusBusy ? (
-								<Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
-							) : (
-								<BookOpenIcon aria-hidden="true" className="size-4" />
-							)}
-							<span>{calculusBusy ? "正在载入…" : "载入内置导数课程"}</span>
-						</Button>
+						<BuiltinCoursePicker
+							placement="empty"
+							selectedPack={selectedBuiltinPack}
+							busy={builtinBusy}
+							onSelectPack={setSelectedBuiltinPack}
+							onStart={(pack) => void handleStartBuiltinCourse(pack)}
+						/>
 					</div>
 				</section>
 			) : (

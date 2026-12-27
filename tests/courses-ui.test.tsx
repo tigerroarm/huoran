@@ -1961,3 +1961,466 @@ describe("课程题目暂停展示与统计", () => {
 		assert.match(textOf("course-practice-prompt-q-b2"), /函数在一点的导数在图像上对应什么/);
 	});
 });
+
+async function pressKey(target: Element, key: string) {
+	const event = new dom.window.Event("keydown", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "key", { value: key });
+	await act(async () => {
+		target.dispatchEvent(event);
+		await flush();
+	});
+}
+
+async function dispatchFocusOut(target: Element, relatedTarget: Element | null) {
+	// React 19 的 onBlur 委托监听 focusout，并依据 relatedTarget 判断焦点是否离开容器。
+	const event = new dom.window.Event("focusout", { bubbles: true, cancelable: false });
+	Object.defineProperty(event, "relatedTarget", { value: relatedTarget });
+	await act(async () => {
+		target.dispatchEvent(event);
+		await flush();
+	});
+}
+
+function makeBuiltinCourseFixture(
+	id: string,
+	title: string,
+	goal: string,
+	topicTitles: readonly [string, string, string, string],
+	archivedAt?: number,
+) {
+	const course = {
+		id,
+		title,
+		goal,
+		minutes: 25,
+		createdAt: Date.UTC(2026, 11, 27),
+		...(archivedAt !== undefined ? { archivedAt } : {}),
+	};
+	const topics: LearningTopic[] = topicTitles.map((topicTitle, index) => ({
+		id: `${id}-t${index + 1}`,
+		courseId: id,
+		title: topicTitle,
+		stage: "new",
+		attempts: 0,
+		independentCorrect: 0,
+		activeErrors: 0,
+		reason: "尚未作答。",
+		prerequisites: index > 0 ? [`${id}-t${index}`] : [],
+	}));
+	const questions = topics.flatMap((topic) =>
+		[1, 2, 3].map((qIndex) => ({
+			id: `${topic.id}-q${qIndex}`,
+			topicId: topic.id,
+			prompt: `${topic.title}练习题 ${qIndex}`,
+			options: ["选项 A", "选项 B", "选项 C", "选项 D"],
+			source: "course" as const,
+			hasHint: true,
+		})),
+	);
+	return { course, topics, questions };
+}
+
+describe("内置三门离线课程选择与载入契约", () => {
+	test("空态与有课态均支持切换并载入三门离线课（导数/欧姆定律/二分查找），切选不发请求且同页无重复入口", async () => {
+		const current = emptySnapshot();
+		const postCommands: Array<{ action: string; pack?: string }> = [];
+		let getCount = 0;
+
+		const fixtures = {
+			calculus: makeBuiltinCourseFixture(
+				"course-builtin-calc",
+				"高数导数入门",
+				"掌握导数定义与求导法则",
+				["平均速度与瞬时速度", "导数的定义", "链式法则", "隐函数求导"],
+			),
+			"ohms-law": makeBuiltinCourseFixture(
+				"course-builtin-ohm",
+				"物理 · 欧姆定律",
+				"理解电压、电流与定值电阻的关系",
+				["电压与电流", "欧姆定律公式", "I-U 图像斜率", "串联与分压应用"],
+			),
+			"binary-search": makeBuiltinCourseFixture(
+				"course-builtin-bs",
+				"编程 · 二分查找",
+				"掌握有序数组闭区间二分查找",
+				["有序性与单调排除", "闭区间中点更新", "循环终止与未命中", "边界与防死循环"],
+			),
+		} as const;
+
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") {
+				getCount += 1;
+				return Response.json(current);
+			}
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as { action: string; pack?: string };
+			postCommands.push(body);
+			if (body.action === "continue-course" && body.pack && body.pack in fixtures) {
+				const pack = body.pack as keyof typeof fixtures;
+				const fixture = fixtures[pack];
+				const existed = current.courses.some((item) => item.id === fixture.course.id);
+				if (!existed) {
+					current.courses.push(fixture.course);
+					current.topics.push(...fixture.topics);
+					current.questions.push(...fixture.questions);
+				}
+				return Response.json({
+					courseId: fixture.course.id,
+					courseState: existed ? "active" : "created",
+				});
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		await mountWorkspace();
+		assert.equal(getCount, 1);
+
+		// 空态：页面仅存在空态一处入口，顶部不出现重复入口；默认导数且按钮具备移动端 44px 触控高度。
+		assert.ok(queryTestId("course-empty-builtin-picker"));
+		assert.equal(queryTestId("course-header-builtin-picker"), null);
+		assert.equal(queryTestId("course-start-calculus-header"), null);
+		const emptyAction = byTestId<HTMLButtonElement>("course-empty-start-calculus");
+		const emptySwitcher = byTestId<HTMLButtonElement>("course-empty-builtin-switcher");
+		assert.equal(emptyAction.getAttribute("data-pack"), "calculus");
+		assert.match(emptyAction.textContent ?? "", /载入内置导数课程/);
+		assert.match(emptyAction.className, /min-h-11/);
+		assert.match(emptySwitcher.className, /min-h-11/);
+		assert.match(emptySwitcher.className, /min-w-11/);
+
+		// 展开空态选课菜单：展示三门课（每门 4 个知识点 · 12 题），仅切换选项绝不触发网络请求。
+		await click("course-empty-builtin-switcher");
+		assert.ok(queryTestId("course-empty-builtin-menu"));
+		for (const pack of ["calculus", "ohms-law", "binary-search"] as const) {
+			const option = byTestId(`course-builtin-option-${pack}`);
+			assert.match(option.textContent ?? "", /4 个知识点 · 12 题/);
+			assert.match(option.className, /min-h-11/);
+		}
+		assert.equal(byTestId("course-builtin-option-calculus").getAttribute("aria-checked"), "true");
+
+		await click("course-builtin-option-binary-search");
+		assert.equal(postCommands.length, 0, "切换选课绝不能提前发出 continue-course 请求");
+		assert.equal(getCount, 1, "切换选课绝不能触发额外快照请求");
+		assert.equal(queryTestId("course-empty-builtin-menu"), null);
+		assert.equal(emptyAction.getAttribute("data-pack"), "binary-search");
+		assert.match(emptyAction.textContent ?? "", /载入内置二分查找课程/);
+		assert.equal(document.activeElement, emptyAction, "选完课程后焦点应回到直接行动按钮");
+
+		await click("course-empty-builtin-switcher");
+		await click("course-builtin-option-ohms-law");
+		assert.equal(postCommands.length, 0);
+		assert.equal(emptyAction.getAttribute("data-pack"), "ohms-law");
+		assert.match(emptyAction.textContent ?? "", /载入内置欧姆定律课程/);
+
+		// 学生主动点击后才发送 ohms-law 请求，成功后切入有课态且空态入口消失、顶部仅留唯一入口。
+		await click("course-empty-start-calculus");
+		assert.deepEqual(postCommands, [{ action: "continue-course", pack: "ohms-law" }]);
+		assert.equal(byTestId("course-detail-title").textContent, "物理 · 欧姆定律");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-builtin-ohm");
+		assert.equal(queryTestId("course-empty-builtin-picker"), null);
+		assert.equal(queryTestId("course-empty-start-calculus"), null);
+		assert.equal(document.querySelectorAll('[data-testid="course-start-calculus-header"]').length, 1);
+
+		// 有课态：切到 binary-search（不请求）后再点击载入，随后切回 calculus 载入。
+		await click("course-header-builtin-switcher");
+		await click("course-builtin-option-binary-search");
+		assert.equal(postCommands.length, 1, "有课态切换选项同样不发网络请求");
+		assert.match(byTestId("course-start-calculus-header").textContent ?? "", /内置二分查找课程/);
+
+		await click("course-start-calculus-header");
+		assert.deepEqual(postCommands[1], { action: "continue-course", pack: "binary-search" });
+		assert.equal(byTestId("course-detail-title").textContent, "编程 · 二分查找");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-builtin-bs");
+
+		await click("course-header-builtin-switcher");
+		await click("course-builtin-option-calculus");
+		assert.equal(postCommands.length, 2);
+		assert.match(byTestId("course-start-calculus-header").textContent ?? "", /内置导数课程/);
+
+		await click("course-start-calculus-header");
+		assert.deepEqual(postCommands[2], { action: "continue-course", pack: "calculus" });
+		assert.equal(byTestId("course-detail-title").textContent, "高数导数入门");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-builtin-calc");
+		assert.equal(document.querySelectorAll('[data-testid^="course-item-"]').length, 3);
+	});
+
+	test("存在同名自建课程时按 courseId 精准定位内置课，且重复点击不创建副本、手工导入仍建新副本", async () => {
+		const snapshot = sampleSnapshot();
+		// 预置一门学生自建的同名课程，验证内置课载入不会按标题误匹配或覆盖用户课程。
+		snapshot.courses.push({
+			id: "course-user-ohm",
+			title: "欧姆定律",
+			goal: "用户自己整理的课堂笔记",
+			minutes: 20,
+			createdAt: Date.UTC(2026, 11, 12),
+		});
+		const postCommands: Array<{ action: string; pack?: unknown }> = [];
+		const builtinOhm = makeBuiltinCourseFixture(
+			"course-builtin-ohm",
+			"欧姆定律",
+			"掌握电压、电流与定值电阻关系",
+			["电压与电流", "欧姆定律", "图像斜率", "电路变化分析"],
+		);
+
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as { action: string; pack?: unknown };
+			postCommands.push(body);
+			if (body.action === "continue-course" && body.pack === "ohms-law") {
+				const existed = snapshot.courses.some((item) => item.id === builtinOhm.course.id);
+				if (!existed) {
+					snapshot.courses.push(builtinOhm.course);
+					snapshot.topics.push(...builtinOhm.topics);
+					snapshot.questions.push(...builtinOhm.questions);
+				}
+				return Response.json({
+					courseId: builtinOhm.course.id,
+					courseState: existed ? "active" : "created",
+				});
+			}
+			if (body.action === "import") {
+				snapshot.courses.push({
+					id: "course-imported-ohm-copy",
+					title: "欧姆定律",
+					goal: "手工导入的独立副本",
+					minutes: 25,
+					createdAt: Date.UTC(2026, 11, 27),
+				});
+				return Response.json({ courseId: "course-imported-ohm-copy" });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-user-ohm" });
+		assert.equal(byTestId("course-detail-goal").textContent, "用户自己整理的课堂笔记");
+
+		await click("course-header-builtin-switcher");
+		await click("course-builtin-option-ohms-law");
+		await click("course-start-calculus-header");
+
+		// 即使与自建课完全同名，也必须按后端返回的 courseId 精准切到内置课，保留自建课不变。
+		assert.deepEqual(postCommands[0], { action: "continue-course", pack: "ohms-law" });
+		assert.equal(byTestId("course-detail-title").textContent, "欧姆定律");
+		assert.equal(byTestId("course-detail-goal").textContent, "掌握电压、电流与定值电阻关系");
+		assert.equal(byTestId("course-item-course-builtin-ohm").getAttribute("aria-current"), "true");
+		assert.equal(byTestId("course-item-course-user-ohm").getAttribute("aria-current"), null);
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-builtin-ohm");
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已新建/);
+
+		// 再次点击内置欧姆定律返回 active，打开同一门内置课而不重复建第三份。
+		await click("course-start-calculus-header");
+		assert.match(byTestId("course-status-banner").textContent ?? "", /已在学/);
+		assert.equal(document.querySelectorAll('[data-testid^="course-item-"]').length, 4);
+
+		// 反例：通过导入课程包导入同名 JSON 仍走 import 并创建独立新副本。
+		await click("course-open-import");
+		await setInputValue(
+			"course-import-textarea",
+			JSON.stringify({ course: { title: "欧姆定律" }, topics: ["电阻与电流"] }),
+		);
+		await submitForm("course-import-form");
+		assert.equal(postCommands[2]?.action, "import");
+		assert.equal(byTestId("course-detail-goal").textContent, "手工导入的独立副本");
+		assert.equal(replacedUrls.at(-1), "/courses?id=course-imported-ohm-copy");
+		assert.equal(document.querySelectorAll('[data-testid^="course-item-"]').length, 5);
+	});
+
+	test("非导数内置课（二分查找）已归档时绝不自动恢复，选中并聚焦恢复按钮", async () => {
+		const snapshot = sampleSnapshot();
+		const archivedBs = makeBuiltinCourseFixture(
+			"course-builtin-bs",
+			"二分查找",
+			"掌握有序数组闭区间二分查找",
+			["有序性", "中点更新", "循环终止", "边界防错"],
+			Date.UTC(2026, 11, 24, 9, 0, 0),
+		);
+		snapshot.courses.push(archivedBs.course);
+		snapshot.topics.push(...archivedBs.topics);
+		snapshot.questions.push(...archivedBs.questions);
+
+		const postCommands: Array<{ action: string; pack?: string; courseId?: string; archived?: boolean }> = [];
+		const scrolledTargets: Element[] = [];
+		const originalScroll = dom.window.HTMLElement.prototype.scrollIntoView;
+		dom.window.HTMLElement.prototype.scrollIntoView = function (this: Element) {
+			scrolledTargets.push(this);
+		};
+
+		globalThis.fetch = async (input, init) => {
+			const url = String(input);
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			assert.equal(url, "/api/huoran/learning");
+			const body = JSON.parse(String(init?.body)) as {
+				action: string;
+				pack?: string;
+				courseId?: string;
+				archived?: boolean;
+			};
+			postCommands.push(body);
+			if (body.action === "continue-course" && body.pack === "binary-search") {
+				return Response.json({ courseId: "course-builtin-bs", courseState: "archived" });
+			}
+			if (body.action === "archive" && body.courseId === "course-builtin-bs" && body.archived === false) {
+				delete snapshot.courses.find((item) => item.id === "course-builtin-bs")!.archivedAt;
+				return Response.json({ courseId: "course-builtin-bs" });
+			}
+			return Response.json({ error: "unexpected" }, { status: 400 });
+		};
+
+		try {
+			await mountWorkspace({ initialCourseId: "course-a" });
+
+			await click("course-header-builtin-switcher");
+			await click("course-builtin-option-binary-search");
+			await click("course-start-calculus-header");
+
+			assert.deepEqual(postCommands, [{ action: "continue-course", pack: "binary-search" }]);
+			assert.equal(byTestId("course-detail-title").textContent, "二分查找");
+			assert.equal(replacedUrls.at(-1), "/courses?id=course-builtin-bs");
+			assert.match(byTestId("course-status-banner").textContent ?? "", /已归档/);
+			assert.match(byTestId("course-status-banner").textContent ?? "", /未自动恢复/);
+			const restoreBtn = byTestId<HTMLButtonElement>("course-detail-restore");
+			assert.equal(document.activeElement, restoreBtn, "归档内置课应直接聚焦恢复课程按钮");
+			assert.ok(
+				scrolledTargets.some(
+					(el) => el === queryTestId("course-archived-notice") || el === restoreBtn,
+				),
+			);
+
+			await click("course-detail-restore");
+			assert.deepEqual(postCommands[1], {
+				action: "archive",
+				courseId: "course-builtin-bs",
+				archived: false,
+			});
+			assert.equal(queryTestId("course-archived-notice"), null);
+			assert.equal(byTestId("course-item-course-builtin-bs").getAttribute("aria-current"), "true");
+		} finally {
+			dom.window.HTMLElement.prototype.scrollIntoView = originalScroll;
+		}
+	});
+
+	test("非导数内置课请求失败可重试、保留所选课程，且在途防双击并支持卸载中止", async () => {
+		const snapshot = sampleSnapshot();
+		const receivedPacks: string[] = [];
+		let capturedSignal: AbortSignal | undefined;
+		let resolvePending!: (response: Response) => void;
+		let mode: "server-error" | "pending" = "server-error";
+
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			const body = JSON.parse(String(init?.body)) as { action: string; pack?: string };
+			receivedPacks.push(body.pack ?? "");
+			capturedSignal = init?.signal ?? undefined;
+			if (mode === "server-error") {
+				return Response.json({ error: "欧姆定律课程包暂时不可用" }, { status: 503 });
+			}
+			return new Promise<Response>((resolve) => {
+				resolvePending = resolve;
+			});
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		await click("course-header-builtin-switcher");
+		await click("course-builtin-option-ohms-law");
+
+		// 失败后提示错误、保持原选中课程，且不重置所选离线课，方便学生直接重试。
+		await click("course-start-calculus-header");
+		assert.deepEqual(receivedPacks, ["ohms-law"]);
+		assert.match(byTestId("course-error-banner").textContent ?? "", /欧姆定律课程包暂时不可用/);
+		assert.equal(byTestId("course-detail-title").textContent, "线性代数基础");
+		assert.equal(byTestId("course-start-calculus-header").getAttribute("data-pack"), "ohms-law");
+
+		// 重试期间同步防双击锁生效，切换按钮也禁用，组件卸载时立即中止请求。
+		mode = "pending";
+		const actionBtn = byTestId<HTMLButtonElement>("course-start-calculus-header");
+		const switcherBtn = byTestId<HTMLButtonElement>("course-header-builtin-switcher");
+		await act(async () => {
+			actionBtn.click();
+			actionBtn.click();
+		});
+		assert.deepEqual(receivedPacks, ["ohms-law", "ohms-law"], "防双击：在途只允许一次请求");
+		assert.equal(actionBtn.disabled, true);
+		assert.equal(switcherBtn.disabled, true);
+		assert.equal(capturedSignal?.aborted, false);
+
+		await act(async () => {
+			root!.unmount();
+		});
+		root = undefined;
+		assert.equal(capturedSignal?.aborted, true, "卸载时应中止在途内置课请求");
+		resolvePending(Response.json({ courseId: "course-builtin-ohm", courseState: "created" }));
+		await flush();
+	});
+
+	test("选课菜单键盘导航、Esc 归还焦点与失焦关闭（容器内切焦不误关，外部失焦与点击关闭且不请求）", async () => {
+		const snapshot = sampleSnapshot();
+		const postCalls: unknown[] = [];
+		globalThis.fetch = async (_input, init) => {
+			if ((init?.method ?? "GET") === "GET") return Response.json(snapshot);
+			postCalls.push(JSON.parse(String(init?.body)));
+			return Response.json({ error: "不应发请求" }, { status: 400 });
+		};
+
+		await mountWorkspace({ initialCourseId: "course-a" });
+		const switcher = byTestId<HTMLButtonElement>("course-header-builtin-switcher");
+		const createBtn = byTestId<HTMLButtonElement>("course-open-create");
+
+		// 1. 触发按钮按 ArrowDown 展开并聚焦当前选项，ArrowDown / ArrowUp / Home / End 循环移动焦点。
+		await pressKey(switcher, "ArrowDown");
+		const menu = byTestId("course-header-builtin-menu");
+		assert.equal(switcher.getAttribute("aria-expanded"), "true");
+		assert.equal(document.activeElement, byTestId("course-builtin-option-calculus"));
+
+		await pressKey(menu, "ArrowDown");
+		assert.equal(document.activeElement, byTestId("course-builtin-option-ohms-law"));
+
+		await pressKey(menu, "End");
+		assert.equal(document.activeElement, byTestId("course-builtin-option-binary-search"));
+
+		await pressKey(menu, "Home");
+		assert.equal(document.activeElement, byTestId("course-builtin-option-calculus"));
+
+		await pressKey(menu, "ArrowUp");
+		assert.equal(document.activeElement, byTestId("course-builtin-option-binary-search"));
+
+		// 2. 容器内焦点转移（例如从触发按钮或菜单项移到另一个菜单项）绝不误关菜单。
+		await dispatchFocusOut(
+			byTestId("course-builtin-option-binary-search"),
+			byTestId("course-builtin-option-ohms-law"),
+		);
+		assert.ok(queryTestId("course-header-builtin-menu"), "焦点仍在选课容器内时不得误关菜单");
+
+		// 3. Esc 关闭菜单并归还焦点到切换按钮，不改变当前选项。
+		await pressKey(menu, "Escape");
+		assert.equal(queryTestId("course-header-builtin-menu"), null);
+		assert.equal(switcher.getAttribute("aria-expanded"), "false");
+		assert.equal(document.activeElement, switcher, "按 Esc 关闭后焦点应归还切换触发按钮");
+		assert.equal(byTestId("course-start-calculus-header").getAttribute("data-pack"), "calculus");
+
+		// 4. 失焦到外部元素（如新建课程按钮）时关闭菜单，且不抢走外部焦点。
+		await click("course-header-builtin-switcher");
+		assert.ok(queryTestId("course-header-builtin-menu"));
+		createBtn.focus();
+		await dispatchFocusOut(byTestId("course-builtin-option-calculus"), createBtn);
+		assert.equal(queryTestId("course-header-builtin-menu"), null, "焦点移出容器后菜单应关闭");
+		assert.equal(switcher.getAttribute("aria-expanded"), "false");
+		assert.equal(document.activeElement, createBtn, "失焦关闭菜单不得强行夺回焦点");
+
+		// 5. 失焦到空白（relatedTarget=null）或外部点击也会关闭菜单。
+		await click("course-header-builtin-switcher");
+		assert.ok(queryTestId("course-header-builtin-menu"));
+		await dispatchFocusOut(byTestId("course-builtin-option-calculus"), null);
+		assert.equal(queryTestId("course-header-builtin-menu"), null);
+
+		await click("course-header-builtin-switcher");
+		assert.ok(queryTestId("course-header-builtin-menu"));
+		await act(async () => {
+			document.body.dispatchEvent(new dom.window.Event("mousedown", { bubbles: true }));
+			await flush();
+		});
+		assert.equal(queryTestId("course-header-builtin-menu"), null);
+		assert.equal(postCalls.length, 0, "键盘导航、Esc、失焦与外部点击全程不发网络请求");
+	});
+});
