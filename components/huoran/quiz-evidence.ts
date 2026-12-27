@@ -32,8 +32,8 @@ export interface ChatQuizTarget {
 export type QuizEvidenceTarget = HandbookQuizTarget | ChatQuizTarget;
 
 export type QuizEvidenceRequest =
-	| (HandbookQuizTarget & { choice: number | null; reasoning?: string })
-	| (ChatQuizTarget & { choice: number | null; reasoning?: string });
+	| (HandbookQuizTarget & { choice: number | null; reasoning?: string; guessed?: boolean })
+	| (ChatQuizTarget & { choice: number | null; reasoning?: string; guessed?: boolean });
 
 export type QuizEvidenceOutcome =
 	| { status: "graded"; attempt: GradedAttempt }
@@ -138,19 +138,23 @@ export function buildChatQuizTarget(
 }
 
 /**
- * 构造白名单请求体：只传定位字段、choice（0 起整数或 null）和可选 reasoning，
+ * 构造白名单请求体：只传定位字段、choice（0 起整数或 null）、可选思路和猜测标记，
  * 绝不随请求附带 answer / correct / assistance 等服务端真值字段。
  */
 export function buildQuizEvidencePayload(
 	target: QuizEvidenceTarget,
 	choice: number | null,
 	reasoning?: string,
+	guessed = false,
 ): QuizEvidenceRequest {
 	if (choice !== null && (!Number.isInteger(choice) || choice < 0)) {
 		throw new RangeError("choice 必须为 null 或 0 起的非负整数");
 	}
 	const trimmedReasoning = choice !== null && typeof reasoning === "string" ? reasoning.trim() : "";
-	const reasoningField = trimmedReasoning ? { reasoning: trimmedReasoning } : {};
+	const details = {
+		...(trimmedReasoning && { reasoning: trimmedReasoning }),
+		...(choice !== null && guessed && { guessed: true }),
+	};
 	if (target.source === "handbook") {
 		return {
 			source: "handbook",
@@ -158,7 +162,7 @@ export function buildQuizEvidencePayload(
 			chapterId: target.chapterId,
 			blockId: target.blockId,
 			choice,
-			...reasoningField,
+			...details,
 		};
 	}
 	return {
@@ -167,7 +171,7 @@ export function buildQuizEvidencePayload(
 		toolCallId: target.toolCallId,
 		blockIndex: target.blockIndex,
 		choice,
-		...reasoningField,
+		...details,
 	};
 }
 
@@ -190,7 +194,8 @@ export function isGradedAttempt(value: unknown): value is GradedAttempt {
 		&& Number.isInteger(item.answer)
 		&& item.answer >= 0
 		&& typeof item.correct === "boolean"
-		&& (item.assistance === "none" || item.assistance === "hint" || item.assistance === "solution" || item.assistance === "repeat")
+		&& (item.guessed === undefined || typeof item.guessed === "boolean")
+		&& (item.assistance === "none" || item.assistance === "hint" || item.assistance === "solution" || item.assistance === "repeat" || item.assistance === "guess")
 		&& (item.kind === "practice" || item.kind === "variant" || item.kind === "review")
 		&& typeof item.explanation === "string"
 	);
@@ -290,6 +295,14 @@ export function classifyAttemptFeedback(
 			countsAsIndependent: false,
 		};
 	}
+	if (attempt.guessed || attempt.assistance === "guess") {
+		return {
+			tone: "guided",
+			badge: "猜对了",
+			summary: "本次照常计分，不算独立答对。对照解析，看看自己能不能说出理由。",
+			countsAsIndependent: false,
+		};
+	}
 	if (attempt.assistance === "solution" || options?.viewedSolutionBeforeSubmit) {
 		return {
 			tone: "guided",
@@ -377,6 +390,8 @@ export function resolveQuizRetryAction(input: {
 export interface QuizEvidenceController {
 	selectedIndex: number | null;
 	reasoning: string;
+	guessed: boolean;
+	setGuessed: (value: boolean) => void;
 	submitting: boolean;
 	viewingRequest: boolean;
 	busy: boolean;
@@ -415,6 +430,7 @@ export function useQuizEvidenceController(params: {
 	const { contextKey, target, optionCount } = params;
 	const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 	const [reasoning, setReasoningState] = useState("");
+	const [guessed, setGuessed] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [viewingRequest, setViewingRequest] = useState(false);
 	const [attempt, setAttempt] = useState<GradedAttempt | null>(null);
@@ -444,6 +460,7 @@ export function useQuizEvidenceController(params: {
 			viewedSolutionRef.current = false;
 			setSelectedIndex(null);
 			setReasoningState("");
+			setGuessed(false);
 			setSubmitting(false);
 			setViewingRequest(false);
 			setAttempt(null);
@@ -509,20 +526,20 @@ export function useQuizEvidenceController(params: {
 		setSubmitError(null);
 
 		try {
-			const payload = buildQuizEvidencePayload(target, submittedChoice, reasoning);
+			const payload = buildQuizEvidencePayload(target, submittedChoice, reasoning, guessed);
 			const outcome = await submitQuizEvidence(payload, { signal: controller.signal });
 			if (seq !== requestSeqRef.current) return;
 
 			if (outcome.status === "aborted") return;
 			if (outcome.status === "graded") {
 				// 返回记录与本次选择不一致时，绝不把旧成绩展示成新结果；转为原题重练提示。
-				if (outcome.attempt.choice !== submittedChoice) {
+				if (outcome.attempt.choice !== submittedChoice || !!outcome.attempt.guessed !== guessed) {
 					setAttempt(null);
 					setAttemptViewedBeforeSubmit(false);
 					setUngraded(false);
 					conflictQuestionIdRef.current = outcome.attempt.questionId;
 					setConflictQuestionId(outcome.attempt.questionId);
-					setSubmitError("这道题此前已按其他选项提交过，请到复习页重做原题。");
+					setSubmitError("这道题已有不同的提交记录，请到复习页重做原题。");
 					return;
 				}
 				viewedSolutionRef.current = true;
@@ -566,7 +583,7 @@ export function useQuizEvidenceController(params: {
 				setSubmitting(false);
 			}
 		}
-	}, [optionCount, reasoning, selectedIndex, target]);
+	}, [optionCount, reasoning, guessed, selectedIndex, target]);
 
 	const toggleExplanation = useCallback(async () => {
 		if (explanationOpen) {
@@ -641,6 +658,7 @@ export function useQuizEvidenceController(params: {
 		// 重置当前作答视图，但保留 viewedSolution / viewedRecorded，确保再次重试绝不标为独立答对。
 		setSelectedIndex(null);
 		setReasoningState("");
+		setGuessed(false);
 		setAttempt(null);
 		setUngraded(false);
 		setSubmitError(null);
@@ -662,6 +680,8 @@ export function useQuizEvidenceController(params: {
 	return {
 		selectedIndex,
 		reasoning,
+		guessed,
+		setGuessed,
 		submitting,
 		viewingRequest,
 		busy: submitting || viewingRequest,

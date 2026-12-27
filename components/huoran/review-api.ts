@@ -226,6 +226,7 @@ export async function saveLearningExamAnswer(
 		questionId: string;
 		choice: number;
 		reasoning?: string;
+		guessed?: boolean;
 		expectedQuestionCount?: number;
 	},
 	fetchImpl: typeof fetch = fetch,
@@ -236,6 +237,7 @@ export async function saveLearningExamAnswer(
 		questionId: input.questionId,
 		choice: input.choice,
 		...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
+		...(input.guessed && { guessed: true }),
 		...(input.expectedQuestionCount !== undefined
 			? { expectedQuestionCount: input.expectedQuestionCount }
 			: {}),

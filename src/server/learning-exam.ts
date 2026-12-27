@@ -22,6 +22,7 @@ function examView(exam: LearningExam): LearningExam {
 		answers: exam.answers.map(answer => ({
 			questionId: answer.questionId,
 			choice: answer.choice,
+			...(answer.guessed && { guessed: true }),
 			...(answer.reasoning !== undefined ? { reasoning: answer.reasoning } : {}),
 		})),
 	};
@@ -91,7 +92,7 @@ export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput, now:
 	const reasoning = input.reasoning?.trim() || undefined;
 	const existing = exam.answers.find(answer => answer.questionId === input.questionId);
 	if (existing) {
-		if (existing.choice === input.choice && existing.reasoning === reasoning) return examResult(exam);
+		if (existing.choice === input.choice && existing.reasoning === reasoning && !!existing.guessed === !!input.guessed) return examResult(exam);
 		throw new LearningError("这道题已经锁定，不能修改作答。", 409);
 	}
 	const updated: StoredExam = {
@@ -99,6 +100,7 @@ export function saveExamAnswer(store: LearningLedger, input: ExamSaveInput, now:
 		answers: [...exam.answers, {
 			questionId: input.questionId,
 			choice: input.choice,
+			...(input.guessed && { guessed: true }),
 			lockedAt: now,
 			assistance: inheritedAssistance(store, question, now),
 			...(reasoning !== undefined ? { reasoning } : {}),

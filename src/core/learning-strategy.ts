@@ -74,6 +74,7 @@ export class LearningAccumulator {
 	#lastAt: number | undefined;
 	#lastCorrect: boolean | undefined;
 	#lastAssistance: GradedAttempt["assistance"] | undefined;
+	#lastGuessed = false;
 	#lastIndependentAt: number | undefined;
 	#transferAt: number | undefined;
 	readonly #openErrors = new Set<string>();
@@ -115,6 +116,7 @@ export class LearningAccumulator {
 		this.#lastAt = attempt.at;
 		this.#lastCorrect = attempt.correct;
 		this.#lastAssistance = attempt.assistance;
+		this.#lastGuessed = !!attempt.guessed || attempt.assistance === "guess";
 		const independent = attempt.correct && attempt.assistance === "none";
 		if (!attempt.correct) {
 			this.#openErrors.add(attempt.questionId);
@@ -124,6 +126,11 @@ export class LearningAccumulator {
 			this.#masteredAt = undefined;
 			// 失误回退：有学习基础退到“引导下完成”，否则只算“开始理解”。
 			this.#stage = this.#hadCorrect ? "guided" : "exploring";
+			return;
+		}
+		// 猜对只影响卷面分。保留过去的独立证据，但首次猜中也不算在引导下完成。
+		if (this.#lastGuessed) {
+			if (this.#stage === "new") this.#stage = "exploring";
 			return;
 		}
 		this.#hadCorrect = true;
@@ -171,6 +178,7 @@ export class LearningAccumulator {
 			reason = "还没有作答记录，尚未开始学习";
 		} else if (this.#stage === "mastered") {
 			reason = "已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握";
+			if (this.#lastGuessed) reason += "。最近一次是猜对的，原复习安排保留";
 		} else {
 			const parts: string[] = [];
 			if (activeErrors > 0) parts.push(`有 ${activeErrors} 道错题待独立订正`);
@@ -193,7 +201,9 @@ export class LearningAccumulator {
 			} else {
 				parts.push("已开始作答，尚未通过检查");
 			}
-			if (this.#lastCorrect && this.#lastAssistance === "repeat") {
+			if (this.#lastCorrect && this.#lastGuessed) {
+				parts.push("最近一次是猜对的，不计入独立答对");
+			} else if (this.#lastCorrect && this.#lastAssistance === "repeat") {
 				parts.push("24 小时内重做同题，不计入独立证据");
 			} else if (this.#lastCorrect && this.#lastAssistance !== "none") {
 				parts.push("最近一次使用了提示或答案，不计入独立证据");

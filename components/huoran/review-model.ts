@@ -151,7 +151,13 @@ export const ASSISTANCE_LABEL: Record<GradedAttempt["assistance"], string> = {
 	hint: "使用过提示",
 	solution: "查看过解法",
 	repeat: "24 小时内重做",
+	guess: "猜的",
 };
+
+export function attemptLabel(attempt: GradedAttempt, assistance = attempt.assistance): string {
+	if (!attempt.guessed || assistance === "guess") return ASSISTANCE_LABEL[assistance];
+	return assistance === "none" ? ASSISTANCE_LABEL.guess : ASSISTANCE_LABEL[assistance] + " · 猜的";
+}
 
 /** 模拟考试始终绑定一门具体课程；显式指定但已归档/不存在的课程不得静默回退到另一门课开考。 */
 export function resolveExamCourseId(snapshot: ReviewSnapshot, courseId: string): string | undefined {

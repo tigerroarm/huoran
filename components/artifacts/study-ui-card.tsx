@@ -38,6 +38,7 @@ import {
 	resolveRealChatId,
 	useQuizEvidenceController,
 } from "@/components/huoran/quiz-evidence";
+import { GuessCheckbox } from "@/components/huoran/guess-checkbox";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -588,6 +589,9 @@ function QuizBlock({
 							placeholder="写一句判断理由（选填），提交后便于复盘"
 							className="min-h-11 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--accent-primary)] disabled:opacity-60 sm:min-h-9"
 						/>
+						{!quiz.attempt && !quiz.offlineOnly && !quiz.conflictLocked && !quiz.ungraded && (
+							<GuessCheckbox checked={quiz.guessed} disabled={quiz.busy} onChange={quiz.setGuessed} />
+						)}
 					</div>
 				)}
 

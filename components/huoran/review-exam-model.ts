@@ -12,6 +12,7 @@ export type LearningExamAnswer = LearningExam["answers"][number];
 export interface ExamDraft {
 	choice: number | null;
 	reasoning: string;
+	guessed?: boolean;
 }
 
 /** 跨窗口 409 同步后，若某题已在别处锁定或交卷，则保留本窗口未提交原草稿供学生主动核对。 */
@@ -267,7 +268,7 @@ export function hasMissingExamQuestions(
 /** 判断某题是否存在学生已输入但尚未提交的选择或思路。 */
 export function hasExamDraftContent(draft: ExamDraft | undefined): boolean {
 	if (!draft) return false;
-	return draft.choice !== null || draft.reasoning.trim().length > 0;
+	return draft.choice !== null || draft.reasoning.trim().length > 0 || !!draft.guessed;
 }
 
 /**
@@ -290,13 +291,13 @@ export function countPendingExamQuestions(
 
 function isDraftConflictingWithRecorded(
 	draft: ExamDraft,
-	recorded: { choice: number; reasoning?: string },
+	recorded: { choice: number; reasoning?: string; guessed?: boolean },
 ): boolean {
 	const localReasoning = draft.reasoning.trim();
 	const serverReasoning = (recorded.reasoning ?? "").trim();
 	const choiceDiffers = draft.choice !== null && draft.choice !== recorded.choice;
 	const reasoningDiffers = localReasoning.length > 0 && localReasoning !== serverReasoning;
-	return choiceDiffers || reasoningDiffers;
+	return choiceDiffers || reasoningDiffers || !!draft.guessed !== !!recorded.guessed;
 }
 
 /**
@@ -332,6 +333,7 @@ export function reconcileExamDrafts(
 		const normalizedDraft: ExamDraft = {
 			choice: draft.choice,
 			reasoning: draft.reasoning,
+			...(draft.guessed && { guessed: true }),
 		};
 		const recorded = attemptsByQuestionId.get(questionId) ?? answersByQuestionId.get(questionId);
 		if (submitted) {

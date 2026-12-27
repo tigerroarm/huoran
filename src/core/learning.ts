@@ -18,7 +18,7 @@ export interface LearningExam {
 	courseId: string;
 	startedAt: number;
 	questionIds: string[];
-	answers: { questionId: string; choice: number; reasoning?: string }[];
+	answers: { questionId: string; choice: number; reasoning?: string; guessed?: boolean }[];
 	submittedAt?: number;
 	attempts?: GradedAttempt[];
 }
@@ -110,7 +110,10 @@ export interface GradedAttempt {
 	choice: number;
 	answer: number;
 	correct: boolean;
-	assistance: "none" | "hint" | "solution" | "repeat";
+	/** 无其他帮助时猜测记为 guess，确保只读取索引的排课和统计也能排除。 */
+	assistance: "none" | "hint" | "solution" | "repeat" | "guess";
+	/** 学生提交前主动标记，可与看过解法、提示或重做并存。 */
+	guessed?: boolean;
 	kind: "practice" | "variant" | "review";
 	reasoning?: string;
 	explanation: string;
@@ -203,13 +206,13 @@ export type LearningCommand =
 	| { action: "start"; questionId: string }
 	| { action: "hint" | "solution"; sessionId: string }
 	| { action: "reference"; sessionId: string }
-	| { action: "answer"; sessionId: string; choice: number; reasoning?: string }
+	| { action: "answer"; sessionId: string; choice: number; reasoning?: string; guessed?: boolean }
 	| { action: "understood"; topicId: string }
 	| { action: "generate"; topicId: string; variantOf?: string; selfCheckAttemptId?: string }
 	| { action: "import"; pack: unknown }
 	| { action: "continue-course"; pack: LearningBuiltinPack }
 	| { action: "exam-start"; courseId: string }
-	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string; expectedQuestionCount?: number }
+	| { action: "exam-save"; examId: string; questionId: string; choice: number; reasoning?: string; guessed?: boolean; expectedQuestionCount?: number }
 	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
 	| { action: "exam-refresh"; examId: string }
 	| { action: "exam-get"; examId: string; openReport?: true }

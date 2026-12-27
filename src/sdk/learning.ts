@@ -70,6 +70,7 @@ export interface WeeklyMasteryQuery extends LearningRequestOptions {
 
 export interface LearningAnswerOptions extends LearningRequestOptions {
 	reasoning?: string;
+	guessed?: boolean;
 }
 
 export interface LearningGenerateOptions extends LearningRequestOptions {
@@ -81,6 +82,7 @@ export interface LearningExamAnswerInput {
 	questionId: string;
 	choice: number;
 	reasoning?: string;
+	guessed?: boolean;
 	/** 当前窗口看到的题目数量；与试卷不一致时服务端返回 409 exam_changed。 */
 	expectedQuestionCount?: number;
 }
@@ -500,6 +502,7 @@ export class LearningClient {
 			sessionId,
 			choice,
 			...(options.reasoning !== undefined && { reasoning: options.reasoning }),
+			...(options.guessed !== undefined && { guessed: options.guessed }),
 		}, options);
 	}
 
@@ -526,6 +529,7 @@ export class LearningClient {
 			questionId: input.questionId,
 			choice: input.choice,
 			...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+			...(input.guessed !== undefined && { guessed: input.guessed }),
 			...(input.expectedQuestionCount !== undefined && { expectedQuestionCount: input.expectedQuestionCount }),
 		}, options);
 	}

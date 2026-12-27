@@ -33,7 +33,7 @@ import {
 	submitLearningExam,
 } from "./review-api";
 import {
-	ASSISTANCE_LABEL,
+	attemptLabel,
 	QUESTION_SOURCE_LABEL,
 	TASK_KIND_LABEL,
 	buildExamQueue,
@@ -75,6 +75,7 @@ import {
 	parseReasoningReview,
 	type ReasoningReviewJudgment,
 } from "./reasoning-review";
+import { GuessCheckbox } from "./guess-checkbox";
 
 export interface ReviewExamProps {
 	snapshot: ReviewSnapshot;
@@ -736,6 +737,11 @@ export function ReviewExam({
 		updateDraft(currentQuestion.id, { reasoning: value });
 	};
 
+	const handleChangeGuess = (guessed: boolean) => {
+		if (!currentQuestion || currentAnswer || saving || submitting || refreshing || examConflict?.reloading) return;
+		updateDraft(currentQuestion.id, { guessed });
+	};
+
 	const handleRefreshExam = async () => {
 		const activeExam = examRef.current;
 		if (!activeExam || activeExam.submittedAt !== undefined || activeExam.answers.length > 0) return;
@@ -879,6 +885,12 @@ export function ReviewExam({
 		}
 		const savedChoice = selectedChoice;
 		const trimmedReasoning = reasoningValue.trim();
+		const savedAnswer: LearningExamAnswer = {
+			questionId: question.id,
+			choice: savedChoice,
+			...(trimmedReasoning ? { reasoning: trimmedReasoning } : {}),
+			...(currentDraft.guessed && { guessed: true }),
+		};
 		const epoch = epochRef.current;
 		const seq = ++saveSeqRef.current;
 		savingRef.current = true;
@@ -888,9 +900,7 @@ export function ReviewExam({
 			const result = await saveLearningExamAnswer(
 				{
 					examId: activeExam.id,
-					questionId: question.id,
-					choice: savedChoice,
-					...(trimmedReasoning ? { reasoning: trimmedReasoning } : {}),
+					...savedAnswer,
 					expectedQuestionCount: activeExam.questionIds.length,
 				},
 				fetchImpl,
@@ -898,11 +908,6 @@ export function ReviewExam({
 			if (epoch !== epochRef.current || seq !== saveSeqRef.current) return;
 			const latestExam = examRef.current;
 			if (!latestExam || latestExam.id !== activeExam.id) return;
-			const savedAnswer: LearningExamAnswer = {
-				questionId: question.id,
-				choice: savedChoice,
-				...(trimmedReasoning ? { reasoning: trimmedReasoning } : {}),
-			};
 			const nextExam = mergeSavedExamAnswer(latestExam, result.exam, savedAnswer);
 			examRef.current = nextExam;
 			setExamState(nextExam);
@@ -1595,6 +1600,8 @@ export function ReviewExam({
 							reason={currentItem.reason}
 							selectedChoice={selectedChoice}
 							reasoning={reasoningValue}
+							guessed={!!currentDraft.guessed}
+							onChangeGuess={handleChangeGuess}
 							saving={saving}
 							errorMessage={currentSaveError}
 							lockedAnswer={currentAnswer}
@@ -1849,6 +1856,8 @@ function ExamQuestionCard({
 	reason,
 	selectedChoice,
 	reasoning,
+	guessed,
+	onChangeGuess,
 	saving,
 	errorMessage,
 	lockedAnswer,
@@ -1871,6 +1880,8 @@ function ExamQuestionCard({
 	reason: string;
 	selectedChoice: number | null;
 	reasoning: string;
+	guessed: boolean;
+	onChangeGuess: (guessed: boolean) => void;
 	saving: boolean;
 	errorMessage: string | null;
 	lockedAnswer?: LearningExamAnswer;
@@ -1995,6 +2006,10 @@ function ExamQuestionCard({
 				</div>
 			)}
 
+			{!locked && (
+				<GuessCheckbox checked={guessed} onChange={onChangeGuess} disabled={saving || submitting || interactionBusy} />
+			)}
+
 			{preservedDraft && (
 				<section
 					data-testid="exam-preserved-draft"
@@ -2062,7 +2077,7 @@ function ExamQuestionCard({
 							<span className="font-mono font-semibold text-[var(--text-primary)]">
 								{formatOptionLetter(answerChoice ?? 0)}
 							</span>
-							）已保存并锁定，交卷后统一公布正误与解析。
+							）已保存并锁定。{lockedAnswer?.guessed && "已标记为猜测。"}交卷后统一公布正误与解析。
 						</span>
 					</div>
 					<Button
@@ -2105,6 +2120,7 @@ function ExamPreservedDraftContent({
 					</dd>
 				</div>
 			)}
+			{draft.guessed && <p className="text-sm text-[var(--text-secondary)]">这题是猜的</p>}
 			{draft.reasoning.trim().length > 0 && (
 				<div>
 					<dt className="text-xs font-medium text-[var(--text-muted)]">原思路</dt>
@@ -2151,6 +2167,7 @@ function ExamReportPanel({
 	onReviewJudgment: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }) {
 	const pausedCount = queue.filter((item) => item.question && pausedQuestionIds.has(item.question.id)).length;
+	const guessedCorrect = Object.values(recordsByKey).filter(({ attempt }) => attempt.correct && attempt.guessed).length;
 	return (
 		<section
 			data-testid="exam-report-panel"
@@ -2173,6 +2190,9 @@ function ExamReportPanel({
 						</span>
 						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
 					</p>
+					{guessedCorrect > 0 && (
+						<p className="mt-1 text-sm text-[var(--text-secondary)]">其中猜对 {guessedCorrect} 题，已计入成绩，尚需独立验证。</p>
+					)}
 					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
 						看过本报告后，24 小时内重做本卷已答题不算独立作答；错题复做或重新开考不受影响。
 					</p>
@@ -2306,7 +2326,7 @@ function ExamReportPanel({
 												<PlainMathText text={item.question.options[attempt.choice]!} />
 											</>
 										)}
-										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
+										<span className="text-[var(--text-muted)]"> · {attemptLabel(attempt)}</span>
 									</p>
 									<p>
 										{referenceDisputed ? "题库答案：" : "正确答案："}

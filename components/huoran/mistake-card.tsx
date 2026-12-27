@@ -25,7 +25,7 @@ import type { GradedAttempt, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
 import { readMaterialRef } from "./material-types";
-import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
+import { attemptLabel, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 import {
 	REASONING_REVIEW_JUDGMENT_LABEL,
@@ -355,7 +355,9 @@ export function MistakeCard({
 					data-testid={`mistake-helped-note-${question.id}`}
 					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
 				>
-					这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。
+					{mistake.history.some(entry => entry.guessed && entry.correct && entry.at > attempt.at)
+						? "猜对还不算订正，间隔 24 小时后再独立做一次。"
+						: "这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。"}
 				</p>
 			)}
 
@@ -539,7 +541,7 @@ export function MistakeCard({
 								</>
 							)}
 							<span className="ml-2 text-xs text-[var(--text-muted)]">
-								（{ASSISTANCE_LABEL[attempt.assistance]}）
+								（{attemptLabel(attempt)}）
 							</span>
 						</p>
 						<p className="mt-1 leading-relaxed text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
@@ -656,7 +658,7 @@ export function MistakeCard({
 													</span>
 												)}
 												<span className="text-[var(--text-secondary)]">{ATTEMPT_KIND_LABEL[entry.kind]}</span>
-												<span className="text-[var(--text-muted)]">· {ASSISTANCE_LABEL[entry.assistance]}</span>
+												<span className="text-[var(--text-muted)]">· {attemptLabel(entry)}</span>
 											</div>
 											<span className="lh-tabular font-mono text-[var(--text-muted)]">
 												{formatTimestamp(entry.at)}
