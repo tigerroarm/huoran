@@ -16,8 +16,10 @@ export type StoredSession = {
 	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
 	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
 	batch?: string;
-	/** 本次未交卷会话内主动查看过提示或解答；缺省的旧会话按保守保留处理。 */
+	/** 本次未交卷会话内主动查看过提示或解答；推导/继承值必须为 false，缺省的旧会话按保守保留处理。 */
 	viewed?: boolean;
+	/** 学生最近一次明确查看提示、解答或原文的时间；跨卡/考试只按此时间继承 24h，旧档缺省回退 started。 */
+	viewedAt?: number;
 };
 /** 锁定时的证据只在服务端保存，公开试卷不暴露辅助情况。 */
 export type StoredExam = Omit<LearningExam, "answers"> & {

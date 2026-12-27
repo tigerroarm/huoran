@@ -45,12 +45,26 @@ function equivalentQuestionIds(question: StoredQuestion, keys: EvidenceKeys): st
 	return ids;
 }
 
-/** 未交卷会话中主动看过的提示/解答不随 24h 过期；跨卡片同内容也不能洗成独立作答。 */
+/** 显式查看时间独立于会话最后打开时间；旧档缺少该字段时回退到旧行为记录的 started。 */
+function sessionViewTime(session: StoredSession): number {
+	const viewedAt = session.viewedAt;
+	return typeof viewedAt === "number" && Number.isFinite(viewedAt) ? viewedAt : session.started;
+}
+
+/**
+ * 同一等价卡片/模拟考只从学生真实查看时起继承 24h。
+ * 未交卷会话的长期显式辅助只属于本题会话，不能把其它卡片永久锁死；未来记录不能倒灌进过去。
+ */
 function openExplicitAssistance(store: LearningLedger, ids: readonly string[], now: number): GradedAttempt["assistance"] {
 	let assistance: GradedAttempt["assistance"] = "none";
 	for (const id of ids) {
 		const pending = store.openSession(id);
-		if (pending && pending.started <= now) assistance = strongestAssistance(assistance, sessionExplicitAssistance(pending));
+		if (!pending || pending.started > now) continue;
+		const explicit = sessionExplicitAssistance(pending);
+		if (explicit === "none") continue;
+		const viewedAt = sessionViewTime(pending);
+		if (viewedAt > now || now - viewedAt >= DAY_MS) continue;
+		assistance = strongestAssistance(assistance, explicit);
 	}
 	return assistance;
 }
@@ -83,7 +97,7 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 	return assistance;
 }
 
-/** 会话内主动看过的提示或解答不随等待时间失效；其余推导值须按当刻证据重判。 */
+/** 仅本会话学生主动看过的提示或解答长期保留；推导/继承值（viewed=false）必须按当刻证据重判。 */
 function sessionExplicitAssistance(session: StoredSession): GradedAttempt["assistance"] {
 	if (session.viewed === false) return "none";
 	return session.assistance === "hint" || session.assistance === "solution" ? session.assistance : "none";
@@ -99,13 +113,12 @@ function effectiveSessionAssistance(store: LearningLedger, question: StoredQuest
 	return strongestAssistance(explicit, recentAssistance(store, question, now, history, evidenceKeys));
 }
 
-/** 交卷判分前继承同一题仍有效的提示、看答案或近期练过证据，不能借模拟考洗成独立作答。 */
+/** 交卷判分前继承同内容 24h 内仍有效的提示、看答案、查看或近期练过证据，不能借模拟考洗成独立作答。 */
 export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number,
 	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
 	const keys = store.topicEvidenceKeys(question.topicId);
 	let assistance = recentAssistance(store, question, now, history, keys);
 	const pending = openExplicitAssistance(store, equivalentQuestionIds(question, keys), now);
-	// 未提交会话中的明确辅助不因超过 24h 失效；未来才产生的会话不能倒灌进过去。
 	assistance = strongestAssistance(assistance, pending);
 	return assistance;
 }
@@ -122,17 +135,23 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 		store.saveSession(updated);
 		return updated;
 	}
-	// 逾期的纯历史推导标记可以到期；但本次会话明确看过的提示/解答必须带入新的未交卷会话。
-	const equivalentExplicit = openExplicitAssistance(store, equivalentQuestionIds(question, keys), now);
-	const explicit = strongestAssistance(
-		pending && pending.started <= now ? sessionExplicitAssistance(pending) : "none",
-		equivalentExplicit,
+	// 逾期的纯历史推导标记可以到期；本题会话明确看过的提示/解答必须带入新会话且保留原查看时间。
+	// 跨卡片继承只作为推导辅助，不能写成 viewed=true，否则会永久锁死其它卡片。
+	const ownExplicit = pending && pending.started <= now ? sessionExplicitAssistance(pending) : "none";
+	const assistance = strongestAssistance(
+		strongestAssistance(ownExplicit, openExplicitAssistance(store, equivalentQuestionIds(question, keys), now)),
+		recentAssistance(store, question, now, undefined, keys),
 	);
-	const assistance = strongestAssistance(explicit, recentAssistance(store, question, now, undefined, keys));
 	if (pending) store.expire(pending.id);
+	let viewedAt: number | undefined;
+	if (pending && ownExplicit !== "none") {
+		const previousViewAt = sessionViewTime(pending);
+		viewedAt = previousViewAt <= now ? previousViewAt : pending.started;
+	}
 	const session: StoredSession = {
 		id: randomUUID(), questionId: question.id, started: now, assistance,
-		viewed: explicit !== "none",
+		viewed: ownExplicit !== "none",
+		...(viewedAt !== undefined ? { viewedAt } : {}),
 	};
 	store.saveSession(session);
 	return session;
@@ -141,21 +160,24 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
 	assertQuestionActive(question);
 	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");
-	// 重新点提示不能把已展示的解答降为轻提示。按最近一次查看时间重新计时。
-	const prior = effectiveSessionAssistance(store, question, session, now);
-	const assistance = action === "solution" || prior === "solution" ? "solution" : "hint";
-	store.saveSession({ ...session, started: now, assistance, viewed: true });
+	// 只有本会话本人明确看过的解答才长期保留；继承的解答不能把点提示误写成永久解答。
+	const ownSolution = sessionExplicitAssistance(session) === "solution";
+	const assistance = action === "solution" || ownSolution ? "solution" : "hint";
+	// 重新点提示不续期已展示过的解答查看时间；真正查看解答或提示时按当前时刻记录。
+	const viewedAt = action === "hint" && ownSolution ? Math.min(sessionViewTime(session), now) : now;
+	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedAt });
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
 }
 
-/** 查看已核对的原文定位等同于获得提示；保留更强的看解答记录，且本会话内查看后不因等待失效。 */
+/** 查看已核对的原文定位等同于获得提示；只保留本会话明确的看解答记录，且查看后不因等待失效。 */
 export function recordReference(store: LearningLedger, session: StoredSession,
 	materialRef: MaterialReference, now: number): LearningResult {
 	const question = store.question(session.questionId);
 	if (question) assertQuestionActive(question);
-	const prior = question ? effectiveSessionAssistance(store, question, session, now) : sessionExplicitAssistance(session);
-	const assistance = strongestAssistance(prior, "hint");
-	store.saveSession({ ...session, started: now, assistance, viewed: true });
+	const explicit = sessionExplicitAssistance(session);
+	const assistance = strongestAssistance(explicit, "hint");
+	const viewedAt = explicit === "solution" ? Math.min(sessionViewTime(session), now) : now;
+	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedAt });
 	return { materialRef: { ...materialRef } };
 }
 
