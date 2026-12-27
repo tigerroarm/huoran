@@ -69,6 +69,22 @@ test("备考日程优先安排能独立完成的任务，看过报告的题次�
 	assert.doesNotMatch(agenda.days[1]?.items[0]?.reason ?? "", /看过/);
 });
 
+test("备考直接传入不含答案的学生题面，只有新内容才算变式", () => {
+	const now = Date.parse("2027-01-04T04:00:00Z");
+	const topic = makeTopic({ id: "product", stage: "independent", attempts: 1, independentCorrect: 1 });
+	const first = { ...makeQuestion("q1", topic.id), prompt: "计算 2×3？", options: ["5", "6"] };
+	const same = { ...makeQuestion("q2", topic.id), prompt: "计算　2×3?", options: ["6", "5"] };
+	const different = { ...makeQuestion("q3", topic.id), prompt: "计算 3×4？", options: ["7", "12"] };
+	const plan = (questions: PracticeQuestion[]) => planExamAgenda({
+		course: makeCourse(), topics: [topic], now, minutes: 10, timeZone: "Asia/Shanghai", questions,
+		attempts: [{ topicId: topic.id, questionId: first.id, at: now - 60_000,
+			correct: true, assistance: "none", kind: "practice" }],
+	}).days[0]?.items[0];
+	assert.equal(plan([first, same])?.kind, "check");
+	assert.equal(plan([first, same, different])?.kind, "variant");
+	assert.equal(plan([first, same, different])?.questionId, different.id);
+});
+
 test("备考纯函数：今日临时预算、未来日常时长、真实到期日、前置条件与缺口都如实呈现", () => {
 	const now = Date.parse("2027-01-04T04:00:00Z"); // 上海 2027-01-04 12:00
 	const course = makeCourse({ examDate: "2027-01-10", minutes: 25 });
@@ -85,7 +101,7 @@ test("备考纯函数：今日临时预算、未来日常时长、真实到期�
 		makeTopic({ id: "blocked", title: "缺前置课", stage: "new", prerequisites: ["missing"] }),
 	];
 	const questions = topics.filter((topic) => topic.id !== "blocked").map((topic) => makeQuestion(`q-${topic.id}`, topic.id));
-	questions.push(makeQuestion("q-other", "variant"));
+	questions.push({ ...makeQuestion("q-other", "variant"), prompt: "改变条件后的新题" });
 	const input = {
 		course,
 		topics,

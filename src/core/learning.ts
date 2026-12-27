@@ -168,8 +168,6 @@ export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId"> & {
 	/** 纯规则层可直接传完整题目；服务端首页索引不读取这些字段。 */
 	prompt?: string;
 	options?: string[];
-	answer?: number;
-	evidenceKey?: string;
 };
 export type PlanningAttempt = Pick<GradedAttempt, "topicId" | "questionId" | "at" | "correct" | "assistance" | "kind">;
 

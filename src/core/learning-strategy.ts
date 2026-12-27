@@ -468,13 +468,11 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	}
 	const localQuestionKeys = new Map<string, string>();
 	for (const question of input.questions) {
-		if (typeof question.evidenceKey === "string" && question.evidenceKey.length > 0) {
-			localQuestionKeys.set(question.id, question.evidenceKey);
-		} else if (typeof question.prompt === "string" && Array.isArray(question.options) && typeof question.answer === "number") {
+		if (input.questionKeys?.has(question.id)) continue;
+		if (typeof question.prompt === "string" && Array.isArray(question.options)) {
 			localQuestionKeys.set(question.id, questionEvidenceKey({
 				prompt: question.prompt,
 				options: question.options,
-				answer: question.answer,
 			}));
 		}
 	}
@@ -482,9 +480,20 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		input.questionKeys?.get(questionId) ?? localQuestionKeys.get(questionId) ?? questionId;
 	// 内容键按知识点隔离：相同题干出现在另一门课/知识点时不能互相认作同一道题。
 	const questionContentKeyById = new Map<string, string>();
+	// 暂停题不会进入候选列表，但它的查看时间仍影响同一知识点中可用的等价题。
+	// 服务端摘要已绑定知识点；只为这次有查看记录的题建立反查表。
+	const viewedDigests = new Set<string>();
+	for (const id of input.questionViews?.keys() ?? []) {
+		const digest = input.questionKeys?.get(id);
+		if (digest) viewedDigests.add(digest);
+	}
+	const activeByDigest = new Map<string, string>();
 	for (const question of input.questions) {
 		if (!questionContentKeyById.has(question.id)) {
-			questionContentKeyById.set(question.id, `${question.topicId}\u0000${rawKeyOf(question.id)}`);
+			const digest = rawKeyOf(question.id);
+			const key = `${question.topicId}\u0000${digest}`;
+			questionContentKeyById.set(question.id, key);
+			if (viewedDigests.has(digest)) activeByDigest.set(digest, key);
 		}
 	}
 	const contentKeyOf = (question: PlanningQuestion): string =>
@@ -512,7 +521,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	const viewed = new Set<string>();
 	for (const [id, view] of input.questionViews ?? []) {
 		if (view.at <= input.now && input.now - view.at < DAY_MS) {
-			const key = questionContentKeyById.get(id);
+			const key = questionContentKeyById.get(id) ?? activeByDigest.get(rawKeyOf(id));
 			if (!key) continue;
 			viewed.add(key);
 			recentQuestionKeys.add(key);
@@ -626,15 +635,13 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		const avoidIds = candidate.kind === "variant" ? independent : undefined;
 		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, contentKeyOf, rawKeyOf, avoidIds);
 		// 变式判定看完整题库与独立证据，不能被过滤 24 小时内已练题的 pool 误导。
-		const onlyQuestion = question !== undefined && topicQuestions.every((q) => q.id === question.id);
 		const selectedKey = question ? contentKeyOf(question) : undefined;
 		const selectedRawKey = question ? rawKeyOf(question.id) : undefined;
+		const onlyQuestion = question !== undefined && topicQuestions.every(q => rawKeyOf(q.id) === selectedRawKey);
 		const selectedAlreadyIndependent = selectedRawKey !== undefined && independent.has(selectedRawKey);
 		const otherQuestionsRecent = question !== undefined && topicQuestions.some((q) =>
 			rawKeyOf(q.id) !== selectedRawKey && recentQuestionKeys.has(contentKeyOf(q)));
-		const onlySameQuestion = question !== undefined && (
-			topicQuestions.every((q) => rawKeyOf(q.id) === selectedRawKey) || selectedAlreadyIndependent
-		);
+		const onlySameQuestion = onlyQuestion || selectedAlreadyIndependent;
 		return {
 			...(question ? { question } : {}),
 			...(selectedKey !== undefined && recentByQuestionKey.has(selectedKey)

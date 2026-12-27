@@ -321,6 +321,25 @@ test("考试冻结原题号与选项顺序，等价卡片不推高掌握，错�
 	assert.deepEqual(run({ action: "exam-get", examId: exam.id }, T0 + 50).exam!.attempts!.map(a => a.questionId), [storedQ1!.id, storedQ2!.id]);
 });
 
+test("刚看过解答就暂停原题，排课仍能避开换序卡片并在满一天后恢复", t => {
+	const { store, run } = withStore(t);
+	const courseId = run({ action: "import", pack: pack("临时跳过", [{ title: "个位数乘法", prompts: [
+		question("计算 2×3=？", ["5", "6"], 1),
+		question("计算　2×3＝？", ["6", "5"], 0),
+		question("计算 3×4=？", ["11", "12"], 1),
+	] }]) }, T0).courseId!;
+	const [first, equivalent, fresh] = store.questions(courseId);
+	const sessionId = run({ action: "start", questionId: first!.id }, T0).sessionId!;
+	run({ action: "solution", sessionId }, T0);
+	run({ action: "pause-question", questionId: first!.id, paused: true }, T0 + 1);
+	const next = (now: number) => homeLearningSnapshot(store, { now, timeZone: "Asia/Shanghai", minutes: 10 }).plan[0];
+	assert.equal(next(T0 + 2)?.questionId, fresh!.id);
+	run({ action: "pause-question", questionId: fresh!.id, paused: true }, T0 + 3);
+	assert.equal(next(T0 + 4)?.questionId, equivalent!.id);
+	assert.match(next(T0 + 4)!.reason, /24 小时/);
+	assert.doesNotMatch(next(T0 + DAY_MS)!.reason, /24 小时/);
+});
+
 test("推荐安排不把同内容换卡片当作变式，有不同内容题时才安排变式", (t) => {
 	const { store, run } = withStore(t);
 	const courseId = run({ action: "import", pack: pack("排课课程", [
