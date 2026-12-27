@@ -4,7 +4,7 @@ import type { GradedAttempt, LearningCommand, LearningResult, LearningTopic, Mat
 import { LearningAccumulator, LEARNING_DELAYED_REVIEW_DAYS } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { replayTopic } from "../store/learning-replay.ts";
-import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
+import type { LearningLedger, OpenSessionHelp, StoredQuestion, StoredSession } from "../store/learning.ts";
 
 export { replayTopic };
 
@@ -34,19 +34,19 @@ function strongestAssistance(a: GradedAttempt["assistance"], b: GradedAttempt["a
 
 type EvidenceKeys = ReadonlyMap<string, string>;
 
+type AssistanceContext = {
+	equivalentIds: string[];
+	openSessions: OpenSessionHelp[];
+};
+
 /** 同一知识点内与当前题共享内容键的原题/卡片 ID；不同知识点即便题干相同也不合并。 */
-function equivalentQuestionIds(question: StoredQuestion, keys: EvidenceKeys): string[] {
-	const key = keys.get(question.id) ?? question.id;
-	const ids: string[] = [];
-	for (const [id, candidate] of keys) {
-		if (candidate === key) ids.push(id);
-	}
-	if (!ids.includes(question.id)) ids.push(question.id);
-	return ids;
+function assistanceContext(store: LearningLedger, question: StoredQuestion): AssistanceContext {
+	const equivalentIds = store.equivalentQuestionIds(question.topicId, question.id);
+	return { equivalentIds, openSessions: store.openSessionHelp(equivalentIds) };
 }
 
 /** 显式查看时间独立于会话最后打开时间；旧档缺少该字段时回退到旧行为记录的 started。 */
-function sessionViewTime(session: StoredSession): number {
+function sessionViewTime(session: Pick<StoredSession, "viewedAt" | "started">): number {
 	const viewedAt = session.viewedAt;
 	return typeof viewedAt === "number" && Number.isFinite(viewedAt) ? viewedAt : session.started;
 }
@@ -55,11 +55,10 @@ function sessionViewTime(session: StoredSession): number {
  * 同一等价卡片/模拟考只从学生真实查看时起继承 24h。
  * 未交卷会话的长期显式辅助只属于本题会话，不能把其它卡片永久锁死；未来记录不能倒灌进过去。
  */
-function openExplicitAssistance(store: LearningLedger, ids: readonly string[], now: number): GradedAttempt["assistance"] {
+function openExplicitAssistance(sessions: readonly OpenSessionHelp[], now: number): GradedAttempt["assistance"] {
 	let assistance: GradedAttempt["assistance"] = "none";
-	for (const id of ids) {
-		const pending = store.openSession(id);
-		if (!pending || pending.started > now) continue;
+	for (const pending of sessions) {
+		if (pending.started > now) continue;
 		const explicit = sessionExplicitAssistance(pending);
 		if (explicit === "none") continue;
 		const viewedAt = sessionViewTime(pending);
@@ -71,55 +70,54 @@ function openExplicitAssistance(store: LearningLedger, ids: readonly string[], n
 
 /** 24h 内重做记 repeat；已有提示或看答案的证据不能降级为普通重做。 */
 function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number,
-	history?: readonly GradedAttempt[], keys?: EvidenceKeys): GradedAttempt["assistance"] {
-	const evidenceKeys = keys ?? store.topicEvidenceKeys(question.topicId);
-	const equivalentIds = new Set(equivalentQuestionIds(question, evidenceKeys));
+	equivalentIds: readonly string[], history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
+	const ids = new Set(equivalentIds);
 	let assistance: GradedAttempt["assistance"] = "none";
-	for (const attempt of history ?? store.attempts(question.topicId)) {
-		if (!equivalentIds.has(attempt.questionId) || attempt.at > now || now - attempt.at >= DAY_MS) continue;
+	const attempts = history ?? store.recentTopicAttemptEvidence(question.topicId, equivalentIds, now, DAY_MS);
+	for (const attempt of attempts) {
+		if (!ids.has(attempt.questionId) || attempt.at > now || now - attempt.at >= DAY_MS) continue;
+		if (attempt.assistance === undefined) continue;
 		assistance = strongestAssistance(assistance, attempt.assistance === "none" ? "repeat" : attempt.assistance);
 	}
 	// 考试锁定的题还没有分数，但从另一页再做同一内容已经属于重做。
 	const courseId = store.topic(question.topicId)?.courseId;
-	const locked = courseId
-		? store.activeExam(courseId)?.answers.find(a => equivalentIds.has(a.questionId)
-			&& a.lockedAt !== undefined && a.lockedAt <= now && now - a.lockedAt < DAY_MS)
-		: undefined;
-	if (locked) assistance = strongestAssistance(assistance, "repeat");
+	if (courseId && store.hasRecentLockedExamAnswer(courseId, equivalentIds, now, DAY_MS)) {
+		assistance = strongestAssistance(assistance, "repeat");
+	}
 	// 错题本解法/历史与已交卷报告查看记录在独立表中；24h 内按当刻真实证据继承，过期后可独立。
-	const viewed = store.recentEquivalentQuestionView([...equivalentIds], now, DAY_MS);
+	const viewed = store.recentEquivalentQuestionView(equivalentIds, now, DAY_MS);
 	if (viewed) assistance = strongestAssistance(assistance, viewed.assistance);
 	// 交卷报告会揭示已作答题目的答案，重做窗口从真实提交时间起算；未作答或未提交的题不参与。
 	if (courseId && assistance === "none") {
-		const revealedAt = store.latestExamRevealAt(courseId, [...equivalentIds], now, DAY_MS);
+		const revealedAt = store.latestExamRevealAt(courseId, equivalentIds, now, DAY_MS);
 		if (revealedAt !== undefined) assistance = "repeat";
 	}
 	return assistance;
 }
 
 /** 仅本会话学生主动看过的提示或解答长期保留；推导/继承值（viewed=false）必须按当刻证据重判。 */
-function sessionExplicitAssistance(session: StoredSession): "none" | "hint" | "solution" {
+function sessionExplicitAssistance(session: Pick<StoredSession, "viewed" | "viewedKind" | "assistance">): "none" | "hint" | "solution" {
 	if (session.viewed === false) return "none";
 	if (session.viewedKind) return session.viewedKind;
 	return session.assistance === "hint" || session.assistance === "solution" ? session.assistance : "none";
 }
 
 function effectiveSessionAssistance(store: LearningLedger, question: StoredQuestion, session: StoredSession,
-	now: number, history?: readonly GradedAttempt[], keys?: EvidenceKeys): GradedAttempt["assistance"] {
-	const evidenceKeys = keys ?? store.topicEvidenceKeys(question.topicId);
+	now: number, history?: readonly GradedAttempt[], context?: AssistanceContext): GradedAttempt["assistance"] {
+	const { equivalentIds, openSessions } = context ?? assistanceContext(store, question);
 	const explicit = strongestAssistance(
 		sessionExplicitAssistance(session),
-		openExplicitAssistance(store, equivalentQuestionIds(question, evidenceKeys), now),
+		openExplicitAssistance(openSessions, now),
 	);
-	return strongestAssistance(explicit, recentAssistance(store, question, now, history, evidenceKeys));
+	return strongestAssistance(explicit, recentAssistance(store, question, now, equivalentIds, history));
 }
 
 /** 交卷判分前继承同内容 24h 内仍有效的提示、看答案、查看或近期练过证据，不能借模拟考洗成独立作答。 */
 export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number,
 	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
-	const keys = store.topicEvidenceKeys(question.topicId);
-	let assistance = recentAssistance(store, question, now, history, keys);
-	const pending = openExplicitAssistance(store, equivalentQuestionIds(question, keys), now);
+	const { equivalentIds, openSessions } = assistanceContext(store, question);
+	let assistance = recentAssistance(store, question, now, equivalentIds, history);
+	const pending = openExplicitAssistance(openSessions, now);
 	assistance = strongestAssistance(assistance, pending);
 	return assistance;
 }
@@ -127,10 +125,10 @@ export function inheritedAssistance(store: LearningLedger, question: StoredQuest
 /** 同一道题跨标签页复用未交卷的作答。刚看过解析再打开题目，不能清掉辅助标记。 */
 export function startPractice(store: LearningLedger, question: StoredQuestion, now: number): StoredSession {
 	assertQuestionActive(question);
-	const keys = store.topicEvidenceKeys(question.topicId);
 	const pending = store.openSession(question.id);
+	const context = assistanceContext(store, question);
 	if (pending && pending.started <= now && now - pending.started < DAY_MS) {
-		const assistance = effectiveSessionAssistance(store, question, pending, now, undefined, keys);
+		const assistance = effectiveSessionAssistance(store, question, pending, now, undefined, context);
 		if (assistance === pending.assistance) return pending;
 		// 兼容旧档：在更新临时强度前保存这张卡自己的帮助，避免跨窗口重开时混淆两者。
 		const own = sessionExplicitAssistance(pending);
@@ -142,8 +140,8 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 	// 跨卡片继承只作为推导辅助，不能写成 viewed=true，否则会永久锁死其它卡片。
 	const ownExplicit = pending && pending.started <= now ? sessionExplicitAssistance(pending) : "none";
 	const assistance = strongestAssistance(
-		strongestAssistance(ownExplicit, openExplicitAssistance(store, equivalentQuestionIds(question, keys), now)),
-		recentAssistance(store, question, now, undefined, keys),
+		strongestAssistance(ownExplicit, openExplicitAssistance(context.openSessions, now)),
+		recentAssistance(store, question, now, context.equivalentIds),
 	);
 	if (pending) store.expire(pending.id);
 	let viewedAt: number | undefined;

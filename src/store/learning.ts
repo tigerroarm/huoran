@@ -38,6 +38,10 @@ export type SubmittedExamSummary = {
 };
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
 export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number };
+/** 未交卷会话只投影 24h 帮助判定所需字段，不反序列化完整会话。 */
+export type OpenSessionHelp = Pick<StoredSession, "started" | "assistance" | "viewed" | "viewedKind" | "viewedAt">;
+/** 24h 轻量判题历史只含题号、时间与帮助强度，不携带思路、选项或解析。 */
+export type RecentAttemptEvidence = { questionId: string; at: number; assistance?: GradedAttempt["assistance"] };
 
 export interface WeeklyMasteryCandidateRow {
 	topicId: string;
@@ -266,11 +270,10 @@ export class LearningLedger {
 	/** 同一知识点内多张等价卡片共用查看证据：合并窗口内最强记录，solution 始终强于 hint。 */
 	recentEquivalentQuestionView(questionIds: readonly string[], now: number, windowMs: number): QuestionViewEvidence | undefined {
 		if (questionIds.length === 0) return undefined;
-		const placeholders = questionIds.map(() => "?").join(",");
 		const rows = this.#db.prepare(`SELECT hint_at, solution_at FROM question_views
-			WHERE question_id IN (${placeholders})
+			WHERE question_id IN (SELECT value FROM json_each(?))
 				AND ((hint_at > ? AND hint_at <= ?) OR (solution_at > ? AND solution_at <= ?))`)
-			.all(...questionIds, now - windowMs, now, now - windowMs, now) as QuestionViewRow[];
+			.all(JSON.stringify(questionIds), now - windowMs, now, now - windowMs, now) as QuestionViewRow[];
 		let best: QuestionViewEvidence | undefined;
 		for (const row of rows) {
 			const view = activeQuestionView(row, now, windowMs);
@@ -310,13 +313,26 @@ export class LearningLedger {
 	latestExamRevealAt(courseId: string, questionId: string | readonly string[], now: number, windowMs: number): number | undefined {
 		const questionIds = typeof questionId === "string" ? [questionId] : questionId;
 		if (questionIds.length === 0) return undefined;
-		const placeholders = questionIds.map(() => "?").join(",");
 		const row = this.#db.prepare(`SELECT max(e.submitted_at) AS at FROM exams e
 			WHERE e.course_id=? AND e.submitted_at IS NOT NULL AND e.submitted_at <= ? AND e.submitted_at > ?
 				AND EXISTS (SELECT 1 FROM json_each(e.body,'$.answers') a
-					WHERE json_extract(a.value,'$.questionId') IN (${placeholders}))`)
-			.get(courseId, now, now - windowMs, ...questionIds) as { at?: number | null } | undefined;
+					WHERE json_extract(a.value,'$.questionId') IN (SELECT value FROM json_each(?)))`)
+			.get(courseId, now, now - windowMs, JSON.stringify(questionIds)) as { at?: number | null } | undefined;
 		return typeof row?.at === "number" ? row.at : undefined;
+	}
+	/** 仅检查当前未交卷试卷在窗口内是否锁定了等价题，不反序列化整卷作答与思路。 */
+	hasRecentLockedExamAnswer(courseId: string, questionIds: readonly string[], now: number, windowMs: number): boolean {
+		if (questionIds.length === 0) return false;
+		const row = this.#db.prepare(`WITH active AS (
+				SELECT body FROM exams WHERE course_id=? AND submitted_at IS NULL ORDER BY rowid DESC LIMIT 1
+			)
+			SELECT 1 FROM active
+			WHERE EXISTS (SELECT 1 FROM json_each(active.body,'$.answers') a
+				WHERE json_extract(a.value,'$.questionId') IN (SELECT value FROM json_each(?))
+					AND json_type(a.value,'$.lockedAt') IN ('integer','real')
+					AND json_extract(a.value,'$.lockedAt') <= ? AND json_extract(a.value,'$.lockedAt') > ?)
+			LIMIT 1`).get(courseId, JSON.stringify(questionIds), now, now - windowMs);
+		return row !== undefined;
 	}
 	/** 只读已交卷摘要；在 SQL 内聚合计数，不把题干、作答、思路或尝试明细读入或返回。 */
 	submittedExamSummaries(courseId: string, offset: number, limit: number): SubmittedExamSummary[] {
@@ -394,6 +410,15 @@ export class LearningLedger {
 		this.#db.prepare("INSERT INTO question_evidence(question_id,topic_id,digest) VALUES (?,?,?)").run(question.id, question.topicId, digest);
 		this.#changed = true;
 	}
+	/** 通过 (topic_id,digest) 索引查同知识点等价题号；当前题缺少摘要时只回退本题号。 */
+	equivalentQuestionIds(topicId: string, questionId: string): string[] {
+		const row = this.#db.prepare("SELECT digest FROM question_evidence WHERE question_id=? AND topic_id=?")
+			.get(questionId, topicId) as { digest?: unknown } | undefined;
+		if (typeof row?.digest !== "string" || row.digest.length === 0) return [questionId];
+		const ids = this.#db.prepare("SELECT question_id FROM question_evidence WHERE topic_id=? AND digest=?")
+			.all(topicId, row.digest).map(item => String(item.question_id));
+		return ids.includes(questionId) ? ids : [...ids, questionId];
+	}
 	topicEvidenceKeys(topicId: string): Map<string, string> {
 		return new Map(this.#db.prepare("SELECT question_id,digest FROM question_evidence WHERE topic_id=?").all(topicId)
 			.map(row => [String(row.question_id), String(row.digest)]));
@@ -406,6 +431,31 @@ export class LearningLedger {
 	}
 	openSession(questionId: string) {
 		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];
+	}
+	/** 批量读取等价题的未交卷会话，只取帮助判定字段；数组通过 json_each 传入避免占位符膨胀。 */
+	openSessionHelp(questionIds: readonly string[]): OpenSessionHelp[] {
+		if (questionIds.length === 0) return [];
+		const rows = this.#db.prepare(`SELECT
+				json_extract(body,'$.started') AS started,
+				json_extract(body,'$.assistance') AS assistance,
+				CASE json_type(body,'$.viewed') WHEN 'false' THEN 0 WHEN 'true' THEN 1 END AS viewed,
+				json_extract(body,'$.viewedKind') AS viewed_kind,
+				json_extract(body,'$.viewedAt') AS viewed_at
+			FROM sessions INDEXED BY one_pending
+			WHERE closed=0 AND question_id IN (SELECT value FROM json_each(?))`)
+			.all(JSON.stringify(questionIds)) as Array<Record<string, unknown>>;
+		return rows.map(row => {
+			const help: OpenSessionHelp = {
+				started: Number(row.started),
+				assistance: row.assistance === "hint" || row.assistance === "solution" || row.assistance === "repeat"
+					? row.assistance : "none",
+			};
+			if (row.viewed === 0) help.viewed = false;
+			else if (row.viewed === 1) help.viewed = true;
+			if (row.viewed_kind === "hint" || row.viewed_kind === "solution") help.viewedKind = row.viewed_kind;
+			if (typeof row.viewed_at === "number" && Number.isFinite(row.viewed_at)) help.viewedAt = row.viewed_at;
+			return help;
+		});
 	}
 	session(id: string) { return this.#read<StoredSession>("SELECT body FROM sessions WHERE id=? AND closed=0", id)[0]; }
 	expire(id: string) { this.#db.prepare("DELETE FROM sessions WHERE id=? AND closed=0").run(id); }
@@ -431,6 +481,21 @@ export class LearningLedger {
 	attempts(topicId?: string) {
 		return topicId === undefined ? this.#read<GradedAttempt>("SELECT body FROM attempts ORDER BY at, rowid")
 			: this.#read<GradedAttempt>("SELECT body FROM attempts WHERE topic_id=? ORDER BY at, rowid", topicId);
+	}
+	/** 只经覆盖索引读取 24h 窗口内相关题的帮助强度，不读取思路、选项、解析或完整作答。 */
+	recentTopicAttemptEvidence(topicId: string, questionIds: readonly string[], now: number, windowMs: number): RecentAttemptEvidence[] {
+		if (questionIds.length === 0) return [];
+		const rows = this.#db.prepare(`SELECT question_id, at, json_extract(body,'$.assistance') AS assistance
+			FROM attempts INDEXED BY summary_evidence
+			WHERE topic_id=? AND at > ? AND at <= ?
+				AND question_id IN (SELECT value FROM json_each(?))
+			ORDER BY at, rowid`)
+			.all(topicId, now - windowMs, now, JSON.stringify(questionIds)) as Array<Record<string, unknown>>;
+		return rows.map(row => {
+			const evidence: RecentAttemptEvidence = { questionId: String(row.question_id), at: Number(row.at) };
+			if (typeof row.assistance === "string") evidence.assistance = row.assistance as GradedAttempt["assistance"];
+			return evidence;
+		});
 	}
 	/** 只检查有暂停记录的知识点，区分「全部暂停」与原本就没有题目的课程大纲。 */
 	fullyPausedTopicIds(courseId?: string): Set<string> {
