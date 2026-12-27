@@ -745,7 +745,7 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 		}
 	});
 
-	it("opens explore with a prediction prompt and keeps the derivation collapsed", async () => {
+	it("opens explore with an observation prompt when no prediction was made and keeps the derivation collapsed", async () => {
 		setupDom();
 		const host = document.createElement("div");
 		document.body.append(host);
@@ -756,11 +756,15 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 				root.render(<DemoLesson initialStep="explore" showHeader={false} homeHref={null} />);
 			});
 			const stage = host.querySelector('[data-testid="demo-stage-explore"]')!;
+			assert.match(stage.textContent ?? "", /第 2 步 · 拖动观察平均速度与割线/);
+			assert.doesNotMatch(stage.textContent ?? "", /先预测再拖动观察|先猜一猜/);
+			const heading = stage.querySelector("#demo-explore-heading");
+			assert.match(heading?.textContent ?? "", /拖动滑块或点「逼近」观察平均速度与割线变化/);
 			const prompt = stage.querySelector('[data-testid="demo-explore-prompt"]');
 			assert.ok(prompt);
-			assert.match(prompt.textContent ?? "", /先猜一猜/);
-			assert.match(prompt.textContent ?? "", /Δt 缩到 0\.05 s 时，平均速度会接近哪个有限值/);
-			assert.match(prompt.textContent ?? "", /先预测.*再拖动.*最后回答/);
+			assert.match(prompt.textContent ?? "", /把 Δt 从 1\.00 s 拖向 0\.05 s/);
+			assert.match(prompt.textContent ?? "", /平均速度的数值和割线的变化/);
+			assert.doesNotMatch(`${heading?.textContent ?? ""}${prompt.textContent ?? ""}`, /2(?:\.\d+)?\s*m\/s|2\.00|2\.05/);
 			assert.ok(stage.querySelector('[data-testid="explorer-widget"]'));
 
 			const derivation = stage.querySelector('[data-testid="demo-explore-derivation"]');
@@ -776,6 +780,40 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 			assert.match(derivationText, /图中用正 Δt 往后看，用负 Δt 检查另一侧，两侧都趋近 2 m\/s/);
 			assert.match(derivationText, /Δt = 0\.05 s 时平均速度是 2\.05 m\/s，只是近似/);
 			assert.match(derivationText, /两者不能混同/);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("shows prediction comparison copy in explore after a prediction is selected", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="predict" showHeader={false} homeHref={null} />);
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-predict-option-p2"]')?.click();
+			});
+			await act(async () => {
+				host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-explore"]')?.click();
+			});
+
+			const stage = host.querySelector('[data-testid="demo-stage-explore"]')!;
+			const heading = stage.querySelector("#demo-explore-heading");
+			assert.match(heading?.textContent ?? "", /对照刚才的预测，拖动滑块或点「逼近」验证/);
+			const prompt = stage.querySelector('[data-testid="demo-explore-prompt"]');
+			assert.ok(prompt);
+			assert.match(prompt.textContent ?? "", /看你刚才的预测是否被支持/);
+			assert.doesNotMatch(`${heading?.textContent ?? ""}${prompt.textContent ?? ""}`, /先猜一猜|先预测，再拖动|2(?:\.\d+)?\s*m\/s|2\.00|2\.05/);
+			assert.ok(stage.querySelector('[data-testid="demo-prediction-reflection"]'));
+			const derivation = stage.querySelector('[data-testid="demo-explore-derivation"]');
+			assert.ok(derivation);
+			assert.equal(derivation.hasAttribute("open"), false, "进入观察步骤不得直接展开推导答案");
 		} finally {
 			await act(async () => root.unmount());
 			host.remove();
