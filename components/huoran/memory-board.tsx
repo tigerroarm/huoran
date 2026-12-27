@@ -21,6 +21,8 @@ import {
 	LEARNER_MEMORY_KINDS,
 	LEARNING_STAGE_LABEL,
 	MEMORY_KIND_LABEL,
+	isLearnerMemoryEntryCurrent,
+	isVerifiedMastery,
 	type LearnerMemory,
 	type LearnerMemoryEntry,
 	type LearnerMemoryKind,
@@ -218,13 +220,18 @@ export function MemoryBoard({
 		}
 	};
 
-	// 服务端只读视图用 supersededByPractice 标记已被练习推翻的旧结论；它们与当前记忆分开展示与计数。
+	// 服务端只读视图用 supersededByPractice / pendingConflict 标记历史练习记录与待确认记录；
+	// 两者都不参与当前记忆计数或“当前待攻克”，单独分区展示。
 	const activeEntries = useMemo(
-		() => memory.entries.filter((entry) => !entry.supersededByPractice),
+		() => memory.entries.filter((entry) => isLearnerMemoryEntryCurrent(entry)),
+		[memory.entries],
+	);
+	const pendingEntries = useMemo(
+		() => memory.entries.filter((entry) => Boolean(entry.pendingConflict)),
 		[memory.entries],
 	);
 	const previousEntries = useMemo(
-		() => memory.entries.filter((entry) => Boolean(entry.supersededByPractice)),
+		() => memory.entries.filter((entry) => Boolean(entry.supersededByPractice) && !entry.pendingConflict),
 		[memory.entries],
 	);
 
@@ -544,10 +551,12 @@ export function MemoryBoard({
 		[profileConflict],
 	);
 
-	const renderCard = (entry: LearnerMemoryEntry, previous = false) => {
+	const renderCard = (entry: LearnerMemoryEntry, previous = false, pending = false) => {
 		const tone = KIND_TONE[entry.kind];
 		const practice = entry.supersededByPractice;
+		const inactive = previous || pending;
 		const confirmed = isLearnerConfirmed(entry);
+		const unverifiedModelStrength = isUnverifiedModelStrength(entry);
 		const isEditing = editSession?.id === entry.id;
 		const entryEditBusy = isOpPending(`edit:${entry.id}`);
 		const entryDeleteBusy = isOpPending(`delete:${entry.id}`);
@@ -556,15 +565,36 @@ export function MemoryBoard({
 				? editConflict
 				: null;
 		const activeDeleteConflict = deleteConflict?.entryId === entry.id ? deleteConflict : null;
+		const badgeStyle = pending
+			? { backgroundColor: "var(--semantic-stuck-bg)", color: "var(--semantic-stuck)" }
+			: previous
+				? { backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }
+				: unverifiedModelStrength
+					? { backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }
+					: { backgroundColor: tone.bg, color: tone.text };
+		const badgeDotColor = pending
+			? "var(--semantic-stuck)"
+			: previous || unverifiedModelStrength
+				? "var(--border-strong)"
+				: tone.accent;
+		const badgeLabel = pending
+			? `待确认 · ${memoryKindDisplayLabel(entry)}`
+			: previous
+				? `此前记录 · ${MEMORY_KIND_LABEL[entry.kind]}`
+				: unverifiedModelStrength
+					? "待验证 · 模型推测已会"
+					: MEMORY_KIND_LABEL[entry.kind];
 
 		return (
 			<article
 				key={entry.id}
-				data-testid={previous ? "memory-previous-record" : "memory-entry"}
+				data-testid={pending ? "memory-conflict-record" : previous ? "memory-previous-record" : "memory-entry"}
 				className={
-					previous
-						? "flex flex-col rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5"
-						: "flex flex-col rounded-[14px] bg-[var(--bg-elevated)] p-5 transition-colors hover:bg-[var(--bg-hover)]"
+					pending
+						? "flex flex-col rounded-lg border border-[var(--semantic-stuck)]/35 bg-[var(--bg-canvas)] p-5"
+						: previous
+							? "flex flex-col rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5"
+							: "flex flex-col rounded-[14px] bg-[var(--bg-elevated)] p-5 transition-colors hover:bg-[var(--bg-hover)]"
 				}
 			>
 				{isEditing && editSession ? (
@@ -636,6 +666,11 @@ export function MemoryBoard({
 								</button>
 							))}
 						</div>
+						{pending && (
+							<p className="mt-2.5 text-xs leading-5 text-[var(--text-secondary)]">
+								把标题改得更具体后保存，即可转为当前记忆。
+							</p>
+						)}
 						<input
 							type="text"
 							value={editSession.title}
@@ -685,17 +720,13 @@ export function MemoryBoard({
 						<div className="flex items-center justify-between gap-2">
 							<span
 								className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
-								style={
-									previous
-										? { backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }
-										: { backgroundColor: tone.bg, color: tone.text }
-								}
+								style={badgeStyle}
 							>
 								<span
 									className="size-1.5 rounded-full"
-									style={{ backgroundColor: previous ? "var(--border-strong)" : tone.accent }}
+									style={{ backgroundColor: badgeDotColor }}
 								/>
-								{previous ? `此前记录 · ${MEMORY_KIND_LABEL[entry.kind]}` : MEMORY_KIND_LABEL[entry.kind]}
+								{badgeLabel}
 							</span>
 							<span className="lh-tabular font-mono text-[12px] text-[var(--text-muted)]">
 								{formatDate(entry.updatedAt)}
@@ -727,7 +758,7 @@ export function MemoryBoard({
 							<div className="min-w-0">
 								<dt className="text-[var(--text-muted)]">我的确认</dt>
 								<dd className="mt-0.5 font-medium text-[var(--text-primary)]">
-									{previous ? (confirmed ? "此前确认过" : "还没确认") : confirmed ? "已确认" : "还没确认"}
+									{inactive ? (confirmed ? "此前确认过" : "还没确认") : confirmed ? "已确认" : "还没确认"}
 								</dd>
 							</div>
 							<div className="min-w-0">
@@ -738,9 +769,21 @@ export function MemoryBoard({
 							</div>
 						</dl>
 
+						{!inactive && unverifiedModelStrength && (
+							<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
+								仅来自对话观察，尚未经你确认或独立练习验证，暂不视为稳定掌握。
+							</p>
+						)}
 						{previous && practice?.reason && (
 							<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
 								练习记录：{practice.reason}
+							</p>
+						)}
+						{pending && entry.pendingConflict && (
+							<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
+								{entry.pendingConflict.reason === "ambiguous_candidates"
+									? "这条旧记录与其它记录名称相近，暂时无法确定归属，暂不作为当前记忆。可点击“修改”把标题改具体，或直接删除。"
+									: "同一主题下保留了多条不同说法，暂不作为当前记忆。可点击“修改”整理内容，或删除不再需要的记录。"}
 							</p>
 						)}
 
@@ -755,7 +798,7 @@ export function MemoryBoard({
 											<p className="leading-5 text-[var(--text-secondary)]">
 												<span className="font-medium text-[var(--text-primary)]">{revision.title}</span>
 												<span className="lh-tabular ml-1.5 font-mono text-[var(--text-muted)]">
-													{MEMORY_KIND_LABEL[revision.kind]} · {formatDate(revision.updatedAt)}
+													{memoryKindDisplayLabel(revision)} · {memorySourceLabel(revision)} · {formatDate(revision.updatedAt)}
 												</span>
 											</p>
 											<p className="mt-0.5 leading-5 text-[var(--text-muted)]">{revision.detail}</p>
@@ -973,7 +1016,11 @@ export function MemoryBoard({
 									</span>
 								}
 								ariaLabel="清空全部记忆"
-								prompt="连同此前记录一起清空，无法恢复？"
+								prompt={
+									pendingEntries.length > 0
+										? "连同待确认和此前记录一起清空，无法恢复？"
+										: "连同此前记录一起清空，无法恢复？"
+								}
 								confirmLabel="确认清空"
 								triggerClassName="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:text-[var(--semantic-stuck)]"
 								onConfirm={clearAll}
@@ -995,6 +1042,11 @@ export function MemoryBoard({
 								<>
 									当前显示 <span className="lh-tabular font-mono">{filteredEntries.length}</span> /{" "}
 									<span className="lh-tabular font-mono">{activeEntries.length}</span> 条当前记忆
+									{pendingEntries.length > 0 && (
+										<>
+											，另有 <span className="lh-tabular font-mono">{pendingEntries.length}</span> 条待确认记录
+										</>
+									)}
 									{previousEntries.length > 0 && (
 										<>
 											，另有 <span className="lh-tabular font-mono">{previousEntries.length}</span> 条此前记录
@@ -1004,10 +1056,21 @@ export function MemoryBoard({
 								</>
 							) : activeEntries.length > 0 ? (
 								"当前筛选下没有记录。"
-							) : previousEntries.length > 0 ? (
+							) : previousEntries.length > 0 || pendingEntries.length > 0 ? (
 								<>
-									当前没有进行中的记忆，下方保留{" "}
-									<span className="lh-tabular font-mono">{previousEntries.length}</span> 条此前记录。
+									当前没有进行中的记忆，下方保留
+									{pendingEntries.length > 0 && (
+										<>
+											{" "}<span className="lh-tabular font-mono">{pendingEntries.length}</span> 条待确认记录
+										</>
+									)}
+									{pendingEntries.length > 0 && previousEntries.length > 0 ? " 与" : ""}
+									{previousEntries.length > 0 && (
+										<>
+											{" "}<span className="lh-tabular font-mono">{previousEntries.length}</span> 条此前记录
+										</>
+									)}
+									。
 								</>
 							) : (
 								"还没有记忆。"
@@ -1173,7 +1236,7 @@ export function MemoryBoard({
 
 				{grouped.length === 0 ? (
 					activeEntries.length === 0 ? (
-						previousEntries.length === 0 ? (
+						previousEntries.length === 0 && pendingEntries.length === 0 ? (
 							<div className="mt-8 rounded-xl bg-[var(--bg-elevated)] px-6 py-16 text-center">
 								<p className="font-title text-xl font-semibold text-[var(--text-primary)]">
 									还没有记忆
@@ -1197,12 +1260,17 @@ export function MemoryBoard({
 					<div className="mt-8 space-y-9">
 						{grouped.map((group) => {
 							const groupTone = KIND_TONE[group.kind];
+							const allUnverifiedStrength =
+								group.kind === "strength" && !group.entries.some((entry) => isVerifiedMastery(entry));
 							return (
 								<div key={group.kind}>
 									<div className="mb-3.5 flex items-center gap-2.5">
-										<span className="size-2 rounded-full" style={{ backgroundColor: groupTone.accent }} />
+										<span
+											className="size-2 rounded-full"
+											style={{ backgroundColor: allUnverifiedStrength ? "var(--border-strong)" : groupTone.accent }}
+										/>
 										<h3 className="text-[13.5px] font-semibold text-[var(--text-secondary)]">
-											{MEMORY_KIND_LABEL[group.kind]}
+											{allUnverifiedStrength ? `${MEMORY_KIND_LABEL[group.kind]}（待验证）` : MEMORY_KIND_LABEL[group.kind]}
 										</h3>
 										<span className="lh-tabular font-mono text-[12px] text-[var(--text-muted)]">
 											{group.entries.length}
@@ -1217,6 +1285,30 @@ export function MemoryBoard({
 					</div>
 				)}
 
+				{pendingEntries.length > 0 && (
+					<section
+						data-testid="memory-conflict-section"
+						className="mt-10 border-t border-[var(--border-hairline)] pt-6"
+					>
+						<div className="flex flex-wrap items-end justify-between gap-2">
+							<div>
+								<h3 className="font-title text-lg font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+									待确认记录
+								</h3>
+								<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+									这些旧记录暂时无法确定归属，暂不计入当前记忆，也不会用于回答或讲义。可点击下方“修改”把标题改具体，或直接删除不需要的记录。
+								</p>
+							</div>
+							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+								{pendingEntries.length} 条
+							</span>
+						</div>
+						<div className="mt-4 grid gap-4 md:grid-cols-2">
+							{pendingEntries.map((entry) => renderCard(entry, false, true))}
+						</div>
+					</section>
+				)}
+
 				{previousEntries.length > 0 && (
 					<section
 						data-testid="memory-previous-section"
@@ -1228,7 +1320,7 @@ export function MemoryBoard({
 									此前记录
 								</h3>
 								<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
-									已被最新练习推翻，不再作为当前记忆，也不会用于讲义或回答；仍可查看、修改或删除。
+									已被最新练习结果更新，仅作历史练习记录保留，不再作为当前记忆，也不会用于讲义或回答；仍可查看、修改或删除。
 								</p>
 							</div>
 							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
@@ -1272,11 +1364,27 @@ function ProfileField({
 	);
 }
 
-function isLearnerConfirmed(entry: LearnerMemoryEntry): boolean {
+function isLearnerConfirmed(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): boolean {
 	return entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
 }
 
-function memorySourceLabel(entry: LearnerMemoryEntry): string {
+function isUnverifiedModelStrength(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): boolean {
+	return entry.kind === "strength" && !isVerifiedMastery(entry);
+}
+
+function memoryKindDisplayLabel(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): string {
+	return isUnverifiedModelStrength(entry) ? "模型推测已会" : MEMORY_KIND_LABEL[entry.kind];
+}
+
+function memorySourceLabel(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): string {
 	if (entry.source === "answer" || entry.evidence?.source === "answer") return "练习作答";
 	if (isLearnerConfirmed(entry)) return "你记下的";
 	return "模型观察";

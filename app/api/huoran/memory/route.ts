@@ -32,6 +32,7 @@ import {
 	clearLearnerMemory,
 	deleteLearnerMemoryEntry,
 	isPublicDemo,
+	memoryForConceptUpdate,
 	readLearnerMemory,
 	viewLearnerMemory,
 	withLearnerMemoryLock,
@@ -168,8 +169,8 @@ export async function POST(request: Request) {
 		return errorJson("kind 必须是有效的记忆类型。");
 	}
 	const kind = rawKind;
-	const title = typeof body.title === "string" ? body.title.trim() : "";
-	const detail = typeof body.detail === "string" ? body.detail.trim() : "";
+	const title = typeof body.title === "string" ? normalizeFieldText(body.title, 80) : "";
+	const detail = typeof body.detail === "string" ? normalizeFieldText(body.detail, 1200) : "";
 	if (!title || !detail) {
 		return errorJson("title 和 detail 不能为空。");
 	}
@@ -184,9 +185,8 @@ export async function POST(request: Request) {
 
 	try {
 		const saved = withLearnerMemoryLock(() => {
-			// 读取视图补全可复用的 conceptId，写入 normalize 会丢弃视图标记。
 			const raw = readLearnerMemory({ raw: true });
-			const current = viewLearnerMemory(raw);
+			const current = memoryForConceptUpdate(raw, conceptId);
 			// 这个 HTTP 入口代表学习者本人的手动添加/确认，和模型工具自报区分开。
 			const next = upsertMemoryEntry(current, {
 				kind,
@@ -199,10 +199,16 @@ export async function POST(request: Request) {
 				source: "learner",
 				confirmedByLearner: true,
 			}, nextLearnerMemoryTimestamp(raw));
-			return writeLearnerMemory(next);
+			// 评测预置只能新增，检查和写盘在同一把锁内，外部预检不能替代此处。
+			const entry = findMemoryEntry(next, { conceptId, title, kind });
+			if (!entry || (body.createOnly === true && raw.entries.some(item => item.id === entry.id))) {
+				throw new LearnerMemoryStorageError("已有同一条学习记忆，未覆盖原记录。", 409);
+			}
+			return { memory: writeLearnerMemory(next), id: entry.id };
 		});
-		const memory = viewLearnerMemory(saved);
-		const entry = findMemoryEntry(memory, { conceptId, title }) ?? memory.entries[0];
+		const memory = viewLearnerMemory(saved.memory);
+		const entry = memory.entries.find(item => item.id === saved.id);
+		if (!entry) return errorJson("学习记忆已更新，请核对最新记录。", 409);
 		return Response.json({ ok: true, entry, memory }, { status: 201 });
 	} catch (error) {
 		return storageFailure(error);
@@ -330,7 +336,8 @@ export async function PUT(request: Request) {
 				const item = rawEntry as Record<string, unknown>;
 				if (item.id !== undefined) continue;
 				const now = nextLearnerMemoryTimestamp(staged);
-				staged = upsertMemoryEntry(staged, newEntryInput(item, 0.65), now);
+				const input = newEntryInput(item, 0.65);
+				staged = upsertMemoryEntry(memoryForConceptUpdate(staged, input.conceptId), input, now);
 				changed = true;
 			}
 

@@ -1,4 +1,9 @@
-import type { LearnerMemory, LearnerMemoryEntry } from "./learner-memory.ts";
+import {
+	applyLearnerMemoryConflictMarkers,
+	isLearnerMemoryEntryCurrent,
+	type LearnerMemory,
+	type LearnerMemoryEntry,
+} from "./learner-memory.ts";
 import { DAY_MS, createDayKeyer, inspectChatStudyFlags, parseTimestamp, sevenLocalDayKeys, utcDayKey } from "./study-stats.ts";
 
 export interface DashboardChatInput {
@@ -160,7 +165,9 @@ export function buildHomeDashboard(input: BuildHomeDashboardInput): HomeDashboar
 		pendingProblem: Boolean(chat.pendingProblem),
 	}));
 
-	const allStuck = input.memory.entries.filter(isStuckEntry);
+	const activeEntries = applyLearnerMemoryConflictMarkers(input.memory.entries)
+		.filter((entry) => isLearnerMemoryEntryCurrent(entry));
+	const allStuck = activeEntries.filter(isStuckEntry);
 	const stuckPoints: StuckPointItem[] = [...allStuck]
 		.sort((a, b) => {
 			const diff = clampConfidence(b.confidence) - clampConfidence(a.confidence);
@@ -178,7 +185,7 @@ export function buildHomeDashboard(input: BuildHomeDashboardInput): HomeDashboar
 			sourceChatId: entry.sourceChatId,
 		}));
 
-	const strengthCount = input.memory.entries.filter((e) => e.kind === "strength").length;
+	const strengthCount = activeEntries.filter((e) => e.kind === "strength").length;
 
 	const days = buildWindow(windowKeys, dayCounts);
 	const totalEvents = days.reduce((sum, b) => sum + b.count, 0);

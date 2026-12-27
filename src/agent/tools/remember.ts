@@ -17,7 +17,7 @@ export type RememberLearnerScope = (typeof REMEMBER_LEARNER_SCOPES)[number];
 /** 计划相关本轮默认保护的长期记忆类型：临时预算/相对日期/计划结果不能写成这些。 */
 export const PLAN_TURN_PROTECTED_MEMORY_KINDS: readonly LearnerMemoryKind[] = ["goal", "episode", "preference"];
 
-export type RememberLearnerRejectionReason = "ephemeral_scope" | "plan_turn_protected_memory";
+export type RememberLearnerRejectionReason = "ephemeral_scope" | "plan_turn_protected_memory" | "evidence_conflict";
 
 export interface RememberLearnerRejection {
 	saved: false;
@@ -128,6 +128,9 @@ export function rememberLearnerTool(remember: RememberLearner): AgentTool<typeof
 					reason: rejection.reason,
 					message: rejection.message,
 				});
+			}
+			if (!input.title.trim() || !input.detail.trim()) {
+				return invalidInputResult("remember_learner", ["标题和具体记录都不能为空。"]);
 			}
 			const result = remember({
 				kind: input.kind,

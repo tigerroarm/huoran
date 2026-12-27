@@ -89,6 +89,7 @@ import {
 	graphFolderIds,
 	graphFolderVisibleIds,
 	incrementalLayout,
+	isLearnerMemoryEntryCurrent,
 	MEMORY_KIND_LABEL,
 	propositionSessionHref,
 	type GraphCostSummary,
@@ -1224,9 +1225,9 @@ export function GraphView({
 			.then((data) => {
 				if (cancelled || !data?.memory) return;
 				setStuckEntries(
-					// 已被练习推翻的此前记录不计入当前卡点。
+					// 已被练习更新的此前记录与待确认记录不计入当前卡点。
 					data.memory.entries.filter(
-						(e) => !e.supersededByPractice && (e.kind === "weakness" || e.kind === "misconception"),
+						(e) => isLearnerMemoryEntryCurrent(e) && (e.kind === "weakness" || e.kind === "misconception"),
 					),
 				);
 			})
