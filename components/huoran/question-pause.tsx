@@ -4,52 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2Icon, PauseCircleIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PracticeQuestion } from "@/src/core";
-import { LEARNING_API_PATH } from "./review-api";
+import { LearningApiError, setQuestionPaused } from "./review-api";
 
 export interface QuestionPauseProps {
 	question: PracticeQuestion;
 	fetchImpl?: typeof fetch;
 	onChanged: (questionId: string, paused: boolean) => void | Promise<void>;
-}
-
-interface PauseQuestionResponse {
-	questionId?: unknown;
-	paused?: unknown;
-	error?: unknown;
-}
-
-async function requestQuestionPause(
-	questionId: string,
-	paused: boolean,
-	fetchImpl: typeof fetch,
-): Promise<void> {
-	const actionLabel = paused ? "暂停" : "恢复";
-	let response: Response;
-	try {
-		response = await fetchImpl(LEARNING_API_PATH, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ action: "pause-question", questionId, paused }),
-		});
-	} catch {
-		throw new Error(`未能${actionLabel}这道题，网络异常，请重试。`);
-	}
-	let body: PauseQuestionResponse | null = null;
-	try {
-		body = (await response.json()) as PauseQuestionResponse | null;
-	} catch {
-		body = null;
-	}
-	if (!response.ok) {
-		const detail = typeof body?.error === "string" && body.error.trim().length > 0
-			? body.error.trim()
-			: "";
-		throw new Error(detail || `未能${actionLabel}这道题，请重试。`);
-	}
-	if (!body || body.questionId !== questionId || body.paused !== paused) {
-		// 只有服务端明确确认目标状态才回告父组件刷新，避免界面误以为已生效。
-		throw new Error(`服务端未确认${actionLabel}状态，请重试。`);
-	}
 }
 
 /**
@@ -62,7 +22,9 @@ export function QuestionPause({ question, fetchImpl, onChanged }: QuestionPauseP
 	const questionId = question.id;
 	// pausedAt 为 0 也是已暂停，必须用 !== undefined 判断而非 truthy。
 	const paused = question.pausedAt !== undefined;
-	const [confirming, setConfirming] = useState(false);
+	// 记录打开确认时的目标状态；外部 paused 一旦变成目标状态，旧确认立即失效，绝不能反向执行。
+	const [confirmTarget, setConfirmTarget] = useState<boolean | null>(null);
+	const confirming = confirmTarget !== null && confirmTarget !== paused;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const inFlightRef = useRef(false);
@@ -79,9 +41,16 @@ export function QuestionPause({ question, fetchImpl, onChanged }: QuestionPauseP
 	}, []);
 
 	useEffect(() => {
-		setConfirming(false);
+		setConfirmTarget(null);
 		setError(null);
 	}, [questionId]);
+
+	useEffect(() => {
+		if (confirmTarget === null || confirmTarget !== paused) return;
+		// 例如另一窗口已切到暂停/恢复完成，当前确认框的文案与动作已过期。
+		setConfirmTarget(null);
+		setError(null);
+	}, [confirmTarget, paused]);
 
 	useEffect(() => {
 		if (confirming) {
@@ -97,7 +66,7 @@ export function QuestionPause({ question, fetchImpl, onChanged }: QuestionPauseP
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape" && !inFlightRef.current) {
 				event.stopPropagation();
-				setConfirming(false);
+				setConfirmTarget(null);
 				setError(null);
 			}
 		};
@@ -108,49 +77,68 @@ export function QuestionPause({ question, fetchImpl, onChanged }: QuestionPauseP
 	const openConfirm = () => {
 		if (inFlightRef.current) return;
 		setError(null);
-		setConfirming(true);
+		setConfirmTarget(!paused);
 	};
 
 	const cancelConfirm = () => {
 		if (inFlightRef.current) return;
-		setConfirming(false);
+		setConfirmTarget(null);
 		setError(null);
 	};
 
 	const confirm = async () => {
-		if (inFlightRef.current) return;
-		const targetPaused = question.pausedAt === undefined;
+		if (inFlightRef.current || confirmTarget === null) return;
+		if (confirmTarget === paused) {
+			setConfirmTarget(null);
+			setError(null);
+			return;
+		}
+		const targetPaused = confirmTarget;
 		inFlightRef.current = true;
 		setBusy(true);
 		setError(null);
 		try {
-			await requestQuestionPause(questionId, targetPaused, fetchImpl ?? fetch);
-			await onChanged(questionId, targetPaused);
+			try {
+				await setQuestionPaused(questionId, targetPaused, fetchImpl ?? fetch);
+			} catch (caught) {
+				if (!aliveRef.current) return;
+				// 已知服务端友好报错原样保留；其余底层异常不泄漏原始响应。
+				setError(
+					caught instanceof LearningApiError && caught.message.trim().length > 0
+						? caught.message.trim()
+						: `未能${targetPaused ? "暂停" : "恢复"}这道题，网络异常，请重试。`,
+				);
+				return;
+			}
+			try {
+				await onChanged(questionId, targetPaused);
+			} catch (caught) {
+				if (!aliveRef.current) return;
+				setError(
+					caught instanceof Error && caught.message.trim().length > 0
+						? caught.message.trim()
+						: `已${targetPaused ? "暂停" : "恢复"}，但页面刷新失败，请重试。`,
+				);
+				return;
+			}
 			if (!aliveRef.current) return;
-			setConfirming(false);
-		} catch (caught) {
-			if (!aliveRef.current) return;
-			setError(
-				caught instanceof Error && caught.message
-					? caught.message
-					: `未能${targetPaused ? "暂停" : "恢复"}这道题，请重试。`,
-			);
+			setConfirmTarget(null);
 		} finally {
 			inFlightRef.current = false;
 			if (aliveRef.current) setBusy(false);
 		}
 	};
 
-	const prompt = paused
-		? "恢复后原卷成绩保留，掌握与排期按原始时间重算。"
-		: "暂停后不再安排练习、变式与新试卷；原卷成绩保留，掌握与排期重算。";
+	const prompt = confirmTarget === true
+		? "暂停后不再安排练习、变式和考试，原卷成绩不变。"
+		: "恢复后重新安排练习，原卷成绩不变。";
 
 	return (
 		<span className="inline-flex min-w-0 max-w-full flex-col items-start gap-1.5">
 			{confirming ? (
 				<span
 					role="group"
-					aria-label={paused ? "确认恢复练习" : "确认暂停这道题"}
+					aria-label={confirmTarget === true ? "确认暂停这道题" : "确认恢复练习"}
 					data-testid={`question-pause-confirm-${questionId}`}
 					className="inline-flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
 				>
@@ -160,14 +148,14 @@ export function QuestionPause({ question, fetchImpl, onChanged }: QuestionPauseP
 							ref={acceptRef}
 							type="button"
 							size="xs"
-							variant={paused ? "outline" : "default"}
+							variant={confirmTarget === true ? "default" : "outline"}
 							data-testid={`question-pause-accept-${questionId}`}
 							disabled={busy}
 							className="min-h-11 sm:min-h-7"
 							onClick={() => void confirm()}
 						>
 							{busy && <Loader2Icon className="size-3 animate-spin" />}
-							{busy ? "处理中…" : paused ? "确认恢复" : "确认暂停"}
+							{busy ? "处理中…" : confirmTarget === true ? "确认暂停" : "确认恢复"}
 						</Button>
 						<Button
 							type="button"

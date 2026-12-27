@@ -1715,10 +1715,17 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 		assert.ok(trigger()?.className.includes("min-h-11"), "暂停按钮保留移动端 44px 触控高度");
 		await click('[data-testid="question-pause-qp-1"]');
 		assert.equal(requests.length, 0, "只打开行内确认时不得发送请求");
-		const confirmGroup = document.querySelector('[data-testid="question-pause-confirm-qp-1"]');
+		const confirmGroup = document.querySelector<HTMLElement>('[data-testid="question-pause-confirm-qp-1"]');
 		assert.ok(confirmGroup);
-		assert.match(confirmGroup.textContent ?? "", /原卷成绩保留/);
-		assert.match(confirmGroup.textContent ?? "", /掌握与排期/);
+		assert.match(confirmGroup.textContent ?? "", /暂停后/);
+		assert.match(confirmGroup.textContent ?? "", /不再安排/);
+		assert.match(confirmGroup.textContent ?? "", /原卷成绩不变/);
+		assert.doesNotMatch(confirmGroup.textContent ?? "", /掌握与排期/);
+		assert.ok(confirmGroup.className.includes("min-w-0") && confirmGroup.className.includes("flex-wrap"));
+		const acceptBtn = document.querySelector<HTMLButtonElement>('[data-testid="question-pause-accept-qp-1"]');
+		const cancelBtn = document.querySelector<HTMLButtonElement>('[data-testid="question-pause-cancel-qp-1"]');
+		assert.ok(acceptBtn?.className.includes("min-h-11"), "确认按钮保留移动端 44px 触控高度");
+		assert.ok(cancelBtn?.className.includes("min-h-11"), "取消按钮保留移动端 44px 触控高度");
 		await click('[data-testid="question-pause-cancel-qp-1"]');
 		assert.equal(requests.length, 0, "取消确认不得发送请求");
 		assert.match(trigger()?.textContent ?? "", /暂停这道题/);
@@ -1749,10 +1756,11 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 		});
 		assert.match(trigger()?.textContent ?? "", /恢复练习/);
 		await click('[data-testid="question-pause-qp-1"]');
-		assert.match(
-			document.querySelector('[data-testid="question-pause-confirm-qp-1"]')?.textContent ?? "",
-			/按原始时间重算/,
-		);
+		const resumeGroup = document.querySelector<HTMLElement>('[data-testid="question-pause-confirm-qp-1"]');
+		assert.match(resumeGroup?.textContent ?? "", /恢复后/);
+		assert.match(resumeGroup?.textContent ?? "", /重新安排/);
+		assert.match(resumeGroup?.textContent ?? "", /原卷成绩不变/);
+		assert.doesNotMatch(resumeGroup?.textContent ?? "", /按原始时间重算/);
 		await click('[data-testid="question-pause-accept-qp-1"]');
 		assert.equal(requests.length, 2);
 		assert.deepEqual(requests[1]?.body, { action: "pause-question", questionId: "qp-1", paused: false });
@@ -1806,6 +1814,73 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 		assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-2"]'), null);
 	});
 
+	it("QuestionPause：跨窗口切到暂停后自动关闭旧确认，焦点回到按钮且不反向执行", async () => {
+		const requests: Array<{ body: unknown }> = [];
+		const fetchMock: typeof fetch = async (_input, init) => {
+			const body = JSON.parse(String(init?.body)) as { questionId: string; paused: boolean };
+			requests.push({ body });
+			return Response.json({ questionId: body.questionId, paused: body.paused });
+		};
+		const changed: Array<[string, boolean]> = [];
+		const baseQuestion: PracticeQuestion = {
+			id: "qp-4",
+			topicId: "t1",
+			prompt: "跨窗口状态题",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+		};
+		const renderQuestion = (question: PracticeQuestion) => (
+			<QuestionPause
+				question={question}
+				fetchImpl={fetchMock}
+				onChanged={(id, paused) => {
+					changed.push([id, paused]);
+				}}
+			/>
+		);
+		const focusedTestIds: string[] = [];
+		const proto = dom.window.HTMLElement.prototype;
+		const originalFocus = proto.focus;
+		proto.focus = function (this: HTMLElement) {
+			focusedTestIds.push(this.getAttribute("data-testid") ?? "");
+		};
+		try {
+			await mount(renderQuestion(baseQuestion));
+			await click('[data-testid="question-pause-qp-4"]');
+			assert.ok(document.querySelector('[data-testid="question-pause-confirm-qp-4"]'));
+			assert.equal(focusedTestIds.at(-1), "question-pause-accept-qp-4", "确认打开后焦点在确认按钮");
+
+			// 另一窗口已暂停：父组件拿到新快照后，旧暂停确认必须自动关闭，不能变成确认恢复。
+			await act(async () => {
+				root!.render(renderQuestion({ ...baseQuestion, pausedAt: 1700020000000 }));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-4"]'), null);
+			assert.match(document.querySelector('[data-testid="question-pause-qp-4"]')?.textContent ?? "", /恢复练习/);
+			assert.equal(focusedTestIds.at(-1), "question-pause-qp-4", "自动关闭后焦点回到触发按钮");
+			assert.equal(requests.length, 0, "跨窗口切换后不得自动提交或反向请求");
+
+			// 反向同理：打开恢复确认后另一窗口已恢复，旧确认自动关闭，不能反向执行暂停。
+			await click('[data-testid="question-pause-qp-4"]');
+			assert.match(
+				document.querySelector('[data-testid="question-pause-confirm-qp-4"]')?.textContent ?? "",
+				/原卷成绩不变/,
+			);
+			await act(async () => {
+				root!.render(renderQuestion(baseQuestion));
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			});
+			assert.equal(document.querySelector('[data-testid="question-pause-confirm-qp-4"]'), null);
+			assert.match(document.querySelector('[data-testid="question-pause-qp-4"]')?.textContent ?? "", /暂停这道题/);
+			assert.equal(focusedTestIds.at(-1), "question-pause-qp-4");
+			assert.equal(requests.length, 0);
+			assert.deepEqual(changed, []);
+		} finally {
+			proto.focus = originalFocus;
+		}
+	});
+
 	it("QuestionPause：网络失败、服务端错误与异常响应均保留错误供重试，重试成功后才回调", async () => {
 		let attempts = 0;
 		const fetchMock: typeof fetch = async (_input, init) => {
@@ -1835,13 +1910,14 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 			/>,
 		);
 		await click('[data-testid="question-pause-qp-3"]');
-		const expectedMessages = [/网络异常/, /服务端暂时不可用/, /未确认暂停状态/];
+		const expectedMessages = [/网络异常/, /服务端暂时不可用/, /暂停状态返回格式异常/];
 		for (let index = 0; index < expectedMessages.length; index += 1) {
 			await click('[data-testid="question-pause-accept-qp-3"]');
 			assert.equal(attempts, index + 1);
 			const alert = document.querySelector('[data-testid="question-pause-error-qp-3"]');
 			assert.ok(alert, "失败必须显示可感知错误");
 			assert.match(alert.textContent ?? "", expectedMessages[index]!);
+			assert.doesNotMatch(alert.textContent ?? "", /network down|服务端未确认/);
 			assert.ok(
 				document.querySelector('[data-testid="question-pause-confirm-qp-3"]'),
 				"失败保留行内确认区以便直接重试",
@@ -1937,8 +2013,10 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 		await click('[data-testid="question-pause-mq2"]');
 		assert.equal(pauseCommands.length, 0, "打开确认不得提前暂停");
 		const pausePrompt = document.querySelector('[data-testid="question-pause-confirm-mq2"]')?.textContent ?? "";
-		assert.match(pausePrompt, /原卷成绩保留/);
-		assert.match(pausePrompt, /掌握与排期/);
+		assert.match(pausePrompt, /暂停后/);
+		assert.match(pausePrompt, /不再安排/);
+		assert.match(pausePrompt, /原卷成绩不变/);
+		assert.doesNotMatch(pausePrompt, /掌握与排期/);
 		await click('[data-testid="question-pause-cancel-mq2"]');
 		assert.equal(pauseCommands.length, 0);
 		assert.equal(trace.filter((entry) => entry === "GET").length, getCountBefore, "取消确认不得刷新快照");
@@ -1969,7 +2047,11 @@ describe("主动暂停错题与共用暂停按钮契约", () => {
 		await click('[data-testid="question-pause-mq2"]');
 		assert.match(
 			document.querySelector('[data-testid="question-pause-confirm-mq2"]')?.textContent ?? "",
-			/按原始时间重算/,
+			/恢复后/,
+		);
+		assert.match(
+			document.querySelector('[data-testid="question-pause-confirm-mq2"]')?.textContent ?? "",
+			/原卷成绩不变/,
 		);
 		await click('[data-testid="question-pause-accept-mq2"]');
 		assert.deepEqual(pauseCommands[1], { action: "pause-question", questionId: "mq2", paused: false });

@@ -31,9 +31,7 @@ import {
 import { ReviewWorkspace } from "../components/huoran/review-workspace.tsx";
 import { ReviewPracticeCard } from "../components/huoran/review-practice-card.tsx";
 
-type TestCommand =
-	| LearningCommand
-	| { action: "pause-question"; questionId: string; paused: boolean };
+type TestCommand = LearningCommand;
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
 Object.assign(dom.document, { oninput: null });
@@ -419,46 +417,105 @@ describe("暂停题模型过滤契约", () => {
 });
 
 describe("暂停命令 API 契约", () => {
-	it("setQuestionPaused 复用 POST /api/huoran/learning 幂等返回 questionId 与 paused，并透传错误", async () => {
+	it("setQuestionPaused 复用 POST /api/huoran/learning，只接受严格匹配的 questionId 与 paused", async () => {
 		const requests: Array<{ url: string; method?: string; body: unknown }> = [];
-		let pausedState = true;
 		const fetchMock: typeof fetch = async (input, init) => {
-			requests.push({
-				url: String(input),
-				method: init?.method,
-				body: JSON.parse(String(init?.body ?? "{}")),
-			});
-			if (pausedState) return Response.json({ questionId: "q1", paused: true });
-			return Response.json({ questionId: "q1", paused: false });
+			const body = JSON.parse(String(init?.body ?? "{}")) as { questionId: string; paused: boolean };
+			requests.push({ url: String(input), method: init?.method, body });
+			return Response.json({ questionId: body.questionId, paused: body.paused });
 		};
 		assert.deepEqual(await setQuestionPaused("q1", true, fetchMock), { questionId: "q1", paused: true });
-		pausedState = false;
-		assert.deepEqual(await setQuestionPaused("q1", true, fetchMock), { questionId: "q1", paused: false });
-		assert.equal(requests.length, 2);
-		for (const request of requests) {
-			assert.equal(request.url, "/api/huoran/learning");
-			assert.equal(request.method, "POST");
-			assert.deepEqual(request.body, { action: "pause-question", questionId: "q1", paused: true });
-		}
+		assert.deepEqual(await setQuestionPaused("q1", false, fetchMock), { questionId: "q1", paused: false });
+		assert.deepEqual(requests, [
+			{
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "pause-question", questionId: "q1", paused: true },
+			},
+			{
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "pause-question", questionId: "q1", paused: false },
+			},
+		]);
 
+		const malformed: unknown[] = [
+			{ questionId: "q1", paused: false },
+			{ questionId: "q2", paused: true },
+			{ questionId: "q1" },
+			{ questionId: "q1", paused: "yes" },
+			{ questionId: "q1", paused: true, extra: 1 },
+			null,
+			[],
+		];
+		for (const payload of malformed) {
+			await assert.rejects(
+				() => setQuestionPaused("q1", true, async () => Response.json(payload)),
+				(error: unknown) => {
+					assert.ok(error instanceof LearningApiError);
+					assert.equal(error.status, 502);
+					assert.match(error.message, /暂停状态返回格式异常/);
+					return true;
+				},
+			);
+		}
+	});
+
+	it("setQuestionPaused 保留已知友好报错，不泄漏原始响应与网络异常原文", async () => {
 		await assert.rejects(
 			() => setQuestionPaused("q1", false, async () =>
-				Response.json({ error: "这道题不存在。" }, { status: 404 })),
+				Response.json({ error: "这道题不存在。", code: "question_missing" }, { status: 404 })),
 			(error: unknown) => {
 				assert.ok(error instanceof LearningApiError);
 				assert.equal(error.status, 404);
+				assert.equal(error.code, "question_missing");
 				assert.equal(error.message, "这道题不存在。");
 				return true;
 			},
 		);
 		await assert.rejects(
-			() => setQuestionPaused("q1", false, async () => Response.json({ questionId: "q1" })),
+			() => setQuestionPaused("q1", true, async () =>
+				Response.json({ error: "服务端暂时不可用" }, { status: 500 })),
 			(error: unknown) => {
 				assert.ok(error instanceof LearningApiError);
-				assert.match(error.message, /暂停状态返回格式异常/);
+				assert.equal(error.message, "服务端暂时不可用");
 				return true;
 			},
 		);
+		await assert.rejects(
+			() => setQuestionPaused("q1", false, async () =>
+				new Response("RAW_HTML_SECRET", { status: 502 })),
+			(error: unknown) => {
+				assert.ok(error instanceof LearningApiError);
+				assert.equal(error.message, "操作未能完成，请稍后重试。");
+				assert.doesNotMatch(error.message, /RAW_HTML_SECRET/);
+				return true;
+			},
+		);
+		await assert.rejects(
+			() => setQuestionPaused("q1", true, async () =>
+				new Response("<html>RAW_JSON_SECRET</html>", { status: 200 })),
+			(error: unknown) => {
+				assert.ok(error instanceof LearningApiError);
+				assert.equal(error.status, 502);
+				assert.doesNotMatch(error.message, /RAW_JSON_SECRET|html/i);
+				return true;
+			},
+		);
+		for (const [paused, label] of [[true, "暂停"], [false, "恢复"]] as const) {
+			await assert.rejects(
+				() => setQuestionPaused("q1", paused, async () => {
+					throw new TypeError("ECONNREFUSED RAW_NETWORK_SECRET");
+				}),
+				(error: unknown) => {
+					assert.ok(error instanceof LearningApiError);
+					assert.match(error.message, new RegExp(`未能${label}这道题`));
+					assert.match(error.message, /网络异常/);
+					assert.doesNotMatch(error.message, /RAW_NETWORK_SECRET|ECONNREFUSED/);
+					return true;
+				},
+			);
+		}
 	});
 });
 
