@@ -2,27 +2,6 @@ import type { LearningCommand, LearningResult, LearningSnapshot, ReviewLearningS
 
 export const LEARNING_API_PATH = "/api/huoran/learning";
 
-/** 模拟考试命令契约（与后端扩展的 LearningCommand 结构一致）。 */
-export type ExamLearningCommand =
-	| { action: "exam-start"; courseId: string }
-	| { action: "exam-refresh"; examId: string }
-	| {
-		action: "exam-save";
-		examId: string;
-		questionId: string;
-		choice: number;
-		reasoning?: string;
-		expectedQuestionCount?: number;
-	}
-	| { action: "exam-submit"; examId: string; expectedQuestionCount?: number }
-	/**
-	 * openReport 仅表示"学生明确打开了已交卷报告"；服务端只对已交卷整份报告里实际已答题记录查看，
-	 * 未交卷一律忽略。同步/轮询/冲突检查等无意图读取绝不能带它。
-	 */
-	| { action: "exam-get"; examId: string; openReport?: true };
-
-export type ReviewLearningCommand = LearningCommand | ExamLearningCommand;
-
 /** 服务端结构化冲突码：当前题的共享未提交会话已在其他窗口结束或提交。 */
 export const SESSION_CLOSED_CONFLICT_CODE = "session_closed";
 
@@ -146,7 +125,7 @@ export async function fetchReviewLearningSnapshot(
  * 约束：前端绝不提前拦截无密钥状态，确保已有题目零密钥即可作答；若需要调用模型生成新题而未配密钥，由服务端返回具体错误。
  */
 export async function sendLearningCommand(
-	command: ReviewLearningCommand,
+	command: LearningCommand,
 	fetchImpl: typeof fetch = fetch,
 ): Promise<LearningResult> {
 	const response = await fetchImpl(LEARNING_API_PATH, {
@@ -158,7 +137,42 @@ export async function sendLearningCommand(
 		const detail = await readErrorDetail(response, "操作未能完成，请稍后重试。");
 		throw new LearningApiError(detail.message, response.status, detail.code);
 	}
-	return (await response.json()) as LearningResult;
+	try {
+		return (await response.json()) as LearningResult;
+	} catch {
+		// 不把解析异常或响应原文带进界面。
+		throw new LearningApiError("学习服务返回了无法解析的响应，请稍后重试。", 502);
+	}
+}
+
+/** 幂等暂停或恢复一道题；仅服务端明确确认目标题号与目标状态时才视为成功。 */
+export async function setQuestionPaused(
+	questionId: string,
+	paused: boolean,
+	fetchImpl: typeof fetch = fetch,
+): Promise<LearningResult & { questionId: string; paused: boolean }> {
+	let payload: LearningResult;
+	try {
+		payload = await sendLearningCommand({ action: "pause-question", questionId, paused }, fetchImpl);
+	} catch (error) {
+		if (error instanceof LearningApiError) throw error;
+		// 网络层异常可能带地址或运行时原文，统一收敛为可读提示。
+		throw new LearningApiError(
+			`未能${paused ? "暂停" : "恢复"}这道题，网络异常，请重试。`,
+			503,
+		);
+	}
+	if (
+		typeof payload !== "object"
+		|| payload === null
+		|| Array.isArray(payload)
+		|| Object.keys(payload).length !== 2
+		|| payload.questionId !== questionId
+		|| payload.paused !== paused
+	) {
+		throw new LearningApiError("暂停状态返回格式异常，请稍后重试。", 502);
+	}
+	return { questionId, paused };
 }
 
 /**
@@ -190,7 +204,7 @@ export async function saveLearningExamAnswer(
 	},
 	fetchImpl: typeof fetch = fetch,
 ): Promise<LearningResult> {
-	const command: Extract<ExamLearningCommand, { action: "exam-save" }> = {
+	const command: Extract<LearningCommand, { action: "exam-save" }> = {
 		action: "exam-save",
 		examId: input.examId,
 		questionId: input.questionId,
@@ -208,7 +222,7 @@ export async function submitLearningExam(
 	fetchImpl: typeof fetch = fetch,
 	options?: { expectedQuestionCount?: number },
 ): Promise<LearningResult> {
-	const command: Extract<ExamLearningCommand, { action: "exam-submit" }> = {
+	const command: Extract<LearningCommand, { action: "exam-submit" }> = {
 		action: "exam-submit",
 		examId,
 		...(options?.expectedQuestionCount !== undefined

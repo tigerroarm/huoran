@@ -51,6 +51,7 @@ await app.setPolicy({
 | 导入课程包 | `import` 的 `pack` 可以是 `"calculus"` 或[版本 1 课程包对象](../src/core/course-pack.ts)。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
 | 继续内置课 | `await app.send({ action: "continue-course", pack: "calculus" })` 返回 `courseId` 和 `courseState`。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果。需要新副本时用 `import` |
 | 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
+| 暂停和恢复 | `pause-question` 提交 `questionId` 和布尔值 `paused`。SDK 使用 `await app.setQuestionPaused(questionId, true)` 暂停，传 `false` 恢复 |
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
 | 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷。`exam-refresh` 仅刷新未交卷且尚未锁定答案的试卷 |
 
@@ -72,6 +73,14 @@ await app.setPolicy({
 
 同一会话已在另一窗口提交时，修改选择、提交不同思路或请求帮助会返回 HTTP 409 和 `code: "session_closed"`。保留学生的草稿，等本人确认后重新 `start`。原文版本过期也会返回 409，但不会携带这个错误码。
 
+## 暂停有疑问的题
+
+学生确认后发送命令，响应为 `{ questionId, paused }`。重复暂停保留第一次暂停的时间。完整快照和复习快照里，题目的 `pausedAt` 为服务端记录的毫秒时间戳，字段不存在表示可用。读取错题历史、检查已提交的思路和查看旧卷都不改变暂停状态。
+
+暂停时，练习开题、请求帮助、提交新的练习答案或以该题为原题生成变式会返回 HTTP 409。新试卷和导出的课程包跳过暂停题。已创建的试卷保留原题、题号和评分规则，包括未交卷的试卷。刷新空白卷只会追加可用的新题。
+
+已暂停的题不参与错题统计、掌握判断和复习安排。某个知识点的题全部暂停时，日计划会留出时间给其他内容，备考日历在 `unplaced` 里说明原因。恢复后按原始作答时间重新计算进度，不增加作答记录，也不清除已经看过解法的记录。
+
 ## 检查已提交的思路
 
 学生明确同意后，调用 `await app.reviewReasoning(attemptId)`，或向 `POST /api/huoran/learning/reasoning` 发送 `{ "attemptId": "…" }`。只接受已批改且留有思路的作答编号。首次检查时会将本题、选项、学生的选择、思路、参考答案和解析发给当前文字模型。课程目标、其他作答和学习档案不参与这次请求。
@@ -91,6 +100,8 @@ await app.setPolicy({
 在项目根目录运行 `node scripts/learning-outcomes.mjs --time-zone Asia/Shanghai`。默认读取当前学习空间，用 `--data` 可以指定备份恢复后的目录。脚本只读本地文件，输出的 JSON 只有汇总和计算口径。没有可靠记录的指标会带上原因。
 
 最近七天新增掌握按知识点首次通过计算。延迟复习正确率统计相隔至少七天的独立复习。第七天回访只看首次学习日期加七天的那个本地自然日。例如，周一开始学习，下周一又做题或提问，就算回访。这个指标要等下周一结束后才有结果。单个学习空间的记录无法说明全体学生的留存率。
+
+学习档案从版本 6 起支持暂停。`sources.learning` 的 `pausedQuestions` 和 `pausedExcludedAttempts` 分别给出暂停题数和暂时排除的作答数。掌握和延迟复习指标只依据当前可用的题目。学生当日确实做过的题即使后来暂停，仍计入回访。已发生的模型费用也保留。
 
 最近七天的模型费用按本地价格表估算，以美元显示。除聊天和聊天提取外，脚本也读取 `huoran/model-usage.jsonl`，计入出题、检查思路、从资料提取大纲、生成讲义目录和章节的调用。模型已经返回用量时，即使题目未通过校验，这次调用仍会计入。旧版本缺失的日志无法补算。
 

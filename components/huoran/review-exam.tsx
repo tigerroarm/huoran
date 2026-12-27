@@ -36,8 +36,11 @@ import {
 	QUESTION_SOURCE_LABEL,
 	TASK_KIND_LABEL,
 	buildExamQueue,
+	buildRedoQueue,
 	formatOptionLetter,
 	formatTimestamp,
+	getCourseQuestions,
+	isQuestionPaused,
 	resolveExamCourseId,
 	resolveReviewCourseOptions,
 	summarizeCompletedRecords,
@@ -63,6 +66,7 @@ import {
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
+import { ReviewPausedNotice } from "./review-paused-notice";
 import {
 	REASONING_REVIEW_JUDGMENT_LABEL,
 	REASONING_REVIEW_REFERENCE_NOTE,
@@ -532,7 +536,32 @@ export function ReviewExam({
 		}),
 		[effectiveSnapshot],
 	);
+	// 冻结卷仍用稳定缓存保留原题面；暂停状态和可复做范围只认当前快照里仍在的题。
+	const availableSnapshot = useMemo<ReviewSnapshot>(
+		() => ({ ...stableSnapshot, questions: effectiveSnapshot.questions }),
+		[stableSnapshot, effectiveSnapshot.questions],
+	);
+	const pausedQuestionIds = useMemo(
+		() => new Set(
+			availableSnapshot.questions.filter((question) => isQuestionPaused(question)).map((question) => question.id),
+		),
+		[availableSnapshot.questions],
+	);
 	const courseOptions = useMemo(() => resolveReviewCourseOptions(stableSnapshot), [stableSnapshot]);
+	const examCourseScopeId = exam?.courseId ?? selectedCourseId;
+	const pausedOnlyCourse = useMemo(() => {
+		if (!examCourseScopeId) return false;
+		const topicIds = new Set(
+			stableSnapshot.topics
+				.filter((topic) => topic.courseId === examCourseScopeId)
+				.map((topic) => topic.id),
+		);
+		const paused = availableSnapshot.questions.some(
+			(question) => topicIds.has(question.topicId) && isQuestionPaused(question),
+		);
+		if (!paused) return false;
+		return getCourseQuestions(availableSnapshot, examCourseScopeId).length === 0;
+	}, [availableSnapshot, stableSnapshot.topics, examCourseScopeId]);
 
 	const queue = useMemo(
 		() => (exam ? buildExamQueue(stableSnapshot, exam.questionIds) : []),
@@ -549,6 +578,16 @@ export function ReviewExam({
 		return map;
 	}, [records]);
 	const summary = useMemo(() => summarizeCompletedRecords(records), [records]);
+	// 原始成绩仍按冻结卷 attempts 汇总；复做按钮数量只统计当前快照可用的错题。
+	const redoableWrongCount = useMemo(
+		() => buildRedoQueue(records, availableSnapshot).length,
+		[records, availableSnapshot],
+	);
+	const reportPausedCount = useMemo(
+		() => queue.filter((item) => item.question && pausedQuestionIds.has(item.question.id)).length,
+		[queue, pausedQuestionIds],
+	);
+	const retakeBlocked = pausedOnlyCourse || (queue.length > 0 && reportPausedCount === queue.length);
 	const answersByQuestionId = useMemo(
 		() => new Map((exam?.answers ?? []).map((answer) => [answer.questionId, answer])),
 		[exam],
@@ -1017,11 +1056,12 @@ export function ReviewExam({
 
 	const handleRetake = () => {
 		const activeExam = examRef.current;
-		if (!activeExam || retakingRef.current) return;
+		if (!activeExam || retakingRef.current || retakeBlocked) return;
 		void startExam(activeExam.courseId, "retake");
 	};
 
 	const handleRedoWrong = () => {
+		if (redoableWrongCount === 0) return;
 		const wrongRecords = records.filter((record) => !record.attempt.correct);
 		if (wrongRecords.length === 0) return;
 		onRedoWrong(wrongRecords);
@@ -1488,6 +1528,17 @@ export function ReviewExam({
 								{loadErrorKind === "restore" ? "无法打开指定考试" : "无法载入模拟考试"}
 							</h2>
 							<p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p>
+							{loadErrorKind === "start" && pausedOnlyCourse && (
+								<ReviewPausedNotice
+									testId="exam-paused-notice"
+									courseLinkTestId="exam-paused-course-link"
+									courseId={examCourseScopeId}
+									title="本课题目均已暂停"
+									className="mt-4"
+								>
+									暂停题不进入新试卷；回课程恢复后再重新开考，历次成绩仍可在上方查看。
+								</ReviewPausedNotice>
+							)}
 							<div className="mt-4 flex flex-wrap items-center gap-2">
 								<Button
 									type="button"
@@ -1517,6 +1568,9 @@ export function ReviewExam({
 							recordsByKey={recordsByKey}
 							summary={summary}
 							unansweredCount={Math.max(0, totalQuestions - summary.total)}
+							pausedQuestionIds={pausedQuestionIds}
+							redoableWrongCount={redoableWrongCount}
+							retakeBlocked={retakeBlocked}
 							onRedoWrong={handleRedoWrong}
 							onRetake={handleRetake}
 							retaking={retaking}
@@ -1566,6 +1620,15 @@ export function ReviewExam({
 								<RefreshCwIcon className="size-4" /> 重新读取题库
 							</Button>
 						</div>
+					) : pausedOnlyCourse ? (
+						<ReviewPausedNotice
+							testId="exam-paused-notice"
+							courseLinkTestId="exam-paused-course-link"
+							courseId={examCourseScopeId}
+							title="本课题目已全部暂停"
+						>
+							暂停题不进入新试卷，也不会被当成没题去生成新题；回课程恢复后再重新开考，历次成绩仍可在上方查看。
+						</ReviewPausedNotice>
 					) : (
 						<div
 							data-testid="review-queue-empty"
@@ -1624,7 +1687,11 @@ export function ReviewExam({
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-								{phase === "loading" ? "正在读取本课试卷…" : "当前课程题库暂无可考题目。"}
+								{phase === "loading"
+									? "正在读取本课试卷…"
+									: pausedOnlyCourse
+										? "本课题目已暂停，新试卷暂不生成；仍可查看历次成绩或回课程恢复。"
+										: "当前课程题库暂无可考题目。"}
 							</p>
 						) : (
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">
@@ -2043,6 +2110,9 @@ function ExamReportPanel({
 	recordsByKey,
 	summary,
 	unansweredCount,
+	pausedQuestionIds,
+	redoableWrongCount,
+	retakeBlocked,
 	onRedoWrong,
 	onRetake,
 	retaking,
@@ -2056,6 +2126,9 @@ function ExamReportPanel({
 	recordsByKey: Record<string, CompletedRecord>;
 	summary: ReturnType<typeof summarizeCompletedRecords>;
 	unansweredCount: number;
+	pausedQuestionIds: ReadonlySet<string>;
+	redoableWrongCount: number;
+	retakeBlocked: boolean;
 	onRedoWrong: () => void;
 	onRetake: () => void;
 	retaking: boolean;
@@ -2064,6 +2137,7 @@ function ExamReportPanel({
 	reviewJudgments: Record<string, ReasoningReviewJudgment>;
 	onReviewJudgment: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }) {
+	const pausedCount = queue.filter((item) => item.question && pausedQuestionIds.has(item.question.id)).length;
 	return (
 		<section
 			data-testid="exam-report-panel"
@@ -2089,16 +2163,29 @@ function ExamReportPanel({
 					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
 						看过本报告后，24 小时内重做本卷已答题不算独立作答；错题复做或重新开考不受影响。
 					</p>
+					{(pausedCount > 0 || retakeBlocked) && (
+						<p
+							data-testid="exam-report-paused-note"
+							className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+						>
+							{pausedCount > 0
+								? (pausedCount === queue.length
+									? `本卷 ${pausedCount} 道题均已暂停，原卷成绩与解析照常保留；暂停题只计原卷成绩，之后的练习和新试卷会跳过它们。`
+									: `本卷含 ${pausedCount} 道已暂停题目，原卷成绩与解析照常保留；暂停题只计原卷成绩，之后的练习和新试卷会跳过它们。`)
+								: "本课题目已暂停，原卷成绩与解析照常保留。"}
+							{retakeBlocked ? "回课程恢复后才能重新开考。" : ""}
+						</p>
+					)}
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
-					{summary.wrongCount > 0 && (
+					{redoableWrongCount > 0 && (
 						<Button
 							type="button"
 							data-testid="exam-redo-wrong-btn"
 							className="min-h-11 sm:min-h-9"
 							onClick={onRedoWrong}
 						>
-							<RotateCcwIcon className="size-4" /> 错题复做（{summary.wrongCount}）
+							<RotateCcwIcon className="size-4" /> 错题复做（{redoableWrongCount}）
 						</Button>
 					)}
 					<Button
@@ -2106,7 +2193,8 @@ function ExamReportPanel({
 						variant="outline"
 						data-testid="exam-retake-btn"
 						className="min-h-11 sm:min-h-9"
-						disabled={retaking}
+						disabled={retaking || retakeBlocked}
+						title={retakeBlocked ? "本课没有可考的题目，回课程恢复后才能重新开考" : undefined}
 						onClick={onRetake}
 					>
 						{retaking ? (
@@ -2152,9 +2240,19 @@ function ExamReportPanel({
 							className="py-4 first:pt-0 last:pb-0"
 						>
 							<div className="flex flex-wrap items-center justify-between gap-2">
-								<span className="text-xs font-medium text-[var(--text-secondary)]">
-									第 {idx + 1} 题 · {item.topicTitle}
-								</span>
+								<div className="flex min-w-0 flex-wrap items-center gap-2">
+									<span className="min-w-0 text-xs font-medium text-[var(--text-secondary)]">
+										第 {idx + 1} 题 · {item.topicTitle}
+									</span>
+									{pausedQuestionIds.has(item.question.id) && (
+										<span
+											data-testid={`exam-report-item-paused-${idx}`}
+											className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+										>
+											已暂停 · 只计原卷成绩
+										</span>
+									)}
+								</div>
 								{attempt ? (
 									referenceDisputed ? (
 										<span className="inline-flex min-w-0 items-start gap-1 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">

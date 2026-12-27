@@ -9,6 +9,8 @@ import {
 	coursePackDownloadUrl,
 	diffCalendarDays,
 	formatExamCountdown,
+	groupCoursePracticeQuestions,
+	isQuestionPaused,
 	isTopicDue,
 	learningSnapshotUrl,
 	parseDailyMinutes,
@@ -1765,5 +1767,197 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(byTestId<HTMLInputElement>("course-edit-exam-date").value, "2027-01-15");
 		assert.equal(queryTestId("course-edit-exam-suggestion"), null);
 		assert.equal(currentHref, "http://localhost:3000/courses?id=course-a");
+	});
+});
+
+function textOf(id: string): string {
+	return (byTestId(id).textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function sampleMistake(question: LearningSnapshot["questions"][number], at: number) {
+	const attempt = {
+		id: `attempt-${question.id}`,
+		at,
+		questionId: question.id,
+		topicId: question.topicId,
+		choice: 1,
+		answer: 0,
+		correct: false,
+		assistance: "none" as const,
+		kind: "practice" as const,
+		explanation: "解析",
+	};
+	return { question, attempt, history: [attempt] };
+}
+
+describe("课程题目暂停展示与统计", () => {
+	test("pausedAt 以 !== undefined 判断，暂停题不计入有效题数或有效错题", () => {
+		assert.equal(isQuestionPaused({ pausedAt: 0 }), true);
+		assert.equal(isQuestionPaused({ pausedAt: 1_700_000_000_000 }), true);
+		assert.equal(isQuestionPaused({ pausedAt: undefined }), false);
+		assert.equal(isQuestionPaused({}), false);
+
+		const snapshot = sampleSnapshot();
+		const course = snapshot.courses[1]!;
+		const activeQuestion = {
+			...snapshot.questions[0]!,
+			id: "q-active",
+			topicId: "topic-b1",
+		};
+		const pausedQuestion = {
+			...snapshot.questions[1]!,
+			id: "q-paused",
+			topicId: "topic-b2",
+			pausedAt: 0,
+		};
+		const activeTopic: LearningTopic = {
+			id: "topic-b1",
+			courseId: course.id,
+			title: "平均变化率与瞬时变化率",
+			stage: "guided",
+			attempts: 2,
+			independentCorrect: 0,
+			activeErrors: 1,
+			reason: "",
+			prerequisites: [],
+		};
+		const pausedTopic: LearningTopic = {
+			id: "topic-b2",
+			courseId: course.id,
+			title: "导数的几何意义",
+			stage: "guided",
+			attempts: 1,
+			independentCorrect: 0,
+			activeErrors: 0,
+			reason: "",
+			prerequisites: [],
+		};
+		const now = Date.UTC(2026, 11, 27);
+		const onlyPaused = summarizeCourse(
+			course,
+			[pausedTopic],
+			[pausedQuestion],
+			[sampleMistake(pausedQuestion, now - 1_000)],
+			"2026-12-27",
+			now,
+		);
+		assert.equal(onlyPaused.questionCount, 0);
+		assert.equal(onlyPaused.openErrorCount, 0);
+
+		const mixed = summarizeCourse(
+			course,
+			[activeTopic, pausedTopic],
+			[activeQuestion, pausedQuestion],
+			[
+				sampleMistake(activeQuestion, now - 2_000),
+				sampleMistake(pausedQuestion, now - 1_000),
+			],
+			"2026-12-27",
+			now,
+		);
+		assert.equal(mixed.questionCount, 1);
+		assert.equal(mixed.openErrorCount, 1);
+
+		const grouped = groupCoursePracticeQuestions(
+			[activeTopic, pausedTopic],
+			[pausedQuestion, activeQuestion, { ...activeQuestion, id: "q-other", topicId: "topic-other" }],
+		);
+		assert.deepEqual(grouped.map((group) => group.topic.id), ["topic-b1", "topic-b2"]);
+		assert.deepEqual(grouped.map((group) => [group.activeCount, group.pausedCount]), [[1, 0], [0, 1]]);
+		assert.equal(grouped[1]!.questions[0]!.id, "q-paused");
+	});
+
+	test("管理练习题按知识点完整展示题面，并单独统计可用/已暂停题数", async () => {
+		const snapshot = sampleSnapshot();
+		snapshot.questions.find((question) => question.id === "q-b1")!.pausedAt = 0;
+		const longPrompt =
+			"第一问：请写出复合函数求导的完整步骤，并说明每一步依据。\n" +
+			"第二问：" +
+			"这是一道会持续换行的长题面，必须完整展示而不是截断。".repeat(20) +
+			" https://example.invalid/" +
+			"x".repeat(120);
+		snapshot.questions.find((question) => question.id === "q-b2")!.prompt = longPrompt;
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+
+		assert.equal(textOf("course-topic-summary"), "3 个知识点 · 1 道练习题 · 已暂停 1 道");
+		assert.equal(textOf("topic-paused-topic-b1"), "· 已暂停 1 道");
+		assert.equal(queryTestId("topic-review-topic-b1"), null, "全部题暂停的知识点不能进入新练习");
+		assert.ok(queryTestId("topic-generate-topic-b1"));
+		assert.match(textOf("course-topic-row-topic-b1"), /暂无可用题目/);
+		assert.equal(byTestId("topic-review-topic-b2").getAttribute("href"), "/review?topic=topic-b2");
+
+		const toggle = byTestId<HTMLButtonElement>("course-practice-manager-toggle");
+		assert.match(toggle.className, /min-h-11/, "折叠入口移动端保持 44px 触控高度");
+		assert.equal(toggle.getAttribute("aria-expanded"), "false");
+		assert.equal(queryTestId("course-practice-manager-panel"), null);
+		assert.equal(textOf("course-practice-summary"), "共 2 道 · 可用 1 道 · 已暂停 1 道");
+		assert.equal(textOf("course-practice-paused-count"), "1");
+
+		await click("course-practice-manager-toggle");
+		assert.equal(toggle.getAttribute("aria-expanded"), "true");
+		assert.ok(queryTestId("course-practice-manager-panel"));
+		const topicGroups = [
+			...document.querySelectorAll<HTMLElement>('[data-testid^="course-practice-topic-"]'),
+		];
+		assert.deepEqual(
+			topicGroups.map((group) => group.getAttribute("data-testid")),
+			["course-practice-topic-topic-b1", "course-practice-topic-topic-b2"],
+		);
+		assert.match(textOf("course-practice-topic-topic-b1"), /可用 0 · 已暂停 1/);
+		assert.match(textOf("course-practice-topic-topic-b2"), /可用 1 · 已暂停 0/);
+		assert.match(textOf("course-practice-paused-q-b1"), /已暂停/);
+		assert.equal(queryTestId("course-practice-paused-q-b2"), null);
+		assert.ok(queryTestId("course-practice-action-q-b1"), "暂停题保留恢复操作位");
+		assert.ok(queryTestId("course-practice-action-q-b2"));
+		const prompt = byTestId("course-practice-prompt-q-b2");
+		assert.equal(prompt.textContent, longPrompt, "长题面完整可见");
+		assert.match(prompt.className, /whitespace-pre-wrap/);
+		assert.match(prompt.className, /break-words/);
+		assert.doesNotMatch(prompt.className, /truncate|line-clamp|max-h/);
+
+		// 切到没有题目的另一门课时，管理区只按当前课程知识点过滤，不串课。
+		await click("course-item-course-a");
+		assert.equal(queryTestId("course-practice-manager"), null);
+		assert.equal(textOf("course-topic-summary"), "1 个知识点 · 0 道练习题");
+	});
+
+	test("全部暂停仍展示管理区、旧卷与导出入口，并保留恢复操作位", async () => {
+		const snapshot = sampleSnapshot();
+		for (const question of snapshot.questions) {
+			question.pausedAt = Date.UTC(2026, 11, 26, 8, 0, 0);
+		}
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+
+		assert.equal(textOf("course-topic-summary"), "3 个知识点 · 0 道练习题 · 已暂停 2 道");
+		assert.equal(queryTestId("topic-review-topic-b1"), null);
+		assert.equal(queryTestId("topic-review-topic-b2"), null);
+		assert.ok(queryTestId("topic-generate-topic-b1"));
+		assert.ok(queryTestId("topic-generate-topic-b2"));
+
+		assert.equal(textOf("course-practice-summary"), "共 2 道 · 可用 0 道 · 已暂停 2 道");
+		assert.equal(
+			byTestId("course-exam-link").getAttribute("href"),
+			"/review?mode=exam&course=course-b",
+			"全部暂停仍可查看旧考卷",
+		);
+		assert.equal(
+			byTestId("course-export-pack").getAttribute("href"),
+			"/api/huoran/learning/pack?courseId=course-b",
+		);
+		assert.ok(queryTestId("course-archive-toggle"));
+		assert.ok(queryTestId("course-report-toggle"));
+
+		await click("course-practice-manager-toggle");
+		for (const id of ["q-b1", "q-b2"]) {
+			assert.ok(queryTestId(`course-practice-question-${id}`));
+			assert.match(textOf(`course-practice-paused-${id}`), /已暂停/);
+			assert.ok(queryTestId(`course-practice-action-${id}`), "全部暂停时仍保留恢复入口");
+		}
+		assert.match(textOf("course-practice-prompt-q-b1"), /瞬时速度如何由平均速度取极限得到/);
+		assert.match(textOf("course-practice-prompt-q-b2"), /函数在一点的导数在图像上对应什么/);
 	});
 });

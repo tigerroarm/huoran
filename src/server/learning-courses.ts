@@ -272,12 +272,12 @@ export function continueBuiltinCourse(store: LearningLedger, pack: string, now: 
 	return { courseId: importCourse(store, "calculus", now).id, courseState: "created" };
 }
 
-/** 课程包只包含教学内容。避免用展开运算符把个人来源 ID、内置身份或未来增加的私有字段带进导出。 */
+/** 课程包只包含教学内容。暂停题不随课程包分享；避免把个人来源 ID、内置身份或未来增加的私有字段带进导出。 */
 export function exportCourse(store: LearningLedger, courseId: string): CoursePack {
 	const course = required(store.course(courseId), "找不到这门课程。");
 	const topics = store.topics(courseId);
 	const titles = new Map(topics.map(topic => [topic.id, topic.title]));
-	const byTopic = Map.groupBy(store.questions(courseId), q => q.topicId);
+	const byTopic = Map.groupBy(store.questions(courseId).filter(q => q.pausedAt === undefined), q => q.topicId);
 	const data = { version: 1, title: course.title, ...(course.goal && { goal: course.goal }), topics: topics.map(topic => ({
 		title: topic.title, prerequisites: topic.prerequisites.map(id => titles.get(id)),
 		questions: (byTopic.get(topic.id) ?? []).map(q => ({

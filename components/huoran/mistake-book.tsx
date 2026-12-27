@@ -43,6 +43,7 @@ const STATUS_TABS: { key: MistakeStatusFilter; label: string }[] = [
 	{ key: "open", label: "待订正" },
 	{ key: "reviewing", label: "已订正·待复习" },
 	{ key: "resolved", label: "已解决" },
+	{ key: "paused", label: "已暂停" },
 ];
 
 type MistakeBookView = "mistakes" | "reflections";
@@ -340,6 +341,15 @@ export function MistakeBook({
 		liveRefreshRef.current?.requestRefresh({ immediate: true });
 	};
 
+	const handleQuestionPauseChanged = useCallback(async (
+		_questionId: string,
+		_paused: boolean,
+	): Promise<void> => {
+		// 显式操作后才静默拉取最新快照；silent 刷新不切 loading，且沿用 pinned 保护其它题未提交草稿。
+		const fresh = await loadSnapshot({ silent: true });
+		if (!fresh) throw new Error("操作已提交，但刷新错题本失败，请重试。");
+	}, [loadSnapshot]);
+
 	const resetFilters = () =>
 		updateFilter(() => ({ status: "all", courseId: "", topicId: "", query: "" }));
 
@@ -507,6 +517,7 @@ export function MistakeBook({
 									onGenerateVariant={handleGenerateVariant}
 									onPracticeAnswered={handlePracticeAnswered}
 									onPinnedChange={handlePinnedChange}
+									onPauseChanged={handleQuestionPauseChanged}
 									fetchImpl={fetchImpl}
 								/>
 							))}

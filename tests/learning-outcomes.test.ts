@@ -84,6 +84,7 @@ function pricedStep(overrides: Record<string, unknown> = {}) {
 interface AttemptFixture {
 	id: string;
 	topicId: string;
+	questionId?: string;
 	at: number;
 	mastered?: boolean;
 	correct?: boolean;
@@ -92,7 +93,20 @@ interface AttemptFixture {
 	secret?: string;
 }
 
-function createLearningDb(dataDir: string, options: { version?: number; attempts?: AttemptFixture[]; noSchema?: boolean } = {}): string {
+interface PausedQuestionFixture {
+	questionId: string;
+	pausedAt?: number;
+}
+
+type PausedTableFixture = "real" | "missing" | "missing-columns" | "wrong-types" | "bad-row";
+
+function createLearningDb(dataDir: string, options: {
+	version?: number;
+	attempts?: AttemptFixture[];
+	noSchema?: boolean;
+	pausedQuestions?: PausedQuestionFixture[];
+	pausedTable?: PausedTableFixture;
+} = {}): string {
 	const dir = path.join(dataDir, "huoran");
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, "learning.sqlite");
@@ -107,12 +121,26 @@ function createLearningDb(dataDir: string, options: { version?: number; attempts
 			CREATE TABLE sessions(id TEXT PRIMARY KEY, question_id TEXT NOT NULL, body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
 			CREATE TABLE attempts(id TEXT PRIMARY KEY, topic_id TEXT NOT NULL, question_id TEXT NOT NULL, at INTEGER NOT NULL, mastered INTEGER NOT NULL, body TEXT NOT NULL);
 		`);
+		const pausedTable = version === 6 ? (options.pausedTable ?? "real") : "missing";
+		if (pausedTable === "missing-columns") {
+			db.exec("CREATE TABLE paused_questions(question_id TEXT PRIMARY KEY);");
+		} else if (pausedTable === "wrong-types") {
+			db.exec("CREATE TABLE paused_questions(question_id INTEGER PRIMARY KEY, paused_at TEXT NOT NULL);");
+		} else if (pausedTable === "real" || pausedTable === "bad-row") {
+			db.exec("CREATE TABLE paused_questions(question_id TEXT PRIMARY KEY REFERENCES questions(id), paused_at INTEGER NOT NULL);");
+		}
+		const questionIds = new Set((options.attempts ?? []).map((attempt) => attempt.questionId ?? `q_${attempt.id}`));
+		for (const paused of options.pausedQuestions ?? []) questionIds.add(paused.questionId);
+		if (pausedTable === "bad-row") questionIds.add("q_paused");
+		const insertQuestion = db.prepare("INSERT OR IGNORE INTO questions(id,topic_id,body) VALUES (?,?,?)");
+		for (const questionId of questionIds) insertQuestion.run(questionId, "fixture-topic", "{}");
 		const insert = db.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)");
 		for (const attempt of options.attempts ?? []) {
+			const questionId = attempt.questionId ?? `q_${attempt.id}`;
 			const body = {
 				id: attempt.id,
 				topicId: attempt.topicId,
-				questionId: `q_${attempt.id}`,
+				questionId,
 				at: attempt.at,
 				choice: 1,
 				answer: 0,
@@ -122,7 +150,13 @@ function createLearningDb(dataDir: string, options: { version?: number; attempts
 				explanation: attempt.secret ?? "SECRET_EXPLANATION",
 				reasoning: attempt.secret ?? "SECRET_REASONING",
 			};
-			insert.run(attempt.id, attempt.topicId, `q_${attempt.id}`, attempt.at, attempt.mastered ? 1 : 0, JSON.stringify(body));
+			insert.run(attempt.id, attempt.topicId, questionId, attempt.at, attempt.mastered ? 1 : 0, JSON.stringify(body));
+		}
+		if (pausedTable === "real") {
+			const insertPaused = db.prepare("INSERT INTO paused_questions(question_id,paused_at) VALUES (?,?)");
+			for (const paused of options.pausedQuestions ?? []) insertPaused.run(paused.questionId, paused.pausedAt ?? INSIDE_DEC27);
+		} else if (pausedTable === "bad-row") {
+			db.prepare("INSERT INTO paused_questions(question_id,paused_at) VALUES (?,?)").run("q_paused", "not-a-timestamp");
 		}
 	} finally {
 		db.close();
@@ -335,13 +369,13 @@ describe("学习效果指标口径", () => {
 
 		const future = tempDir();
 		createLearningDb(future, {
-			version: 6,
+			version: 7,
 			attempts: [{ id: "future1", topicId: "topic-future", at: INSIDE_DEC27, mastered: true }],
 		});
 		createChatsDir(future);
 		const futureReport = okJson(["--data", future, "--time-zone", TZ, "--as-of", AS_OF]);
 		assert.equal(futureReport.sources.learning.status, "unsupported-version");
-		assert.equal(futureReport.sources.learning.schemaVersion, 6);
+		assert.equal(futureReport.sources.learning.schemaVersion, 7);
 		assert.equal(futureReport.metrics.firstMasteriesLast7Days.count, null);
 		assert.equal(futureReport.metrics.delayedReview.allTime.total, null);
 		assert.equal(futureReport.metrics.d7Return.flag, null);
@@ -363,6 +397,180 @@ describe("学习效果指标口径", () => {
 		assert.equal(partialReport.metrics.firstMasteriesLast7Days.status, "partial");
 		assert.equal(partialReport.metrics.delayedReview.status, "partial");
 		assert.ok(partialReport.sources.learning.issueCodes.includes("invalid_attempt_rows"));
+	});
+});
+
+describe("v6 暂停题排除与真实 schema 兼容", () => {
+	it("单题暂停排除掌握、延迟复习与掌握成本分母，保留首日/七日回访；恢复后证据回归", () => {
+		const data = tempDir();
+		const file = createLearningDb(data, {
+			version: 6,
+			pausedQuestions: [{ questionId: "q_paused", pausedAt: INSIDE_DEC27 }],
+			attempts: [
+				{ id: "p-first", topicId: "paused-topic", questionId: "q_paused", at: FIRST_ACTIVE, correct: false, kind: "practice" },
+				{ id: "p-return", topicId: "paused-topic", questionId: "q_paused", at: TARGET_RETURN, mastered: true, correct: true, kind: "review" },
+				{ id: "e-master", topicId: "enabled-topic", questionId: "q_enabled", at: INSIDE_DEC27, mastered: true, correct: true, kind: "review" },
+			],
+		});
+		writeChat(data, "cost", {
+			turns: [{ id: "turn-cost", messageId: "m", at: "2026-12-27T00:10:00.000Z", model: PRICED_MODEL, steps: [pricedStep()] }],
+		});
+		const paused = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(paused.sources.learning.status, "ok");
+		assert.equal(paused.sources.learning.schemaVersion, 6);
+		assert.equal(paused.sources.learning.attemptsRead, 3);
+		assert.equal(paused.sources.learning.validAttempts, 3);
+		assert.equal(paused.sources.learning.pausedQuestions, 1);
+		assert.equal(paused.sources.learning.pausedExcludedAttempts, 2);
+		assert.equal(paused.sources.learning.usableAttempts, 1);
+		assert.equal(paused.metrics.firstMasteriesLast7Days.count, 1);
+		assert.equal(paused.metrics.delayedReview.allTime.correct, 1);
+		assert.equal(paused.metrics.delayedReview.allTime.total, 1);
+		assert.equal(paused.metrics.delayedReview.last7Days.correct, 1);
+		assert.equal(paused.metrics.delayedReview.last7Days.total, 1);
+		// 暂停题的作答仍是当时真实活动：首日 12-20，目标日 12-27 回访仍成立。
+		assert.equal(paused.metrics.d7Return.status, "ok");
+		assert.equal(paused.metrics.d7Return.mature, true);
+		assert.equal(paused.metrics.d7Return.firstActiveDay, "2026-12-20");
+		assert.equal(paused.metrics.d7Return.targetDay, "2026-12-27");
+		assert.equal(paused.metrics.d7Return.flag, true);
+		// 成本分母只剩未暂停题目的 1 个新掌握知识点。
+		assert.equal(paused.metrics.weeklyModelCost.amount, 1);
+		assert.equal(paused.metrics.costPerNewMastery.denominatorMasteredTopics, 1);
+		assert.equal(paused.metrics.costPerNewMastery.amount, 1);
+		assert.match(paused.metrics.firstMasteriesLast7Days.definition, /paused/i);
+		assert.match(paused.metrics.delayedReview.definition, /paused/i);
+		assert.match(paused.metrics.d7Return.definition, /paused/i);
+		assert.match(paused.metrics.costPerNewMastery.definition, /paused/i);
+
+		const db = new DatabaseSync(file);
+		db.exec("DELETE FROM paused_questions;");
+		db.close();
+		const resumed = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(resumed.sources.learning.status, "ok");
+		assert.equal(resumed.sources.learning.pausedQuestions, 0);
+		assert.equal(resumed.sources.learning.pausedExcludedAttempts, 0);
+		assert.equal(resumed.sources.learning.usableAttempts, 3);
+		assert.equal(resumed.metrics.firstMasteriesLast7Days.count, 2);
+		assert.equal(resumed.metrics.delayedReview.allTime.correct, 2);
+		assert.equal(resumed.metrics.delayedReview.allTime.total, 2);
+		assert.equal(resumed.metrics.delayedReview.last7Days.correct, 2);
+		assert.equal(resumed.metrics.delayedReview.last7Days.total, 2);
+		assert.equal(resumed.metrics.costPerNewMastery.denominatorMasteredTopics, 2);
+		assert.equal(resumed.metrics.costPerNewMastery.amount, 0.5);
+	});
+
+	it("全部题目暂停时掌握与延迟复习为空、成本分母为 0，但活动与七日回访仍保留", () => {
+		const data = tempDir();
+		createLearningDb(data, {
+			version: 6,
+			pausedQuestions: [
+				{ questionId: "q_paused_1", pausedAt: 0 },
+				{ questionId: "q_paused_2", pausedAt: INSIDE_DEC27 },
+			],
+			attempts: [
+				{ id: "a1", topicId: "all-paused", questionId: "q_paused_1", at: FIRST_ACTIVE, mastered: false, correct: false, kind: "practice" },
+				{ id: "a2", topicId: "all-paused", questionId: "q_paused_1", at: TARGET_RETURN, mastered: true, correct: true, kind: "review" },
+				{ id: "a3", topicId: "other", questionId: "q_paused_2", at: INSIDE_DEC27, mastered: true, correct: true, kind: "review" },
+			],
+		});
+		createChatsDir(data);
+		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(report.sources.learning.status, "ok");
+		assert.equal(report.sources.learning.schemaVersion, 6);
+		assert.equal(report.sources.learning.pausedQuestions, 2);
+		assert.equal(report.sources.learning.pausedExcludedAttempts, 3);
+		assert.equal(report.sources.learning.usableAttempts, 0);
+		assert.equal(report.metrics.firstMasteriesLast7Days.count, 0);
+		assert.equal(report.metrics.firstMasteriesLast7Days.status, "ok");
+		assert.equal(report.metrics.delayedReview.allTime.correct, 0);
+		assert.equal(report.metrics.delayedReview.allTime.total, 0);
+		assert.equal(report.metrics.delayedReview.allTime.accuracy, null);
+		assert.equal(report.metrics.delayedReview.allTime.zeroDenominator, true);
+		assert.equal(report.metrics.delayedReview.last7Days.total, 0);
+		assert.equal(report.metrics.delayedReview.last7Days.zeroDenominator, true);
+		assert.equal(report.metrics.d7Return.status, "ok");
+		assert.equal(report.metrics.d7Return.firstActiveDay, "2026-12-20");
+		assert.equal(report.metrics.d7Return.flag, true);
+		assert.equal(report.metrics.costPerNewMastery.denominatorMasteredTopics, 0);
+		assert.equal(report.metrics.costPerNewMastery.reason, "zero_denominator");
+		assert.equal(report.metrics.costPerNewMastery.amount, null);
+	});
+
+	it("v5 无暂停表仍可读；升级到真实 v6 结构后空表不改变结果，写入暂停记录才排除", () => {
+		const data = tempDir();
+		const file = createLearningDb(data, {
+			version: 5,
+			attempts: [
+				{ id: "v5-first", topicId: "topic-a", questionId: "q_a", at: FIRST_ACTIVE, correct: false, kind: "practice" },
+				{ id: "v5-master", topicId: "topic-a", questionId: "q_a", at: TARGET_RETURN, mastered: true, correct: true, kind: "review" },
+				{ id: "v5-other", topicId: "topic-b", questionId: "q_b", at: INSIDE_DEC27, mastered: true, correct: true, kind: "review" },
+			],
+		});
+		createChatsDir(data);
+		const v5 = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(v5.sources.learning.status, "ok");
+		assert.equal(v5.sources.learning.schemaVersion, 5);
+		assert.equal(v5.sources.learning.pausedQuestions, 0);
+		assert.equal(v5.sources.learning.pausedExcludedAttempts, 0);
+		assert.equal(v5.sources.learning.usableAttempts, 3);
+		assert.equal(v5.metrics.firstMasteriesLast7Days.count, 2);
+		assert.equal(v5.metrics.delayedReview.allTime.total, 2);
+
+		const migrate = new DatabaseSync(file);
+		migrate.exec(`CREATE TABLE paused_questions(question_id TEXT PRIMARY KEY REFERENCES questions(id), paused_at INTEGER NOT NULL);
+			PRAGMA user_version=6;`);
+		migrate.close();
+		const migrated = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(migrated.sources.learning.status, "ok");
+		assert.equal(migrated.sources.learning.schemaVersion, 6);
+		assert.equal(migrated.sources.learning.pausedQuestions, 0);
+		assert.equal(migrated.sources.learning.pausedExcludedAttempts, 0);
+		assert.equal(migrated.sources.learning.usableAttempts, 3);
+		assert.equal(migrated.metrics.firstMasteriesLast7Days.count, 2);
+		assert.equal(migrated.metrics.delayedReview.allTime.total, 2);
+
+		const pause = new DatabaseSync(file);
+		pause.prepare("INSERT INTO paused_questions(question_id,paused_at) VALUES (?,?)").run("q_a", INSIDE_DEC27);
+		pause.close();
+		const paused = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(paused.sources.learning.status, "ok");
+		assert.equal(paused.sources.learning.schemaVersion, 6);
+		assert.equal(paused.sources.learning.pausedQuestions, 1);
+		assert.equal(paused.sources.learning.pausedExcludedAttempts, 2);
+		assert.equal(paused.sources.learning.usableAttempts, 1);
+		assert.equal(paused.metrics.firstMasteriesLast7Days.count, 1);
+		assert.equal(paused.metrics.delayedReview.allTime.total, 1);
+		assert.equal(paused.metrics.d7Return.flag, true);
+	});
+
+	it("v6 缺暂停表、坏表或坏行都失败关闭而不是误报；未知 v7 仍拒绝", () => {
+		for (const [pausedTable, issueCode] of [
+			["missing", "missing_paused_questions_table"],
+			["missing-columns", "invalid_paused_questions_table"],
+			["wrong-types", "invalid_paused_questions_table"],
+			["bad-row", "invalid_paused_questions_rows"],
+		] as const) {
+			const data = tempDir();
+			createLearningDb(data, {
+				version: 6,
+				pausedTable,
+				attempts: [
+					{ id: "m1", topicId: "topic-m", questionId: "q_m", at: INSIDE_DEC27, mastered: true },
+					{ id: "r1", topicId: "topic-m", questionId: "q_m", at: TARGET_RETURN, mastered: true },
+				],
+			});
+			createChatsDir(data);
+			const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+			assert.equal(report.sources.learning.status, "corrupt", pausedTable);
+			assert.equal(report.sources.learning.schemaVersion, 6);
+			assert.ok(report.sources.learning.issueCodes.includes(issueCode), `${pausedTable}: ${report.sources.learning.issueCodes}`);
+			assert.equal(report.metrics.firstMasteriesLast7Days.count, null);
+			assert.equal(report.metrics.delayedReview.allTime.total, null);
+			assert.equal(report.metrics.d7Return.flag, null);
+			assert.equal(report.metrics.d7Return.status, "incomplete");
+			assert.equal(report.metrics.costPerNewMastery.amount, null);
+		}
 	});
 });
 

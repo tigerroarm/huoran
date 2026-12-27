@@ -33,6 +33,7 @@ import {
 	type MaterialReference,
 } from "./material-types";
 import { isSessionClosedConflict, sendLearningCommand } from "./review-api";
+import { ReviewPausedNotice } from "./review-paused-notice";
 import {
 	ASSISTANCE_LABEL,
 	QUESTION_SOURCE_LABEL,
@@ -111,6 +112,10 @@ export interface ReviewPracticeCardProps {
 	fetchImpl?: typeof fetch;
 	/** 嵌入已有卡片（如错题本条目）时去掉自身边框与内边距，避免卡片套卡片。 */
 	embedded?: boolean;
+	/** 本题已在其他页面暂停：保留当前选择与思路草稿，不标为已提交，并阻止继续提交。 */
+	paused?: boolean;
+	/** 返回所属课程恢复暂停题。 */
+	courseId?: string;
 }
 
 /**
@@ -138,9 +143,11 @@ export function ReviewPracticeCard({
 	generatingVariant = false,
 	fetchImpl,
 	embedded = false,
+	paused = question.pausedAt !== undefined,
+	courseId,
 }: ReviewPracticeCardProps) {
 	const [sessionId, setSessionId] = useState<string | null>(null);
-	const [starting, setStarting] = useState<boolean>(!lockedAttempt);
+	const [starting, setStarting] = useState<boolean>(() => !lockedAttempt && !paused);
 	const [startError, setStartError] = useState<string | null>(null);
 
 	const [selectedChoice, setSelectedChoice] = useState<number | null>(
@@ -197,6 +204,8 @@ export function ReviewPracticeCard({
 	questionRef.current = question;
 	const lockedRef = useRef(locked);
 	lockedRef.current = locked;
+	const pausedRef = useRef(paused);
+	pausedRef.current = paused;
 	// 未交卷模拟考试绝不添加原文入口，防止借出处提前核对答案。
 	const materialRef = examMode ? null : readMaterialRef(question);
 
@@ -307,7 +316,7 @@ export function ReviewPracticeCard({
 	};
 
 	const handleRestartSession = async () => {
-		if (lockedRef.current || startingRef.current) return;
+		if (lockedRef.current || startingRef.current || pausedRef.current) return;
 		pendingFocusTriggerRef.current = sessionConflict?.trigger ?? "answer";
 		await startSession(questionRef.current.id, "restart");
 	};
@@ -377,6 +386,12 @@ export function ReviewPracticeCard({
 			startSeqRef.current += 1;
 			setStarting(false);
 			setStartError(null);
+		} else if (pausedRef.current) {
+			// 暂停题不建立新作答会话；若稍后恢复由页面重新进入，不自动提交任何草稿。
+			startSeqRef.current += 1;
+			startingRef.current = false;
+			setStarting(false);
+			setStartError(null);
 		} else {
 			void startSession(question.id, "initial");
 		}
@@ -404,7 +419,7 @@ export function ReviewPracticeCard({
 	}, [locked]);
 
 	const handleHint = async () => {
-		if (!sessionId || locked || hintInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
+		if (!sessionId || locked || pausedRef.current || hintInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
 		const epoch = sessionEpochRef.current;
 		hintInFlightRef.current = true;
 		setLoadingHint(true);
@@ -430,7 +445,7 @@ export function ReviewPracticeCard({
 	};
 
 	const handleSolution = async () => {
-		if (!sessionId || locked || solutionInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
+		if (!sessionId || locked || pausedRef.current || solutionInFlightRef.current || submittingRef.current || startingRef.current || examMode) return;
 		const epoch = sessionEpochRef.current;
 		solutionInFlightRef.current = true;
 		setLoadingSolution(true);
@@ -513,7 +528,7 @@ export function ReviewPracticeCard({
 
 	const handleReference = async () => {
 		const expectedRef = materialRef;
-		if (!expectedRef || !sessionId || lockedRef.current || examMode) return;
+		if (!expectedRef || !sessionId || lockedRef.current || pausedRef.current || examMode) return;
 		if (submittingRef.current || startingRef.current || starting) return;
 		if (referenceInFlightRef.current || referenceDoneRef.current) return;
 		const epoch = sessionEpochRef.current;
@@ -559,7 +574,7 @@ export function ReviewPracticeCard({
 	};
 
 	const handleSubmit = async () => {
-		if (!sessionId || selectedChoice === null || locked || submittingRef.current || referenceInFlightRef.current || startingRef.current) return;
+		if (!sessionId || selectedChoice === null || locked || pausedRef.current || submittingRef.current || referenceInFlightRef.current || startingRef.current) return;
 		const epoch = sessionEpochRef.current;
 		submittingRef.current = true;
 		setSubmitting(true);
@@ -621,6 +636,7 @@ export function ReviewPracticeCard({
 			data-testid="review-practice-card"
 			data-question-id={question.id}
 			data-locked={locked ? "true" : "false"}
+			data-paused={paused && !locked ? "true" : "false"}
 			data-embedded={embedded ? "true" : "false"}
 			className={cn(
 				!embedded && "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 md:p-6",
@@ -691,7 +707,7 @@ export function ReviewPracticeCard({
 								data-testid={`practice-material-link-${question.id}`}
 								title={`原文位置：${formatMaterialLocation(materialRef)}`}
 								aria-busy={referenceLoading || undefined}
-								disabled={!sessionId || starting || submitting || referenceLoading || referenceRecorded}
+								disabled={!sessionId || starting || submitting || referenceLoading || referenceRecorded || paused}
 								onClick={() => void handleReference()}
 								className="min-h-11 gap-1 px-2 text-xs font-medium text-[var(--accent-primary)] sm:min-h-8"
 							>
@@ -705,6 +721,18 @@ export function ReviewPracticeCard({
 						)
 					)}
 				</div>
+			)}
+
+			{!locked && paused && (
+				<ReviewPausedNotice
+					testId="practice-paused-notice"
+					courseLinkTestId="practice-paused-course-link"
+					courseId={courseId}
+					title="这道题已暂停"
+					className="mt-4"
+				>
+					已在其他页面暂停，当前已选的选项和思路会保留，不会记为已提交；可从课程恢复后再继续作答。
+				</ReviewPausedNotice>
 			)}
 
 			{!locked && materialRef && referenceError && (
@@ -1015,7 +1043,7 @@ export function ReviewPracticeCard({
 								size="sm"
 								data-testid="practice-hint-btn"
 								className="min-h-11 sm:min-h-9"
-								disabled={!sessionId || loadingHint || submitting || starting || Boolean(hintText)}
+								disabled={!sessionId || loadingHint || submitting || starting || Boolean(hintText) || paused}
 								onClick={() => void handleHint()}
 							>
 								{loadingHint ? <Loader2Icon className="size-3.5 animate-spin" /> : <LightbulbIcon className="size-3.5" />}
@@ -1030,7 +1058,7 @@ export function ReviewPracticeCard({
 								size="sm"
 								data-testid="practice-solution-btn"
 								className="min-h-11 text-[var(--text-secondary)] sm:min-h-9"
-								disabled={!sessionId || loadingSolution || submitting || starting || Boolean(solution)}
+								disabled={!sessionId || loadingSolution || submitting || starting || Boolean(solution) || paused}
 								onClick={() => void handleSolution()}
 							>
 								{loadingSolution ? <Loader2Icon className="size-3.5 animate-spin" /> : <EyeIcon className="size-3.5" />}
@@ -1043,7 +1071,7 @@ export function ReviewPracticeCard({
 						type="button"
 						data-testid="practice-submit-btn"
 						className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-						disabled={!sessionId || selectedChoice === null || submitting || starting || referenceLoading}
+						disabled={!sessionId || selectedChoice === null || submitting || starting || referenceLoading || paused}
 						onClick={() => void handleSubmit()}
 					>
 						{submitting && <Loader2Icon className="size-4 animate-spin" />}
@@ -1151,7 +1179,7 @@ export function ReviewPracticeCard({
 					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
 					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
 						<div className="flex flex-wrap items-center gap-2">
-							{onGenerateVariant && (
+							{onGenerateVariant && !paused && (
 								<Button
 									type="button"
 									variant="outline"

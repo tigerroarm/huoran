@@ -447,6 +447,14 @@ test("备考 API：校验入口、只读不污染、今天与首页快照一致�
 		assert.equal(noExam.status, 409);
 		assert.match((await noExam.json() as { error: string }).error, /考试日期/);
 
+		run(store, { action: "pause-question", questionId: firstQuestion.id, paused: true }, now);
+		const paused = GET(new Request(`http://localhost/api/huoran/learning/agenda?courseId=${courseId}&timeZone=Asia%2FShanghai&minutes=10`));
+		const changed = await paused.json() as ReturnType<typeof planExamAgenda>;
+		assert.equal(paused.status, 200);
+		assert.equal(changed.days.flatMap(day => day.items).some(item => item.topicId === firstQuestion.topicId), false);
+		assert.equal(changed.days[0]!.items[0]?.title, "导数");
+		assert.match(changed.unplaced.find(item => item.topicId === firstQuestion.topicId)!.reason, /暂停/);
+
 		// 过去的目标日期返回诚实的 past 状态，而不是把负天数误算成今天到期。
 		run(store, { action: "update", courseId, title: "备考高数", goal: "考前冲刺", examDate: "2026-12-31", minutes: 30 }, now);
 		const past = GET(new Request(`http://localhost/api/huoran/learning/agenda?courseId=${courseId}&timeZone=Asia%2FShanghai`));

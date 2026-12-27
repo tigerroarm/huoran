@@ -25,6 +25,7 @@ const command = z.discriminatedUnion("action", [
 		sourceRevision: id.optional(), topicAnchors: z.array(anchor).max(MAX_COURSE_TOPICS).optional() }) }),
 	z.strictObject({ action: z.literal("update"), courseId: id, title, goal, examDate, minutes }),
 	z.strictObject({ action: z.literal("archive"), courseId: id, archived: z.boolean() }),
+	z.strictObject({ action: z.literal("pause-question"), questionId: id, paused: z.boolean() }),
 	z.strictObject({ action: z.literal("start"), questionId: id }),
 	z.strictObject({ action: z.literal("hint"), sessionId: id }),
 	z.strictObject({ action: z.literal("solution"), sessionId: id }),

@@ -529,3 +529,91 @@ describe("错题与报告查看封装", () => {
 		]);
 	});
 });
+
+describe("题目暂停封装", () => {
+	it("setQuestionPaused 提交暂停/恢复命令并校验响应，拒绝畸形输入与响应", async () => {
+		const bodies: LearningCommand[] = [];
+		const calls: FetchCall[] = [];
+		const responses = [
+			{ questionId: "q1", paused: true },
+			{ questionId: "q1", paused: false },
+		];
+		const fetchImpl: typeof fetch = async (input, init) => {
+			calls.push({ url: requestUrl(input), init });
+			bodies.push(JSON.parse(String(init?.body)) as LearningCommand);
+			return new Response(JSON.stringify(responses.shift()), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		};
+		const client = createLearningClient({ fetch: fetchImpl });
+		const controller = new AbortController();
+		assert.deepEqual(await client.setQuestionPaused(" q1 ", true, { signal: controller.signal }), { questionId: "q1", paused: true });
+		assert.deepEqual(await client.setQuestionPaused("q1", false), { questionId: "q1", paused: false });
+		assert.deepEqual(bodies, [
+			{ action: "pause-question", questionId: "q1", paused: true },
+			{ action: "pause-question", questionId: "q1", paused: false },
+		]);
+		for (const call of calls) {
+			assert.equal(call.url, "/api/huoran/learning");
+			assert.equal(call.init?.method, "POST");
+			assert.deepEqual(call.init?.headers, { "content-type": "application/json" });
+			assert.equal(call.init?.credentials, undefined);
+			const headers = call.init?.headers as Record<string, string> | undefined;
+			assert.equal(headers?.authorization, undefined);
+			assert.equal(headers?.["x-api-key"], undefined);
+		}
+		assert.equal(calls[0]?.init?.signal, controller.signal);
+
+		const untouched = makeJsonFetch({ questionId: "q1", paused: true });
+		const strictClient = createLearningClient({ fetch: untouched.fetchImpl });
+		for (const [questionId, paused] of [
+			["   ", true],
+			["x".repeat(257), true],
+			[42, true],
+			["q1", "yes"],
+		] as Array<[unknown, unknown]>) {
+			await assert.rejects(
+				strictClient.setQuestionPaused(questionId as string, paused as boolean),
+				(error: unknown) => error instanceof LearningClientError && error.status === 400,
+			);
+		}
+		assert.equal(untouched.calls.length, 0, "非法输入不得发出请求");
+
+		for (const payload of [
+			{ questionId: "q1" },
+			{ questionId: "q1", paused: "yes" },
+			{ questionId: "q2", paused: true },
+			{ questionId: "q1", paused: true, extra: 1 },
+			{ questionId: "q1", paused: false },
+		]) {
+			const malformed = makeJsonFetch(payload);
+			await assert.rejects(
+				createLearningClient({ fetch: malformed.fetchImpl }).setQuestionPaused("q1", true),
+				(error: unknown) => error instanceof LearningClientError && error.status === 502,
+			);
+		}
+
+		const failed = makeJsonFetch({ error: "这道题不存在。", code: "question_missing" }, { status: 404 });
+		await assert.rejects(
+			createLearningClient({ fetch: failed.fetchImpl }).setQuestionPaused("missing", false),
+			(error: unknown) => error instanceof LearningClientError && error.status === 404
+				&& error.code === "question_missing" && error.message === "这道题不存在。",
+		);
+	});
+
+	it("setQuestionPaused 传递取消信号，取消后拒绝此次请求", async () => {
+		const controller = new AbortController();
+		const client = createLearningClient({
+			fetch: async (_input, init) => {
+				assert.equal(init?.signal, controller.signal);
+				return new Promise<Response>((_resolve, reject) => {
+					controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+				});
+			},
+		});
+		const pending = client.setQuestionPaused("q1", true, { signal: controller.signal });
+		controller.abort(new Error("cancelled"));
+		await assert.rejects(pending, /cancelled/);
+	});
+});

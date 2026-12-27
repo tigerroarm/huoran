@@ -49,6 +49,8 @@ export interface LearningTopic {
 	stage: LearningStage;
 	dueAt?: number;
 	lastAt?: number;
+	/** 学生明确标记看懂讲解的时间，独立于题目作答，不计入掌握。 */
+	understoodAt?: number;
 	/** 最近一次失误后，首次独立通过变式的时间。 */
 	transferAt?: number;
 	masteredAt?: number;
@@ -81,6 +83,8 @@ export interface PracticeQuestion {
 	citation?: string;
 	hasHint: boolean;
 	materialRef?: MaterialReference;
+	/** 学生主动暂停的时间（服务端毫秒）；暂停题保留历史但暂不参与学习证据与排课。 */
+	pausedAt?: number;
 }
 
 export type ReasoningJudgment = "sound" | "concept" | "calculation" | "insufficient" | "reference";
@@ -181,6 +185,7 @@ export type LearningCommand =
 	| { action: "create"; course: LearningCourseInput }
 	| { action: "update"; courseId: string; title: string; goal: string; examDate?: string; minutes: number }
 	| { action: "archive"; courseId: string; archived: boolean }
+	| { action: "pause-question"; questionId: string; paused: boolean }
 	| { action: "start"; questionId: string }
 	| { action: "hint" | "solution"; sessionId: string }
 	| { action: "reference"; sessionId: string }
@@ -210,4 +215,6 @@ export interface LearningResult {
 	courseState?: CourseContinueState;
 	/** 只确认服务端已记录查看证据，不向客户端返回强度或时间。 */
 	viewed?: boolean;
+	/** 暂停题操作后的当前状态。 */
+	paused?: boolean;
 }

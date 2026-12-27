@@ -239,10 +239,10 @@ test("question_views 跨连接可见、过滤未来、严格 24h 过期且不覆
 	} finally { readOnly.close(); }
 });
 
-test("v1-v4 原地迁移到 v5 保留旧证据并拒绝未知未来版本", t => {
+test("v1-v5 原地迁移到 v6 保留旧证据并拒绝未知未来版本", t => {
 	const base = mkdtempSync(join(tmpdir(), "huoran-view-migrate-"));
 	t.after(() => rmSync(base, { recursive: true, force: true }));
-	for (const version of [1, 2, 3, 4]) {
+	for (const version of [1, 2, 3, 4, 5]) {
 		const dir = join(base, `v${version}`);
 		mkdirSync(dir, { recursive: true });
 		const file = join(dir, "learning.sqlite");
@@ -283,7 +283,9 @@ test("v1-v4 原地迁移到 v5 保留旧证据并拒绝未知未来版本", t =>
 		} finally { migrated.close(); }
 		const inspector = new DatabaseSync(file, { readOnly: true });
 		try {
-			assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 5);
+			assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 6);
+			const pausedTable = inspector.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='paused_questions'").get() as { name?: string } | undefined;
+			assert.equal(pausedTable?.name, "paused_questions");
 			const view = inspector.prepare("SELECT solution_at FROM question_views WHERE question_id=?").get(question.id) as { solution_at?: number } | undefined;
 			assert.equal(view?.solution_at, start + 1000);
 		} finally { inspector.close(); }
@@ -291,13 +293,13 @@ test("v1-v4 原地迁移到 v5 保留旧证据并拒绝未知未来版本", t =>
 
 	const futureFile = join(base, "future.sqlite");
 	const future = new DatabaseSync(futureFile);
-	future.exec("CREATE TABLE attempts(id TEXT PRIMARY KEY); PRAGMA user_version=6;");
+	future.exec("CREATE TABLE attempts(id TEXT PRIMARY KEY); PRAGMA user_version=7;");
 	future.close();
 	assert.throws(() => new LearningLedger(futureFile), /较新的版本/);
 	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /请先在课程页/);
 	const inspector = new DatabaseSync(futureFile, { readOnly: true });
 	try {
-		assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 6);
+		assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 7);
 	} finally { inspector.close(); }
 });
 

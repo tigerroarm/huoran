@@ -51,6 +51,10 @@ function chronologically<T extends { at: number }>(attempts: T[]): T[] {
 
 const DELAYED_REVIEW_MS = LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
+export function markTopicUnderstood(topic: LearningTopic, at: number): LearningTopic {
+	return { ...topic, stage: "exploring", understoodAt: at, lastAt: at, reason: "已看懂讲解，下一步请独立试一道题。" };
+}
+
 /**
  * 单遍学习状态累积器：只接收按时间排好序的事件，避免为每个前缀重复排序与重算。
  * 外部传入的事件按自带 kind 累积；服务端要先调用 classify 按当前证据定类再 append。
@@ -73,7 +77,10 @@ export class LearningAccumulator {
 	readonly #independentQuestions = new Set<string>();
 
 	constructor(topic: LearningTopic) {
-		this.#topic = topic;
+		// 旧档里只有「开始理解且尚未作答」的时间可确定来自学生主动标记。
+		const understoodAt = topic.understoodAt ?? (topic.stage === "exploring" && topic.attempts === 0 ? topic.lastAt : undefined);
+		this.#topic = understoodAt === undefined ? topic : markTopicUnderstood(topic, understoodAt);
+		if (understoodAt !== undefined) this.#stage = "exploring";
 	}
 
 	get stage(): LearningStage {
@@ -144,6 +151,10 @@ export class LearningAccumulator {
 
 	snapshot(): LearningTopic {
 		const activeErrors = this.#openErrors.size;
+		if (this.#attempts === 0 && this.#topic.understoodAt !== undefined) {
+			return { ...this.#topic, attempts: 0, independentCorrect: 0, activeErrors: 0,
+				transferAt: undefined, masteredAt: undefined };
+		}
 		let reason: string;
 		if (this.#attempts === 0) {
 			reason = "还没有作答记录，尚未开始学习";
@@ -389,6 +400,8 @@ export interface PlanLearningInput {
 	attempts: PlanningAttempt[];
 	/** 错题本和已交卷报告的查看时间，与实际作答分开传入。 */
 	questionViews?: ReadonlyMap<string, { at: number }>;
+	/** 所有题都被学生暂停的知识点不占预算，仍保留其前置关系。 */
+	fullyPausedTopicIds?: ReadonlySet<string>;
 	minutes: number;
 	now: number;
 	date: string;
@@ -494,6 +507,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 
 	const candidates: PlanCandidate[] = [];
 	input.topics.forEach((topic, topicIndex) => {
+		if (input.fullyPausedTopicIds?.has(topic.id)) return;
 		const courseEntry = courseById.get(topic.courseId);
 		if (!courseEntry) return;
 		const prerequisitesMet = topic.prerequisites.every((id) => {

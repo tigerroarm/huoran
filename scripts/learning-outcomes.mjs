@@ -27,7 +27,8 @@ const MAX_MODEL_USAGE_BYTES = 128 * 1024 * 1024;
 const MAX_MODEL_USAGE_LINE_BYTES = 16 * 1024;
 const MODEL_USAGE_CHUNK_BYTES = 64 * 1024;
 const MODEL_USAGE_TOKEN_KEYS = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cacheWrite1hTokens", "reasoningTokens"]);
-const LEARNING_SCHEMA_MAX = 5;
+// v1-v5 没有暂停题表；v6 必须校验真实表结构，缺表或坏表不能冒充“没有暂停题”。
+const LEARNING_SCHEMA_MAX = 6;
 const CHAT_SCHEMA_MAX = 2;
 const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
 const NATIVE_SUBSCRIPTION_PREFIXES = ["chatgpt:", "github-copilot-subscription:", "xai-subscription:"];
@@ -285,10 +286,47 @@ function emptyLearningSource(status, schemaVersion, issueCodes = []) {
 		attemptsRead: 0,
 		validAttempts: 0,
 		invalidAttempts: 0,
+		pausedQuestions: 0,
+		pausedExcludedAttempts: 0,
+		usableAttempts: 0,
 		rows: [],
 		activityTimestamps: [],
 		issueCodes,
 	};
+}
+
+/** v6 的暂停表决定哪些作答不再作为掌握/延迟复习证据；坏表或坏行必须失败关闭。 */
+function inspectPausedQuestions(db, schemaVersion) {
+	if (schemaVersion < 6) return { ok: true, ids: new Set(), count: 0 };
+	const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='paused_questions'").get();
+	if (!table) return { ok: false, issueCode: "missing_paused_questions_table" };
+	let rows;
+	try {
+		const columns = db.prepare("PRAGMA table_info(paused_questions)").all();
+		const byName = new Map(columns.map((column) => [String(column.name), column]));
+		const questionColumn = byName.get("question_id");
+		const pausedColumn = byName.get("paused_at");
+		if (!questionColumn || !pausedColumn
+			|| String(questionColumn.type ?? "").toUpperCase() !== "TEXT"
+			|| String(pausedColumn.type ?? "").toUpperCase() !== "INTEGER") {
+			return { ok: false, issueCode: "invalid_paused_questions_table" };
+		}
+		rows = db.prepare("SELECT question_id, paused_at FROM paused_questions").all();
+	} catch {
+		return { ok: false, issueCode: "invalid_paused_questions_table" };
+	}
+	const ids = new Set();
+	for (const row of rows) {
+		const questionId = row.question_id;
+		const pausedAt = row.paused_at;
+		if (typeof questionId !== "string" || questionId.trim().length === 0
+			|| typeof pausedAt !== "number" || !Number.isSafeInteger(pausedAt)
+			|| pausedAt < 0 || pausedAt > 8.64e15) {
+			return { ok: false, issueCode: "invalid_paused_questions_rows" };
+		}
+		ids.add(questionId);
+	}
+	return { ok: true, ids, count: ids.size };
 }
 
 function inspectSidecar(file, suffix) {
@@ -381,9 +419,11 @@ async function readLearningSource(dataRoot) {
 			if (schemaVersion === 0) return emptyLearningSource("empty", 0);
 			return emptyLearningSource("corrupt", schemaVersion, ["missing_attempts_table"]);
 		}
+		const paused = inspectPausedQuestions(db, schemaVersion);
+		if (!paused.ok) return emptyLearningSource("corrupt", schemaVersion, [paused.issueCode]);
 		// body 里的正确性/辅助/类型是判定掌握与延迟复习的必要字段；不读取解析、题干或学生作答。
 		const rows = db.prepare(`
-			SELECT topic_id, at, mastered,
+			SELECT topic_id, question_id, at, mastered,
 				CASE WHEN json_valid(body) THEN json_extract(body, '$.correct') END AS correct,
 				CASE WHEN json_valid(body) THEN json_extract(body, '$.assistance') END AS assistance,
 				CASE WHEN json_valid(body) THEN json_extract(body, '$.kind') END AS kind,
@@ -399,11 +439,13 @@ async function readLearningSource(dataRoot) {
 			const validTime = Number.isFinite(at) && at > 0 && at <= 8.64e15;
 			const bodyValid = Number(row.body_valid) === 1;
 			const topicId = typeof row.topic_id === "string" && row.topic_id.length > 0 ? row.topic_id : null;
+			const questionId = typeof row.question_id === "string" ? row.question_id : null;
 			if (!validTime || !bodyValid || topicId === null) invalidAttempts += 1;
 			if (validTime) activityTimestamps.push(at);
 			if (!validTime) continue;
 			parsed.push({
 				topicId,
+				paused: questionId !== null && paused.ids.has(questionId),
 				at,
 				mastered: Number(row.mastered) === 1,
 				bodyValid,
@@ -413,6 +455,7 @@ async function readLearningSource(dataRoot) {
 			});
 		}
 		const validAttempts = parsed.filter((row) => row.bodyValid && row.topicId !== null).length;
+		const pausedExcludedAttempts = parsed.filter((row) => row.bodyValid && row.topicId !== null && row.paused).length;
 		const issueCodes = [];
 		if (invalidAttempts > 0) issueCodes.push("invalid_attempt_rows");
 		return {
@@ -421,6 +464,9 @@ async function readLearningSource(dataRoot) {
 			attemptsRead: rows.length,
 			validAttempts,
 			invalidAttempts,
+			pausedQuestions: paused.count,
+			pausedExcludedAttempts,
+			usableAttempts: validAttempts - pausedExcludedAttempts,
 			rows: parsed,
 			activityTimestamps,
 			issueCodes,
@@ -1183,17 +1229,18 @@ function computeLearningMetrics(learning, context) {
 			firstMasteriesLast7Days: {
 				count: null,
 				status: learning.status === "missing" ? "missing" : "unavailable",
-				definition: "distinct topics whose earliest verified mastery evidence (mastered flag with independent review attempt) falls in the local 7-day window",
+				definition: "distinct topics whose earliest verified mastery evidence (mastered flag with independent review attempt) on enabled non-paused questions falls in the local 7-day window; in schema v6 attempts on currently paused questions are excluded from mastery evidence while still counting as real activity for d7Return",
 			},
 			delayedReview: {
 				status: learning.status === "missing" ? "missing" : "unavailable",
 				allTime: { correct: null, total: null, accuracy: null, zeroDenominator: null },
 				last7Days: { correct: null, total: null, accuracy: null, zeroDenominator: null },
-				definition: "independent delayed review attempts (assistance=none, kind=review); any failed attempt stays in the denominator",
+				definition: "independent delayed review attempts (assistance=none, kind=review) on enabled non-paused questions; any failed attempt stays in the denominator; in schema v6 attempts on currently paused questions are excluded",
 			},
 		};
 	}
-	const usableRows = learning.rows.filter((row) => row.at <= context.asOf);
+	// 暂停题只从掌握/延迟复习证据中排除；activityTimestamps 已保留其真实活动时刻。
+	const usableRows = learning.rows.filter((row) => row.at <= context.asOf && !row.paused);
 	const firstMasteryByTopic = new Map();
 	for (const row of usableRows) {
 		if (!row.bodyValid || row.topicId === null) continue;
@@ -1228,7 +1275,7 @@ function computeLearningMetrics(learning, context) {
 		firstMasteriesLast7Days: {
 			count: masteredInWindow,
 			status,
-			definition: "distinct topics whose earliest verified mastery evidence (mastered flag with independent review attempt) falls in the local 7-day window",
+			definition: "distinct topics whose earliest verified mastery evidence (mastered flag with independent review attempt) on enabled non-paused questions falls in the local 7-day window; in schema v6 attempts on currently paused questions are excluded from mastery evidence while still counting as real activity for d7Return",
 		},
 		delayedReview: {
 			status,
@@ -1244,7 +1291,7 @@ function computeLearningMetrics(learning, context) {
 				accuracy: rate(delayedWindow),
 				zeroDenominator: delayedWindow.total === 0,
 			},
-			definition: "independent delayed review attempts (assistance=none, kind=review) up to as-of; any failed attempt stays in the denominator",
+			definition: "independent delayed review attempts (assistance=none, kind=review) on enabled non-paused questions up to as-of; any failed attempt stays in the denominator; in schema v6 attempts on currently paused questions are excluded",
 		},
 	};
 }
@@ -1267,7 +1314,7 @@ function computeD7Return(learning, chats, context) {
 		firstActiveDay: null,
 		targetDay: null,
 		reason: null,
-		definition: "single-user flag: genuine learner activity (recorded answer attempt or validated learner message) on local calendar day firstActiveDay+7; mature only after the target local day ends; multi-user retention requires a separate cohort calculation and is not computed here",
+		definition: "single-user flag: genuine learner activity (recorded answer attempt, including attempts on questions currently paused in schema v6, or validated learner message) on local calendar day firstActiveDay+7; mature only after the target local day ends; multi-user retention requires a separate cohort calculation and is not computed here",
 	};
 	if (learningIncomplete || chatsIncomplete) {
 		return { ...base, status: "incomplete", reason: "activity_source_incomplete" };
@@ -1373,7 +1420,7 @@ function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, 
 			reason: "mastery_data_missing",
 			numeratorUsd: weekly.amount,
 			denominatorMasteredTopics: null,
-			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count; null when the denominator is zero or either input is unavailable",
+			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count (which excludes mastery evidence from currently paused questions in schema v6); null when the denominator is zero or either input is unavailable",
 		};
 	} else if (denominator === 0) {
 		costPerMastery = {
@@ -1384,7 +1431,7 @@ function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, 
 			reason: "zero_denominator",
 			numeratorUsd: weekly.amount,
 			denominatorMasteredTopics: 0,
-			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count; null when the denominator is zero or either input is unavailable",
+			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count (which excludes mastery evidence from currently paused questions in schema v6); null when the denominator is zero or either input is unavailable",
 		};
 	} else if (weekly.amount === null) {
 		costPerMastery = {
@@ -1395,7 +1442,7 @@ function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, 
 			reason: weekly.reason ?? "weekly_cost_unavailable",
 			numeratorUsd: null,
 			denominatorMasteredTopics: denominator,
-			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count; null when the denominator is zero or either input is unavailable",
+			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count (which excludes mastery evidence from currently paused questions in schema v6); null when the denominator is zero or either input is unavailable",
 		};
 	} else {
 		costPerMastery = {
@@ -1406,7 +1453,7 @@ function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, 
 			reason: weekly.complete ? null : "weekly_cost_partial",
 			numeratorUsd: weekly.amount,
 			denominatorMasteredTopics: denominator,
-			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count; null when the denominator is zero or either input is unavailable",
+			definition: "weeklyModelCost.amount divided by firstMasteriesLast7Days.count (which excludes mastery evidence from currently paused questions in schema v6); null when the denominator is zero or either input is unavailable",
 		};
 	}
 	const learningStatus = learning.status;
@@ -1430,6 +1477,9 @@ function buildReport({ dataRoot, learning, chats, modelUsage, pricing, context, 
 				attemptsRead: learning.attemptsRead,
 				validAttempts: learning.validAttempts,
 				invalidAttempts: learning.invalidAttempts,
+				pausedQuestions: learning.pausedQuestions,
+				pausedExcludedAttempts: learning.pausedExcludedAttempts,
+				usableAttempts: learning.usableAttempts,
 				issueCodes: [...learning.issueCodes],
 			},
 			chats: {

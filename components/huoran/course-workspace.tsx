@@ -61,6 +61,7 @@ import {
 	type CourseEditExamSuggestion,
 } from "./course-forms";
 import { CourseTopicList } from "./course-topic-list";
+import { CoursePracticeManager } from "./course-practice-manager";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
@@ -186,6 +187,7 @@ export function CourseWorkspace({
 	const [pageError, setPageError] = useState<string | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [focusRestoreNonce, setFocusRestoreNonce] = useState(0);
+	const [agendaRefreshKey, setAgendaRefreshKey] = useState(0);
 
 	const [generatingIds, setGeneratingIds] = useState<Set<string>>(() => new Set());
 	const [topicErrors, setTopicErrors] = useState<Record<string, string>>({});
@@ -255,6 +257,14 @@ export function CourseWorkspace({
 		},
 		[timeZone],
 	);
+
+	// 题目暂停/恢复成功后的回调只刷新快照与已展开的考前安排，不清空任何课程表单草稿。
+	const handleQuestionChanged = useCallback(async () => {
+		const updated = await fetchSnapshot();
+		if (updated && !unmountedRef.current) {
+			setAgendaRefreshKey((value) => value + 1);
+		}
+	}, [fetchSnapshot]);
 
 	useEffect(() => {
 		const requested = initialCourseId?.trim() || readCourseIdFromWindow();
@@ -1261,6 +1271,7 @@ export function CourseWorkspace({
 											minutes={selectedCourse.minutes}
 											timeZone={timeZone}
 											archived={isSelectedArchived}
+											refreshKey={agendaRefreshKey}
 											onChangeTarget={() => {
 												if (editingCourseId === selectedCourse.id) return;
 												setEditingCourseId(selectedCourse.id);
@@ -1325,6 +1336,13 @@ export function CourseWorkspace({
 								archived={isSelectedArchived}
 								onGenerateQuestion={handleGenerateQuestion}
 								onJumpToTopic={handleJumpToTopic}
+							/>
+
+							<CoursePracticeManager
+								key={selectedCourse.id}
+								topics={selectedTopics}
+								questions={snapshot.questions}
+								onChanged={handleQuestionChanged}
 							/>
 						</section>
 					)}
