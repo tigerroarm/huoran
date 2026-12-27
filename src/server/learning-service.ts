@@ -126,7 +126,9 @@ export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCo
 		}
 		case "start": {
 			const question = required(store.question(input.questionId), "这道题不存在。");
-			return { sessionId: startPractice(store, question, now).id, questionId: question.id };
+			const session = startPractice(store, question, now);
+			return { sessionId: session.id, questionId: question.id,
+				...(session.assistance === "none" ? {} : { priorAssistance: session.assistance }) };
 		}
 		case "exam-start": return startExam(store, input.courseId, now);
 		case "exam-save": return saveExamAnswer(store, input, now);

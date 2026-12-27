@@ -217,6 +217,8 @@ export interface LearningResult {
 	courseId?: string;
 	questionId?: string;
 	sessionId?: string;
+	/** 开始时已有的帮助或重做标记，仅用于提醒，最终以提交时的服务端证据为准。 */
+	priorAssistance?: Exclude<GradedAttempt["assistance"], "none">;
 	hint?: string;
 	solution?: { answer: number; explanation: string };
 	/** 查看原文只返回服务端核对过的定位，不含答案、解析或提示。 */
