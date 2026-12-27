@@ -51,6 +51,10 @@ node scripts/huoran-backup.mjs migrate SOURCE_DIR TARGET_DIR [--apply | --dry-ru
 
 ## SQLite 快照
 
+个人空间的 `huoran/learning.sqlite` 从版本 6 起用 `paused_questions` 保存暂停题目和时间。备份和恢复会保留这张表、原题、作答记录和试卷。课程分享包会略过暂停题，搬家时请使用完整备份。
+
+版本 1 到 5 的学习档案在首次打开课程时自动升级到版本 6。备份工具只复制当前版本，校验和导出不会升级原库。升级前请保留一份可恢复的旧版备份。较旧的应用无法打开新版学习档案。
+
 `*.sqlite`/`*.sqlite3` 或带 SQLite 文件头的普通数据库使用 `node:sqlite` 的
 `backup()` 在线备份 API 生成事务一致的快照，因此服务运行中、WAL 尚未 checkpoint 的
 已提交数据也会进入备份。
