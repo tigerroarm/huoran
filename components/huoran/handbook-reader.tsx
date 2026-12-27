@@ -251,6 +251,8 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		return idx >= 0 ? idx : done;
 	}, [record.outline, writtenSet, done]);
 	const allWritten = total > 0 && done >= total;
+	const hasMoreChaptersAfterNext = !allWritten
+		&& record.outline.some((_, index) => index !== nextChapterIndex && !writtenSet.has(index));
 	const working = activeTask !== null;
 	const isRewriting = activeTask?.kind === "rewrite";
 	const rewritingIndex = activeTask?.kind === "rewrite" ? activeTask.chapterIndex : null;
@@ -289,14 +291,18 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		if (!failureAnnouncementKey || failureAnnouncementKey === prev) return;
 		const alertEl = failureAlertRef.current;
 		if (!alertEl) return;
-		const reduceMotion = typeof window !== "undefined"
-			&& window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-		alertEl.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
-		alertEl.focus({ preventScroll: true });
+		if (typeof alertEl.scrollIntoView === "function") {
+			const reduceMotion = typeof window !== "undefined"
+				&& window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			alertEl.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+			alertEl.focus?.({ preventScroll: true });
+		} else {
+			alertEl.focus?.();
+		}
 	}, [failureAnnouncementKey]);
 
 	const statusText = cancelling
-		? "正在取消并核对状态…"
+		? "服务端尚未确认取消，正在核对…"
 		: isRewriting
 			? `正在重写第 ${rewritingIndex! + 1} 章`
 			: autoContinue
@@ -878,16 +884,40 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										</p>
 									)}
 									<div className="mt-2.5 flex flex-wrap items-center gap-2">
-										<Button
-											type="button"
-											variant="outline"
-											size="sm"
-											disabled={working || cancelling}
-											onClick={retryNextChapter}
-										>
-											<RefreshCwIcon />
-											重试本章
-										</Button>
+										{hasMoreChaptersAfterNext ? (
+											<>
+												<Button
+													type="button"
+													variant="default"
+													size="sm"
+													disabled={working || cancelling}
+													onClick={startAutoContinue}
+												>
+													<RefreshCwIcon />
+													重试本章并继续写作
+												</Button>
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={working || cancelling}
+													onClick={retryNextChapter}
+												>
+													只重试这一章
+												</Button>
+											</>
+										) : (
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={working || cancelling}
+												onClick={retryNextChapter}
+											>
+												<RefreshCwIcon />
+												重试本章
+											</Button>
+										)}
 									</div>
 								</>
 							) : null}
@@ -1037,7 +1067,9 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										: isRewriting
 											? `正在重写第 ${rewritingIndex! + 1} 章，完成后不会自动续写。`
 											: failedNextChapter
-												? "点击“重试本章”或“继续写作”从本章继续。"
+												? hasMoreChaptersAfterNext
+													? "点击上方“重试本章并继续写作”继续生成后续章节，或“只重试这一章”单章重试。"
+													: "点击上方“重试本章”重新生成本章。"
 												: "点击左侧写作按钮后逐章生成。"}
 								</p>
 								{isGeneratingNext && <div className="mt-5 space-y-2.5">
