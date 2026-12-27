@@ -83,6 +83,8 @@ await app.setPolicy({
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |
 | 模拟考 | `exam-start` 按课程创建或恢复未交卷试卷。`exam-save` 逐题锁定。`exam-submit` 交卷。`exam-get` 读取指定试卷。`exam-refresh` 仅刷新未交卷且尚未锁定答案的试卷 |
 
+重新打开练习时，`start` 可额外返回 `priorAssistance`。它只描述此刻已有的帮助记录，取值为 `hint`、`solution` 或 `repeat`，没有时省略。开始练习不会返回答案、解法或以前的选择。提交时仍由服务端按最新证据判定。前端仅在同一题号、同一未交会话内恢复标签页里的草稿，不自动提交。
+
 课程包可为单选题提供 `errorPatterns`，与 `options` 逐项对应。正确项和无法判断错因的选项填空字符串，其他项用不超过 60 个字符的中文短语，如“漏乘内层导数”。只有答错后，作答记录才会返回所选项的 `errorPattern`。这个标签描述选项可能对应的误区，不能证明学生一定这样想过。
 
 模型生成的题目缺少标签时，练习和模拟考会在交卷后尝试使用该错项的完整中文短评。超过 60 个字符的解释、没有具体原因的常见提示不参与归类。题库原文、导入题包与已有答题记录保持原样。

@@ -34,6 +34,7 @@ import {
 	type MaterialReference,
 } from "./material-types";
 import { isSessionClosedConflict, sendLearningCommand } from "./review-api";
+import { clearPracticeDraft, readPracticeDraft, savePracticeDraft } from "./practice-drafts";
 import { ReviewPausedNotice } from "./review-paused-notice";
 import {
 	ASSISTANCE_LABEL,
@@ -157,6 +158,8 @@ export function ReviewPracticeCard({
 		lockedAttempt ? lockedAttempt.choice : null,
 	);
 	const [reasoning, setReasoning] = useState<string>(lockedAttempt?.reasoning ?? "");
+	const [draftRestored, setDraftRestored] = useState(false);
+	const [priorHelp, setPriorHelp] = useState<GradedAttempt["assistance"]>("none");
 
 	const [hintText, setHintText] = useState<string | null>(null);
 	const [loadingHint, setLoadingHint] = useState(false);
@@ -293,6 +296,19 @@ export function ReviewPracticeCard({
 				}
 			} else {
 				setSessionId(result.sessionId);
+				if (!examMode) {
+					setPriorHelp(result.priorAssistance ?? "none");
+					if (mode === "restart") {
+						savePracticeDraft(questionId, result.sessionId, selectedChoice, reasoning);
+					} else {
+						const draft = readPracticeDraft(questionId, result.sessionId, questionRef.current.options.length);
+						if (draft) {
+							setSelectedChoice(draft.choice);
+							setReasoning(draft.reasoning);
+							setDraftRestored(true);
+						}
+					}
+				}
 				setStartError(null);
 				setSessionConflict(null);
 				if (mode === "restart") {
@@ -364,6 +380,8 @@ export function ReviewPracticeCard({
 	useEffect(() => {
 		setSelectedChoice(lockedAttempt ? lockedAttempt.choice : null);
 		setReasoning(lockedAttempt?.reasoning ?? "");
+		setDraftRestored(false);
+		setPriorHelp("none");
 		setHintText(null);
 		setSolution(null);
 		setActionError(null);
@@ -600,6 +618,7 @@ export function ReviewPracticeCard({
 				},
 				fetchImpl,
 			);
+			if (!examMode && result.attempt?.id === sessionId) clearPracticeDraft(question.id, sessionId);
 			if (epoch !== sessionEpochRef.current || lockedRef.current) return;
 			if (!result.attempt) {
 				setActionError("提交已返回但缺少判题记录，请重试。");
@@ -914,6 +933,7 @@ export function ReviewPracticeCard({
 							onClick={() => {
 								if (!locked) {
 									setSelectedChoice(index);
+									if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, index, reasoning);
 									setActionError(null);
 								}
 							}}
@@ -969,12 +989,39 @@ export function ReviewPracticeCard({
 					id={`reasoning-${question.id}`}
 					data-testid="practice-reasoning"
 					value={reasoning}
-					disabled={locked || submitting}
-					onChange={(event) => setReasoning(event.target.value)}
+					disabled={locked || submitting || starting}
+					maxLength={4000}
+					onChange={(event) => {
+						setReasoning(event.target.value);
+						if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, selectedChoice, event.target.value);
+					}}
 					placeholder="比如：我先排除了 A，因为题干条件限制了取值范围…"
 					rows={2}
 					className="min-h-16 text-sm"
 				/>
+				{!locked && !examMode && sessionId && (selectedChoice !== null || reasoning) && (
+					<div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs text-[var(--text-secondary)]">
+						<span role="status" data-testid="practice-draft-status">
+							{draftRestored ? "已恢复本题草稿，尚未提交" : "草稿仅在当前标签页暂存"}
+						</span>
+						<Button variant="ghost" type="button" size="sm" className="min-h-11 px-2 text-xs sm:min-h-8"
+							data-testid="practice-clear-draft" disabled={submitting}
+							onClick={() => {
+								clearPracticeDraft(question.id, sessionId);
+								setSelectedChoice(null);
+								setReasoning("");
+								setDraftRestored(false);
+								firstOptionRef.current?.focus();
+							}}>
+							清空草稿
+						</Button>
+					</div>
+				)}
+				{!locked && !examMode && priorHelp !== "none" && !hintText && !solution && !referenceRecorded && (
+					<p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]" data-testid="practice-prior-help">
+						{priorHelp === "solution" ? "此前看过解法" : priorHelp === "hint" ? "此前用过提示或查过原文" : "近期做过这道题"}，当前练习不计独立通过。
+					</p>
+				)}
 			</div>
 			)}
 
