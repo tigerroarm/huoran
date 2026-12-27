@@ -6,6 +6,7 @@
  */
 import { parseCoursePack, type CoursePack } from "../core/course-pack.ts";
 import type { ExamAgenda } from "../core/exam-agenda.ts";
+import type { WeeklyMasteryReport } from "../core/learning-mastery.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 import type {
@@ -26,6 +27,7 @@ import type {
 export { planLearning } from "../core/learning-strategy.ts";
 export { planExamAgenda } from "../core/exam-agenda.ts";
 export type { ExamAgenda, ExamAgendaInput } from "../core/exam-agenda.ts";
+export type { WeeklyMasteryItem, WeeklyMasteryReport } from "../core/learning-mastery.ts";
 export type { LearningPolicy, PlanLearningInput } from "../core/learning-strategy.ts";
 export { parseLearningPolicy };
 
@@ -55,6 +57,13 @@ export interface LearningSnapshotQuery extends LearningRequestOptions {
 	timeZone?: string;
 	minutes?: number;
 	courseId?: string;
+}
+
+export interface WeeklyMasteryQuery extends LearningRequestOptions {
+	timeZone?: string;
+	courseId?: string;
+	offset?: number;
+	limit?: number;
 }
 
 export interface LearningAnswerOptions extends LearningRequestOptions {
@@ -126,6 +135,40 @@ function isReviewLearningSnapshot(value: unknown): boolean {
 			&& Array.isArray(q.options) && !("answer" in q) && !("explanation" in q) && !("reasoning" in q))
 		&& Array.isArray(value.courseOptions) && value.courseOptions.every(c => isRecord(c)
 			&& typeof c.id === "string" && typeof c.title === "string" && Object.keys(c).length === 2);
+}
+
+const LEARNING_STAGES = new Set(["new", "exploring", "guided", "independent", "transfer", "mastered"]);
+const WEEKLY_MASTERY_ITEM_KEYS = new Set([
+	"topicId", "topicTitle", "courseId", "courseTitle", "archived", "stage", "activeErrors",
+	"firstMasteredAt", "independentAt", "variantAt", "dueAt",
+]);
+const WEEKLY_MASTERY_REPORT_KEYS = new Set(["date", "from", "total", "nextOffset", "items"]);
+
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function isWeeklyMasteryItem(value: unknown): boolean {
+	if (!isRecord(value) || !Object.keys(value).every(key => WEEKLY_MASTERY_ITEM_KEYS.has(key))) return false;
+	if (typeof value.topicId !== "string" || typeof value.topicTitle !== "string"
+		|| typeof value.courseId !== "string" || typeof value.courseTitle !== "string") return false;
+	if (typeof value.archived !== "boolean") return false;
+	if (typeof value.stage !== "string" || !LEARNING_STAGES.has(value.stage)) return false;
+	if (!isFiniteNumber(value.activeErrors) || !Number.isSafeInteger(value.activeErrors) || value.activeErrors < 0) return false;
+	if (!isFiniteNumber(value.firstMasteredAt)) return false;
+	for (const key of ["independentAt", "variantAt", "dueAt"] as const) {
+		if (key in value && !isFiniteNumber(value[key])) return false;
+	}
+	return true;
+}
+
+function isWeeklyMasteryReport(value: unknown): value is Record<string, unknown> {
+	if (!isRecord(value) || !Object.keys(value).every(key => WEEKLY_MASTERY_REPORT_KEYS.has(key))) return false;
+	if (typeof value.date !== "string" || typeof value.from !== "string") return false;
+	if (!isFiniteNumber(value.total) || !Number.isSafeInteger(value.total) || value.total < 0) return false;
+	if (value.nextOffset !== null
+		&& (!isFiniteNumber(value.nextOffset) || !Number.isSafeInteger(value.nextOffset) || value.nextOffset < 0)) return false;
+	return Array.isArray(value.items) && value.items.every(isWeeklyMasteryItem);
 }
 
 function isReasoningReview(value: unknown): value is ReasoningReview {
@@ -208,6 +251,26 @@ export class LearningClient {
 		this.baseUrl = resolveBaseUrl(options.baseUrl);
 		this.fetchImpl = options.fetch;
 		this.defaultSignal = options.signal;
+	}
+
+	private masteryUrl(query: WeeklyMasteryQuery): string {
+		const params = new URLSearchParams();
+		if (query.timeZone !== undefined && query.timeZone.trim().length > 0) params.set("timeZone", query.timeZone.trim());
+		if (query.courseId !== undefined && query.courseId.trim().length > 0) params.set("courseId", query.courseId.trim());
+		if (query.offset !== undefined) {
+			if (!Number.isSafeInteger(query.offset) || query.offset < 0) {
+				throw new LearningClientError("offset 必须是非负整数。", 400);
+			}
+			params.set("offset", String(query.offset));
+		}
+		if (query.limit !== undefined) {
+			if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > 50) {
+				throw new LearningClientError("limit 必须是 1 到 50 的整数。", 400);
+			}
+			params.set("limit", String(query.limit));
+		}
+		const search = params.toString();
+		return `${this.baseUrl}${LEARNING_API_PATH}/mastery${search ? `?${search}` : ""}`;
 	}
 
 	private snapshotUrl(query: LearningSnapshotQuery, view: "full" | "home" | "review" | "agenda"): string {
@@ -356,6 +419,18 @@ export class LearningClient {
 				&& Array.isArray(value.days) && Array.isArray(value.unplaced),
 		);
 		return payload as unknown as ExamAgenda;
+	}
+
+	/** 读取近 7 个当地自然日的首次稳定掌握明细，供首页核对延迟复习依据。 */
+	async getWeeklyMastery(query: WeeklyMasteryQuery = {}): Promise<WeeklyMasteryReport> {
+		const payload = await this.requestJson(
+			this.masteryUrl(query),
+			{ method: "GET", cache: "no-store" },
+			query,
+			"未能读取掌握明细。",
+			isWeeklyMasteryReport,
+		);
+		return payload as unknown as WeeklyMasteryReport;
 	}
 
 	/** 提交任意 LearningCommand；所有交互与考试动作都走同一 POST 契约。 */

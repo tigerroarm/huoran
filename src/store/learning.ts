@@ -37,6 +37,28 @@ export type SubmittedExamSummary = {
 export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/scheduler.cjs").createSchedule>;
 export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number };
 
+export interface WeeklyMasteryCandidateRow {
+	topicId: string;
+	topicTitle: string;
+	courseId: string;
+	courseTitle: string;
+	archived: boolean;
+	stage: string | null;
+	activeErrors: number | null;
+	dueAt: number | null;
+	firstMasteredAt: number;
+	attemptRowId: number;
+}
+
+export interface WeeklyMasteryAttemptRow {
+	topicId: string;
+	questionId: string;
+	at: number;
+	attemptRowId: number;
+	correct: boolean | null;
+	assistance: string | null;
+}
+
 type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
 
 function evidenceDigest(question: Pick<StoredQuestion, "topicId" | "prompt" | "options" | "answer">): string {
@@ -449,5 +471,80 @@ export class LearningLedger {
 		return this.#db.prepare(`SELECT topic_id, min(at) AS first_at FROM attempts WHERE mastered=1
 			AND question_id NOT IN (SELECT question_id FROM paused_questions) GROUP BY topic_id`).all()
 			.map(row => ({ topicId: String(row.topic_id), at: Number(row.first_at) }));
+	}
+	/** 只读取课程归档状态，供周掌握明细校验在学范围，不反序列化完整课程。 */
+	weeklyMasteryCourse(courseId: string): { archived: boolean } | undefined {
+		const row = this.#db.prepare(`SELECT CASE WHEN json_valid(body) THEN json_extract(body,'$.archivedAt') END AS archived_at
+			FROM courses WHERE id=?`).get(courseId) as { archived_at?: unknown } | undefined;
+		if (!row) return undefined;
+		return { archived: row.archived_at !== null && row.archived_at !== undefined };
+	}
+	/**
+	 * 与 firstMasteries 同口径取每个知识点的首次掌握作答；同毫秒按 rowid 取第一次。
+	 * 只投影标题、阶段、错题数、到期等展示列，避免加载完整课程/知识点或题目正文。
+	 */
+	weeklyMasteryCandidates(courseId?: string): WeeklyMasteryCandidateRow[] {
+		const scope = courseId === undefined ? "" : "AND t.course_id = ?";
+		return this.#db.prepare(`WITH first_mastery AS (
+				SELECT a.topic_id AS topic_id, a.at AS first_at, a.rowid AS attempt_rowid,
+					ROW_NUMBER() OVER (PARTITION BY a.topic_id ORDER BY a.at, a.rowid) AS position
+				FROM attempts a
+				WHERE a.mastered=1 AND a.question_id NOT IN (SELECT question_id FROM paused_questions)
+			)
+			SELECT f.topic_id, f.first_at, f.attempt_rowid, t.course_id,
+				CASE WHEN json_valid(t.body) THEN json_extract(t.body,'$.title') END AS topic_title,
+				CASE WHEN json_valid(t.body) THEN json_extract(t.body,'$.stage') END AS stage,
+				CASE WHEN json_valid(t.body) THEN json_extract(t.body,'$.activeErrors') END AS active_errors,
+				CASE WHEN json_valid(t.body) THEN json_extract(t.body,'$.dueAt') END AS due_at,
+				CASE WHEN json_valid(c.body) THEN json_extract(c.body,'$.title') END AS course_title,
+				CASE WHEN json_valid(c.body) THEN json_extract(c.body,'$.archivedAt') END AS archived_at
+			FROM first_mastery f
+			JOIN topics t ON t.id=f.topic_id
+			JOIN courses c ON c.id=t.course_id
+			WHERE f.position=1 ${scope}
+			ORDER BY f.first_at DESC, f.attempt_rowid DESC`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => ({
+				topicId: String(row.topic_id),
+				topicTitle: typeof row.topic_title === "string" ? row.topic_title : "",
+				courseId: String(row.course_id),
+				courseTitle: typeof row.course_title === "string" ? row.course_title : "",
+				archived: row.archived_at !== null && row.archived_at !== undefined,
+				stage: typeof row.stage === "string" ? row.stage : null,
+				activeErrors: typeof row.active_errors === "number" && Number.isFinite(row.active_errors) ? row.active_errors : null,
+				dueAt: typeof row.due_at === "number" && Number.isFinite(row.due_at) ? row.due_at : null,
+				firstMasteredAt: Number(row.first_at),
+				attemptRowId: Number(row.attempt_rowid),
+			}));
+	}
+	/**
+	 * 单次查询分页知识点的作答投影截止首次掌握时刻，只取判定证据所需的 JSON 字段，
+	 * 排除当前暂停题；由调用方按同知识点时序重算独立与变式日期，不读取题干或完整作答。
+	 */
+	weeklyMasteryEvidence(topicIds: readonly string[], throughAt: number): WeeklyMasteryAttemptRow[] {
+		if (topicIds.length === 0) return [];
+		const rows: Array<Record<string, unknown>> = [];
+		for (let offset = 0; offset < topicIds.length; offset += 500) {
+			const ids = topicIds.slice(offset, offset + 500);
+			const placeholders = ids.map(() => "?").join(",");
+			rows.push(...this.#db.prepare(`SELECT a.rowid AS attempt_rowid, a.topic_id, a.question_id, a.at,
+					CASE WHEN json_valid(a.body) THEN json_extract(a.body,'$.correct') END AS correct,
+					CASE WHEN json_valid(a.body) THEN json_extract(a.body,'$.assistance') END AS assistance
+				FROM attempts a
+				WHERE a.topic_id IN (${placeholders}) AND a.at <= ?
+					AND a.question_id NOT IN (SELECT question_id FROM paused_questions)
+				ORDER BY a.topic_id, a.at, a.rowid`).all(...ids, throughAt) as Array<Record<string, unknown>>);
+		}
+		return rows.map(row => ({
+			topicId: String(row.topic_id),
+			questionId: typeof row.question_id === "string" ? row.question_id : String(row.question_id ?? ""),
+			at: Number(row.at),
+			attemptRowId: Number(row.attempt_rowid),
+			correct: row.correct === 1 || row.correct === true ? true
+				: row.correct === 0 || row.correct === false ? false : null,
+			assistance: typeof row.assistance === "string" ? row.assistance : null,
+		})).sort((a, b) => {
+			if (a.topicId !== b.topicId) return a.topicId < b.topicId ? -1 : 1;
+			return a.at - b.at || a.attemptRowId - b.attemptRowId;
+		});
 	}
 }
