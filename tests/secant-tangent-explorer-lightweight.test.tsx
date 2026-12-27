@@ -159,6 +159,10 @@ describe("secant explorer lightweight boundary", () => {
 		for (const tag of buttons) {
 			assert.match(tag, /min-h-11|size-11/, "移动端按钮保持 44px 触控目标");
 		}
+		const sliderTag = plainHtml.match(/<input\b[^>]*data-testid="explorer-slider"[^>]*>/)?.[0] ?? "";
+		assert.ok(sliderTag, "missing explorer-slider input");
+		assert.match(sliderTag, /\bmin-h-11\b/, "移动端时间间隔滑块保持 >=44px 触控高度");
+		assert.match(sliderTag, /\bsm:min-h-6\b/, "桌面端时间间隔滑块保持 24px 紧凑高度");
 
 		const slotCaption = String.raw`当 $\Delta t\to 0$ 时，割线趋近切线。`;
 		const slotHtml = renderToStaticMarkup(

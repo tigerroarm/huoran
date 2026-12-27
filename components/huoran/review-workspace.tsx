@@ -37,6 +37,7 @@ import {
 	resolveExamCourseId,
 	resolveQuestionCourseId,
 	resolveReviewCourseOptions,
+	resolveReviewFocusTopicId,
 	summarizeCompletedRecords,
 	type CompletedRecord,
 	type ReviewMode,
@@ -149,6 +150,9 @@ export function ReviewWorkspace({
 	const urlMinutesRef = useRef<number | undefined>(initialQuery.minutes);
 	const courseIdRef = useRef<string>(initialCourseId);
 	const modeRef = useRef<ReviewMode>(initialMode);
+	// 同步追踪显式专练焦点，确保刷新/调时长/实时同步与切课、切模式、清焦点一致，绝不残留旧焦点。
+	const focusedTopicIdRef = useRef<string | undefined>(initialTopicId);
+	const focusedQuestionIdRef = useRef<string | undefined>(initialQuestionId);
 	const initialLoadInFlightRef = useRef<boolean>(!initialSnapshot);
 	// 前台动作计数：后台静默刷新必须在前台请求/命令结束后再补刷，绝不能抢占其序号或结果。
 	const foregroundInFlightRef = useRef(0);
@@ -218,6 +222,11 @@ export function ReviewWorkspace({
 		const requestMinutes = minutesRef.current;
 		const requestCourseId = courseIdRef.current || undefined;
 		const requestMode = modeRef.current;
+		const requestFocusTopicId = resolveReviewFocusTopicId({
+			mode: requestMode,
+			topicId: focusedTopicIdRef.current,
+			questionId: focusedQuestionIdRef.current,
+		});
 		backgroundAbortRef.current?.abort();
 		const controller = new AbortController();
 		backgroundAbortRef.current = controller;
@@ -226,8 +235,14 @@ export function ReviewWorkspace({
 				timeZone,
 				minutes: requestMinutes,
 				courseId: requestCourseId,
+				focusTopicId: requestFocusTopicId,
 				signal: controller.signal,
 				fetchImpl,
+			});
+			const latestFocusTopicId = resolveReviewFocusTopicId({
+				mode: modeRef.current,
+				topicId: focusedTopicIdRef.current,
+				questionId: focusedQuestionIdRef.current,
 			});
 			if (
 				controller.signal.aborted
@@ -237,6 +252,7 @@ export function ReviewWorkspace({
 				|| requestMinutes !== minutesRef.current
 				|| requestCourseId !== (courseIdRef.current || undefined)
 				|| requestMode !== modeRef.current
+				|| requestFocusTopicId !== latestFocusTopicId
 			) {
 				return false;
 			}
@@ -306,7 +322,7 @@ export function ReviewWorkspace({
 	 * 约束：只更新 snapshot（统计与下一轮来源），不会改写已经冻结的当前轮队列。
 	 */
 	const fetchAndApplySnapshot = async (
-		params: { minutes: number; courseId?: string },
+		params: { minutes: number; courseId?: string; focusTopicId?: string },
 		options?: { showLoading?: boolean; silentError?: boolean; shouldApply?: () => boolean },
 	): Promise<SnapshotResult> => {
 		beginForegroundActivity();
@@ -321,6 +337,7 @@ export function ReviewWorkspace({
 				timeZone,
 				minutes: params.minutes,
 				courseId: params.courseId || undefined,
+				focusTopicId: params.focusTopicId,
 				fetchImpl,
 			});
 			if (seq !== snapshotSeqRef.current || (options?.shouldApply && !options.shouldApply())) {
@@ -361,8 +378,17 @@ export function ReviewWorkspace({
 		beginForegroundActivity();
 		void (async () => {
 			try {
+				const initialFocusTopicId = resolveReviewFocusTopicId({
+					mode: initialMode,
+					topicId: initialTopicId,
+					questionId: initialQuestionId,
+				});
 				const result = await fetchAndApplySnapshot(
-					{ minutes: initialMinutes, courseId: initialCourseId || undefined },
+					{
+						minutes: initialMinutes,
+						courseId: initialCourseId || undefined,
+						focusTopicId: initialFocusTopicId,
+					},
 					{ showLoading: true },
 				);
 				if (result.status !== "ok") return;
@@ -449,19 +475,28 @@ export function ReviewWorkspace({
 		try {
 			cancelPendingGenerate();
 			const version = ++contextVersionRef.current;
+			const currentMode = modeRef.current;
+			const currentCourseId = courseIdRef.current;
+			const currentTopicId = focusedTopicIdRef.current;
+			const currentQuestionId = focusedQuestionIdRef.current;
+			const focusTopicId = resolveReviewFocusTopicId({
+				mode: currentMode,
+				topicId: currentTopicId,
+				questionId: currentQuestionId,
+			});
 			const result = await fetchAndApplySnapshot(
-				{ minutes, courseId: courseId || undefined },
+				{ minutes: minutesRef.current, courseId: currentCourseId || undefined, focusTopicId },
 				{ showLoading: true },
 			);
 			if (result.status !== "ok" || version !== contextVersionRef.current) return;
 			setAgendaRefreshKey((key) => key + 1);
-			if (mode === "exam") return;
+			if (modeRef.current === "exam") return;
 			if (shouldPreserveActivePaused(result.data)) return;
 			const built = buildQueueForContext(result.data, {
-				mode,
-				courseId,
-				topicId: focusedTopicId,
-				questionId: focusedQuestionId,
+				mode: modeRef.current,
+				courseId: courseIdRef.current,
+				topicId: focusedTopicIdRef.current,
+				questionId: focusedQuestionIdRef.current,
 			});
 			applyRound({ queue: built.queue, isRedo: false });
 		} finally {
@@ -491,9 +526,14 @@ export function ReviewWorkspace({
 			setMinutes(nextMinutes);
 			syncMinutesToUrl(nextMinutes);
 			const refreshCourseId = courseIdRef.current || undefined;
+			const focusTopicId = resolveReviewFocusTopicId({
+				mode: modeRef.current,
+				topicId: focusedTopicIdRef.current,
+				questionId: focusedQuestionIdRef.current,
+			});
 			// 等待最新快照再重建队列，避免在确认当前题是否已暂停前卸载卡片清掉草稿。
 			const result = await fetchAndApplySnapshot(
-				{ minutes: nextMinutes, courseId: refreshCourseId },
+				{ minutes: nextMinutes, courseId: refreshCourseId, focusTopicId },
 				{ silentError: false, shouldApply: () => version === contextVersionRef.current },
 			);
 			if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
@@ -501,8 +541,8 @@ export function ReviewWorkspace({
 			const built = buildQueueForContext(result.data, {
 				mode: modeRef.current,
 				courseId: refreshCourseId ?? "",
-				topicId: focusedTopicId,
-				questionId: focusedQuestionId,
+				topicId: focusedTopicIdRef.current,
+				questionId: focusedQuestionIdRef.current,
 			});
 			applyRound({ queue: built.queue, isRedo: false });
 		} finally {
@@ -533,6 +573,8 @@ export function ReviewWorkspace({
 			courseIdRef.current = nextCourseId;
 			setCourseId(nextCourseId);
 			setExamId(undefined);
+			focusedTopicIdRef.current = undefined;
+			focusedQuestionIdRef.current = undefined;
 			setFocusedTopicId(undefined);
 			setFocusedQuestionId(undefined);
 			replaceReviewUrl(buildReviewUrl(nextCourseId, urlMinutesRef.current));
@@ -560,6 +602,8 @@ export function ReviewWorkspace({
 		} else {
 			hasExamContentRef.current = false;
 		}
+		focusedTopicIdRef.current = undefined;
+		focusedQuestionIdRef.current = undefined;
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		if (nextMode === "exam") {
@@ -664,6 +708,8 @@ export function ReviewWorkspace({
 			if (version !== contextVersionRef.current) return;
 			modeRef.current = "review";
 			setMode("review");
+			focusedTopicIdRef.current = undefined;
+			focusedQuestionIdRef.current = result.questionId;
 			setFocusedTopicId(undefined);
 			setFocusedQuestionId(result.questionId);
 			const built = buildQueueForContext(fetched.data, {
@@ -691,6 +737,13 @@ export function ReviewWorkspace({
 			cancelPendingGenerate();
 			const version = ++contextVersionRef.current;
 			const refreshCourseId = courseIdRef.current || undefined;
+			const currentTopicId = focusedTopicIdRef.current;
+			const currentQuestionId = focusedQuestionIdRef.current;
+			const focusTopicId = resolveReviewFocusTopicId({
+				mode: modeRef.current,
+				topicId: currentTopicId,
+				questionId: currentQuestionId,
+			});
 			const current = snapshotRef.current;
 			// 当前未提交题已被暂停时不得先用旧队列重建轮次，否则会卸载卡片清掉选择和思路草稿。
 			const preservePausedDraft = Boolean(current && shouldPreserveActivePaused(current));
@@ -698,13 +751,13 @@ export function ReviewWorkspace({
 				const built = buildQueueForContext(current, {
 					mode: modeRef.current,
 					courseId: refreshCourseId ?? "",
-					topicId: focusedTopicId,
-					questionId: focusedQuestionId,
+					topicId: currentTopicId,
+					questionId: currentQuestionId,
 				});
 				applyRound({ queue: built.queue, isRedo: false });
 			}
 			const result = await fetchAndApplySnapshot(
-				{ minutes: minutesRef.current, courseId: refreshCourseId },
+				{ minutes: minutesRef.current, courseId: refreshCourseId, focusTopicId },
 				{ silentError: false, shouldApply: () => version === contextVersionRef.current },
 			);
 			if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
@@ -713,8 +766,8 @@ export function ReviewWorkspace({
 			const built = buildQueueForContext(result.data, {
 				mode: modeRef.current,
 				courseId: refreshCourseId ?? "",
-				topicId: focusedTopicId,
-				questionId: focusedQuestionId,
+				topicId: focusedTopicIdRef.current,
+				questionId: focusedQuestionIdRef.current,
 			});
 			applyRound({ queue: built.queue, isRedo: false });
 		} finally {
@@ -732,6 +785,8 @@ export function ReviewWorkspace({
 		modeRef.current = "review";
 		setMode("review");
 		setExamId(undefined);
+		focusedTopicIdRef.current = undefined;
+		focusedQuestionIdRef.current = undefined;
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		// 错题复做回到日常复习地址，清除 mode/exam/topic/question，保留当前课程与上次复习时长。
@@ -745,6 +800,8 @@ export function ReviewWorkspace({
 		cancelPendingGenerate();
 		contextVersionRef.current += 1;
 		setExamId(undefined);
+		focusedTopicIdRef.current = undefined;
+		focusedQuestionIdRef.current = undefined;
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		// 清除指定题目/知识点焦点时同步清掉地址栏里的 topic/question/exam/mode，保留课程与复习时长。
@@ -765,6 +822,8 @@ export function ReviewWorkspace({
 		courseIdRef.current = nextCourseId;
 		setCourseId(nextCourseId);
 		setExamId(undefined);
+		focusedTopicIdRef.current = undefined;
+		focusedQuestionIdRef.current = undefined;
 		setFocusedTopicId(undefined);
 		setFocusedQuestionId(undefined);
 		void fetchAndApplySnapshot(

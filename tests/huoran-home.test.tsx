@@ -1,5 +1,6 @@
 import "./radix-dom-bootstrap.ts";
 import React, { act } from "react";
+import { renderToString } from "react-dom/server";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
@@ -37,6 +38,8 @@ import { DEMO_LESSON_TITLE } from "../components/huoran/demo-lesson-data.ts";
 import {
 	WEEKLY_MASTERY_API_PATH,
 	WEEKLY_MASTERY_CRITERIA_TEXT,
+	WeeklyMasteryExplorer,
+	buildWeeklyMasteryMistakesHref,
 	buildWeeklyMasteryUrl,
 	classifyWeeklyMasteryRequestError,
 	describeWeeklyMasteryNextReview,
@@ -45,8 +48,11 @@ import {
 	fetchWeeklyMasteryPage,
 	formatWeeklyMasteryTimestamp,
 	parseWeeklyMasteryReport,
+	resolveWeeklyMasteryAction,
 	weeklyMasteryReportMatchesCourse,
 } from "../components/huoran/weekly-mastery-explorer.tsx";
+import { parseMistakeQuery } from "../components/huoran/mistake-model.ts";
+import { parseReviewQuery } from "../components/huoran/review-model.ts";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
 import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import { AppearanceProvider } from "../components/settings/appearance.tsx";
@@ -326,6 +332,7 @@ async function withMountedHome(
 		window: TestWindow;
 		fetchedUrls: string[];
 		pushedUrls: string[];
+		prefetchedUrls: string[];
 		chatCreationBodies: unknown[];
 		materialUploads: File[];
 		flush: (delayMs?: number) => Promise<void>;
@@ -337,6 +344,7 @@ async function withMountedHome(
 	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	const fetchedUrls: string[] = [];
 	const pushedUrls: string[] = [];
+	const prefetchedUrls: string[] = [];
 	const chatCreationBodies: unknown[] = [];
 	const materialUploads: File[] = [];
 	const sessionData = new Map<string, string>();
@@ -486,7 +494,7 @@ async function withMountedHome(
 		hmrRefresh() {},
 		push(href: string) { pushedUrls.push(href); },
 		replace(href: string) { pushedUrls.push(href); },
-		async prefetch() {},
+		async prefetch(href: string) { prefetchedUrls.push(href); },
 	};
 
 	const flush = async (delayMs = 15) => {
@@ -523,6 +531,7 @@ async function withMountedHome(
 			window: dom.window as unknown as TestWindow,
 			fetchedUrls,
 			pushedUrls,
+			prefetchedUrls,
 			chatCreationBodies,
 			materialUploads,
 			flush,
@@ -4577,6 +4586,321 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.doesNotMatch(conflictMore.textContent ?? "", /409|upgrade_ledger|sqlite/);
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-more-retry\"]"), null);
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-next\"]"), null);
+			},
+		);
+	});
+
+	it("resolves next actions by priority with encoded target-page URLs and strict counterexamples", () => {
+		const now = Date.parse("2027-01-05T10:00:00.000Z");
+		const specialCourseId = "course/math & 2026+1";
+		const specialTopicId = "topic/导数 & 链式#1?x=2";
+		const parseUrlParams = (href: string) => {
+			const url = new URL(href, "http://localhost");
+			return { pathname: url.pathname, params: Object.fromEntries(url.searchParams.entries()) };
+		};
+
+		// 1. 编码与目标页 parseMistakeQuery 对齐，且 URL 绝不携带标题、答案或思路。
+		const mistakeAction = resolveWeeklyMasteryAction({
+			topicId: specialTopicId,
+			courseId: specialCourseId,
+			archived: false,
+			stage: "mastered",
+			activeErrors: 2,
+			// 即使异常同时带已到期 dueAt，待订正错题优先级仍高于复习。
+			dueAt: now - 60_000,
+		}, { nowMs: now, minutes: 25 });
+		assert.ok(mistakeAction);
+		assert.equal(mistakeAction.kind, "mistakes");
+		assert.equal(mistakeAction.label, "先订正错题");
+		assert.equal(mistakeAction.href, buildWeeklyMasteryMistakesHref(specialCourseId, specialTopicId));
+		const parsedMistakeUrl = parseUrlParams(mistakeAction.href);
+		assert.equal(parsedMistakeUrl.pathname, "/mistakes");
+		assert.deepEqual(Object.keys(parsedMistakeUrl.params).sort(), ["course", "status", "topic"]);
+		assert.deepEqual(parseMistakeQuery(parsedMistakeUrl.params), {
+			status: "open",
+			courseId: specialCourseId,
+			topicId: specialTopicId,
+			query: "",
+		});
+
+		// 2. 无错、未归档且真实延迟复习已到期（含边界 dueAt === nowMs）：直达 /review 且能被 parseReviewQuery 解析。
+		const dueExact = resolveWeeklyMasteryAction({
+			topicId: specialTopicId,
+			courseId: specialCourseId,
+			archived: false,
+			stage: "mastered",
+			activeErrors: 0,
+			dueAt: now,
+		}, { nowMs: now, minutes: 20 });
+		assert.ok(dueExact);
+		assert.equal(dueExact.kind, "review");
+		assert.equal(dueExact.label, "去复习");
+		const parsedReviewUrl = parseUrlParams(dueExact.href);
+		assert.equal(parsedReviewUrl.pathname, "/review");
+		assert.deepEqual(Object.keys(parsedReviewUrl.params).sort(), ["course", "minutes", "topic"]);
+		assert.deepEqual(parseReviewQuery(parsedReviewUrl.params), {
+			topic: specialTopicId,
+			question: undefined,
+			mode: "review",
+			course: specialCourseId,
+			minutes: 20,
+		});
+
+		// 3. 反例：未到期（含 dueAt === nowMs + 1）与 SSR 未知时间（nowMs=null）均不引导提前刷题，哪怕阶段仍是 transfer。
+		assert.equal(resolveWeeklyMasteryAction({
+			topicId: "t_future_mastered",
+			courseId: "c1",
+			archived: false,
+			stage: "mastered",
+			activeErrors: 0,
+			dueAt: now + 1,
+		}, { nowMs: now }), null);
+		assert.equal(resolveWeeklyMasteryAction({
+			topicId: "t_future_transfer",
+			courseId: "c1",
+			archived: false,
+			stage: "transfer",
+			activeErrors: 0,
+			dueAt: now + 60_000,
+		}, { nowMs: now }), null);
+		assert.equal(resolveWeeklyMasteryAction({
+			topicId: "t_ssr",
+			courseId: "c1",
+			archived: false,
+			stage: "mastered",
+			activeErrors: 0,
+			dueAt: now - 60_000,
+		}, { nowMs: null }), null);
+
+		// 4. 状态未稳定、无错、无延迟复习排期（含初学阶段被 scheduledReviewAt 过滤的短时 dueAt）：提供“继续练习”。
+		for (const item of [
+			{ topicId: "t_transfer_no_due", courseId: "c1", archived: false, stage: "transfer" as const, activeErrors: 0 },
+			{ topicId: "t_guided_fsrs", courseId: "c1", archived: false, stage: "guided" as const, activeErrors: 0, dueAt: now - 10_000 },
+		]) {
+			const practice = resolveWeeklyMasteryAction(item, { nowMs: now });
+			assert.ok(practice, `${item.topicId} should offer practice`);
+			assert.equal(practice.kind, "practice");
+			assert.equal(practice.label, "继续练习");
+			const parsed = parseUrlParams(practice.href);
+			assert.equal(parsed.pathname, "/review");
+			assert.deepEqual(parseReviewQuery(parsed.params), {
+				topic: item.topicId,
+				question: undefined,
+				mode: "review",
+				course: item.courseId,
+				minutes: undefined,
+			});
+		}
+
+		// 5. 反例：已稳定掌握且无错无排期不打扰；归档课程在任何状态下均不给操作。
+		assert.equal(resolveWeeklyMasteryAction({
+			topicId: "t_stable",
+			courseId: "c1",
+			archived: false,
+			stage: "mastered",
+			activeErrors: 0,
+		}, { nowMs: now }), null);
+		for (const archivedCase of [
+			{ stage: "guided" as const, activeErrors: 2, dueAt: undefined },
+			{ stage: "mastered" as const, activeErrors: 0, dueAt: now - 60_000 },
+			{ stage: "transfer" as const, activeErrors: 0, dueAt: undefined },
+		]) {
+			assert.equal(resolveWeeklyMasteryAction({
+				topicId: "t_archived",
+				courseId: "c1",
+				archived: true,
+				...archivedCase,
+			}, { nowMs: now }), null);
+		}
+	});
+
+	it("renders direct links without extra fetches or prefetching, preserves dates, and blocks archived or undue actions", async () => {
+		const timeZone = detectLocalTimeZone();
+		const now = Date.now();
+		const pastDueAt = now - 2 * 60 * 60 * 1000;
+		const futureDueAt = now + 7 * 24 * 60 * 60 * 1000;
+		const longTitle = "辨别平均速度与瞬时速度在分段函数拐点处的左右极限差异（含参数讨论与几何意义完整分析）";
+		const encodedCourseId = "course/calc & 1";
+		const encodedTopicId = "topic/speed & limit#2";
+
+		// SSR 渲染阶段只输出确定性加载态，绝不调用 Date.now() 产生水合差异或提前渲染到期操作。
+		const ssrFirst = renderToString(<WeeklyMasteryExplorer open scope="all" />);
+		const ssrSecond = renderToString(<WeeklyMasteryExplorer open scope="all" />);
+		assert.equal(ssrFirst, ssrSecond);
+		assert.match(ssrFirst, /weekly-mastery-loading/);
+		assert.doesNotMatch(ssrFirst, /weekly-mastery-action-/);
+
+		const items = [
+			makeMasteryItem({
+				topicId: encodedTopicId,
+				topicTitle: longTitle,
+				courseId: encodedCourseId,
+				courseTitle: "高等数学·微分学（含超长课程名称核验折行不溢出）",
+				archived: false,
+				stage: "guided",
+				activeErrors: 1,
+			}),
+			makeMasteryItem({
+				topicId: "topic_due_review",
+				topicTitle: "隐函数求导",
+				courseId: "c1",
+				courseTitle: "高等数学",
+				archived: false,
+				stage: "mastered",
+				activeErrors: 0,
+				dueAt: pastDueAt,
+			}),
+			makeMasteryItem({
+				topicId: "topic_undue_mastered",
+				topicTitle: "连续性判定",
+				courseId: "c1",
+				courseTitle: "高等数学",
+				archived: false,
+				stage: "mastered",
+				activeErrors: 0,
+				dueAt: futureDueAt,
+			}),
+			makeMasteryItem({
+				topicId: "topic_unstable_practice",
+				topicTitle: "复合函数求导",
+				courseId: "c1",
+				courseTitle: "高等数学",
+				archived: false,
+				stage: "transfer",
+				activeErrors: 0,
+			}),
+			makeMasteryItem({
+				topicId: "topic_stable_no_due",
+				topicTitle: "二阶导数几何意义",
+				courseId: "c1",
+				courseTitle: "高等数学",
+				archived: false,
+				stage: "mastered",
+				activeErrors: 0,
+			}),
+			makeMasteryItem({
+				topicId: "topic_archived_errors",
+				topicTitle: "归档课程错题",
+				courseId: "c_arch",
+				courseTitle: "旧课程",
+				archived: true,
+				stage: "guided",
+				activeErrors: 2,
+			}),
+			makeMasteryItem({
+				topicId: "topic_archived_due",
+				topicTitle: "归档课程到期",
+				courseId: "c_arch",
+				courseTitle: "旧课程",
+				archived: true,
+				stage: "mastered",
+				activeErrors: 0,
+				dueAt: pastDueAt,
+			}),
+		];
+
+		await withMountedHome(
+			{
+				viewportWidth: 320,
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(items.length)),
+				masteryResponse: () => Response.json(makeMasteryReport({ total: items.length, items })),
+			},
+			async ({ document, window, fetchedUrls, prefetchedUrls, flush }) => {
+				const fetchCountBeforeExpand = fetchedUrls.length;
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+
+				// 展开面板只发一次明细 GET，无额外请求且链接均关闭 prefetch。
+				const addedFetches = fetchedUrls.slice(fetchCountBeforeExpand);
+				assert.equal(addedFetches.length, 1);
+				assert.ok(addedFetches[0]!.startsWith(WEEKLY_MASTERY_API_PATH));
+
+				// 1. 未归档有错：保留“先订正错题”文字并变为可操作链接，无重复文案，44px 触控与无障碍名称齐全。
+				const mistakeRow = document.querySelector(`[data-testid="weekly-mastery-item-${encodedTopicId}"]`);
+				assert.ok(mistakeRow);
+				assert.equal((mistakeRow.textContent ?? "").match(/先订正错题/g)?.length, 1);
+				const mistakeLink = mistakeRow.querySelector("a") as HTMLAnchorElement | null;
+				assert.ok(mistakeLink);
+				assert.equal(mistakeLink.textContent?.trim(), "先订正错题");
+				assert.equal(mistakeLink.getAttribute("aria-label"), `先订正错题：${longTitle}`);
+				assert.ok(mistakeLink.className.includes("min-h-11"), "mobile action target must stay >= 44px");
+				assert.ok(mistakeLink.className.includes("focus-visible:ring-"), "keyboard focus ring stays visible");
+				const mistakeHref = mistakeLink.getAttribute("href") ?? "";
+				assert.equal(mistakeHref.includes("辨别平均速度"), false, "URL must never carry topic titles");
+				const mistakeUrl = new URL(mistakeHref, "http://localhost");
+				assert.equal(mistakeUrl.pathname, "/mistakes");
+				assert.deepEqual(
+					parseMistakeQuery(Object.fromEntries(mistakeUrl.searchParams.entries())),
+					{ status: "open", courseId: encodedCourseId, topicId: encodedTopicId, query: "" },
+				);
+
+				// 2. 无错未归档且已到期：保留日期并提供带课程、知识点和当前时长的复习直达链接。
+				const dueRow = document.querySelector("[data-testid=\"weekly-mastery-item-topic_due_review\"]");
+				assert.ok(dueRow);
+				assert.match(dueRow.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(pastDueAt, timeZone)));
+				const dueLink = dueRow.querySelector("a") as HTMLAnchorElement | null;
+				assert.ok(dueLink);
+				assert.equal(dueLink.textContent?.trim(), "去复习");
+				assert.equal(dueLink.getAttribute("aria-label"), "去复习：隐函数求导");
+				assert.ok(dueLink.className.includes("min-h-11"));
+				const dueUrl = new URL(dueLink.getAttribute("href") ?? "", "http://localhost");
+				assert.equal(dueUrl.pathname, "/review");
+				assert.deepEqual(
+					parseReviewQuery(Object.fromEntries(dueUrl.searchParams.entries())),
+					{ topic: "topic_due_review", question: undefined, mode: "review", course: "c1", minutes: 30 },
+				);
+
+				// 3. 未稳定、无错、无排期：保留“暂未安排”并提供“继续练习”直达链接。
+				const practiceRow = document.querySelector("[data-testid=\"weekly-mastery-item-topic_unstable_practice\"]");
+				assert.ok(practiceRow);
+				assert.match(practiceRow.textContent ?? "", /下次复习：\s*暂未安排/);
+				const practiceLink = practiceRow.querySelector("a") as HTMLAnchorElement | null;
+				assert.ok(practiceLink);
+				assert.equal(practiceLink.textContent?.trim(), "继续练习");
+				const practiceUrl = new URL(practiceLink.getAttribute("href") ?? "", "http://localhost");
+				assert.equal(practiceUrl.pathname, "/review");
+				assert.deepEqual(
+					parseReviewQuery(Object.fromEntries(practiceUrl.searchParams.entries())),
+					{ topic: "topic_unstable_practice", question: undefined, mode: "review", course: "c1", minutes: 30 },
+				);
+
+				// 4. 反例：未到期、已稳定无排期、归档课程（无论有错还是到期）均不提供链接。
+				for (const id of [
+					"topic_undue_mastered",
+					"topic_stable_no_due",
+					"topic_archived_errors",
+					"topic_archived_due",
+				]) {
+					const row = document.querySelector(`[data-testid="weekly-mastery-item-${id}"]`);
+					assert.ok(row, `${id} should render`);
+					assert.equal(row.querySelector("a"), null, `${id} must not render an action link`);
+				}
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-item-topic_archived_errors\"]")?.textContent ?? "",
+					/下次复习：\s*先订正错题/,
+				);
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-item-topic_undue_mastered\"]")?.textContent ?? "",
+					new RegExp(formatWeeklyMasteryTimestamp(futureDueAt, timeZone)),
+				);
+
+				// 悬停与聚焦明细链接均不得触发 router.prefetch 泄露。
+				for (const link of [mistakeLink, dueLink, practiceLink]) {
+					await act(async () => {
+						link.dispatchEvent(new window.Event("mouseenter", { bubbles: true }));
+						link.dispatchEvent(new window.Event("focus", { bubbles: true }));
+					});
+				}
+				assert.equal(
+					prefetchedUrls.some((url) => url.startsWith("/mistakes?") || url.startsWith("/review?")),
+					false,
+					"mastery links must keep prefetch={false}",
+				);
+				assert.equal(fetchedUrls.length, fetchCountBeforeExpand + 1, "no extra network fetches allowed");
 			},
 		);
 	});

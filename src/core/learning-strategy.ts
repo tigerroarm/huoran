@@ -263,7 +263,7 @@ function openErrorQuestionIds(attempts: PlanningAttempt[]): string[] {
 function pickQuestion(
 	questions: PlanningQuestion[],
 	seenKeys: Set<string>,
-	used: Set<string>,
+	used: ReadonlySet<string>,
 	preferredIds: string[],
 	contentKeyOf: (question: PlanningQuestion) => string,
 	rawKeyOf: (questionId: string) => string,
@@ -430,17 +430,38 @@ export interface PlanLearningInput {
  * courses 可由调用方预筛；date 为学习者当地 YYYY-MM-DD，考试冲刺按该日期计算。
  */
 export function planLearning(input: PlanLearningInput, policy?: LearningPolicy): StudyTask[] {
-	if (!Number.isFinite(input.minutes) || input.minutes <= 0) return [];
+	return planLearningInternal(input, policy).plan;
+}
+
+/**
+ * 复习页指定知识点专练：与正常计划共享同一次索引与选题规则，
+ * 目标已在计划中时直接复用，未进计划时独立补选且不改写原计划。
+ */
+export function planLearningWithFocus(
+	input: PlanLearningInput,
+	focusTopicId: string,
+	policy?: LearningPolicy,
+): { plan: StudyTask[]; focusTask?: StudyTask } {
+	return planLearningInternal(input, policy, focusTopicId);
+}
+
+function planLearningInternal(
+	input: PlanLearningInput,
+	policy: LearningPolicy | undefined,
+	focusTopicId?: string,
+): { plan: StudyTask[]; focusTask?: StudyTask } {
+	if (!Number.isFinite(input.minutes) || input.minutes <= 0) return { plan: [] };
 	const maxTasks = policy?.maxTasks !== undefined && Number.isFinite(policy.maxTasks)
 		? Math.max(0, Math.floor(policy.maxTasks))
 		: Number.POSITIVE_INFINITY;
-	if (maxTasks === 0) return [];
+	// 专练可忽略当天任务数上限；普通计划仍保持原早退与性能。
+	if (maxTasks === 0 && focusTopicId === undefined) return { plan: [] };
 
 	const courseById = new Map<string, { course: LearningCourse; index: number }>();
 	input.courses.forEach((course, index) => {
 		if (!courseById.has(course.id)) courseById.set(course.id, { course, index });
 	});
-	if (courseById.size === 0) return [];
+	if (courseById.size === 0) return { plan: [] };
 
 	const topicById = new Map<string, LearningTopic>();
 	for (const topic of input.topics) {
@@ -629,14 +650,14 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	const plannedTopics = new Set<string>();
 	const tasks: StudyTask[] = [];
 	const deferred: PlanCandidate[] = [];
-	const selectQuestion = (candidate: PlanCandidate): SelectedQuestion => {
+	const selectQuestion = (candidate: PlanCandidate, used: ReadonlySet<string>): SelectedQuestion => {
 		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
 		const openErrors = candidate.topic.activeErrors > 0 ? openErrorsFor(candidate.topic.id) : [];
 		const available = topicQuestions.filter((q) => !recentQuestionKeys.has(contentKeyOf(q)));
 		const pool = available.length ? available : topicQuestions;
 		const independent = independentQuestionsFor(candidate.topic.id);
 		const avoidIds = candidate.kind === "variant" ? independent : undefined;
-		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, contentKeyOf, rawKeyOf, avoidIds);
+		const question = pickQuestion(pool, seenQuestions, used, openErrors, contentKeyOf, rawKeyOf, avoidIds);
 		// 变式判定看完整题库与独立证据，不能被过滤 24 小时内已练题的 pool 误导。
 		const selectedKey = question ? contentKeyOf(question) : undefined;
 		const selectedRawKey = question ? rawKeyOf(question.id) : undefined;
@@ -664,7 +685,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 			const courseBudget = courseRemaining.get(candidate.courseId) ?? 0;
 			if (courseBudget <= 0) continue;
 
-			const selected = selectQuestion(candidate);
+			const selected = selectQuestion(candidate, usedQuestions);
 			const kind = resolveTaskKind(candidate.kind, selected);
 			// 刚看过答案的题先让位给能独立完成的任务。其余到期复习仍优先安排。
 			if (!allowDeferred && (selected.viewed || (kind !== "review" && selected.recent?.correct))) {
@@ -699,7 +720,38 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	runCandidates(candidates, false);
 	if (deferred.length > 0) runCandidates(deferred, true);
 
-	return tasks;
+	let focusTask: StudyTask | undefined;
+	if (focusTopicId !== undefined) {
+		// 目标已有带题任务时直接复用，避免与正常计划选出不同题目。
+		const planned = tasks.find(task => task.topicId === focusTopicId && task.questionId !== undefined);
+		if (planned) {
+			focusTask = planned;
+		} else {
+			const candidate = candidates.find(item => item.topic.id === focusTopicId);
+			// 独立选题仍遵守候选资格、24h、等价内容、错题/变式/复习规则；忽略剩余预算与 maxTasks，
+			// 但单项时长仍受策略及完整会话/课程预算约束，避免改写原计划预算。
+			const selected = candidate ? selectQuestion(candidate, new Set<string>()) : undefined;
+			if (candidate && selected?.question) {
+				const kind = resolveTaskKind(candidate.kind, selected);
+				const wanted = taskMinutesFor(kind, policy);
+				const course = courseById.get(candidate.courseId)!.course;
+				const courseBudget = Number.isFinite(course.minutes) ? Math.max(0, course.minutes) : input.minutes;
+				const minutes = Math.min(wanted, input.minutes, courseBudget);
+				if (minutes > 0) {
+					focusTask = {
+						topicId: candidate.topic.id,
+						title: candidate.topic.title,
+						kind,
+						reason: planReason(kind, candidate.topic, candidate.sprint, selected, recentQuestionKeys, rawKeyOf),
+						minutes,
+						questionId: selected.question.id,
+					};
+				}
+			}
+		}
+	}
+
+	return { plan: tasks, ...(focusTask && { focusTask }) };
 }
 
 function nextStepFor(topic: LearningTopic): string {

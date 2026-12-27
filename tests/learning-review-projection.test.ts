@@ -174,6 +174,222 @@ test("复习投影：在学与归档课程、指定课/全部、统计顺序一�
 	store.attempts = () => { throw new Error("复习投影不得读取完整作答历史"); };
 	assert.deepEqual(reviewLearningSnapshot(store, cases[0]!), expectedGuarded);
 	assert.deepEqual(calls, { courses: 1, questionIndex: 1, attemptIndex: 1 });
+	calls.courses = 0;
+	calls.questionIndex = 0;
+	calls.attemptIndex = 0;
+	const focused = reviewLearningSnapshot(store, { ...cases[0]!, focusTopicId: activeTopics[0]!.id });
+	assert.deepEqual(calls, { courses: 1, questionIndex: 1, attemptIndex: 1 });
+	assert.deepEqual(focused.plan, expectedGuarded.plan);
+	assert.equal(focused.focusTask?.topicId, activeTopics[0]!.id);
+	assert.ok(activeQuestions.some(question => question.id === focused.focusTask?.questionId && question.topicId === focused.focusTask?.topicId));
+});
+
+test("复习专练：目标已在计划时直接复用，未进计划时独立补选且不改写原计划", t => {
+	const store = new LearningLedger(":memory:");
+	t.after(() => store.close());
+	const run = runner(store, () => start);
+	const courseId = run({ action: "import", pack: coursePack("专练复用课程", [
+		{ title: "复用主题", prompts: ["复用题干一", "复用题干二"] },
+		{ title: "补选主题", prompts: ["补选题干"] },
+	]) }).courseId!;
+	const topics = store.topics(courseId);
+	const reuseTopic = topics.find(topic => topic.title === "复用主题")!;
+	const extraTopic = topics.find(topic => topic.title === "补选主题")!;
+	const questions = store.questions(courseId);
+	const reuseQuestions = questions.filter(question => question.topicId === reuseTopic.id);
+	const extraQuestion = questions.find(question => question.topicId === extraTopic.id)!;
+	const [q1, q2] = reuseQuestions;
+	assert.ok(q1 && q2);
+	const answerAt = (question: typeof q1, choice: number, at: number) => {
+		const sessionId = run({ action: "start", questionId: question.id }, at).sessionId!;
+		return run({ action: "answer", sessionId, choice }, at).attempt!;
+	};
+
+	// 刚独立订正原题后，正常计划已安排另一道变式；专练直接复用该任务。
+	answerAt(q1, (q1.answer + 1) % q1.options.length, start + 1000);
+	const correctedAt = start + 86_400_000 + 1000;
+	answerAt(q1, q1.answer, correctedAt);
+	const now = correctedAt + 1000;
+	store.savePolicy({ maxTasks: 1 });
+	const baseOptions = { now, timeZone: "Asia/Shanghai", minutes: 10 };
+	const base = reviewLearningSnapshot(store, baseOptions);
+	assert.equal("focusTask" in base, false);
+	assert.deepEqual(base.plan.map(task => task.topicId), [reuseTopic.id]);
+
+	const focusedReuse = reviewLearningSnapshot(store, { ...baseOptions, focusTopicId: reuseTopic.id });
+	assert.deepEqual(focusedReuse.plan, base.plan);
+	assert.deepEqual(focusedReuse.focusTask, base.plan.find(task => task.topicId === reuseTopic.id));
+	assert.equal(focusedReuse.focusTask?.kind, "variant");
+	assert.equal(focusedReuse.focusTask?.questionId, q2.id);
+	assert.notEqual(focusedReuse.focusTask?.questionId, q1.id);
+	const { focusTask: _reused, ...withoutFocus } = focusedReuse;
+	assert.deepEqual(withoutFocus, base);
+
+	// maxTasks=1 让补选主题未进计划；专练仍独立给出该知识点的题目，且计划保持原样。
+	const focusedExtra = reviewLearningSnapshot(store, { ...baseOptions, focusTopicId: extraTopic.id });
+	assert.deepEqual(focusedExtra.plan, base.plan);
+	assert.equal(focusedExtra.plan.some(task => task.topicId === extraTopic.id), false);
+	assert.equal(focusedExtra.focusTask?.topicId, extraTopic.id);
+	assert.equal(focusedExtra.focusTask?.title, extraTopic.title);
+	assert.equal(focusedExtra.focusTask?.kind, "learn");
+	assert.equal(focusedExtra.focusTask?.questionId, extraQuestion.id);
+	assert.equal(focusedExtra.focusTask?.minutes, 10);
+	assert.match(focusedExtra.focusTask?.reason ?? "", /开始学习新知识点/);
+});
+
+test("复习专练：零配置下短预算与课程预算可补选，近期提示和同内容按 24h 规则处理", t => {
+	const store = new LearningLedger(":memory:");
+	t.after(() => store.close());
+	const run = runner(store, () => start);
+	const courseId = run({ action: "import", pack: coursePack("零配置专练课程", [
+		{ title: "预算主题甲", prompts: ["预算甲题"] },
+		{ title: "预算主题乙", prompts: ["预算乙题"] },
+	]) }).courseId!;
+	const topics = store.topics(courseId);
+	const firstTopic = topics.find(topic => topic.title === "预算主题甲")!;
+	const secondTopic = topics.find(topic => topic.title === "预算主题乙")!;
+	const firstQuestion = store.questions(courseId).find(question => question.topicId === firstTopic.id)!;
+	const secondQuestion = store.questions(courseId).find(question => question.topicId === secondTopic.id)!;
+	const now = start + 1000;
+
+	// 未保存任何策略：总时长 5 分钟被第一个知识点占满，第二个仍可按默认时长补选。
+	const shortOptions = { now, timeZone: "Asia/Shanghai", minutes: 5 };
+	const shortBase = reviewLearningSnapshot(store, shortOptions);
+	assert.deepEqual(shortBase.plan.map(task => task.topicId), [firstTopic.id]);
+	assert.equal(shortBase.plan[0]?.minutes, 5);
+	const shortFocus = reviewLearningSnapshot(store, { ...shortOptions, focusTopicId: secondTopic.id });
+	assert.deepEqual(shortFocus.plan, shortBase.plan);
+	assert.equal(shortFocus.focusTask?.topicId, secondTopic.id);
+	assert.equal(shortFocus.focusTask?.kind, "learn");
+	assert.equal(shortFocus.focusTask?.questionId, secondQuestion.id);
+	assert.equal(shortFocus.focusTask?.minutes, 5);
+	assert.equal(firstQuestion.topicId, firstTopic.id);
+
+	// 课程日常时长只有 5 分钟且已被占满：专练仍独立返回，单项不超过完整预算。
+	run({ action: "update", courseId, title: "零配置专练课程", goal: "", minutes: 5 }, now);
+	const budgetOptions = { now, timeZone: "Asia/Shanghai", minutes: 10 };
+	const budgetBase = reviewLearningSnapshot(store, budgetOptions);
+	assert.deepEqual(budgetBase.plan.map(task => task.topicId), [firstTopic.id]);
+	assert.equal(budgetBase.plan[0]?.minutes, 5);
+	const budgetFocus = reviewLearningSnapshot(store, { ...budgetOptions, focusTopicId: secondTopic.id });
+	assert.deepEqual(budgetFocus.plan, budgetBase.plan);
+	assert.equal(budgetFocus.focusTask?.topicId, secondTopic.id);
+	assert.equal(budgetFocus.focusTask?.questionId, secondQuestion.id);
+	assert.equal(budgetFocus.focusTask?.minutes, 5);
+});
+
+test("复习专练：近期提示与等价内容沿用 24h 规则，只有同内容时不谎称变式", t => {
+	const store = new LearningLedger(":memory:");
+	t.after(() => store.close());
+	const run = runner(store, () => start);
+	const courseId = run({ action: "import", pack: coursePack("同内容专练课程", [
+		{ title: "优先主题", prompts: ["优先题干"] },
+		{ title: "同内容主题", prompts: ["计算 2×3=？", "计算　2×3＝？", "计算 3×4=？"] },
+		{ title: "仅同内容主题", prompts: ["计算 4×5=？", "计算　4×5＝？"] },
+	]) }).courseId!;
+	const topics = store.topics(courseId);
+	const priorityTopic = topics.find(topic => topic.title === "优先主题")!;
+	const mixedTopic = topics.find(topic => topic.title === "同内容主题")!;
+	const duplicateTopic = topics.find(topic => topic.title === "仅同内容主题")!;
+	const questions = store.questions(courseId);
+	const byTopic = Map.groupBy(questions, question => question.topicId);
+	const [qPriority] = byTopic.get(priorityTopic.id)!;
+	const [eqA, eqB, distinct] = byTopic.get(mixedTopic.id)!;
+	const [eqC, eqD] = byTopic.get(duplicateTopic.id)!;
+	assert.ok(qPriority && eqA && eqB && distinct && eqC && eqD);
+	const answerAt = (question: typeof eqA, at: number) => {
+		const sessionId = run({ action: "start", questionId: question.id }, at).sessionId!;
+		return run({ action: "answer", sessionId, choice: question.answer }, at).attempt!;
+	};
+	const now = start + 2 * 86_400_000;
+	answerAt(qPriority, start);
+	answerAt(eqA, start);
+	answerAt(eqC, start);
+	store.recordQuestionView(eqA.id, "hint", now - 3_600_000);
+	store.recordQuestionView(eqC.id, "hint", now - 3_600_000);
+	store.savePolicy({ maxTasks: 1 });
+	const options = { now, timeZone: "Asia/Shanghai", minutes: 10 };
+
+	// 提示只落在 eqA，但换序等价卡 eqB 同样在 24h 内；专练应选内容不同的变式。
+	const mixed = reviewLearningSnapshot(store, { ...options, focusTopicId: mixedTopic.id });
+	assert.equal(mixed.focusTask?.topicId, mixedTopic.id);
+	assert.equal(mixed.focusTask?.kind, "variant");
+	assert.equal(mixed.focusTask?.questionId, distinct.id);
+	assert.notEqual(mixed.focusTask?.questionId, eqA.id);
+	assert.notEqual(mixed.focusTask?.questionId, eqB.id);
+	assert.match(mixed.focusTask?.reason ?? "", /变式/);
+
+	// 题库只有两张等价卡时，近期提示让两张卡都不能充当新变式。
+	const duplicate = reviewLearningSnapshot(store, { ...options, focusTopicId: duplicateTopic.id });
+	assert.equal(duplicate.focusTask?.topicId, duplicateTopic.id);
+	assert.equal(duplicate.focusTask?.kind, "check");
+	assert.equal(duplicate.focusTask?.questionId, eqC.id);
+	assert.match(duplicate.focusTask?.reason ?? "", /看过|24 小时|提示/);
+	assert.doesNotMatch(duplicate.focusTask?.reason ?? "", /变式/);
+});
+
+test("复习专练：未知、归档、越界、无题与暂停知识点不返回任务，部分暂停不选中暂停题", t => {
+	const store = new LearningLedger(":memory:");
+	t.after(() => store.close());
+	const run = runner(store, () => start);
+	const activeId = run({ action: "import", pack: coursePack("专练过滤课程", [
+		{ title: "部分暂停主题", prompts: ["部分暂停题干甲", "部分暂停题干乙"] },
+		{ title: "全暂停主题", prompts: ["全暂停题干"] },
+	]) }).courseId!;
+	const otherActiveId = run({ action: "import", pack: coursePack("另一在学课程", [
+		{ title: "他课主题", prompts: ["他课题干"] },
+	]) }).courseId!;
+	const archivedId = run({ action: "import", pack: coursePack("归档专练课程", [
+		{ title: "归档主题", prompts: ["归档题干"] },
+	]) }).courseId!;
+	const noQuestionId = run({ action: "create", course: { title: "无题专练课程", topics: ["无题主题"] } }).courseId!;
+	const activeTopics = store.topics(activeId);
+	const partialTopic = activeTopics.find(topic => topic.title === "部分暂停主题")!;
+	const pausedTopic = activeTopics.find(topic => topic.title === "全暂停主题")!;
+	const otherTopic = store.topics(otherActiveId)[0]!;
+	const archivedTopic = store.topics(archivedId)[0]!;
+	const noQuestionTopic = store.topics(noQuestionId)[0]!;
+	const partialQuestions = store.questions(activeId).filter(question => question.topicId === partialTopic.id);
+	const pausedQuestion = store.questions(activeId).find(question => question.topicId === pausedTopic.id)!;
+	const [pausedOne, activeOne] = partialQuestions;
+	assert.ok(pausedOne && activeOne);
+	const now = start + 1000;
+	const options = { now, timeZone: "Asia/Shanghai", minutes: 10 };
+	const expectNoFocus = (focusTopicId: string, extra: Partial<Parameters<typeof reviewLearningSnapshot>[1]> = {}) => {
+		const result = reviewLearningSnapshot(store, { ...options, ...extra, focusTopicId });
+		assert.equal("focusTask" in result, false, `${focusTopicId} 不应返回 focusTask`);
+		return result;
+	};
+	expectNoFocus("missing-topic");
+
+	run({ action: "pause-question", questionId: pausedOne.id, paused: true }, now);
+	run({ action: "pause-question", questionId: pausedQuestion.id, paused: true }, now);
+	run({ action: "archive", courseId: archivedId, archived: true }, now);
+
+	// 部分暂停：选题只落在同知识点的可用题上，不选暂停题。
+	const partial = reviewLearningSnapshot(store, { ...options, focusTopicId: partialTopic.id });
+	assert.equal(partial.focusTask?.topicId, partialTopic.id);
+	assert.equal(partial.focusTask?.questionId, activeOne.id);
+	assert.notEqual(partial.focusTask?.questionId, pausedOne.id);
+	const partialQuestion = partial.questions.find(question => question.id === partial.focusTask?.questionId);
+	assert.ok(partialQuestion && partialQuestion.topicId === partialTopic.id && partialQuestion.pausedAt === undefined);
+
+	// 全部暂停、归档课程、无题知识点、越界课程与跨 scope 均不返回任务。
+	expectNoFocus(pausedTopic.id);
+	expectNoFocus(archivedTopic.id);
+	expectNoFocus(noQuestionTopic.id);
+	expectNoFocus(otherTopic.id, { courseId: activeId });
+	const archivedScope = expectNoFocus(partialTopic.id, { scope: "archived" });
+	assert.equal(archivedScope.topics.some(topic => topic.id === partialTopic.id), false);
+	const allScope = expectNoFocus(archivedTopic.id, { scope: "all" });
+	assert.equal(allScope.topics.some(topic => topic.id === archivedTopic.id), true);
+	const activeOnlyAudit = expectNoFocus(archivedTopic.id);
+	assert.equal(JSON.stringify(activeOnlyAudit).includes("归档专练课程"), false);
+	assert.equal(JSON.stringify(activeOnlyAudit).includes("归档主题"), false);
+	// 指定课程外的在学知识点不会出现在过滤后的题面中。
+	const outOfScope = reviewLearningSnapshot(store, { ...options, courseId: activeId, focusTopicId: otherTopic.id });
+	assert.equal("focusTask" in outOfScope, false);
+	assert.equal(outOfScope.questions.some(question => question.topicId === otherTopic.id), false);
 });
 
 test("复习 HTTP 契约：view=review 精简投影、普通 GET 与 view=home 保持不变且公开站拒绝", async t => {
@@ -182,6 +398,8 @@ test("复习 HTTP 契约：view=review 精简投影、普通 GET 与 view=home �
 	const store = new LearningLedger(file);
 	let activeId = "";
 	let archivedId = "";
+	let activeTopicId = "";
+	let archivedTopicId = "";
 	try {
 		const run = runner(store, () => start);
 		archivedId = run({ action: "import", pack: coursePack("HTTP归档课程", [
@@ -190,6 +408,8 @@ test("复习 HTTP 契约：view=review 精简投影、普通 GET 与 view=home �
 		activeId = run({ action: "import", pack: coursePack("HTTP在学课程", [
 			{ title: "HTTP在学主题", prompts: ["HTTP在学题干一", "HTTP在学题干二"] },
 		]) }).courseId!;
+		activeTopicId = store.topics(activeId)[0]!.id;
+		archivedTopicId = store.topics(archivedId)[0]!.id;
 		const [q1, q2] = store.questions(activeId).map(question => store.question(question.id)!);
 		assert.ok(q1 && q2);
 		const wrongSession = run({ action: "start", questionId: q1.id }, start + 1000).sessionId!;
@@ -209,16 +429,20 @@ test("复习 HTTP 契约：view=review 精简投影、普通 GET 与 view=home �
 	let full: ReturnType<typeof learningSnapshot>;
 	let home: ReturnType<typeof homeLearningSnapshot>;
 	let review: ReviewLearningSnapshot;
+	let focusedReview: ReviewLearningSnapshot;
 	let filteredReview: ReviewLearningSnapshot;
 	let hiddenReview: ReviewLearningSnapshot;
 	let archivedReview: ReviewLearningSnapshot;
+	let allReview: ReviewLearningSnapshot;
 	try {
 		full = learningSnapshot(expectedStore, options);
 		home = homeLearningSnapshot(expectedStore, options);
 		review = reviewLearningSnapshot(expectedStore, options);
+		focusedReview = reviewLearningSnapshot(expectedStore, { ...options, focusTopicId: activeTopicId });
 		filteredReview = reviewLearningSnapshot(expectedStore, { ...options, courseId: activeId });
 		hiddenReview = reviewLearningSnapshot(expectedStore, { ...options, courseId: archivedId });
 		archivedReview = reviewLearningSnapshot(expectedStore, { ...options, scope: "archived" });
+		allReview = reviewLearningSnapshot(expectedStore, { ...options, scope: "all" });
 	} finally {
 		expectedStore.close();
 	}
@@ -240,17 +464,41 @@ test("复习 HTTP 契约：view=review 精简投影、普通 GET 与 view=home �
 	const reviewBody = await reviewResponse.json() as ReviewLearningSnapshot;
 	assert.deepEqual(reviewBody, review);
 	assert.equal("mistakes" in reviewBody, false);
+	assert.equal("focusTask" in reviewBody, false);
 	assert.deepEqual(reviewBody.courseOptions.map(option => Object.keys(option).sort()), [["id", "title"]]);
 	const reviewText = JSON.stringify(reviewBody);
 	for (const forbidden of ["HTTP私有错误思路", "HTTP私有提示思路", "HTTP归档秘密题干", "HTTP归档主题", "explanation", "reasoning", "mistakes"]) {
 		assert.equal(reviewText.includes(forbidden), false, `${forbidden} 不应出现在 HTTP 复习投影中`);
 	}
 
+	const focusedResponse = get(`?view=review&${query}&focusTopicId=${activeTopicId}`);
+	assert.equal(focusedResponse.status, 200);
+	assert.equal(focusedResponse.headers.get("cache-control"), "private, no-store");
+	const focusedBody = await focusedResponse.json() as ReviewLearningSnapshot;
+	assert.deepEqual(focusedBody, focusedReview);
+	assert.equal(focusedBody.focusTask?.topicId, activeTopicId);
+	assert.deepEqual(Object.keys(focusedBody.focusTask ?? {}).sort(), ["kind", "minutes", "questionId", "reason", "title", "topicId"]);
+	const focusedQuestion = focusedBody.questions.find(question => question.id === focusedBody.focusTask?.questionId);
+	assert.ok(focusedQuestion && focusedQuestion.topicId === activeTopicId && focusedQuestion.pausedAt === undefined);
+	const focusedText = JSON.stringify(focusedBody);
+	for (const forbidden of ["HTTP私有错误思路", "HTTP私有提示思路", "HTTP归档秘密题干", "HTTP归档主题", "explanation", "reasoning", "mistakes", "\"answer\""]) {
+		assert.equal(focusedText.includes(forbidden), false, `${forbidden} 不应出现在 HTTP 专练投影中`);
+	}
+	assert.deepEqual(await get(`?view=review&${query}&focusTopicId=missing-topic`).json(), review);
+	assert.deepEqual(await get(`?view=review&${query}&focusTopicId=${archivedTopicId}`).json(), review);
+	assert.deepEqual(await get(`?view=review&${query}&scope=all&focusTopicId=${archivedTopicId}`).json(), allReview);
+	assert.deepEqual(await get(`?view=review&${query}&courseId=${activeId}&focusTopicId=${archivedTopicId}`).json(), filteredReview);
+	assert.deepEqual(await get(`?${query}&focusTopicId=${activeTopicId}`).json(), full);
+	assert.deepEqual(await get(`?view=home&${query}&focusTopicId=${activeTopicId}`).json(), home);
+
 	assert.deepEqual(await get(`?view=review&${query}&courseId=${activeId}`).json(), filteredReview);
 	assert.deepEqual(await get(`?view=review&${query}&courseId=${archivedId}`).json(), hiddenReview);
 	assert.deepEqual(await get(`?view=review&${query}&scope=archived`).json(), archivedReview);
 	assert.deepEqual(await get(`?view=unknown&${query}`).json(), full);
 	assert.equal(get("?view=review&minutes=0").status, 400);
+	for (const invalid of ["", "%20%20", "x".repeat(257)]) {
+		assert.equal(get(`?view=review&focusTopicId=${invalid}`).status, 400);
+	}
 
 	process.env.LH_PUBLIC_DEMO = "1";
 	try {

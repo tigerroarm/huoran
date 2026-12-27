@@ -11,6 +11,7 @@ import type {
 	LearningSnapshot,
 	PracticeQuestion,
 	ReviewLearningSnapshot,
+	StudyTask,
 } from "../src/core/index.ts";
 import {
 	ASSISTANCE_LABEL,
@@ -24,6 +25,8 @@ import {
 	parseReviewQuery,
 	resolveExamCourseId,
 	resolveReviewCourseOptions,
+	resolveReviewFocusTopicId,
+	type ReviewSnapshot,
 } from "../components/huoran/review-model.ts";
 import {
 	LearningApiError,
@@ -5739,6 +5742,500 @@ describe("复习地址同步、焦点清除与异步切课边界", () => {
 		assert.equal(document.querySelector<HTMLSelectElement>('[data-testid="review-course-select"]')?.value, "");
 		assert.equal(currentHref, "http://localhost:3000/review?minutes=15");
 		assert.doesNotMatch(document.body.textContent ?? "", /过期 c2 失败提示/);
+	});
+});
+
+describe("知识点专练真实推荐与 focusTopicId 契约", () => {
+	async function unmountCurrent() {
+		await act(async () => {
+			root?.unmount();
+		});
+		host?.remove();
+		root = undefined;
+		host = undefined;
+	}
+
+	function makeTopicPracticeSnapshot(options: {
+		plan?: LearningSnapshot["plan"];
+		focusTask?: StudyTask;
+		extraQuestions?: PracticeQuestion[];
+		archivedCourseIds?: readonly string[];
+	} = {}): ReviewSnapshot {
+		const q1b: PracticeQuestion = {
+			id: "q1-b",
+			topicId: "t1",
+			prompt: "第二题（变式）：已知 f(x)=3x^2 在 x=1 处可导，以下哪项必然成立？",
+			options: ["在 x=1 处连续", "导函数在 x=1 处连续", "在该点取极值"],
+			source: "course",
+			hasHint: true,
+		};
+		const q1c: PracticeQuestion = {
+			id: "q1-c",
+			topicId: "t1",
+			prompt: "第三题（巩固）：绝对值函数 |x| 在 x=0 处的连续与可导关系？",
+			options: ["连续但不可导", "可导但不连续", "既不连续也不可导"],
+			source: "course",
+			hasHint: false,
+		};
+		const base = makeRichSnapshot([q1b, q1c, ...(options.extraQuestions ?? [])]);
+		const archivedSet = new Set(options.archivedCourseIds ?? []);
+		const courses = base.courses.map((course) =>
+			archivedSet.has(course.id) ? { ...course, archivedAt: 1700000999000 } : course,
+		);
+		const { mistakes: _mistakes, ...rest } = base;
+		return {
+			...rest,
+			courses,
+			courseOptions: courses
+				.filter((course) => course.archivedAt === undefined)
+				.map(({ id, title }) => ({ id, title })),
+			plan: options.plan ?? rest.plan,
+			...(options.focusTask !== undefined ? { focusTask: options.focusTask } : {}),
+		};
+	}
+
+	it("focusTopicId 仅在显式知识点专练透传给 view=review，完整快照保持原 GET 契约", async () => {
+		assert.equal(resolveReviewFocusTopicId({ mode: "review", topicId: " t1 " }), "t1");
+		assert.equal(
+			resolveReviewFocusTopicId({ mode: "review", topicId: "t1", questionId: "q1" }),
+			undefined,
+			"指定原题 ?question= 不得带 focusTopicId",
+		);
+		assert.equal(
+			resolveReviewFocusTopicId({ mode: "exam", topicId: "t1" }),
+			undefined,
+			"模拟考试模式不得带 focusTopicId",
+		);
+		assert.equal(resolveReviewFocusTopicId({ mode: "review", topicId: "   " }), undefined);
+
+		const seenUrls: URL[] = [];
+		const snapshot = makeReviewSnapshot({ courseId: "c1" });
+		const fetchMock: typeof fetch = async (input) => {
+			seenUrls.push(new URL(String(input), "http://localhost"));
+			return Response.json(snapshot);
+		};
+		await fetchReviewLearningSnapshot({
+			timeZone: "Asia/Shanghai",
+			minutes: 10,
+			courseId: "c1",
+			focusTopicId: "t1",
+			fetchImpl: fetchMock,
+		});
+		assert.equal(seenUrls[0]?.searchParams.get("view"), "review");
+		assert.equal(seenUrls[0]?.searchParams.get("courseId"), "c1");
+		assert.equal(seenUrls[0]?.searchParams.get("focusTopicId"), "t1");
+
+		await fetchLearningSnapshot({
+			timeZone: "Asia/Shanghai",
+			minutes: 10,
+			courseId: "c1",
+			fetchImpl: fetchMock,
+		});
+		assert.equal(seenUrls[1]?.searchParams.get("view"), null);
+		assert.equal(seenUrls[1]?.searchParams.get("focusTopicId"), null);
+	});
+
+	it("知识点专练优先采用 plan 推荐题、其次 focusTask，失效推荐静默回退且不影响特殊路由", () => {
+		const planTask: StudyTask = {
+			topicId: "t1",
+			title: "可导与连续",
+			kind: "variant",
+			reason: "已独立答对原题，改用第二道变式题验证迁移",
+			minutes: 5,
+			questionId: "q1-b",
+		};
+		const focusTask: StudyTask = {
+			topicId: "t1",
+			title: "可导与连续",
+			kind: "check",
+			reason: "focusTask 推荐第三题",
+			minutes: 3,
+			questionId: "q1-c",
+		};
+
+		// 1. plan 与 focusTask 同时有效时优先 plan，队首采用 plan 真实信息，其余题保持原相对顺序。
+		const withBoth = makeTopicPracticeSnapshot({ plan: [planTask], focusTask });
+		const planFirst = buildReviewQueue(withBoth, { mode: "review", courseId: "c1", topicId: "t1" });
+		assert.deepEqual(planFirst.map((item) => item.question?.id), ["q1-b", "q1", "q1-c"]);
+		assert.equal(planFirst[0]?.kind, "variant");
+		assert.equal(TASK_KIND_LABEL[planFirst[0]!.kind], "同类题再试");
+		assert.equal(planFirst[0]?.reason, "已独立答对原题，改用第二道变式题验证迁移");
+		assert.equal(planFirst[0]?.minutes, 5);
+		assert.equal(planFirst[1]?.kind, "check");
+		assert.equal(planFirst[1]?.minutes, 2);
+		assert.equal(planFirst[2]?.kind, "check");
+
+		// 2. 未进入 plan（或 plan 缺少有效题号）时，采用合法 focusTask 置顶。
+		const focusOnly = makeTopicPracticeSnapshot({
+			plan: [{ topicId: "t1", title: "可导与连续", kind: "review", reason: "无题号任务", minutes: 4 }],
+			focusTask,
+		});
+		const fromFocus = buildReviewQueue(focusOnly, { mode: "review", courseId: "c1", topicId: "t1" });
+		assert.deepEqual(fromFocus.map((item) => item.question?.id), ["q1-c", "q1", "q1-b"]);
+		assert.equal(fromFocus[0]?.kind, "check");
+		assert.equal(fromFocus[0]?.reason, "focusTask 推荐第三题");
+		assert.equal(fromFocus[0]?.minutes, 3);
+
+		// 3. 反例：暂停题（含 pausedAt: 0）、不存在题、跨知识点、跨课程、已归档课程及非法字段全部忽略，回退原顺序。
+		const pausedTarget: PracticeQuestion = {
+			id: "q1-paused",
+			topicId: "t1",
+			prompt: "已暂停题",
+			options: ["A", "B"],
+			source: "course",
+			hasHint: false,
+			pausedAt: 0,
+		};
+		const invalidCases: Array<{ label: string; snapshot: ReviewSnapshot; courseId?: string }> = [
+			{
+				label: "暂停题",
+				snapshot: makeTopicPracticeSnapshot({
+					extraQuestions: [pausedTarget],
+					plan: [{ ...planTask, questionId: "q1-paused" }],
+				}),
+				courseId: "c1",
+			},
+			{
+				label: "不存在题号",
+				snapshot: makeTopicPracticeSnapshot({
+					plan: [{ ...planTask, questionId: "q-missing" }],
+				}),
+				courseId: "c1",
+			},
+			{
+				label: "跨知识点题号",
+				snapshot: makeTopicPracticeSnapshot({
+					plan: [],
+					focusTask: { ...focusTask, questionId: "q2" },
+				}),
+				courseId: "c1",
+			},
+			{
+				label: "focusTask 指向其他知识点",
+				snapshot: makeTopicPracticeSnapshot({
+					plan: [],
+					focusTask: { ...focusTask, topicId: "t2", questionId: "q2" },
+				}),
+				courseId: "c1",
+			},
+			{
+				label: "跨课程筛选不匹配",
+				snapshot: makeTopicPracticeSnapshot({ plan: [planTask] }),
+				courseId: "c2",
+			},
+			{
+				label: "已归档课程",
+				snapshot: makeTopicPracticeSnapshot({ plan: [planTask], archivedCourseIds: ["c1"] }),
+				courseId: "c1",
+			},
+			{
+				label: "非法 kind 与时长",
+				snapshot: makeTopicPracticeSnapshot({
+					plan: [],
+					focusTask: {
+						...focusTask,
+						kind: "unknown" as StudyTask["kind"],
+						minutes: 0,
+					},
+				}),
+				courseId: "c1",
+			},
+			{
+				label: "空 reason",
+				snapshot: makeTopicPracticeSnapshot({
+					plan: [],
+					focusTask: { ...focusTask, reason: "   " },
+				}),
+				courseId: "c1",
+			},
+		];
+		for (const item of invalidCases) {
+			const fallback = buildReviewQueue(item.snapshot, {
+				mode: "review",
+				courseId: item.courseId,
+				topicId: "t1",
+			});
+			assert.deepEqual(
+				fallback.map((entry) => entry.question?.id),
+				["q1", "q1-b", "q1-c"],
+				`${item.label}不得篡改队首顺序`,
+			);
+			assert.equal(fallback[0]?.kind, "review", `${item.label}不得采纳失效任务 kind`);
+			assert.equal(fallback[0]?.minutes, 2, `${item.label}不得采纳失效任务时长`);
+		}
+
+		// 4. 特殊路由不受影响：?question= 保持原题优先；无题知识点保持待生成项；模拟考试保持本课题库顺序。
+		const questionRoute = buildReviewQueue(withBoth, {
+			mode: "review",
+			courseId: "c1",
+			topicId: "t1",
+			questionId: "q1",
+		});
+		assert.equal(questionRoute[0]?.question?.id, "q1", "?question= 必须保持指定原题优先");
+		const emptyTopicRoute = buildReviewQueue(withBoth, { mode: "review", courseId: "c1", topicId: "t4" });
+		assert.equal(emptyTopicRoute.length, 1);
+		assert.equal(emptyTopicRoute[0]?.question, undefined);
+		const examRoute = buildReviewQueue(withBoth, { mode: "exam", courseId: "c1", topicId: "t1" });
+		assert.deepEqual(examRoute.map((entry) => entry.question?.id), ["q1", "q2", "q1-b", "q1-c"]);
+	});
+
+	it("Chrome 真实复现闭环：/review?course=c1&topic=t1 从第二题 variant 起练，初始/重试/调时长/刷新一致，清焦点/切课/切模式清除旧焦点", async () => {
+		const planVariant: StudyTask = {
+			topicId: "t1",
+			title: "可导与连续",
+			kind: "variant",
+			reason: "已独立答对原题，改做第二道变式题验证迁移",
+			minutes: 4,
+			questionId: "q1-b",
+		};
+		const focusVariant: StudyTask = {
+			topicId: "t1",
+			title: "可导与连续",
+			kind: "variant",
+			reason: "短时预算下由 focusTask 推荐第三题验证迁移",
+			minutes: 3,
+			questionId: "q1-c",
+		};
+		const getUrls: URL[] = [];
+		const startIds: string[] = [];
+		let failFirstLoad = true;
+
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = new URL(String(input), "http://localhost");
+				getUrls.push(url);
+				if (failFirstLoad) {
+					failFirstLoad = false;
+					return Response.json({ error: "首次读取暂时失败" }, { status: 503 });
+				}
+				const cid = url.searchParams.get("courseId") ?? undefined;
+				const mins = Number(url.searchParams.get("minutes") ?? "10");
+				const focusId = url.searchParams.get("focusTopicId");
+				if (cid === "c2") {
+					return Response.json(makeReviewSnapshot({
+						courseId: "c2",
+						plan: [{ topicId: "t3", title: "线性无关", kind: "review", reason: "c2 复习", minutes: 4, questionId: "q3" }],
+					}));
+				}
+				// 5 分钟预算模拟 t1 未进 plan，仅在携带 focusTopicId=t1 时返回 focusTask。
+				const snap = mins === 5
+					? makeTopicPracticeSnapshot({
+						plan: [{ topicId: "t2", title: "链式法则", kind: "review", reason: "到期巩固", minutes: 4, questionId: "q2" }],
+						...(focusId === "t1" ? { focusTask: focusVariant } : {}),
+					})
+					: makeTopicPracticeSnapshot({
+						plan: [planVariant, { topicId: "t2", title: "链式法则", kind: "review", reason: "到期巩固", minutes: 4, questionId: "q2" }],
+					});
+				return Response.json({ ...snap, minutes: mins });
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") {
+				startIds.push(cmd.questionId);
+				return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			}
+			if (cmd.action === "answer") {
+				const qId = cmd.sessionId.replace("sess-", "");
+				return Response.json({
+					attempt: {
+						id: `att-${qId}`,
+						at: 1700001500000,
+						questionId: qId,
+						topicId: "t1",
+						choice: cmd.choice,
+						answer: 0,
+						correct: true,
+						assistance: "none",
+						kind: "variant",
+						explanation: "服务端判题解析",
+					},
+				});
+			}
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?course=c1&topic=t1");
+		await mount(
+			<ReviewWorkspace initialQuery={parseReviewQuery({ course: "c1", topic: "t1" })} fetchImpl={fetchMock} />,
+		);
+		assert.equal(getUrls.length, 1);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), "t1", "首屏专练必须携带 focusTopicId");
+
+		// 首屏失败后点重试：保持同一 focusTopicId=t1，并直接从 plan 推荐的第二题 variant 开始。
+		await click('[data-testid="review-load-error"] button');
+		assert.equal(getUrls.length, 2);
+		assert.equal(getUrls[1]?.searchParams.get("focusTopicId"), "t1", "重试必须保留 focusTopicId");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q1-b",
+			"必须从服务端 plan 推荐的第二题开始，而非第一道刚做过的题",
+		);
+		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /第二题（变式）/);
+		assert.match(document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "", /同类题再试/);
+		assert.match(
+			document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "",
+			/已独立答对原题，改做第二道变式题验证迁移/,
+		);
+		assert.equal(document.querySelector('[data-testid="practice-feedback"]'), null, "提交前不得提前展示答案或独立通过");
+		assert.deepEqual(startIds, ["q1-b"]);
+		const queueItems = [...document.querySelectorAll('[data-testid^="queue-item-"]')];
+		assert.equal(queueItems.length, 3);
+		assert.match(queueItems[0]?.textContent ?? "", /同类题再试.*4 分钟/);
+
+		// 调短时长到 5 分钟：一致携带 focusTopicId=t1，当 t1 未进 plan 时切换采用 focusTask 推荐的第三题。
+		await click('[data-testid="minutes-5"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("minutes"), "5");
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), "t1", "调整时长必须保留 focusTopicId");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q1-c",
+		);
+		assert.match(
+			document.querySelector('[data-testid="review-practice-card"]')?.textContent ?? "",
+			/短时预算下由 focusTask 推荐第三题验证迁移/,
+		);
+
+		// 作答当前推荐题并点击继续练习：顺延进入其余可用题（先 q1，保留原相对顺序），且后台静默刷新仍带 focusTopicId=t1。
+		await click('[data-testid="practice-option-0"]');
+		await click('[data-testid="practice-submit-btn"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), "t1");
+		await click('[data-testid="practice-continue-btn"]');
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q1",
+			"继续练习应按原相对顺序进入剩余可用题",
+		);
+
+		// 点击「回到今日全部安排」取消专练：不发多余请求，且后续调整时长不再携带旧 focusTopicId。
+		const countBeforeClear = getUrls.length;
+		await click('[data-testid="clear-focus-btn"]');
+		assert.equal(getUrls.length, countBeforeClear, "取消专练不得发起多余请求");
+		assert.equal(currentHref, "http://localhost:3000/review?course=c1&minutes=5");
+		await click('[data-testid="minutes-20"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("minutes"), "20");
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null, "取消专练后不得残留旧 focusTopicId");
+
+		// 重新进入专练后切换课程：切课请求及后续调时长都不带旧 focusTopicId。
+		await unmountCurrent();
+		getUrls.length = 0;
+		setWindowUrl("/review?course=c1&topic=t1");
+		await mount(
+			<ReviewWorkspace initialQuery={parseReviewQuery({ course: "c1", topic: "t1" })} fetchImpl={fetchMock} />,
+		);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), "t1");
+		await setSelectValue('[data-testid="review-course-select"]', "c2");
+		assert.equal(getUrls.at(-1)?.searchParams.get("courseId"), "c2");
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null, "切课请求不得携带旧课知识点焦点");
+		await click('[data-testid="minutes-5"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null, "切课后调时长不得残留旧焦点");
+
+		// 再次进入专练后切到模拟考试再切回日常复习：不发多余快照请求，且后续调时长不再带旧 focusTopicId。
+		await unmountCurrent();
+		getUrls.length = 0;
+		setWindowUrl("/review?course=c1&topic=t1");
+		await mount(
+			<ReviewWorkspace initialQuery={parseReviewQuery({ course: "c1", topic: "t1" })} fetchImpl={fetchMock} />,
+		);
+		const countBeforeExam = getUrls.length;
+		await click('[data-testid="mode-exam-btn"]');
+		assert.equal(getUrls.length, countBeforeExam, "切入模拟考试不得发起多余 review 快照请求");
+		await click('[data-testid="mode-review-btn"]');
+		assert.equal(getUrls.length, countBeforeExam, "退出模拟考试回到复习不得发起多余快照请求");
+		await click('[data-testid="minutes-20"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null, "切模式后不得保留旧焦点");
+	});
+
+	it("特殊路由 ?question=、mode=exam 与生成新题不带 focusTopicId，且保持原有队列与试卷顺序", async () => {
+		const getUrls: URL[] = [];
+		const planVariant: StudyTask = {
+			topicId: "t1",
+			title: "可导与连续",
+			kind: "variant",
+			reason: "推荐第二题",
+			minutes: 4,
+			questionId: "q1-b",
+		};
+		const generated: PracticeQuestion = {
+			id: "q-gen-focus",
+			topicId: "t4",
+			prompt: "刚生成的变式题",
+			options: ["对", "错"],
+			source: "generated",
+			hasHint: false,
+		};
+		let includeGenerated = false;
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = new URL(String(input), "http://localhost");
+				getUrls.push(url);
+				return Response.json(
+					makeTopicPracticeSnapshot({
+						plan: [planVariant],
+						extraQuestions: includeGenerated ? [generated] : [],
+					}),
+				);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestLearningCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "generate") {
+				includeGenerated = true;
+				return Response.json({ questionId: generated.id });
+			}
+			if (cmd.action === "exam-start") {
+				return Response.json({
+					exam: makeExam({ id: "exam-order", courseId: "c1", questionIds: ["q1-c", "q1"] }),
+				});
+			}
+			return Response.json({});
+		};
+
+		// 1. ?question= 指定原题：不带 focusTopicId，且仍停留在指定的 q1。
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ course: "c1", topic: "t1", question: "q1" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), null);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q1",
+		);
+
+		// 2. mode=exam 即使带 topic：不带 focusTopicId，保持服务端冻结试卷顺序。
+		await unmountCurrent();
+		getUrls.length = 0;
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ mode: "exam", course: "c1", topic: "t1" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), null);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q1-c",
+			"模拟考试必须严格保持服务端 exam.questionIds 顺序",
+		);
+
+		// 3. 无题知识点专练点击生成新题：切到新生成题并清掉 topic 焦点，后续调时长不再带 focusTopicId。
+		await unmountCurrent();
+		getUrls.length = 0;
+		await mount(
+			<ReviewWorkspace
+				initialQuery={parseReviewQuery({ course: "c1", topic: "t4" })}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), "t4");
+		assert.ok(document.querySelector('[data-testid="review-no-question-card"]'));
+		await click('[data-testid="review-generate-btn"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null, "生成新题后的刷新切向单题，不带旧 focusTopicId");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q-gen-focus",
+		);
+		await click('[data-testid="minutes-5"]');
+		assert.equal(getUrls.at(-1)?.searchParams.get("focusTopicId"), null);
 	});
 });
 

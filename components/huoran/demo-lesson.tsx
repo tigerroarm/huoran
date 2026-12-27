@@ -1026,6 +1026,16 @@ export function DemoLesson({
 								</Button>
 							</div>
 						</div>
+						{/* 跨学科拓展入口：总结区提供清晰克制的普通 <a> 入口（不预取、不加载新页面模块），底部在总结步自动隐藏避免重复。 */}
+						<div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3">
+							<span className="text-xs text-[var(--text-muted)]">想换个学科继续实验？</span>
+							<Button asChild variant="outline" size="sm" className={BTN_TOUCH}>
+								<a href="/demo/lab" data-testid="demo-lab-entry">
+									<span>试试物理和编程</span>
+									<ArrowRightIcon className="size-4" aria-hidden="true" />
+								</a>
+							</Button>
+						</div>
 						{firstLessonEnabled && <FirstLessonRecordPanel snapshot={firstLesson.snapshot} />}
 					</section>
 				)}
@@ -1086,6 +1096,17 @@ export function DemoLesson({
 								取消
 							</Button>
 						</div>
+					)}
+					{/* 非总结步在页脚提供单一、克制的物理/编程短课入口，使用普通 <a> 不预取、不加载 /demo/lab 模块。 */}
+					{state.currentStep !== "summary" && (
+						<a
+							href="/demo/lab"
+							data-testid="demo-lab-entry"
+							className="inline-flex min-h-11 items-center gap-1.5 px-2 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-9"
+						>
+							<span>试试物理和编程</span>
+							<ArrowRightIcon className="size-3.5" aria-hidden="true" />
+						</a>
 					)}
 					{homeHref && (
 						<Link

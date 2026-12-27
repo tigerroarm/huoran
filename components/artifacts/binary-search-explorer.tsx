@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
 	CheckCircle2Icon,
 	CheckIcon,
@@ -11,9 +12,13 @@ import {
 	XIcon,
 } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
-import { HostMarkdown } from "@/components/host-markdown";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+// 仅当 caption 含公式记号（$）时按需加载 HostMarkdown，避免免密钥短课首屏静态打包 streamdown/katex。
+const LazyHostMarkdown = dynamic(
+	() => import("@/components/host-markdown").then((mod) => mod.HostMarkdown),
+);
 
 /** 固定演示数据：升序数组与两个目标数（56 存在，30 触发未找到边界）。 */
 export const BINARY_SEARCH_ARRAY = [2, 5, 8, 12, 16, 23, 38, 56] as const;
@@ -73,7 +78,7 @@ function BinarySearchCaption({ text }: { text: string }) {
 	}
 	return (
 		<div className="text-sm leading-6 text-[var(--text-secondary)] [&_p]:m-0">
-			<HostMarkdown text={text} />
+			<LazyHostMarkdown text={text} />
 		</div>
 	);
 }
@@ -171,7 +176,7 @@ export function BinarySearchExplorer({ block }: { block: StudyUiBlock }) {
 							variant="outline"
 							size="sm"
 							aria-pressed={target === value}
-							aria-label={`目标数 ${value}`}
+							aria-label={`目标数 ${value}（${value === 30 ? "不存在的目标" : "可命中"}）`}
 							onClick={() => selectTarget(value)}
 							className={cn(
 								TOUCH,
@@ -188,8 +193,10 @@ export function BinarySearchExplorer({ block }: { block: StudyUiBlock }) {
 
 			<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
 				<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-					<span>数组 arr（共 {BINARY_SEARCH_ARRAY.length} 个有序元素）</span>
-					<span className="font-mono lh-tabular">目标 = {target}</span>
+					<span>升序数组 arr（{BINARY_SEARCH_ARRAY.length} 项）</span>
+					<span data-testid="binary-search-target-hint" className="font-mono lh-tabular">
+						目标 = {target}（{target === 30 ? "不存在的目标" : "可命中"}）
+					</span>
 				</div>
 				<div
 					role="list"

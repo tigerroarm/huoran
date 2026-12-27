@@ -15,12 +15,26 @@ const { jobStore } = await import("../src/store/jobs.ts");
 const { createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { askUserQuestionTool } = await import("../src/agent/tools.ts");
 
-function agent(direct = false, research = true) {
+function agent(direct = false, research = true, extraSystemContext?: string) {
 	const api = createFauxCore({ provider: "classroom", models: [{ id: "test" }] });
 	return createProberAgent({
 		chatId: "single-question", chatStore, jobStore, deliver: () => {}, spawn: () => {},
-	}, { direct, toolToggles: { research }, engine: { model: api.getModel(), streamFn: api.streamSimple } });
+	}, { direct, extraSystemContext, toolToggles: { research }, engine: { model: api.getModel(), streamFn: api.streamSimple } });
 }
+
+test("问答明确区分本轮有无可用记录，不跨会话复用证据", () => {
+	const record = "上周独立区分了位移与路程。";
+	const prior = agent(true, false, record).state.systemPrompt;
+	assert.ok(prior.includes(record));
+	assert.ok(prior.includes("本轮附带的学习记录"));
+	assert.ok(!prior.includes("本轮未附带学习记录"));
+	for (const blank of [undefined, "   "]) {
+		const fresh = agent(true, false, blank).state.systemPrompt;
+		assert.ok(fresh.includes("本轮未附带学习记录"));
+		assert.ok(!fresh.includes(record));
+	}
+	assert.ok(!agent(false).state.systemPrompt.includes("本轮未附带学习记录"));
+});
 
 test("问答随会话保留，旧会话和刷题不切到问答", () => {
 	const course = chatStore.createChat("系统课");

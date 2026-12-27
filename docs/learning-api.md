@@ -20,6 +20,8 @@ console.log(today.stats);
 
 复习时用 `await app.getReviewSnapshot({ courseId, minutes: 15 })`，对应 `GET /api/huoran/learning?view=review`。`questions` 只含当前范围内的题面，`courseOptions` 列出全部在学课程的编号和名称，方便直接切课。响应不含答案、解题思路或错题历史。需要回看错题时再用 `getSnapshot`。
 
+学生指定知识点时，调用 `await app.getReviewSnapshot({ courseId, focusTopicId, minutes: 5 })`。服务会先检查今日计划里有没有该知识点的题。即使五分钟内排不到它，也可以按同一套选题规则单独推荐一道。返回的 `focusTask` 可选，只有推荐题属于这个知识点、在当前课程范围内且可以练习时才会出现。专练不会改变 `plan` 或课程的每日时间预算。
+
 ## 核对近七天的新增掌握
 
 用同一时区读取首页的 `stats.masteredWeek` 和 `GET /api/huoran/learning/mastery`。下面的示例沿用上文的客户端，按首次掌握时间从新到旧读取。

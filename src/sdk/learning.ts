@@ -57,6 +57,8 @@ export interface LearningSnapshotQuery extends LearningRequestOptions {
 	timeZone?: string;
 	minutes?: number;
 	courseId?: string;
+	/** 仅 getReviewSnapshot 使用：指定专练知识点。 */
+	focusTopicId?: string;
 }
 
 export interface WeeklyMasteryQuery extends LearningRequestOptions {
@@ -128,13 +130,29 @@ function isHomeLearningSnapshot(value: unknown): boolean {
 	return isSnapshotBase(value) && isRecord(value.openErrorsByCourse);
 }
 
+const STUDY_TASK_KINDS = new Set(["review", "repair", "learn", "variant", "check"]);
+const STUDY_TASK_KEYS = new Set(["topicId", "title", "kind", "reason", "minutes", "questionId"]);
+
+function isReviewFocusTask(value: unknown, questions: unknown[]): boolean {
+	if (!isRecord(value) || !Object.keys(value).every(key => STUDY_TASK_KEYS.has(key))) return false;
+	if (typeof value.topicId !== "string" || value.topicId.trim().length === 0
+		|| typeof value.title !== "string" || value.title.trim().length === 0
+		|| typeof value.kind !== "string" || !STUDY_TASK_KINDS.has(value.kind)
+		|| typeof value.reason !== "string" || value.reason.trim().length === 0
+		|| !isFiniteNumber(value.minutes) || !Number.isSafeInteger(value.minutes) || value.minutes <= 0
+		|| typeof value.questionId !== "string" || value.questionId.trim().length === 0) return false;
+	const question = questions.find(item => isRecord(item) && item.id === value.questionId);
+	return isRecord(question) && question.topicId === value.topicId && question.pausedAt === undefined;
+}
+
 function isReviewLearningSnapshot(value: unknown): boolean {
-	return isSnapshotBase(value) && !("mistakes" in value)
-		&& Array.isArray(value.questions) && value.questions.every(q => isRecord(q)
-			&& typeof q.id === "string" && typeof q.topicId === "string" && typeof q.prompt === "string"
-			&& Array.isArray(q.options) && !("answer" in q) && !("explanation" in q) && !("reasoning" in q))
-		&& Array.isArray(value.courseOptions) && value.courseOptions.every(c => isRecord(c)
-			&& typeof c.id === "string" && typeof c.title === "string" && Object.keys(c).length === 2);
+	if (!isSnapshotBase(value) || "mistakes" in value || !Array.isArray(value.questions)) return false;
+	if (!value.questions.every(q => isRecord(q)
+		&& typeof q.id === "string" && typeof q.topicId === "string" && typeof q.prompt === "string"
+		&& Array.isArray(q.options) && !("answer" in q) && !("explanation" in q) && !("reasoning" in q))) return false;
+	if (!Array.isArray(value.courseOptions) || !value.courseOptions.every(c => isRecord(c)
+		&& typeof c.id === "string" && typeof c.title === "string" && Object.keys(c).length === 2)) return false;
+	return !("focusTask" in value) || isReviewFocusTask(value.focusTask, value.questions);
 }
 
 const LEARNING_STAGES = new Set(["new", "exploring", "guided", "independent", "transfer", "mastered"]);
@@ -288,6 +306,16 @@ export class LearningClient {
 		}
 		if (query.courseId !== undefined && query.courseId.trim().length > 0) {
 			params.set("courseId", query.courseId.trim());
+		}
+		if (view === "review" && query.focusTopicId !== undefined) {
+			if (typeof query.focusTopicId !== "string") {
+				throw new LearningClientError("focusTopicId 必须是字符串。", 400);
+			}
+			const focusTopicId = query.focusTopicId.trim();
+			if (focusTopicId.length > 256) {
+				throw new LearningClientError("focusTopicId 不能超过 256 个字符。", 400);
+			}
+			if (focusTopicId.length > 0) params.set("focusTopicId", focusTopicId);
 		}
 		const search = params.toString();
 		const path = view === "agenda" ? LEARNING_API_PATH + "/agenda" : LEARNING_API_PATH;

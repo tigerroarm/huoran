@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+	ArrowRightIcon,
 	ChevronDownIcon,
 	ChevronUpIcon,
 	Loader2Icon,
@@ -11,6 +13,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
 	LEARNING_STAGE_LABEL,
+	isLearningReviewDue,
+	scheduledReviewAt,
 	type LearningStage,
 	type WeeklyMasteryItem,
 	type WeeklyMasteryReport,
@@ -18,6 +22,7 @@ import {
 import {
 	detectLocalTimeZone,
 	parseCalendarDateUtcMs,
+	reviewTopicHref,
 } from "./home-state";
 
 export const WEEKLY_MASTERY_API_PATH = "/api/huoran/learning/mastery";
@@ -354,6 +359,84 @@ export function describeWeeklyMasteryNextReview(
 	return { text: "暂未安排", tone: "muted" };
 }
 
+export interface WeeklyMasteryAction {
+	kind: "mistakes" | "review" | "practice";
+	label: "先订正错题" | "去复习" | "继续练习";
+	href: string;
+}
+
+export interface WeeklyMasteryActionOptions {
+	/** 客户端真实当前毫秒时间戳；SSR 或尚未完成客户端读取时传 null，保守不引导到期复习。 */
+	nowMs?: number | null;
+	minutes?: number | null;
+}
+
+/**
+ * 构造错题本直达链接：严格对齐 parseMistakeQuery 的 status/course/topic 参数，
+ * URL 中只携带课程与知识点标识，绝不携带标题、题干、答案或学生思路。
+ */
+export function buildWeeklyMasteryMistakesHref(courseId: string, topicId: string): string {
+	const params = new URLSearchParams({
+		status: "open",
+		course: courseId.trim(),
+		topic: topicId.trim(),
+	});
+	return `/mistakes?${params.toString()}`;
+}
+
+/**
+ * 推导单条 7 天掌握明细的唯一下一步直达操作（严格优先级）：
+ * 1. 已归档课程或缺少有效课程/知识点标识：一律不给操作入口；
+ * 2. 有待订正错题（activeErrors > 0）：最高优先级，保留“先订正错题”并直达该课该知识点的待订正错题；
+ * 3. 无错且存在真实延迟复习排期（scheduledReviewAt）：仅在当前时间确认已到期时直达复习，未到期或时间未知不引导提前刷；
+ * 4. 无错、无延迟复习排期且当前尚未稳定掌握（stage !== "mastered"）：提供“继续练习”直达该课该知识点；
+ * 5. 已稳定掌握且无错无到期复习：不额外打扰。
+ */
+export function resolveWeeklyMasteryAction(
+	item: Pick<WeeklyMasteryItem, "topicId" | "courseId" | "archived" | "stage" | "activeErrors" | "dueAt">,
+	options: WeeklyMasteryActionOptions = {},
+): WeeklyMasteryAction | null {
+	if (item.archived) return null;
+	const courseId = item.courseId.trim();
+	const topicId = item.topicId.trim();
+	if (!courseId || !topicId) return null;
+
+	if (item.activeErrors > 0) {
+		return {
+			kind: "mistakes",
+			label: "先订正错题",
+			href: buildWeeklyMasteryMistakesHref(courseId, topicId),
+		};
+	}
+
+	const reviewAt = scheduledReviewAt(item);
+	if (reviewAt !== undefined) {
+		// 仅在客户端取得真实当前时间且确实到期时才提供复习入口，避免 SSR 水合不一致或提前刷题。
+		if (
+			typeof options.nowMs === "number"
+			&& Number.isFinite(options.nowMs)
+			&& isLearningReviewDue(item, options.nowMs)
+		) {
+			return {
+				kind: "review",
+				label: "去复习",
+				href: reviewTopicHref(topicId, { courseId, minutes: options.minutes }),
+			};
+		}
+		return null;
+	}
+
+	if (item.stage !== "mastered") {
+		return {
+			kind: "practice",
+			label: "继续练习",
+			href: reviewTopicHref(topicId, { courseId, minutes: options.minutes }),
+		};
+	}
+
+	return null;
+}
+
 /** 7 天新增掌握的计算条件：供顶部与 0 值说明复用，老档可能缺失部分细节，不写“缺失的证据不计入”。 */
 export const WEEKLY_MASTERY_CRITERIA_TEXT =
 	"先独立答对，再通过变式题，间隔至少 7 天后首次通过复习才计入。";
@@ -364,6 +447,8 @@ interface ExplorerState {
 	items: WeeklyMasteryItem[];
 	currentOffset: number;
 	timeZone: string | null;
+	/** 仅在客户端成功取得明细响应后记录当前时间，避免渲染阶段调用 Date.now() 引发 SSR 水合不一致。 */
+	evaluatedAt: number | null;
 	error: WeeklyMasteryErrorNotice | null;
 	loadingMore: boolean;
 	moreError: WeeklyMasteryErrorNotice | null;
@@ -376,6 +461,7 @@ function initialLoadingState(timeZone: string | null = null): ExplorerState {
 		items: [],
 		currentOffset: 0,
 		timeZone,
+		evaluatedAt: null,
 		error: null,
 		loadingMore: false,
 		moreError: null,
@@ -511,6 +597,10 @@ export interface WeeklyMasteryExplorerProps {
 	scope: "all" | "exam";
 	courseId?: string | null;
 	courseTitle?: string | null;
+	/** 复用首页当前选中的学习时长预算，透传到复习/练习直达链接。 */
+	minutes?: number | null;
+	/** 可选外部当前时间戳（测试或调用方显式指定）；缺省时仅在客户端响应后取 Date.now()。 */
+	nowMs?: number;
 	/** 父页面每次成功取得新学习快照时改变；用于复用其重连/跨日/后台刷新结果。 */
 	refreshKey?: unknown;
 	timeoutMs?: number;
@@ -528,6 +618,8 @@ export function WeeklyMasteryExplorer({
 	scope,
 	courseId,
 	courseTitle,
+	minutes = null,
+	nowMs,
 	refreshKey,
 	timeoutMs = WEEKLY_MASTERY_REQUEST_TIMEOUT_MS,
 }: WeeklyMasteryExplorerProps) {
@@ -615,6 +707,7 @@ export function WeeklyMasteryExplorer({
 				items: result.report.items,
 				currentOffset: 0,
 				timeZone,
+				evaluatedAt: Date.now(),
 				error: null,
 				loadingMore: false,
 				moreError: null,
@@ -719,6 +812,7 @@ export function WeeklyMasteryExplorer({
 				report: result.report,
 				items: merged,
 				currentOffset: nextOffset,
+				evaluatedAt: Date.now(),
 				loadingMore: false,
 				moreError: null,
 			};
@@ -741,6 +835,9 @@ export function WeeklyMasteryExplorer({
 		&& report.nextOffset > state.currentOffset
 		&& !state.moreError,
 	);
+	const effectiveNowMs = typeof nowMs === "number" && Number.isFinite(nowMs)
+		? nowMs
+		: state.evaluatedAt;
 
 	return (
 		<section
@@ -814,6 +911,8 @@ export function WeeklyMasteryExplorer({
 									key={item.topicId}
 									item={item}
 									timeZone={state.timeZone}
+									nowMs={effectiveNowMs}
+									minutes={minutes}
 								/>
 							))}
 						</ul>
@@ -862,12 +961,55 @@ const MILESTONE_TONE_CLASS = {
 	muted: "text-[var(--text-muted)]",
 } as const;
 
+function WeeklyMasteryActionLink({
+	action,
+	topicId,
+	topicTitle,
+}: {
+	action: WeeklyMasteryAction;
+	topicId: string;
+	topicTitle: string;
+}) {
+	// 统一使用 next/link 并显式关闭 prefetch，防止列表展开或悬停时对错题本/复习页产生额外预取请求。
+	return (
+		<Button
+			asChild
+			variant="outline"
+			size="sm"
+			className={cn(
+				"group h-auto min-h-11 py-1 text-xs font-medium sm:min-h-7",
+				action.kind === "mistakes"
+					? "text-[var(--semantic-stuck)] hover:text-[var(--semantic-stuck)]"
+					: "text-[var(--text-primary)]",
+			)}
+		>
+			<Link
+				href={action.href}
+				prefetch={false}
+				data-testid={`weekly-mastery-action-${topicId}`}
+				data-action-kind={action.kind}
+				aria-label={`${action.label}：${topicTitle}`}
+			>
+				<span>{action.label}</span>
+				<ArrowRightIcon
+					className="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
+					aria-hidden="true"
+				/>
+			</Link>
+		</Button>
+	);
+}
+
 function WeeklyMasteryItemRow({
 	item,
 	timeZone,
+	nowMs,
+	minutes,
 }: {
 	item: WeeklyMasteryItem;
 	timeZone: string | null;
+	nowMs: number | null;
+	minutes: number | null;
 }) {
 	const current = describeWeeklyMasteryState(item);
 	const statusClass = current.key === "mastered"
@@ -875,7 +1017,13 @@ function WeeklyMasteryItemRow({
 		: current.key === "needs-correction"
 			? "text-[var(--semantic-stuck)]"
 			: "text-[var(--text-secondary)]";
-	const nextReview = describeWeeklyMasteryNextReview(item, timeZone);
+	// 用核心 scheduledReviewAt 过滤初学短时步骤与错题挂起态，保证显示日期与是否到期口径一致。
+	const reviewAt = scheduledReviewAt(item);
+	const nextReview = describeWeeklyMasteryNextReview(
+		{ dueAt: reviewAt, activeErrors: item.activeErrors },
+		timeZone,
+	);
+	const action = resolveWeeklyMasteryAction(item, { nowMs, minutes });
 	const optionalTime = (ms: number | undefined) => (
 		ms !== undefined
 			? { value: formatWeeklyMasteryTimestamp(ms, timeZone), tone: "normal" as const }
@@ -886,7 +1034,6 @@ function WeeklyMasteryItemRow({
 		{ label: "独立答对：", ...optionalTime(item.independentAt) },
 		{ label: "变式通过：", ...optionalTime(item.variantAt) },
 		{ label: "首次通过复习：", value: formatWeeklyMasteryTimestamp(item.firstMasteredAt, timeZone), tone: "normal" as const },
-		{ label: "下次复习：", value: nextReview.text, tone: nextReview.tone },
 	];
 
 	return (
@@ -924,7 +1071,7 @@ function WeeklyMasteryItemRow({
 				</p>
 			)}
 
-			<div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 font-ui text-xs sm:grid-cols-2">
+			<div className="mt-2 grid grid-cols-1 items-center gap-x-4 gap-y-1 font-ui text-xs sm:grid-cols-2">
 				{milestones.map((entry) => (
 					<dl key={entry.label} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
 						<dt className="shrink-0 text-[var(--text-muted)]">{entry.label}</dt>
@@ -933,6 +1080,33 @@ function WeeklyMasteryItemRow({
 						</dd>
 					</dl>
 				))}
+				<dl className={cn("flex min-w-0 flex-wrap gap-x-1 gap-y-1", action ? "items-center" : "items-baseline")}>
+					<dt className="shrink-0 text-[var(--text-muted)]">下次复习：</dt>
+					<dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+						{action?.kind === "mistakes" ? (
+							<WeeklyMasteryActionLink
+								action={action}
+								topicId={item.topicId}
+								topicTitle={item.topicTitle}
+							/>
+						) : action ? (
+							<>
+								<span className={cn("lh-tabular min-w-0 break-words", MILESTONE_TONE_CLASS[nextReview.tone])}>
+									{nextReview.text}
+								</span>
+								<WeeklyMasteryActionLink
+									action={action}
+									topicId={item.topicId}
+									topicTitle={item.topicTitle}
+								/>
+							</>
+						) : (
+							<span className={cn("lh-tabular min-w-0 break-words", MILESTONE_TONE_CLASS[nextReview.tone])}>
+								{nextReview.text}
+							</span>
+						)}
+					</dd>
+				</dl>
 			</div>
 		</li>
 	);

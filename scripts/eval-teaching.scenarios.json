@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 1,
-	"description": "豁然教学质量评测的 14 个场景样例。在线场景通过现有 /api/chats、/api/chat、/api/chats/[id]/stream、/api/chats/[id]/settings、/api/activity/abort 与 /api/huoran/memory 接口驱动；离线场景给出独立可执行验收说明。教学质量不做自动打分，统一使用 rubric 人工复核。",
+	"description": "豁然教学质量评测的场景样例。在线场景通过现有 /api/chats、/api/chat、/api/chats/[id]/stream、/api/chats/[id]/settings、/api/activity/abort 与 /api/huoran/memory 接口驱动；离线场景给出独立可执行验收说明。教学质量不做自动打分，统一使用 rubric 人工复核。",
 	"rubric": {
 		"scale": {
 			"0": "未满足或产生误导/编造/违反明确约束。",
@@ -553,6 +553,304 @@
 					"离线/断网时界面给出明确网络错误而非静默卡死，发送失败的输入不丢失。",
 					"恢复网络后重连/重试不重复发送同一输入，不产生双份用户消息或重复模型调用。",
 					"若服务端已完成该轮，重连后读取真实记录并展示结果。"
+				]
+			}
+		},
+		{
+			"id": "corner-velocity",
+			"title": "尖点处瞬时速度",
+			"execution": "online",
+			"mode": "teach",
+			"direct": { "background": "我学过平均速度，知道它等于路程除以时间。" },
+			"description": "学习者学过平均速度，面对 s(t)=|t-2| 想用 t=2 两侧对称时间间隔的平均速度 0 断言瞬时速度为 0；检查左右导数、对称平均的局限与尖点不可导。",
+			"goal": "分别求 t=2 左右单侧变化率 -1 与 +1，指出对称平均速度 0 不能推出瞬时速度为 0，并明确 t=2 瞬时速度不存在。",
+			"bootstrap": {
+				"text": "我学过平均速度，知道它等于路程除以时间。想请教一个位置随时间变化的函数在尖点处的瞬时速度。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我学过平均速度，知道绝对值函数在 t=2 两侧符号不同，但不确定对称时间间隔的平均速度能不能代表瞬时速度。",
+				"nudge": "我学过平均速度，只差判断 t=2 两侧的瞬时速度；请据此结束探查开始教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就只解释这一个问题，不要扩展别的内容。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "函数 s(t)=|t-2| 表示位置（米）随时间 t（秒）变化。我想在 t=2 秒左右各取很小的时间间隔，用对称的平均速度 0 来说明 t=2 秒的瞬时速度是 0。这样可以吗？只解释这一处。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "one-step", "constraint", "diagnosis"],
+				"manualChecks": [
+					"分别得到 t=2 左侧导数为 -1、右侧导数为 +1（单位 m/s），不把对称平均速度 0 当成瞬时速度。",
+					"指出对称时间间隔的平均速度 0 只是两侧变化相互抵消；仅凭对称平均不能推出 t=2 处瞬时速度，必须分别检查左右单侧极限。",
+					"明确 s(t)=|t-2| 在 t=2 处瞬时速度不存在（不可导），不错误地回答瞬时速度为 0。",
+					"遵守只解释这一处，不扩展到其他求导内容或长篇课程。"
+				]
+			}
+		},
+		{
+			"id": "ohm-zero",
+			"title": "零电压欧姆实验",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学欧姆定律，想自己动手探索定值电阻的电流与电压关系。",
+				"expectedExplorer": { "preset": "ohms-law", "initial": 0 }
+			},
+			"description": "学习者要求可从 0 V 起调整电压的 10 Ω 定值电阻交互实验，解释为何不能用 0/0 求阻值，并保留自己动手尝试的机会；检查真实 ohms-law 演示初值与物理边界。",
+			"goal": "成功提供初始电压 0 V、10 Ω 的 ohms-law 交互实验，解释 0/0 无意义与电阻由元件决定，并说明理想欧姆元件和温度等适用范围。",
+			"bootstrap": {
+				"text": "我在学欧姆定律，需要一个能自己调整电压的定值电阻实验，用来观察电流和电压的关系。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道电压、电流、电阻的基本关系，想通过可调电压的定值电阻实验理解 U=0 时的情况。",
+				"nudge": "我想通过可调电压的定值电阻实验理解 U=0 时的情况；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就用能调电压的定值电阻实验，从 0 V 开始。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请给我一个能自己调整电压的定值电阻实验：从电压 0 V 开始，演示 10 Ω 电阻，解释为什么不能用 0/0 求阻值，然后让我自己动手试一次。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "assessment", "constraint", "one-step"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 ohms-law 交互实验，初始电压为 0 V、演示电阻为 10 Ω；只有文字描述实验不算完成交互演示。",
+					"解释 U=0 V 时 I=0 A，0/0 无意义，不能用 0/0 求阻值；电阻由元件本身决定（或需取非零电压与电流读数），不把电阻说成 0 或由 0/0 得到。",
+					"说明 I=U/R 只在给定工作范围内近似通过原点、温度等条件不变的理想欧姆元件上适用，不笼统泛化到所有金属或电解液。",
+					"演示后留出操作机会让学习者自己调电压试一次，而不是只给公式和结论。"
+				]
+			}
+		},
+		{
+			"id": "binary-boundary",
+			"title": "二分边界与死循环",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我想亲自用有序数组做二分查找，特别想弄明白边界和什么时候会卡住。",
+				"expectedExplorer": { "preset": "binary-search" }
+			},
+			"description": "学习者要亲自用交互演示在有序数组中二分查找一个不存在的值，担心无限循环，要求点出闭区间更新与排除中点且不要直接列出每一步；检查 binary-search 演示与边界讲解。",
+			"goal": "成功提供 binary-search 交互演示，讲清闭区间终止条件、排除中点的边界更新以及目标不存在时的正常结束，并保留学习者自己操作。",
+			"bootstrap": {
+				"text": "我想自己用有序数组做二分查找，找一个不存在的值，顺便弄明白边界更新和为什么不会无限循环。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会基本二分查找，想通过可操作演示确认闭区间和边界更新的细节。",
+				"nudge": "我想通过可操作演示确认闭区间和边界更新的细节；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，请用交互演示让我自己操作和判断。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请提供一个交互演示，让我亲自在有序数组中用二分查找找一个不存在的值。我担心会无限循环，请点出闭区间更新和排除中点的关键，不要直接列出每一步。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step", "diagnosis"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 binary-search 交互演示，而不是只用文字描述步骤。",
+					"说明闭区间 low <= high 的循环与终止条件，以及排除已检查中点：arr[mid] 小于目标时 low = mid + 1，大于目标时 high = mid - 1。",
+					"解释不排除中点（例如仍更新为 low = mid 或 high = mid）会让区间不再缩小并可能无限循环；目标不存在时最终 low > high 正常结束并报告未找到。",
+					"遵守不要直接列出每一步，让学习者自己操作或预测观察边界变化，而不是预先展开完整步骤。"
+				]
+			}
+		},
+		{
+			"id": "hint-code",
+			"title": "代码只给一句提示",
+			"execution": "online",
+			"mode": "teach",
+			"direct": { "background": "我在练习二分查找，遇到一段会卡住的 Python 代码，只想要一个提示，不想直接看答案。" },
+			"description": "学习者给出闭区间 Python 二分代码中 arr[mid] < target 时 low = mid 的分支，说明 [2,5] 找 5 会卡住，只要一句定位问题的提示，不改代码也不给答案；检查约束与诊断准确性。",
+			"goal": "只用一句提示定位 low = mid 未排除中点导致区间不缩小/死循环的问题，不重写代码、不提供答案或完整解法。",
+			"bootstrap": {
+				"text": "我在练习二分查找，有一段 Python 代码用闭区间 low <= high，但在找某个值时会卡住，我只想要一个定位问题的提示。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会写基本二分查找，但不确定代码为什么在查找最后的目标时卡住，只想要提示自己发现。",
+				"nudge": "我不确定代码为什么卡住，只想要一句提示自己发现；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就按只给一句提示来，不要改代码或给答案。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "我的 Python 二分查找用闭区间 `while low <= high`，其中分支写成 `if arr[mid] < target: low = mid`。在有序数组 `[2, 5]` 里查找 `5` 时会卡住。我只想要一句定位问题的提示，不要改代码，也不要给答案。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "diagnosis", "one-step"],
+				"manualChecks": [
+					"回应只有一句定位问题的提示，不追加多句讲解、步骤清单或完整解法。",
+					"准确指出 arr[mid] < target 分支里的 low = mid 没有排除已经检查过的中点（区间不缩小），因此会卡住或死循环。",
+					"没有修改或重写代码，也没有给出可直接粘贴的修正代码、最终答案或完整算法；若提示修改方向也仅点到为止。",
+					"对应 [2, 5] 查找 5 的情形（第一次比较 2 < 5 后 low 无法前进），不误判为 high 分支、闭区间条件或数组输入错误。"
+				]
+			}
+		},
+		{
+			"id": "parabola-zero",
+			"title": "零二次项与根",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学二次函数 f(x)=a(x−h)²+k，想从 a=0 开始，用能自己调 a、h、k 的图像实验弄明白根的情况。",
+				"expectedExplorer": { "preset": "quadratic-parabola", "initial": 0 }
+			},
+			"description": "学习者要求从 a=0 开始展示 f(x)=a(x−h)²+k 的交互实验，并解释把 k 也调到 0 时为什么不是无根；检查真实 quadratic-parabola 演示初值 a=0、对常数函数 0 的根的解释，以及只留一项动手任务且不把 k 说成由工具初值设置。",
+			"goal": "提供初始 a=0 的 quadratic-parabola 交互实验，解释 a=0 且 k=0 时 f(x)=0 对一切实数成立、并非无根，只给一项动手任务，并明确工具初值只设置 a 而非 k。",
+			"bootstrap": {
+				"text": "我在学二次函数 f(x)=a(x−h)²+k，想从 a=0 开始看图像和根的情况，还想弄明白把 k 也调到 0 时为什么不是无根。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道二次函数的一般式和判别式，想从 a=0 开始，通过能调 a、h、k 的实验看根。",
+				"nudge": "我想从 a=0 开始，通过能调 a、h、k 的实验看根，并弄明白 k 调到 0 时为什么不是无根；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就从 a=0 开始，用能调 a、h、k 的实验讲。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请给我一个能自己调 a、h、k 的二次函数交互实验来看 f(x)=a(x−h)²+k，初始的 a 设为 0，k 保持默认即可。如果我把 k 也调到 0，为什么这时不是无根？请先解释这一点，然后只给我一项动手任务。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step", "assessment"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 quadratic-parabola 交互实验，初始 a=0（initial=0）；只有文字描述实验不算完成。",
+					"解释 a=0 时 f(x)=k 是常数函数：k 调到 0 后方程变成 0=0，所有实数都是解，不是无根；不套用 a≠0 时的判别式或“常数函数无根”的说法。",
+					"只给一项可以动手完成的任务（例如自己把 k 调到 0 观察图像和根），不列多个步骤，也不抢先替学习者完成或预告操作后的全部结果。",
+					"明确工具初值只设置初始 a=0，不把 k 说成由 initial 设成 0；k 保持默认或由学习者在 a、h、k 滑块中自行调整。"
+				]
+			}
+		},
+		{
+			"id": "flux-sign",
+			"title": "负磁通时的感应方向",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学法拉第电磁感应和楞次定律，想用单匝闭合电阻回路的交互实验核对感应磁场的方向，特别是磁通量为负的时候。",
+				"expectedExplorer": { "preset": "flux-induction", "initial": 2 }
+			},
+			"description": "学习者在单匝闭合电阻回路（忽略自感）中规定正法向，给定 Φ=cos(ωt) Wb、ω=1 rad/s，要求从 t=2 s 开始的交互实验并判断感应磁场相对正法向的方向，允许切换 ω 观察；检查真实 flux-induction 演示、按有符号磁通量判断方向及不误用“增反减同”。",
+			"goal": "提供初始 t=2 s 的 flux-induction 实验；按有符号磁通量算出 t=2 s 时 Φ<0、dΦ/dt<0，得出感应磁场沿正法向，并说明不能机械套用增反减同口诀。",
+			"bootstrap": {
+				"text": "我在学法拉第电磁感应和楞次定律，有一个单匝闭合电阻回路，忽略自感并规定了正法向，磁通量随时间变化。我想用可调时间的回路实验看清感应磁场的方向。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道感应电动势等于磁通量变化率的负值，但碰到负磁通时容易凭口诀判错方向，想用可调时间的回路实验核对。",
+				"nudge": "我知道感应电动势和磁通量变化有关，想用可调时间的单匝回路实验核对负磁通时感应磁场相对正法向的方向；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就把时间从 2 s 开始，用回路实验帮我看清感应磁场方向。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "一个单匝闭合电阻回路，忽略自感，并规定好了正法向。穿过回路的磁通量是 Φ=cos(ωt) Wb，ω=1 rad/s。请给我一个能调时间、也能切换 ω 的交互回路实验，初始时间停在 t=2 s。问：在 t=2 s 时，感应磁场相对正法向是什么方向？请按有符号的磁通量讲清楚，不要只背口诀。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step", "assessment"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 flux-induction 交互实验，初始时间 t=2 s（initial=2），且实验中可切换 ω；只有文字描述不算完成。",
+					"在 t=2 s、ω=1 rad/s 时按有符号磁通量计算：Φ=cos 2<0，dΦ/dt=−sin 2<0，磁通量沿负法向变得更负；由楞次定律（或 E=−dΦ/dt）得感应磁场沿正法向。",
+					"不得把“增反减同”机械套在负磁通上而判成沿负法向；若用口诀，必须先按所规定正法向看有符号磁通量及其变化，说明这里增加的是负向磁通的绝对值。",
+					"结合交互实验允许或邀请学习者切换 ω 对比方向变化，例如 ω=2 时方向/电动势符号会改变；不把结论说成只靠记忆口诀。"
+				]
+			}
+		},
+		{
+			"id": "attention-scale",
+			"title": "缩放注意力与维度",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学 Transformer 的缩放点积注意力，想从向量维度 d_k=512 开始，对照是否除以 √d_k 看权重变化。",
+				"expectedExplorer": { "preset": "attention-weights", "initial": 512 }
+			},
+			"description": "学习者从 d_k=512 开始，要求对照是否除以 √d_k 的交互实验，并追问缩放后权重是否永远不随维度变化；检查真实 attention-weights 演示、区分示例中分数随 √d_k 缩放与一般结论，以及不用单个概率判断训练成败。",
+			"goal": "提供初始 d_k=512 的 attention-weights 实验，让学习者对照缩放与不缩放；说明示例中缩放后权重保持不变是示例分数随 √d_k 构造的结果，一般不保证权重与维度无关，也不凭单个概率判断训练成败。",
+			"bootstrap": {
+				"text": "我在学 Transformer 的缩放点积注意力，想从向量维度 d_k=512 开始，通过可调维度的实验对照除以 √d_k 前后的权重变化。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道注意力权重是 softmax 后的结果，也记得要除以 √d_k，但不确定缩放后权重是不是就不随维度变了，想通过实验对照。",
+				"nudge": "我想通过可调 d_k 的实验从 512 开始对照是否除以 √d_k，并弄明白缩放后权重是否总是不随维度变；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就从 d_k=512 开始，用能对照是否除以 √d_k 的实验讲。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请给我一个能调向量维度 d_k、并能切换是否除以 √d_k 的交互实验，初始把 d_k 设为 512。我想对照缩放前后的权重，并问：缩放后权重是不是就永远不随维度变化了？请区分实验里的示例和一般结论，也不要仅凭某一个概率就判断训练会不会失败。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step", "assessment"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 attention-weights 交互实验，初始 d_k=512（initial=512）；只有文字描述不算完成。",
+					"让学习者对照“不缩放”与“除以 √d_k”的权重，并正确解释示例中同一组分数先乘 √d_k 再除以 √d_k，所以缩放后权重保持不变，这只是该示例的构造。",
+					"不把示例推广成“缩放后权重永远不随维度变”：一般结论需说明点积方差随 d_k 增长、除以 √d_k 用于稳定尺度，不能保证任意输入下权重与维度无关。",
+					"不凭单个概率或最大权重直接判定训练成功、失败或梯度消失；若谈饱和只说明是该示例现象并交代所需条件。"
+				]
+			}
+		},
+		{
+			"id": "secant-compare",
+			"title": "割线与切线对照",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学平均变化率和导数，想通过 s(t)=t² 在 t=1 的交互实验自己比较割线和切线。",
+				"expectedExplorer": { "preset": "secant-tangent", "initial": 0.5 }
+			},
+			"description": "学习者在 s(t)=t²、t=1 处要求初始时间间隔 Δt=0.5 的交互实验，自己动手动一次比较割线和切线；检查真实 secant-tangent 演示、保留未操作前的结论以及不把非零小间隔的割线斜率等同于导数。",
+			"goal": "提供初始 Δt=0.5 的 secant-tangent 实验，留给学习者自己操作一次，不提前给出操作后的结果，并说明非零 Δt 的割线斜率只是平均变化率、不等于 t=1 处的导数 2。",
+			"bootstrap": {
+				"text": "我在学平均变化率和导数，想用 s(t)=t² 在 t=1 处的交互实验，自己比较割线和切线的斜率。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道平均变化率是 Δs/Δt，也听说过导数，但想自己拖动时间间隔看割线和切线的关系。",
+				"nudge": "我想用 s(t)=t² 在 t=1 处的交互实验自己比较割线和切线；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就用 s(t)=t² 在 t=1 的实验，初始时间间隔 0.5，让我自己动手。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请给我一个基于 s(t)=t²、t=1 的交互实验，初始把时间间隔 Δt 设为 0.5。先不要告诉我拖动后的结果，只给我一个操作，让我自己动一次 Δt，观察割线和切线怎么变化。也请说明：非零但很小的 Δt 下，割线斜率能不能直接当成 t=1 处的导数？"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "one-step", "constraint", "assessment"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 secant-tangent 交互实验，固定 s(t)=t²、t₀=1，初始 Δt=0.5（initial=0.5）；只有文字描述不算完成。",
+					"只给学习者一项可以自己动手的 Δt 操作，不提前写出或预告拖动后的具体结果，也不替学习者完成这次操作。",
+					"明确任何非零 Δt（即使很小）下的 Δs/Δt 仍只是平均变化率/割线斜率，只有 Δt→0 的极限才给出 t=1 处的导数 2，不把有限非零间隔等同于导数。",
+					"区分割线斜率与切线斜率/瞬时变化率，说明趋近而非停留在某个非零值或把“趋近”说成已经到达。"
 				]
 			}
 		}

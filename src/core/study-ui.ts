@@ -6,6 +6,8 @@
  * 或者干脆只返回一段说明时，界面仍然能退化成可读的讲解卡片。
  */
 
+import { secantRange } from "../../lib/secant-range.ts";
+
 export const STUDY_UI_TOOL = "study_ui";
 
 export const STUDY_UI_BLOCK_TYPES = [
@@ -33,6 +35,7 @@ export const STUDY_UI_EXPLORER_PRESETS = [
 	"attention-weights",
 	"quadratic-parabola",
 	"binary-search",
+	"ohms-law",
 ] as const;
 
 export type StudyUiExplorerPreset = (typeof STUDY_UI_EXPLORER_PRESETS)[number];
@@ -171,8 +174,9 @@ function finiteNumber(value: unknown): number | undefined {
 
 function normalizeExplorerPreset(value: unknown): StudyUiExplorerPreset {
 	const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
-	// 二分查找只认结构化 preset 精确值，不能靠正文关键词猜测，避免把普通讲解误换成该演示。
+	// 二分查找与欧姆定律只认结构化 preset 精确值，不能靠正文关键词猜测，避免把普通讲解误换成该演示。
 	if (raw === "binary-search") return "binary-search";
+	if (raw === "ohms-law") return "ohms-law";
 	if (raw === "flux-induction" || /flux|faraday|lenz|感应|磁通|楞次/.test(raw)) {
 		return "flux-induction";
 	}
@@ -225,18 +229,18 @@ function stripMermaidFence(value: string): string {
 	return (fenced?.[1] ?? trimmed).trim();
 }
 
-function explorerDefaults(preset: StudyUiExplorerPreset): { min: number; max: number; step: number; initial: number } {
+function explorerDefaults(preset: Exclude<StudyUiExplorerPreset, "secant-tangent">): { min: number; max: number; step: number; initial: number } {
 	switch (preset) {
+		case "ohms-law":
+			return { min: 0, max: 12, step: 1, initial: 6 };
 		case "flux-induction":
-			return { min: 0, max: 6.28, step: 0.08, initial: 1.04 };
+			return { min: 0, max: 6.28, step: 0.04, initial: 1.04 };
 		case "attention-weights":
 			return { min: 1, max: 512, step: 1, initial: 64 };
 		case "quadratic-parabola":
-			return { min: -3, max: 3, step: 0.25, initial: 1 };
+			return { min: -2.5, max: 2.5, step: 0.1, initial: 1 };
 		case "binary-search":
 			return { min: 0, max: 7, step: 1, initial: 0 };
-		default:
-			return { min: 0.05, max: 1.5, step: 0.05, initial: 0.6 };
 	}
 }
 
@@ -264,34 +268,25 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 	const type = normalizeType(item.type ?? item.kind);
 	if (type === "explorer") {
 		const preset = normalizeExplorerPreset(item.preset);
-		const defaults = explorerDefaults(preset);
-		const rawMin = finiteNumber(item.min);
-		const rawMax = finiteNumber(item.max);
-		const rawStep = finiteNumber(item.step);
-		const rawInitial = finiteNumber(item.initial);
-		const minFloor = preset === "secant-tangent" ? 0.05 : preset === "attention-weights" ? 1 : preset === "flux-induction" ? 0 : -5;
-		const maxCeil = preset === "attention-weights" ? 1024 : 20;
-		const min = rawMin !== undefined && rawMin > minFloor ? Math.min(maxCeil, rawMin) : defaults.min;
-		const max = rawMax !== undefined && rawMax > min
-			? Math.min(maxCeil, rawMax)
-			: preset === "secant-tangent"
-				? Math.max(1.5, Number((min + 0.5).toFixed(2)))
-				: Math.max(defaults.max, Number((min + 1).toFixed(2)));
-		const span = max - min;
-		const step = rawStep !== undefined && rawStep > 0 && rawStep <= span ? rawStep : Math.min(defaults.step, span);
-		const initialBase = rawInitial !== undefined ? rawInitial : defaults.initial;
-		const initial = Math.min(max, Math.max(min, initialBase));
-		return {
-			type: "explorer",
+		const base = {
+			type,
 			title: text(item.title, MAX_TITLE),
 			preset,
 			caption: text(item.caption ?? item.body ?? item.note, 600),
-			paramLabel: text(item.paramLabel, 60),
-			min,
-			max,
-			step,
-			initial,
-		};
+		} as const;
+		if (preset === "secant-tangent") {
+			const { min, max, step, initial } = item;
+			return { ...base, ...secantRange({ min, max, step, initial }), paramLabel: text(item.paramLabel, 60) };
+		}
+		const defaults = explorerDefaults(preset);
+		// 二分查找切换的是目标值，每次从第一步开始，不接收模型指定的边界或步号。
+		if (preset === "binary-search") return { ...base, ...defaults };
+		// 其余图解的主滑块由组件固定。先限幅再按整数刻度取最近值，避免方程与滑块各显示一个数。
+		const rawInitial = finiteNumber(item.initial) ?? defaults.initial;
+		const bounded = Math.min(defaults.max, Math.max(defaults.min, rawInitial));
+		const scale = 1 / defaults.step;
+		const initial = Math.round(bounded * scale) / scale || 0;
+		return { ...base, ...defaults, initial };
 	}
 	if (type === "diagram") {
 		const rawDiagram = text(item.diagram ?? item.mermaid ?? item.code ?? item.body, MAX_TEXT);
