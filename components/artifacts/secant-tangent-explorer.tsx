@@ -6,15 +6,27 @@ import type { StudyUiBlock } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { secantRange } from "@/lib/secant-range";
 import { cn } from "@/lib/utils";
-import { MetricCell, formatNum, prefersReducedMotion } from "./explorer-primitives";
+import { CoordinateChartFrame, MetricCell, formatNum, prefersReducedMotion } from "./explorer-primitives";
 
 /* ── Secant → Tangent (Derivative / Instantaneous Velocity) ──────────────── */
 
-const SVG_W = 580;
-const SVG_H = 278;
-const PAD = { top: 28, right: 28, bottom: 42, left: 52 };
+// 坐标轴刻度与点标注移至 HTML 12px 层后，SVG 仅保留绘图几何与端点圆环内边距，
+// 使 320px/390px 窄对话内曲线与三角形保留充足有效面积。
+const SVG_W = 480;
+const SVG_H = 270;
+const PAD = { top: 14, right: 12, bottom: 14, left: 10 };
 const PLOT_W = SVG_W - PAD.left - PAD.right;
 const PLOT_H = SVG_H - PAD.top - PAD.bottom;
+
+/** 导出割线图 SVG 有效绘图区边界，供边界测试校验 P/Q 点圆心不飞出画布。 */
+export const SECANT_PLOT_BOUNDS = {
+	width: SVG_W,
+	height: SVG_H,
+	xMin: PAD.left,
+	xMax: PAD.left + PLOT_W,
+	yMin: PAD.top,
+	yMax: PAD.top + PLOT_H,
+} as const;
 
 const T_MIN = 0;
 const T_MAX = 2.75;
@@ -228,6 +240,31 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 	const showDtLabel = activeDt > 0.3;
 	const showDsLabel = activeDt >= 0.24;
 	const flipDsLeft = t1 >= 2.15;
+
+	// 与 SVG mapX/mapY 同源的百分比定位，保证 HTML 12px 标注在任何容器宽度下都与点/三角形严格对齐且不缩字。
+	const pxPct = (px / SVG_W) * 100;
+	const pyPct = (py / SVG_H) * 100;
+	const qxPct = (qx / SVG_W) * 100;
+	const qyPct = (qy / SVG_H) * 100;
+	// Q 标注按 Δt 分区避让：Δt 较小放右侧避开左侧 P 标注；Δt 较大且逼近顶边时改放左中避免裁顶。
+	const qLabelRightSide = activeDt <= 0.5;
+	const qLabelNearTop = activeDt >= 1.35;
+
+	const yTickItems = yTicks.map((y) => ({
+		key: y,
+		label: String(y),
+		pct: (mapY(y) / SVG_H) * 100,
+		// 窄容器绘图高度较紧凑，隐藏中间 2/4 仅留 0 与 6（对应等距网格线）避免纵向贴字。
+		narrowHidden: y === 2 || y === 4,
+	}));
+	const xTickItems = xTicks.map((x) => ({
+		key: x,
+		label: x === 0 ? "0" : x.toFixed(1),
+		pct: (mapX(x) / SVG_W) * 100,
+		edge: x === 0 ? ("start" as const) : undefined,
+		// 窄容器仅留等步长 0 / 1.0 / 2.0，保证 320px 下横刻度间距充裕且不裁边。
+		narrowHidden: x === 0.5 || x === 1.5 || x === 2.5,
+	}));
 	const displayCaption = useMemo(() => {
 		if (!block.caption) return null;
 		if (!converged) return block.caption;
@@ -260,8 +297,35 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 				</span>
 			</div>
 
-			<div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+			<CoordinateChartFrame
+				cardTestId="secant-chart-card"
+				axisHeaderTestId="secant-axis-header"
+				yTicksTestId="secant-y-ticks"
+				xTicksTestId="secant-x-ticks"
+				yAxisLabel="s(t)"
+				xAxisLabel="t (s)"
+				yTicks={yTickItems}
+				xTicks={xTickItems}
+				yAxisWidth="narrow"
+				footer={
+					// 窄容器（< @sm）图内只留短 P/Q 标识，图下同步展示完整坐标与 Δt/Δs 实时读数，拖动即刻可读。
+					<div
+						data-testid="secant-plot-summary"
+						className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border-hairline)] pt-2 font-mono text-xs lh-tabular @sm:hidden"
+					>
+						<span className="font-semibold text-[var(--accent-primary)]">P(1, 1)</span>
+						<span className={cn("font-semibold", converged ? "text-[var(--semantic-mastered)]" : "text-[var(--semantic-stuck)]")}>
+							Q({formatNum(t1)}, {formatNum(s1)})
+						</span>
+						<span className="text-[var(--text-secondary)]">Δt = {formatNum(activeDt)}</span>
+						<span className={converged ? "text-[var(--semantic-mastered)]" : "text-[var(--semantic-stuck)]"}>
+							Δs = {formatNum(ds)}
+						</span>
+					</div>
+				}
+			>
 				<svg
+					data-testid="secant-chart-svg"
 					viewBox={`0 0 ${SVG_W} ${SVG_H}`}
 					className="block h-auto w-full select-none"
 					role="img"
@@ -269,49 +333,54 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 				>
 					<defs>
 						<clipPath id={`${sliderId}-clip`}>
-							<rect x={PAD.left} y={PAD.top - 8} width={PLOT_W} height={PLOT_H + 8} />
+							<rect x={PAD.left} y={PAD.top} width={PLOT_W} height={PLOT_H} />
 						</clipPath>
 					</defs>
 
 					<g stroke="var(--border-hairline)" strokeWidth="1">
 						{yTicks.map((y) => (
-							<line key={`gy-${y}`} x1={PAD.left} y1={mapY(y)} x2={PAD.left + PLOT_W} y2={mapY(y)} strokeDasharray={y === 0 ? undefined : "3 4"} />
+							<line
+								key={`gy-${y}`}
+								x1={PAD.left}
+								y1={mapY(y)}
+								x2={PAD.left + PLOT_W}
+								y2={mapY(y)}
+								strokeDasharray={y === 0 ? undefined : "3 4"}
+								vectorEffect="non-scaling-stroke"
+							/>
 						))}
 						{xTicks.map((x) => (
-							<line key={`gx-${x}`} x1={mapX(x)} y1={PAD.top} x2={mapX(x)} y2={PAD.top + PLOT_H} strokeDasharray={x === 0 ? undefined : "3 4"} />
+							<line
+								key={`gx-${x}`}
+								x1={mapX(x)}
+								y1={PAD.top}
+								x2={mapX(x)}
+								y2={PAD.top + PLOT_H}
+								strokeDasharray={x === 0 ? undefined : "3 4"}
+								vectorEffect="non-scaling-stroke"
+							/>
 						))}
 					</g>
 
 					<g stroke="var(--border-strong)" strokeWidth="1.2">
-						<line x1={PAD.left} y1={PAD.top + PLOT_H} x2={PAD.left + PLOT_W} y2={PAD.top + PLOT_H} />
-						<line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} />
-					</g>
-
-					<g fill="var(--text-muted)" fontSize="12" fontFamily="var(--font-jetbrains), ui-monospace, monospace" className="lh-tabular">
-						{yTicks.map((y) => (
-							<text key={`ly-${y}`} x={PAD.left - 10} y={mapY(y) + 4} textAnchor="end">{y}</text>
-						))}
-						{xTicks.map((x) => (
-							<text key={`lx-${x}`} x={mapX(x)} y={PAD.top + PLOT_H + 19} textAnchor="middle">{x === 0 ? "0" : x.toFixed(1)}</text>
-						))}
-						<text x={PAD.left + PLOT_W} y={PAD.top + PLOT_H + 35} textAnchor="end" fill="var(--text-secondary)" fontSize="12">t (s)</text>
-						<text x={PAD.left - 6} y={PAD.top - 10} textAnchor="start" fill="var(--text-secondary)" fontSize="12">s(t)</text>
+						<line x1={PAD.left} y1={PAD.top + PLOT_H} x2={PAD.left + PLOT_W} y2={PAD.top + PLOT_H} vectorEffect="non-scaling-stroke" />
+						<line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} vectorEffect="non-scaling-stroke" />
 					</g>
 
 					<g clipPath={`url(#${sliderId}-clip)`}>
-						<line x1={px} y1={py} x2={px} y2={PAD.top + PLOT_H} stroke="var(--accent-primary)" strokeOpacity="0.32" strokeWidth="1" strokeDasharray="3 3" />
+						<line x1={px} y1={py} x2={px} y2={PAD.top + PLOT_H} stroke="var(--accent-primary)" strokeOpacity="0.32" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
 						{activeDt > 0.08 && (
-							<line x1={qx} y1={qy} x2={qx} y2={PAD.top + PLOT_H} stroke="var(--semantic-stuck)" strokeOpacity="0.35" strokeWidth="1" strokeDasharray="3 3" />
+							<line x1={qx} y1={qy} x2={qx} y2={PAD.top + PLOT_H} stroke="var(--semantic-stuck)" strokeOpacity="0.35" strokeWidth="1" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
 						)}
 						{showTriangle && (
 							<g>
 								<polygon points={`${px},${py} ${qx},${py} ${qx},${qy}`} fill="var(--semantic-stuck)" fillOpacity="0.1" />
-								<line x1={px} y1={py} x2={qx} y2={py} stroke="var(--text-secondary)" strokeWidth="1.25" strokeDasharray="3 2.5" />
-								<line x1={qx} y1={py} x2={qx} y2={qy} stroke="var(--semantic-stuck)" strokeWidth="1.35" strokeDasharray="3 2.5" />
+								<line x1={px} y1={py} x2={qx} y2={py} stroke="var(--text-secondary)" strokeWidth="1.25" strokeDasharray="3 2.5" vectorEffect="non-scaling-stroke" />
+								<line x1={qx} y1={py} x2={qx} y2={qy} stroke="var(--semantic-stuck)" strokeWidth="1.35" strokeDasharray="3 2.5" vectorEffect="non-scaling-stroke" />
 							</g>
 						)}
-						<path d={curvePath} fill="none" stroke="var(--text-primary)" strokeWidth="2.2" strokeLinecap="round" strokeOpacity="0.9" />
-						<line x1={tangentSeg.x1} y1={tangentSeg.y1} x2={tangentSeg.x2} y2={tangentSeg.y2} stroke="var(--accent-primary)" strokeWidth="2.2" strokeLinecap="round" />
+						<path d={curvePath} fill="none" stroke="var(--text-primary)" strokeWidth="2.2" strokeLinecap="round" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
+						<line x1={tangentSeg.x1} y1={tangentSeg.y1} x2={tangentSeg.x2} y2={tangentSeg.y2} stroke="var(--accent-primary)" strokeWidth="2.2" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
 						<line
 							x1={secantSeg.x1}
 							y1={secantSeg.y1}
@@ -321,39 +390,73 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 							strokeWidth={converged ? "2.3" : "2"}
 							strokeDasharray={activeDt > 0.16 ? "6 4" : undefined}
 							strokeLinecap="round"
+							vectorEffect="non-scaling-stroke"
 						/>
 						<circle cx={qx} cy={qy} r="6" fill={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"} stroke="var(--bg-canvas)" strokeWidth="2" />
 						<circle cx={px} cy={py} r="6" fill="var(--accent-primary)" stroke="var(--bg-canvas)" strokeWidth="2" />
 					</g>
-
-					{(showDtLabel || showDsLabel) && (
-						<g fontFamily="var(--font-jetbrains), ui-monospace, monospace" fontSize="11.5" className="lh-tabular" style={{ paintOrder: "stroke" }} stroke="var(--bg-canvas)" strokeWidth="5" strokeLinejoin="round">
-							{showDtLabel && (
-								<text x={(px + qx) / 2} y={py + 18} textAnchor="middle" fill="var(--text-secondary)">Δt = {formatNum(activeDt)}</text>
-							)}
-							{showDsLabel && (
-								<text
-									x={flipDsLeft ? qx - 10 : qx + 10}
-									y={flipDsLeft ? py - 12 : (py + qy) / 2 + 4}
-									textAnchor={flipDsLeft ? "end" : "start"}
-									fill={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"}
-								>
-									Δs = {formatNum(ds)}
-								</text>
-							)}
-						</g>
-					)}
-
-					<g fontFamily="var(--font-jetbrains), ui-monospace, monospace" fontSize="12" fontWeight="600" className="lh-tabular" style={{ paintOrder: "stroke" }} stroke="var(--bg-canvas)" strokeWidth="5" strokeLinejoin="round">
-						<text x={activeDt > 0.3 ? px - 10 : px + 10} y={activeDt > 0.3 ? py - 14 : py + 20} textAnchor={activeDt > 0.3 ? "end" : "start"} fill="var(--accent-primary)">
-							P(1, 1)
-						</text>
-						<text x={qx - 10} y={Math.max(PAD.top + 14, qy - 16)} textAnchor="end" fill={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"}>
-							Q({formatNum(t1)}, {formatNum(s1)})
-						</text>
-					</g>
 				</svg>
-			</div>
+
+				{/* 桌面端（@sm）保留图内 Δt / Δs 增量标注，窄容器移至图下同步文本，避免 194px 图框拥挤重叠。 */}
+				{showDtLabel && (
+					<span
+						aria-hidden="true"
+						style={{ left: `${((pxPct + qxPct) / 2).toFixed(2)}%`, top: `${Math.min(92, pyPct + 4).toFixed(2)}%` }}
+						className="pointer-events-none absolute hidden -translate-x-1/2 whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1 py-0.5 font-mono text-xs leading-none text-[var(--text-secondary)] lh-tabular @sm:inline"
+					>
+						Δt = {formatNum(activeDt)}
+					</span>
+				)}
+				{showDsLabel && (
+					<span
+						aria-hidden="true"
+						style={
+							flipDsLeft
+								? { right: `${(100 - qxPct).toFixed(2)}%`, top: `${Math.max(12, pyPct - 6).toFixed(2)}%` }
+								: { left: `${qxPct.toFixed(2)}%`, top: `${((pyPct + qyPct) / 2).toFixed(2)}%` }
+						}
+						className={cn(
+							"pointer-events-none absolute hidden -translate-y-1/2 whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1 py-0.5 font-mono text-xs leading-none lh-tabular @sm:inline",
+							flipDsLeft ? "mr-2" : "ml-2",
+							converged ? "text-[var(--semantic-mastered)]" : "text-[var(--semantic-stuck)]",
+						)}
+					>
+						Δs = {formatNum(ds)}
+					</span>
+				)}
+
+				{/* P / Q 点标注：窄容器显示短标识 P / Q（恒为 12px 且绝不互撞），宽容器显示完整坐标。 */}
+				<span
+					data-testid="secant-point-p-label"
+					aria-hidden="true"
+					style={{ right: `${(100 - pxPct).toFixed(2)}%`, top: `${pyPct.toFixed(2)}%` }}
+					className="pointer-events-none absolute mr-2 -translate-y-1/2 whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1 py-0.5 font-mono text-xs font-semibold leading-none text-[var(--accent-primary)] lh-tabular"
+				>
+					<span className="@sm:hidden">P</span>
+					<span className="hidden @sm:inline">P(1, 1)</span>
+				</span>
+				<span
+					data-testid="secant-point-q-label"
+					aria-hidden="true"
+					style={
+						qLabelRightSide
+							? { left: `${qxPct.toFixed(2)}%`, top: `${qyPct.toFixed(2)}%` }
+							: { right: `${(100 - qxPct).toFixed(2)}%`, top: `${qyPct.toFixed(2)}%` }
+					}
+					className={cn(
+						"pointer-events-none absolute whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1 py-0.5 font-mono text-xs font-semibold leading-none lh-tabular",
+						qLabelRightSide
+							? "ml-2 -translate-y-full"
+							: qLabelNearTop
+								? "mr-2 -translate-y-1/2"
+								: "mr-1.5 -mt-1 -translate-y-full",
+						converged ? "text-[var(--semantic-mastered)]" : "text-[var(--semantic-stuck)]",
+					)}
+				>
+					<span className="@sm:hidden">Q</span>
+					<span className="hidden @sm:inline">Q({formatNum(t1)}, {formatNum(s1)})</span>
+				</span>
+			</CoordinateChartFrame>
 
 			<div className="flex flex-col gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-3.5">
 				<div className="flex flex-wrap items-center gap-3">

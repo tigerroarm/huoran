@@ -5,6 +5,7 @@ import { InfoIcon, RotateCcwIcon } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CoordinateChartFrame } from "./explorer-primitives";
 
 /** 二次函数图解参数契约：a 固定 [-2.5, 2.5]（步长 0.1，默认 1），h 固定 [-3, 3]、k 固定 [-4, 4]（步长 0.25）。 */
 export const PARABOLA_A_MIN = -2.5;
@@ -307,14 +308,13 @@ export function analyzeQuadraticParabola(rawA: unknown, rawH: unknown, rawK: unk
 const TOUCH_BUTTON = "min-h-11 sm:min-h-8";
 const TOUCH_SLIDER = "lh-slider min-h-11 w-full rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-canvas)] sm:min-h-6";
 
-const SVG_W = 580;
-const SVG_H = 288;
-const PAD = { top: 28, right: 28, bottom: 38, left: 48 };
+// 坐标轴刻度与标注交由 HTML 12px 层承载，SVG 只保留纯几何绘图与边界余量，避免 320px 窄对话内缩字成 3px。
+const SVG_W = 480;
+const SVG_H = 264;
+const PAD = { top: 12, right: 12, bottom: 12, left: 12 };
 const PLOT_W = SVG_W - PAD.left - PAD.right;
 const PLOT_H = SVG_H - PAD.top - PAD.bottom;
 const TICKS = [-4, -2, 0, 2, 4] as const;
-const MONO_FONT = "var(--font-jetbrains), ui-monospace, monospace";
-const UI_FONT = "var(--font-ui), sans-serif";
 
 const mapX = (x: number) => PAD.left + ((x - PARABOLA_VIEW_X_MIN) / (PARABOLA_VIEW_X_MAX - PARABOLA_VIEW_X_MIN)) * PLOT_W;
 const mapY = (y: number) => PAD.top + PLOT_H - ((y - PARABOLA_VIEW_Y_MIN) / (PARABOLA_VIEW_Y_MAX - PARABOLA_VIEW_Y_MIN)) * PLOT_H;
@@ -393,17 +393,35 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 	const leftOutRoot = analysis.outOfViewRoots.find((root) => root.side === "left") ?? null;
 	const rightOutRoot = analysis.outOfViewRoots.find((root) => root.side === "right") ?? null;
 
-	// 顶点标注避开抛物线开口侧：开口向上放顶点下方，开口向下放顶点上方。
+	// 顶点标注避开抛物线开口侧与图框上下边缘：优先放开口反侧，|k| >= 2.5 逼近上下边界时翻转到抛物线内部空闲区，
+	// 保证 320px 窄容器（约 77px 绘图高）下全参数网格都不裁切也不压住 X 轴刻度。
 	const vertexPoint = analysis.vertex ? { cx: mapX(analysis.vertex.x), cy: mapY(analysis.vertex.y) } : null;
-	const vertexLabelY = vertexPoint
-		? analysis.a > 0
-			? Math.min(PAD.top + PLOT_H - 6, vertexPoint.cy + 18)
-			: Math.max(PAD.top + 14, vertexPoint.cy - 12)
-		: 0;
-	// 超视窗箭头标注同样避开曲线：开口向上时边缘曲线在 x 轴下方，标注放上方；开口向下放下方。
-	const outRootLabelY = analysis.a > 0 ? mapY(0) - 10 : mapY(0) + 17;
-	// 常值函数直线标注放在直线空闲侧，避免靠近顶部边框。
-	const constantLabelY = analysis.k >= 3.25 ? mapY(analysis.k) + 18 : mapY(analysis.k) - 10;
+	const vertexXPct = vertexPoint ? (vertexPoint.cx / SVG_W) * 100 : 50;
+	const vertexYPct = vertexPoint ? (vertexPoint.cy / SVG_H) * 100 : 50;
+	const vertexLabelAbove = analysis.a > 0 ? analysis.k <= -2.5 : analysis.k < 2.5;
+	const vertexXAnchorClass = analysis.h <= -2
+		? "-translate-x-1/4"
+		: analysis.h >= 2
+			? "-translate-x-3/4"
+			: "-translate-x-1/2";
+	// 常值函数直线标注放在直线空闲侧，避免靠近顶部边框裁切。
+	const constantLineYPct = (mapY(analysis.k) / SVG_H) * 100;
+	const constantLabelBelow = analysis.k >= 2.5;
+
+	const yTickItems = TICKS.map((v) => ({
+		key: v,
+		label: String(v),
+		pct: (mapY(v) / SVG_H) * 100,
+		// 窄容器仅留对称关键刻度 -4 / 0 / 4，防止 320px 下 5 个纵刻度贴字。
+		narrowHidden: Math.abs(v) === 2,
+	}));
+	const xTickItems = TICKS.map((v) => ({
+		key: v,
+		label: String(v),
+		pct: (mapX(v) / SVG_W) * 100,
+		// 窄容器仅留对称关键刻度 -4 / 0 / 4，保持精确位置与充裕横间距。
+		narrowHidden: Math.abs(v) === 2,
+	}));
 
 	const noticeText = analysis.constantNotice ?? analysis.outOfViewNote;
 	const svgAriaLabel = analysis.isConstant
@@ -470,7 +488,64 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 				)}
 			</div>
 
-			<div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+			<CoordinateChartFrame
+				cardTestId="parabola-chart-card"
+				axisHeaderTestId="parabola-axis-header"
+				yTicksTestId="parabola-y-ticks"
+				xTicksTestId="parabola-x-ticks"
+				yAxisLabel="y"
+				xAxisLabel="x"
+				yTicks={yTickItems}
+				xTicks={xTickItems}
+				footer={
+					<>
+						{/* 超视窗实根采用弹性换行条承载 12px 真实读数，避免 320px 窄图框内左右根标注互撞或被裁切。 */}
+						{(leftOutRoot || rightOutRoot) && (
+							<div
+								data-testid="parabola-out-of-view-bar"
+								className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-hairline)] pt-2 font-mono text-xs font-semibold text-[var(--semantic-mastered)] lh-tabular"
+							>
+								{leftOutRoot ? (
+									<span data-testid="parabola-out-of-view-left">
+										← x₁ {eqSign} {leftOutRoot.text}
+									</span>
+								) : (
+									<span aria-hidden="true" />
+								)}
+								{rightOutRoot && (
+									<span data-testid="parabola-out-of-view-right" className="ml-auto">
+										x₂ {eqSign} {rightOutRoot.text} →
+									</span>
+								)}
+							</div>
+						)}
+
+						{/* 窄容器（< @sm）图内只留短 V / y=k 标识，图下同步实时坐标、对称轴与图内交点，拖动即时可读。 */}
+						<div
+							data-testid="parabola-plot-summary"
+							className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--border-hairline)] pt-2 font-mono text-xs lh-tabular @sm:hidden"
+						>
+							{analysis.isConstant ? (
+								<span className={cn("font-semibold", analysis.rootKind === "all-reals" ? "text-[var(--semantic-mastered)]" : "text-[var(--text-primary)]")}>
+									{analysis.rootKind === "all-reals" ? "y = 0（整条直线与 x 轴重合）" : `y = ${kText}（水平常值函数）`}
+								</span>
+							) : (
+								<>
+									<span className="font-semibold text-[var(--accent-primary)]">
+										{analysis.rootKind === "double" ? `顶点/重根 V(${hText}, 0)` : `顶点 V(${hText}, ${kText})`}
+									</span>
+									<span className="text-[var(--text-secondary)]">对称轴 x = {hText}</span>
+									{analysis.rootKind === "two" && visibleRoots.length > 0 && (
+										<span className="font-semibold text-[var(--semantic-mastered)]">
+											交点 x {eqSign} {visibleRoots.map((root) => root.text).join(", ")}
+										</span>
+									)}
+								</>
+							)}
+						</div>
+					</>
+				}
+			>
 				<svg
 					data-testid="parabola-svg"
 					viewBox={`0 0 ${SVG_W} ${SVG_H}`}
@@ -485,7 +560,7 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 					</defs>
 
 					{/* 绘图视窗边界：明确 x ∈ [-5, 5]、y ∈ [-5, 5] 范围 */}
-					<rect x={PAD.left} y={PAD.top} width={PLOT_W} height={PLOT_H} fill="none" stroke="var(--border-hairline)" strokeWidth="1" />
+					<rect x={PAD.left} y={PAD.top} width={PLOT_W} height={PLOT_H} fill="none" stroke="var(--border-hairline)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
 
 					{/* 坐标网格与主坐标轴 */}
 					{TICKS.map((v) => (
@@ -498,6 +573,7 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 								stroke={v === 0 ? "var(--border-strong)" : "var(--border-hairline)"}
 								strokeWidth={v === 0 ? 1.4 : 1}
 								strokeDasharray={v === 0 ? undefined : "3 4"}
+								vectorEffect="non-scaling-stroke"
 							/>
 							<line
 								x1={PAD.left}
@@ -507,6 +583,7 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 								stroke={v === 0 ? "var(--border-strong)" : "var(--border-hairline)"}
 								strokeWidth={v === 0 ? 1.4 : 1}
 								strokeDasharray={v === 0 ? undefined : "3 4"}
+								vectorEffect="non-scaling-stroke"
 							/>
 						</g>
 					))}
@@ -515,18 +592,6 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 					<g fill="var(--border-strong)" aria-hidden="true">
 						<polygon points={`${PAD.left + PLOT_W},${mapY(0)} ${PAD.left + PLOT_W - 7},${mapY(0) - 3.5} ${PAD.left + PLOT_W - 7},${mapY(0) + 3.5}`} />
 						<polygon points={`${mapX(0)},${PAD.top} ${mapX(0) - 3.5},${PAD.top + 7} ${mapX(0) + 3.5},${PAD.top + 7}`} />
-					</g>
-
-					{/* X 轴与 Y 轴刻度及轴名 */}
-					<g fill="var(--text-muted)" fontSize="11.5" fontFamily={MONO_FONT} className="lh-tabular">
-						{TICKS.map((v) => (
-							<g key={`tick-${v}`}>
-								<text x={mapX(v)} y={PAD.top + PLOT_H + 18} textAnchor="middle">{v}</text>
-								<text x={PAD.left - 10} y={mapY(v) + 4} textAnchor="end">{v}</text>
-							</g>
-						))}
-						<text x={PAD.left + PLOT_W} y={PAD.top + PLOT_H + 33} textAnchor="end" fill="var(--text-secondary)" fontSize="12">x</text>
-						<text x={PAD.left - 10} y={PAD.top - 10} textAnchor="end" fill="var(--text-secondary)" fontSize="12">y</text>
 					</g>
 
 					{/* 曲线与对称轴（仅在 a ≠ 0 时绘制唯一对称轴，a = 0 时绝不画虚假对称轴） */}
@@ -542,6 +607,7 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 								strokeOpacity="0.48"
 								strokeDasharray="4 4"
 								strokeWidth="1.4"
+								vectorEffect="non-scaling-stroke"
 							/>
 						)}
 						{curvePath && (
@@ -552,28 +618,25 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 								stroke={analysis.isConstant && analysis.rootKind === "all-reals" ? "var(--semantic-mastered)" : "var(--text-primary)"}
 								strokeWidth={analysis.isConstant && analysis.rootKind === "all-reals" ? 3 : 2.4}
 								strokeLinecap="round"
+								vectorEffect="non-scaling-stroke"
 							/>
 						)}
 					</g>
 
-					{/* a = 0 常值函数图内清晰标注 */}
-					{analysis.isConstant && (
-						<text
-							data-testid="parabola-constant-label"
-							x={PAD.left + PLOT_W / 2}
-							y={constantLabelY}
-							textAnchor="middle"
-							fontSize="12"
-							fontWeight="600"
-							fontFamily={UI_FONT}
-							fill={analysis.rootKind === "all-reals" ? "var(--semantic-mastered)" : "var(--text-primary)"}
-							style={{ paintOrder: "stroke" }}
-							stroke="var(--bg-canvas)"
-							strokeWidth="5"
-							strokeLinejoin="round"
-						>
-							{analysis.rootKind === "all-reals" ? "y = 0（整条直线与 x 轴重合）" : `y = ${kText}（水平常值函数）`}
-						</text>
+					{/* 超视窗实根在 x 轴左右边界标出绿色方向箭头，具体数值由下方 12px 文本条承载 */}
+					{leftOutRoot && (
+						<polygon
+							aria-hidden="true"
+							points={`${PAD.left},${mapY(0)} ${PAD.left + 8},${mapY(0) - 4.5} ${PAD.left + 8},${mapY(0) + 4.5}`}
+							fill="var(--semantic-mastered)"
+						/>
+					)}
+					{rightOutRoot && (
+						<polygon
+							aria-hidden="true"
+							points={`${PAD.left + PLOT_W},${mapY(0)} ${PAD.left + PLOT_W - 8},${mapY(0) - 4.5} ${PAD.left + PLOT_W - 8},${mapY(0) + 4.5}`}
+							fill="var(--semantic-mastered)"
+						/>
 					)}
 
 					{/* 离散实根点放在 clipPath 之外，确保恰好落在 x = ±5 边界上的根圆点不被裁半；a = 0 时不画散根 */}
@@ -589,46 +652,6 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 							strokeWidth="2"
 						/>
 					))}
-
-					{/* 超视窗实根方向提示 */}
-					{leftOutRoot && (
-						<text
-							data-testid="parabola-out-of-view-left"
-							x={PAD.left + 8}
-							y={outRootLabelY}
-							textAnchor="start"
-							fontSize="11.5"
-							fontWeight="600"
-							fontFamily={MONO_FONT}
-							fill="var(--semantic-mastered)"
-							className="lh-tabular"
-							style={{ paintOrder: "stroke" }}
-							stroke="var(--bg-canvas)"
-							strokeWidth="5"
-							strokeLinejoin="round"
-						>
-							← x₁ {eqSign} {leftOutRoot.text}
-						</text>
-					)}
-					{rightOutRoot && (
-						<text
-							data-testid="parabola-out-of-view-right"
-							x={PAD.left + PLOT_W - 8}
-							y={outRootLabelY}
-							textAnchor="end"
-							fontSize="11.5"
-							fontWeight="600"
-							fontFamily={MONO_FONT}
-							fill="var(--semantic-mastered)"
-							className="lh-tabular"
-							style={{ paintOrder: "stroke" }}
-							stroke="var(--bg-canvas)"
-							strokeWidth="5"
-							strokeLinejoin="round"
-						>
-							x₂ {eqSign} {rightOutRoot.text} →
-						</text>
-					)}
 
 					{/* 顶点（a ≠ 0 时绘制；重根时用单点双环合标顶点与重根，不叠加两个实根点） */}
 					{!analysis.isConstant && vertexPoint && (
@@ -652,27 +675,48 @@ export function QuadraticParabolaExplorer({ block, captionRenderer: Caption = Pl
 								stroke="var(--bg-canvas)"
 								strokeWidth="2"
 							/>
-							<text
-								data-testid="parabola-vertex-label"
-								x={vertexPoint.cx}
-								y={vertexLabelY}
-								textAnchor="middle"
-								fontSize="11.5"
-								fontWeight="600"
-								fontFamily={MONO_FONT}
-								fill="var(--accent-primary)"
-								className="lh-tabular"
-								style={{ paintOrder: "stroke" }}
-								stroke="var(--bg-canvas)"
-								strokeWidth="5"
-								strokeLinejoin="round"
-							>
-								{analysis.rootKind === "double" ? `顶点/重根 (${hText}, 0)` : `(${hText}, ${kText})`}
-							</text>
 						</g>
 					)}
 				</svg>
-			</div>
+
+				{/* a = 0 常值函数 12px HTML 图内标注：窄容器显示简短 y = k，桌面显示完整语义说明。 */}
+				{analysis.isConstant && (
+					<span
+						data-testid="parabola-constant-label"
+						aria-hidden="true"
+						style={{ top: `${constantLineYPct.toFixed(2)}%` }}
+						className={cn(
+							"pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1.5 py-0.5 text-xs font-semibold leading-none lh-tabular",
+							constantLabelBelow ? "mt-1.5" : "-mt-1.5 -translate-y-full",
+							analysis.rootKind === "all-reals" ? "text-[var(--semantic-mastered)]" : "text-[var(--text-primary)]",
+						)}
+					>
+						<span className="font-mono @sm:hidden">y = {kText}</span>
+						<span className="hidden @sm:inline">
+							{analysis.rootKind === "all-reals" ? "y = 0（整条直线与 x 轴重合）" : `y = ${kText}（水平常值函数）`}
+						</span>
+					</span>
+				)}
+
+				{/* 顶点 12px HTML 标注：窄容器显示短标识 V 配图下同步文本，桌面保持完整坐标标注。 */}
+				{!analysis.isConstant && vertexPoint && (
+					<span
+						data-testid="parabola-vertex-label"
+						aria-hidden="true"
+						style={{ left: `${vertexXPct.toFixed(2)}%`, top: `${vertexYPct.toFixed(2)}%` }}
+						className={cn(
+							"pointer-events-none absolute whitespace-nowrap rounded-sm bg-[var(--bg-canvas)]/90 px-1 py-0.5 font-mono text-xs font-semibold leading-none text-[var(--accent-primary)] lh-tabular",
+							vertexXAnchorClass,
+							vertexLabelAbove ? "-mt-1.5 -translate-y-full" : "mt-1.5",
+						)}
+					>
+						<span className="@sm:hidden">V</span>
+						<span className="hidden @sm:inline">
+							{analysis.rootKind === "double" ? `顶点/重根 (${hText}, 0)` : `(${hText}, ${kText})`}
+						</span>
+					</span>
+				)}
+			</CoordinateChartFrame>
 
 			{/* 参数滑块区：移动端 44px 触控高度，窄屏单列，桌面三列对齐 */}
 			<div className="grid gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:grid-cols-3">

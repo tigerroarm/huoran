@@ -456,4 +456,75 @@ describe("quadratic-parabola explorer SSR and real DOM interactions", () => {
 			await mounted.cleanup();
 		}
 	});
+
+	it("keeps narrow-container readability with HTML 12px axes, sparse symmetric ticks, short V/y=k badges, and live summary", async () => {
+		const mounted = await mountParabola();
+		try {
+			await mounted.render(<QuadraticParabolaExplorer block={{ type: "explorer", preset: "quadratic-parabola" }} />);
+			await mounted.setSlider("a", -0.1);
+			await mounted.setSlider("h", 0.25);
+			await mounted.setSlider("k", 0.75);
+
+			// 反例约束：SVG 内不得残留随 viewBox 缩小的 <text>，确保 320px 对话（194px 图框）下无 3px 不可读字。
+			const svg = mounted.host.querySelector<SVGSVGElement>('[data-testid="parabola-svg"]');
+			assert.ok(svg, "missing parabola-svg");
+			assert.equal(svg.querySelectorAll("text").length, 0, "二次函数图刻度与标注必须由 HTML text-xs 承载，不得使用 SVG <text>");
+
+			const card = mounted.host.querySelector<HTMLElement>('[data-testid="parabola-chart-card"]');
+			assert.ok(card?.className.split(/\s+/).includes("@container"), "二次函数图框必须按容器宽度响应式切换");
+			assert.equal(mounted.host.querySelector('[data-testid="parabola-axis-header"]')?.textContent?.trim(), "yx");
+
+			// 横纵刻度：窄容器隐藏 ±2 仅留对称关键刻度 -4 / 0 / 4，桌面（@sm）显示全部 5 刻度。
+			for (const testId of ["parabola-y-ticks", "parabola-x-ticks"]) {
+				const ticks = [...mounted.host.querySelectorAll<HTMLElement>(`[data-testid="${testId}"] > span`)];
+				assert.deepEqual(ticks.map((el) => el.textContent?.trim()), ["-4", "-2", "0", "2", "4"]);
+				for (const el of ticks) {
+					const label = el.textContent?.trim();
+					const tokens = el.className.split(/\s+/);
+					if (label === "-2" || label === "2") {
+						assert.ok(tokens.includes("hidden") && tokens.includes("@sm:inline"), `${testId} 窄容器应隐藏中间刻度 ${label}`);
+					} else {
+						assert.equal(tokens.includes("hidden"), false, `${testId} 关键刻度 ${label} 在窄容器应保持可见`);
+					}
+				}
+			}
+
+			// 顶点短标识 V（窄容器）+ 完整坐标（桌面），配图下实时同步读数条。
+			const vertexLabel = mounted.host.querySelector<HTMLElement>('[data-testid="parabola-vertex-label"]');
+			assert.ok(vertexLabel, "missing parabola-vertex-label");
+			assert.equal(vertexLabel.querySelector(".\\@sm\\:hidden")?.textContent?.trim(), "V");
+			assert.equal(vertexLabel.querySelector(".hidden")?.textContent?.trim(), "(0.25, 0.75)");
+
+			const summary = mounted.host.querySelector<HTMLElement>('[data-testid="parabola-plot-summary"]');
+			assert.ok(summary, "missing parabola-plot-summary");
+			assert.ok(summary.className.split(/\s+/).includes("@sm:hidden"), "图下同步条仅在窄容器展示，保持桌面显示");
+			assert.match(summary.textContent ?? "", /顶点 V\(0\.25, 0\.75\)/);
+			assert.match(summary.textContent ?? "", /对称轴 x = 0\.25/);
+			assert.match(summary.textContent ?? "", /交点 x ≈ -2\.49, 2\.99/);
+
+			// 靠近顶部边缘（k = 4, a = -0.1）：顶点标注向抛物线内侧（下方）翻转防止裁顶，且超视窗双根落在可换行 12px 栏中不互撞。
+			await mounted.setSlider("k", 4);
+			assert.ok(vertexLabel.className.split(/\s+/).includes("mt-1.5"), "开口向下且顶点靠近上边缘时标注应翻转到点下方防裁切");
+			assert.equal(vertexLabel.className.split(/\s+/).includes("-translate-y-full"), false);
+			const outBar = mounted.host.querySelector<HTMLElement>('[data-testid="parabola-out-of-view-bar"]');
+			assert.ok(outBar, "missing parabola-out-of-view-bar");
+			assert.ok(outBar.className.split(/\s+/).includes("flex-wrap"), "双侧超视窗实根条须支持换行防 320px 重叠");
+			assert.match(mounted.text("parabola-out-of-view-left"), /-6\.07/);
+			assert.match(mounted.text("parabola-out-of-view-right"), /6\.57/);
+
+			// a = 0 常值函数：图内窄容器显示短 y = 0，桌面显示完整语义，图下同步条实时切换且不残留虚假顶点 V。
+			await mounted.setSlider("a", 0);
+			await mounted.setSlider("k", 0);
+			assert.equal(mounted.host.querySelector('[data-testid="parabola-vertex-label"]'), null);
+			const constLabel = mounted.host.querySelector<HTMLElement>('[data-testid="parabola-constant-label"]');
+			assert.ok(constLabel, "missing parabola-constant-label");
+			assert.equal(constLabel.querySelector(".\\@sm\\:hidden")?.textContent?.trim(), "y = 0");
+			assert.match(constLabel.querySelector(".hidden")?.textContent ?? "", /整条直线与 x 轴重合/);
+			assert.match(summary.textContent ?? "", /y = 0（整条直线与 x 轴重合）/);
+
+			assert.equal(mounted.fetchCalls(), 0);
+		} finally {
+			await mounted.cleanup();
+		}
+	});
 });
