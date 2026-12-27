@@ -176,7 +176,7 @@ export function BinarySearchExplorer({ block }: { block: StudyUiBlock }) {
 							variant="outline"
 							size="sm"
 							aria-pressed={target === value}
-							aria-label={`目标数 ${value}`}
+							aria-label={`目标数 ${value}（${value === 30 ? "不存在的目标" : "可命中"}）`}
 							onClick={() => selectTarget(value)}
 							className={cn(
 								TOUCH,
@@ -193,8 +193,10 @@ export function BinarySearchExplorer({ block }: { block: StudyUiBlock }) {
 
 			<div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
 				<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-					<span>数组 arr（共 {BINARY_SEARCH_ARRAY.length} 个有序元素）</span>
-					<span className="font-mono lh-tabular">目标 = {target}</span>
+					<span>升序数组 arr（{BINARY_SEARCH_ARRAY.length} 项）</span>
+					<span data-testid="binary-search-target-hint" className="font-mono lh-tabular">
+						目标 = {target}（{target === 30 ? "不存在的目标" : "可命中"}）
+					</span>
 				</div>
 				<div
 					role="list"

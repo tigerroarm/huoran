@@ -168,9 +168,12 @@ export function DemoLab({
 								<span>返回导数课</span>
 							</a>
 						</Button>
-						<span className="text-xs text-[var(--text-muted)]">
-							本页练习不存档，也不计入个人掌握度
-						</span>
+						{/* 公开模式顶部 PublicDemoShell 已统一展示免密钥不存档告知，此处仅在私人模式保留以免两处重复。 */}
+						{showHeader && (
+							<span data-testid="demo-lab-private-notice" className="text-xs text-[var(--text-muted)]">
+								本页练习不存档，不计入个人掌握
+							</span>
+						)}
 					</div>
 
 					<nav aria-label="切换物理与编程短课" className="grid grid-cols-2 gap-2">

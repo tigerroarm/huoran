@@ -216,12 +216,56 @@ describe("ohms-law explorer interactions", () => {
 			assert.doesNotMatch(mounted.host.textContent ?? "", /NaN|Infinity/);
 			assert.match(mounted.host.textContent ?? "", /电阻 R 仍由元件决定（5 Ω）/);
 
-			// 拖动电压到最大值 U = 12 V，更换 60 Ω 电阻：I = 12 / 60 = 0.20 A。
+			// 关键视觉回归：U = 0 时工作点不得落入 clipPath 裁切组，且坐标标注位于绘图区上方独立带内不压直线。
+			const assertPointUnclippedAndLabelAbovePlot = (expectedLabel: string) => {
+				const point = mounted.host.querySelector('[data-testid="ohms-law-operating-point"]');
+				assert.ok(point, "operating point circle must render");
+				assert.equal(point.closest("[clip-path]"), null, "工作点圆环不得被 plot clipPath 裁切");
+				const cx = Number(point.getAttribute("cx"));
+				const cy = Number(point.getAttribute("cy"));
+				const r = Number(point.getAttribute("r"));
+				assert.ok(cx - r >= 0 && cx + r <= 320, "工作点横坐标完整落在 SVG 画布内");
+				assert.ok(cy - r >= 0 && cy + r <= 228, "工作点纵坐标完整落在 SVG 画布内");
+
+				const badge = mounted.host.querySelector('[data-testid="ohms-law-point-label"]');
+				const badgeRect = badge?.querySelector("rect");
+				const activeLine = mounted.host.querySelector('[data-testid="ohms-law-active-line"]');
+				assert.ok(badge && badgeRect && activeLine);
+				assert.equal(badge.textContent?.trim(), expectedLabel);
+				const badgeBottom = Number(badgeRect.getAttribute("y")) + Number(badgeRect.getAttribute("height"));
+				const lineTop = Math.min(Number(activeLine.getAttribute("y1")), Number(activeLine.getAttribute("y2")));
+				assert.ok(badgeBottom < lineTop, "坐标标注必须位于活动直线与最高端点上方独立带，避免压线");
+			};
+			assertPointUnclippedAndLabelAbovePlot("(0 V, 0.00 A)");
+
+			// 极端状态 1：U = 12 V、R = 5 Ω（右上最高端点 I = 2.40 A）。
 			await mounted.setRange(12);
+			assertPointUnclippedAndLabelAbovePlot("(12 V, 2.40 A)");
+
+			// 极端状态 2：U = 12 V、R = 60 Ω（低斜率右端点 I = 0.20 A）。
 			await mounted.click("ohms-law-resistor-60");
 			assert.equal(mounted.text("ohms-law-voltage-readout"), "12 V");
 			assert.equal(mounted.text("ohms-law-resistor-readout"), "60 Ω");
 			assert.equal(mounted.text("ohms-law-current-readout"), "0.20 A");
+			assertPointUnclippedAndLabelAbovePlot("(12 V, 0.20 A)");
+
+			// 电池极性 +/− 与左侧电压读数保持足够水平留白，避免 − 紧邻数字像负号。
+			const circuitVoltage = mounted.host.querySelector('[data-testid="ohms-law-circuit-voltage"]');
+			const plusMark = mounted.host.querySelector('[data-testid="ohms-law-polarity-plus"]');
+			const minusMark = mounted.host.querySelector('[data-testid="ohms-law-polarity-minus"]');
+			assert.ok(circuitVoltage && plusMark && minusMark);
+			assert.ok(Number(plusMark.getAttribute("x")) - Number(circuitVoltage.getAttribute("x")) >= 16);
+			assert.ok(Number(minusMark.getAttribute("x")) - Number(circuitVoltage.getAttribute("x")) >= 16);
+
+			// 320px 窄屏电阻按钮使用 5 等份单行布局，避免 4+1 孤行且每个按钮保持 44px 触控高度与不换行。
+			const resistorGroup = mounted.host.querySelector('[data-testid="ohms-law-resistor-group"]');
+			assert.ok(resistorGroup);
+			assert.match(resistorGroup.className, /\bgrid-cols-5\b/);
+			for (const value of OHMS_LAW_RESISTORS) {
+				const cls = mounted.button(`ohms-law-resistor-${value}`).className;
+				assert.match(cls, /\bmin-h-11\b/);
+				assert.match(cls, /\bwhitespace-nowrap\b/);
+			}
 
 			// 所有按钮都是原生 button、带 type="button" 且移动端维持 44px（min-h-11）触控目标。
 			for (const btn of mounted.host.querySelectorAll<HTMLButtonElement>("button")) {

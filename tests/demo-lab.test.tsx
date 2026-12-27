@@ -7,6 +7,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import ts from "typescript";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import { parseHTML } from "linkedom";
 import DemoLabPage from "../app/demo/lab/page.tsx";
 import {
@@ -25,7 +27,9 @@ import {
 	submitLabQuiz,
 } from "../components/huoran/demo-lab-data.tsx";
 import { DemoLesson } from "../components/huoran/demo-lesson.tsx";
+import { publicDemoThemeBoot } from "../components/huoran/public-demo-boot.tsx";
 import { classifyPublicDemoNavigation } from "../components/huoran/public-demo-contract.ts";
+import { PublicDemoShell } from "../components/huoran/public-demo-shell.tsx";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -295,13 +299,23 @@ describe("demo-lab data, math/physics consistency, and URL contract", () => {
 			[3, 2, null, "not-found"],
 		);
 
-		const bsQuestions = DEMO_LAB_LESSONS["binary-search"].questions;
+		const bsLesson = DEMO_LAB_LESSONS["binary-search"];
+		// 二分短课标题补齐未命中、闭区间、至少一半条件，首屏与题面采用教材表述并说明 56 可命中、30 不存在且不剧透步骤。
+		assert.match(bsLesson.title, /闭区间/);
+		assert.match(bsLesson.title, /未命中/);
+		assert.match(bsLesson.title, /至少.*一半/);
+		assert.match(bsLesson.lead, /56.*可命中/);
+		assert.match(bsLesson.lead, /30.*不存在/);
+		assert.doesNotMatch(bsLesson.lead, /Math\.floor|arr\[3\]|第\s*1\s*步/);
+
+		const bsQuestions = bsLesson.questions;
 		assert.equal(bsQuestions.length, 2);
 		for (const q of bsQuestions) {
 			assert.match(q.stem, /严格递增/);
 			assert.match(q.stem, /下标从 0/);
 			assert.match(q.stem, /闭区间/);
 			assert.match(q.stem, /向下取整/);
+			assert.doesNotMatch(q.stem, /Math\.floor/, "换例题干使用简明教材表述而非 JS API 写法");
 			assert.ok(q.options.some((o) => o.id === q.correctOptionId));
 			assert.equal(q.options.length, 4);
 		}
@@ -459,12 +473,42 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 				assert.match(btn.className, /min-h-11/, `按钮 ${btn.textContent} 应满足 44px 触控高度`);
 			}
 			assert.doesNotMatch(env.host.textContent ?? "", /已掌握|已独立掌握/);
-			assert.match(env.host.textContent ?? "", /不存档.*不计入个人掌握度/);
+			// 公开模式（showHeader=false）由上层 PublicDemoShell 统一呈现顶部告知，DemoLab 内部不重复展示。
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-private-notice"]'), null);
 			assert.equal(env.fetchCalls(), 0);
 			assert.equal(env.storageWrites(), 0);
 		} finally {
 			await env.cleanup();
 		}
+	});
+
+	it("unifies the public /demo/lab notice once in PublicDemoShell while keeping private DemoLab notice", () => {
+		const themeBoots = {
+			light: publicDemoThemeBoot("light"),
+			dark: publicDemoThemeBoot("dark"),
+		};
+		const publicHtml = renderToStaticMarkup(
+			<PathnameContext.Provider value="/demo/lab">
+				<PublicDemoShell themeBoots={themeBoots}>
+					<DemoLab initialLesson="binary-search" showHeader={false} homeHref={null} />
+				</PublicDemoShell>
+			</PathnameContext.Provider>,
+		);
+		const publicDoc = parseHTML(publicHtml).document;
+		const publicText = publicDoc.querySelector('[data-testid="public-demo-shell"]')?.textContent?.replace(/\s+/g, " ") ?? "";
+		const stripText = publicDoc.querySelector('[data-testid="public-demo-notice-strip"]')?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+		assert.equal(stripText, "免密钥体验 · 本页练习不存档，不计入个人掌握");
+		assert.equal(publicText.match(/本页练习不存档，不计入个人掌握/g)?.length, 1, "公开 /demo/lab 顶部告知全页仅出现一次");
+		assert.doesNotMatch(publicText, /学习记录保存在本机/);
+		assert.match(publicText, /56（可命中）/);
+
+		// 反例对照：私人模式无 PublicDemoShell 包裹时，DemoLab 保留自身的不存档告知与返回首页入口。
+		const privateHtml = renderToStaticMarkup(
+			<DemoLab initialLesson="ohms-law" showHeader homeHref="/" />,
+		);
+		assert.match(privateHtml, /data-testid="demo-lab-private-notice"/);
+		assert.match(privateHtml, /本页练习不存档，不计入个人掌握/);
+		assert.match(privateHtml, /data-testid="demo-lab-home-link"/);
 	});
 });
 

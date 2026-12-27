@@ -266,6 +266,26 @@ describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
 		assert.equal(footerRelease.getAttribute("rel"), "noopener noreferrer");
 		assert.match(html, /回到示范课/);
 		assert.match(html, /min-h-11/);
+		// 反例对照：下载页继续沿用原有「保存在本机」告知，不被 /demo/lab 短课文案覆盖。
+		assert.match(doc.querySelector('[data-testid="public-demo-notice-strip"]')?.textContent ?? "", /不收集模型密钥与个人数据.*学习记录保存在本机/);
+	});
+
+	it("公开 /demo/lab 短课页将顶部告知统一为免密钥不存档，不出现保存在本机误导", () => {
+		const html = renderToStaticMarkup(
+			<PathnameContext.Provider value="/demo/lab">
+				<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
+					<div>短课正文</div>
+				</PublicDemoShell>
+			</PathnameContext.Provider>,
+		);
+		const doc = parseHTML(html).document;
+		const noticeText = doc.querySelector('[data-testid="public-demo-notice-strip"]')?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+
+		assert.equal(noticeText, "免密钥体验 · 本页练习不存档，不计入个人掌握");
+		assert.doesNotMatch(html, /学习记录保存在本机/);
+		// 仍保留下载豁然普通锚点、单一主题切换器与页脚兜底外链，不新增预取或接口。
+		assert.equal(doc.querySelectorAll(`a[href="${PUBLIC_DEMO_DOWNLOADS_PATH}"]`).length, 1);
+		assert.equal(doc.querySelectorAll('[data-testid="huoran-theme-toggle"]').length, 1);
 	});
 });
 

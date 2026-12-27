@@ -59,7 +59,10 @@ export function PublicDemoShell({
 	const mainRef = useRef<HTMLElement>(null);
 	const [notice, setNotice] = useState<NavigationNotice | null>(null);
 	const pathname = usePathname();
-	const isDownloadsPage = pathname?.replace(/\/+$/, "") === PUBLIC_DEMO_DOWNLOADS_PATH;
+	const normalizedPath = pathname?.replace(/\/+$/, "") ?? "";
+	const isDownloadsPage = normalizedPath === PUBLIC_DEMO_DOWNLOADS_PATH;
+	// 仅公开 /demo/lab 短课页将顶部告知统一为免密钥不存档说明，避免与短课内部重复，原 /demo 与下载页保持不变。
+	const isLabPage = normalizedPath === "/demo/lab";
 
 	// React 子组件已恢复并消费各自意图；外壳挂载时卸载首屏预加载监听并清空状态。
 	useIsomorphicLayoutEffect(() => {
@@ -254,9 +257,18 @@ export function PublicDemoShell({
 				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-3 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
 					<ShieldCheckIcon className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 					<p className="min-w-0 flex-1 text-pretty">
-						公开示范课：
-						<span className="font-medium text-[var(--text-primary)]">不收集模型密钥与个人数据</span>
-						，<span className="font-medium text-[var(--text-primary)]">学习记录保存在本机</span>。
+						{isLabPage ? (
+							<>
+								<span className="font-medium text-[var(--text-primary)]">免密钥体验</span>
+								{" · 本页练习不存档，不计入个人掌握"}
+							</>
+						) : (
+							<>
+								公开示范课：
+								<span className="font-medium text-[var(--text-primary)]">不收集模型密钥与个人数据</span>
+								，<span className="font-medium text-[var(--text-primary)]">学习记录保存在本机</span>。
+							</>
+						)}
 					</p>
 				</div>
 			</section>

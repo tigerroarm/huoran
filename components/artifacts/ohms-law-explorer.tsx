@@ -105,10 +105,10 @@ export function buildOhmsLawChallenges(initialVoltage: number): readonly OhmsLaw
 
 // 移动端保持 44px 触控高度，桌面端收敛为 36px。
 const TOUCH = "min-h-11 sm:min-h-9";
-// 两幅教学 SVG 采用同一画布尺寸，桌面并排时边框与基线严格对齐。
+// 两幅教学 SVG 采用同一画布尺寸，桌面并排时边框与基线严格对齐；顶部预留独立标注带避免坐标文字压线。
 const SVG_W = 320;
 const SVG_H = 228;
-const PLOT_PAD = { top: 24, right: 22, bottom: 38, left: 48 };
+const PLOT_PAD = { top: 34, right: 22, bottom: 38, left: 48 };
 const PLOT_W = SVG_W - PLOT_PAD.left - PLOT_PAD.right;
 const PLOT_H = SVG_H - PLOT_PAD.top - PLOT_PAD.bottom;
 // 固定电流轴上限为最大可能电流 12 V / 5 Ω = 2.4 A，确保更换 R 时斜率变化真实可见。
@@ -144,11 +144,11 @@ function CircuitDiagram({ reading }: { reading: OhmsLawCircuitReading }) {
 				role="img"
 				aria-label={`直流电路示意图：电源电压 ${voltage} V，定值电阻 ${resistor} Ω，电流表读数 ${formatNum(current)} A，电压表读数 ${voltage} V`}
 			>
-				{/* 主闭合回路导线：从电源正极出发，经电流表 A、定值电阻 R 返回负极 */}
+				{/* 主闭合回路导线：左侧支路右移留出电源读数留白，避免极性符号紧贴电压数字 */}
 				<g fill="none" stroke={wireStroke} strokeWidth={flowStrokeWidth} strokeLinecap="round" strokeLinejoin="round">
-					<path d="M74 108 V48 H127" />
+					<path d="M84 108 V48 H127" />
 					<path d="M159 48 H212 V88" />
-					<path d="M212 144 V184 H74 V122" />
+					<path d="M212 144 V184 H84 V122" />
 				</g>
 				{/* 并联电压表支路（跨接在定值电阻两端） */}
 				<g fill="none" stroke="var(--text-muted)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -160,23 +160,24 @@ function CircuitDiagram({ reading }: { reading: OhmsLawCircuitReading }) {
 				{/* 仅在有电流时标注常规电流方向箭头（+ → A → R → −），0 V 时不误画流动 */}
 				{hasCurrent && (
 					<g fill="var(--accent-primary)" aria-hidden="true">
-						<polygon points="107,48 99,43.5 99,52.5" />
+						<polygon points="111,48 103,43.5 103,52.5" />
 						<polygon points="190,48 182,43.5 182,52.5" />
-						<polygon points="139,184 147,179.5 147,188.5" />
+						<polygon points="144,184 152,179.5 152,188.5" />
 					</g>
 				)}
 				{/* 可调直流电源（长细正极、短粗负极、可调斜箭头） */}
 				<g stroke="var(--text-primary)" strokeLinecap="round">
-					<line x1="58" y1="108" x2="90" y2="108" strokeWidth="2" />
-					<line x1="65" y1="122" x2="83" y2="122" strokeWidth="3.2" />
-					<line x1="54" y1="130" x2="90" y2="96" strokeWidth="1.4" stroke="var(--accent-primary)" />
-					<polygon points="93,93 84.5,95.5 89.5,101" fill="var(--accent-primary)" stroke="none" />
+					<line x1="68" y1="108" x2="100" y2="108" strokeWidth="2" />
+					<line x1="75" y1="122" x2="93" y2="122" strokeWidth="3.2" />
+					<line x1="64" y1="130" x2="100" y2="96" strokeWidth="1.4" stroke="var(--accent-primary)" />
+					<polygon points="103,93 94.5,95.5 99.5,101" fill="var(--accent-primary)" stroke="none" />
 				</g>
-				<g fontFamily={MONO_FONT} fontSize="11.5" textAnchor="end" className="lh-tabular">
-					<text x="51" y="103" fill="var(--text-secondary)">+</text>
-					<text x="51" y="131" fill="var(--text-secondary)">−</text>
-					<text x="44" y="113" fill="var(--text-muted)">电源 U</text>
-					<text x="44" y="128" fontWeight="600" fill="var(--text-primary)">{voltage} V</text>
+				{/* 极性符号紧跟电极板上下分布，并与左侧电压读数留出清晰水平间距，避免 − 被误读为负号 */}
+				<g fontFamily={MONO_FONT} fontSize="11.5" className="lh-tabular">
+					<text data-testid="ohms-law-polarity-plus" x="74" y="102" textAnchor="middle" fill="var(--text-secondary)">+</text>
+					<text data-testid="ohms-law-polarity-minus" x="74" y="136" textAnchor="middle" fill="var(--text-secondary)">−</text>
+					<text x="54" y="111" textAnchor="end" fill="var(--text-muted)">电源 U</text>
+					<text data-testid="ohms-law-circuit-voltage" x="54" y="127" textAnchor="end" fontWeight="600" fill="var(--text-primary)">{voltage} V</text>
 				</g>
 				{/* 串联电流表 A */}
 				<circle cx="143" cy="48" r="16" fill="var(--bg-canvas)" stroke="var(--accent-primary)" strokeWidth="1.8" />
@@ -219,13 +220,11 @@ function IuCharacteristicChart({
 	const px = mapU(voltage);
 	const py = mapI(current);
 	const lineEndY = mapI(OHMS_LAW_VOLTAGE_MAX / resistor);
-	// 根据工作点与对比点位置动态避让边界，避免标签裁切或遮挡旧工作点。
-	const sameVoltageAsComparison = comparison !== null && comparison.voltage === voltage && comparison.resistor !== resistor;
-	const labelAnchor = sameVoltageAsComparison
-		? voltage >= 8 ? "end" : "start"
-		: voltage <= 3 ? "start" : voltage >= 9 ? "end" : "middle";
-	const labelX = labelAnchor === "start" ? px + 9 : labelAnchor === "end" ? px - 9 : px;
-	const labelY = sameVoltageAsComparison ? py + 4 : current >= 1.9 ? py + 18 : current <= 0.15 ? py - 10 : py - 11;
+	// 坐标读数固定在绘图区上方独立标注带（y = 4..22），与绘图区（y >= 34）彻底分离，任何 (U, R) 下都不压线、不压端点。
+	const badgeWidth = 128;
+	const badgeX = PLOT_PAD.left + PLOT_W - badgeWidth;
+	const badgeY = 4;
+	const badgeHeight = 18;
 
 	return (
 		<div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
@@ -242,8 +241,9 @@ function IuCharacteristicChart({
 				aria-label={`I-U 特性曲线图：横轴电压 U（0 到 12 V），纵轴电流 I（0 到 2.4 A），当前定值电阻 ${resistor} Ω 的直线斜率为 ${formatNum(conductance, 3)} A/V，当前工作点 (${voltage} V, ${formatNum(current)} A)`}
 			>
 				<defs>
+					{/* 仅裁切绘图直线区域，工作点圆心留在裁切组外，避免 U = 0 或 U = 12, R = 5 时圆点被截半 */}
 					<clipPath id={clipId}>
-						<rect x={PLOT_PAD.left} y={PLOT_PAD.top - 6} width={PLOT_W + 6} height={PLOT_H + 12} />
+						<rect x={PLOT_PAD.left - 2} y={PLOT_PAD.top - 2} width={PLOT_W + 4} height={PLOT_H + 4} />
 					</clipPath>
 				</defs>
 				<g stroke="var(--border-hairline)" strokeWidth="1">
@@ -260,25 +260,19 @@ function IuCharacteristicChart({
 				</g>
 				<g fill="var(--text-muted)" fontSize="11" fontFamily={MONO_FONT} className="lh-tabular">
 					{I_TICKS.map((tick) => (
-						<text key={`li-${tick}`} x={PLOT_PAD.left - 8} y={mapI(tick) + 4} textAnchor="end">{tick === 0 ? "0" : tick.toFixed(1)}</text>
+						<text key={`li-${tick}`} x={PLOT_PAD.left - 10} y={mapI(tick) + 4} textAnchor="end">{tick === 0 ? "0" : tick.toFixed(1)}</text>
 					))}
 					{U_TICKS.map((tick) => (
-						<text key={`lu-${tick}`} x={mapU(tick)} y={PLOT_PAD.top + PLOT_H + 16} textAnchor="middle">{tick}</text>
+						<text key={`lu-${tick}`} x={mapU(tick)} y={PLOT_PAD.top + PLOT_H + 18} textAnchor="middle">{tick}</text>
 					))}
-					<text x={PLOT_PAD.left - 6} y={PLOT_PAD.top - 9} textAnchor="start" fill="var(--text-secondary)" fontSize="11.5">I (A)</text>
-					<text x={PLOT_PAD.left + PLOT_W} y={PLOT_PAD.top + PLOT_H + 32} textAnchor="end" fill="var(--text-secondary)" fontSize="11.5">U (V)</text>
+					<text x={PLOT_PAD.left - 6} y={17} textAnchor="start" fill="var(--text-secondary)" fontSize="11.5">I (A)</text>
+					<text x={PLOT_PAD.left + PLOT_W} y={PLOT_PAD.top + PLOT_H + 33} textAnchor="end" fill="var(--text-secondary)" fontSize="11.5">U (V)</text>
 				</g>
 				<g clipPath={`url(#${clipId})`}>
 					{/* 其余档位定值电阻的淡虚线，直观对比 R 变化如何改变斜率 1/R */}
 					{OHMS_LAW_RESISTORS.filter((r) => r !== resistor).map((r) => (
 						<line key={`ref-${r}`} x1={mapU(0)} y1={mapI(0)} x2={mapU(OHMS_LAW_VOLTAGE_MAX)} y2={mapI(OHMS_LAW_VOLTAGE_MAX / r)} stroke="var(--border-strong)" strokeOpacity="0.32" strokeWidth="1" strokeDasharray="2 3" />
 					))}
-					{comparison && (
-						<g data-testid="ohms-law-comparison-overlay">
-							<line x1={mapU(0)} y1={mapI(0)} x2={mapU(OHMS_LAW_VOLTAGE_MAX)} y2={mapI(OHMS_LAW_VOLTAGE_MAX / comparison.resistor)} stroke="var(--semantic-stuck)" strokeWidth="1.6" strokeDasharray="5 3" strokeLinecap="round" />
-							<circle cx={mapU(comparison.voltage)} cy={mapI(comparison.current)} r="4.5" fill="var(--semantic-stuck)" stroke="var(--bg-canvas)" strokeWidth="1.8" />
-						</g>
-					)}
 					<line data-testid="ohms-law-active-line" x1={mapU(0)} y1={mapI(0)} x2={mapU(OHMS_LAW_VOLTAGE_MAX)} y2={lineEndY} stroke="var(--accent-primary)" strokeWidth="2.4" strokeLinecap="round" />
 					{voltage > 0 && (
 						<g stroke="var(--accent-primary)" strokeOpacity="0.45" strokeWidth="1" strokeDasharray="3 3">
@@ -286,11 +280,22 @@ function IuCharacteristicChart({
 							<line x1={mapU(0)} y1={py} x2={px} y2={py} />
 						</g>
 					)}
-					<circle data-testid="ohms-law-operating-point" cx={px} cy={py} r="5.5" fill="var(--accent-primary)" stroke="var(--bg-canvas)" strokeWidth="2" />
 				</g>
-				<text x={labelX} y={labelY} textAnchor={labelAnchor} fontSize="11.5" fontWeight="600" fontFamily={MONO_FONT} fill="var(--accent-primary)" className="lh-tabular" style={{ paintOrder: "stroke" }} stroke="var(--bg-canvas)" strokeWidth="4" strokeLinejoin="round">
-					({voltage} V, {formatNum(current)} A)
-				</text>
+				{/* 对比直线与圆点、当前工作点均放在 clipPath 之外，确保原点与右上极端点圆环完整显示 */}
+				{comparison && (
+					<g data-testid="ohms-law-comparison-overlay">
+						<line x1={mapU(0)} y1={mapI(0)} x2={mapU(OHMS_LAW_VOLTAGE_MAX)} y2={mapI(OHMS_LAW_VOLTAGE_MAX / comparison.resistor)} stroke="var(--semantic-stuck)" strokeWidth="1.6" strokeDasharray="5 3" strokeLinecap="round" />
+						<circle cx={mapU(comparison.voltage)} cy={mapI(comparison.current)} r="4.5" fill="var(--semantic-stuck)" stroke="var(--bg-canvas)" strokeWidth="1.8" />
+					</g>
+				)}
+				<circle data-testid="ohms-law-operating-point" cx={px} cy={py} r="5.5" fill="var(--accent-primary)" stroke="var(--bg-canvas)" strokeWidth="2" />
+				<g data-testid="ohms-law-point-label">
+					<rect x={badgeX} y={badgeY} width={badgeWidth} height={badgeHeight} rx="4" fill="var(--bg-canvas)" stroke="var(--border-hairline)" strokeWidth="1" />
+					<circle cx={badgeX + 9} cy={badgeY + badgeHeight / 2} r="3" fill="var(--accent-primary)" />
+					<text x={badgeX + 17} y={badgeY + 12.5} textAnchor="start" fontSize="11" fontWeight="600" fontFamily={MONO_FONT} fill="var(--accent-primary)" className="lh-tabular">
+						({voltage} V, {formatNum(current)} A)
+					</text>
+				</g>
 			</svg>
 		</div>
 	);
@@ -370,7 +375,7 @@ export function OhmsLawExplorer({ block, captionRenderer: Caption = PlainCaption
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 flex-wrap items-baseline gap-2">
 					<span className="text-sm font-medium text-[var(--text-primary)]">欧姆定律实验</span>
-					<span className="font-mono text-xs text-[var(--text-muted)] lh-tabular">I = U / R · 理想线性定值电阻</span>
+					<span className="font-mono text-xs text-[var(--text-muted)] lh-tabular">I = U / R · 定值电阻</span>
 				</div>
 				<Button type="button" variant="ghost" size="sm" onClick={handleReset} className={cn(TOUCH, "text-[var(--text-secondary)]")} data-testid="ohms-law-reset">
 					<RotateCcwIcon className="size-3.5" aria-hidden="true" />
@@ -413,9 +418,10 @@ export function OhmsLawExplorer({ block, captionRenderer: Caption = PlainCaption
 					</span>
 				</div>
 
-				<div className="flex flex-wrap items-center gap-2" role="group" aria-label="更换定值电阻（替换元件）">
-					<span className="text-xs font-medium text-[var(--text-muted)]">更换定值电阻 R（替换元件）</span>
-					<div className="flex flex-wrap items-center gap-1.5">
+				{/* 移动端采用 5 等份单行排列避免 320px 出现 4+1 孤行，同时每格保持 >=44px 触控高度与宽度且不重叠 */}
+				<div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center" role="group" aria-label="更换定值电阻（替换元件）">
+					<span className="text-xs font-medium text-[var(--text-muted)]">更换定值电阻 R</span>
+					<div data-testid="ohms-law-resistor-group" className="grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
 						{OHMS_LAW_RESISTORS.map((value) => {
 							const active = resistor === value;
 							return (
@@ -428,7 +434,7 @@ export function OhmsLawExplorer({ block, captionRenderer: Caption = PlainCaption
 									aria-label={`替换为 ${value} 欧姆定值电阻`}
 									onClick={() => setResistor(value)}
 									data-testid={`ohms-law-resistor-${value}`}
-									className={cn(TOUCH, "min-w-14 font-mono text-xs lh-tabular", active ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]" : "text-[var(--text-secondary)]")}
+									className={cn(TOUCH, "w-full min-w-0 whitespace-nowrap px-1 font-mono text-xs lh-tabular sm:w-auto sm:min-w-14 sm:px-3", active ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]" : "text-[var(--text-secondary)]")}
 								>
 									{value} Ω
 								</Button>
@@ -442,7 +448,7 @@ export function OhmsLawExplorer({ block, captionRenderer: Caption = PlainCaption
 			<div data-testid="ohms-law-prediction" className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="text-xs font-medium text-[var(--text-muted)]">
-						先猜再试 · 第 {challengeIndex + 1} / {challenges.length} 题（仅本页练习，不计入档案）
+						先猜再试 · 第 {challengeIndex + 1} / {challenges.length} 题
 					</span>
 					<Button type="button" variant="ghost" size="sm" onClick={handleNextChallenge} className={cn(TOUCH, "text-xs text-[var(--text-secondary)]")} data-testid="ohms-law-next-challenge">
 						<RefreshCwIcon className="size-3.5" aria-hidden="true" />
@@ -526,7 +532,7 @@ export function OhmsLawExplorer({ block, captionRenderer: Caption = PlainCaption
 			<p data-testid="ohms-law-scope-note" className="flex items-start gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs leading-5 text-[var(--text-secondary)]">
 				<InfoIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 				<span>
-					适用条件：本实验针对温度基本恒定、未超额定功率的理想或近似线性欧姆元件（如金属/碳膜定值电阻），此时 R 由元件自身决定，I–U 图像为过原点直线；升温显著的白炽灯丝或二极管等非线性元件不满足恒定斜率关系。
+					适用条件：温度基本恒定、未超额定功率的线性欧姆元件（如定值电阻），R 由元件决定且 I–U 为过原点直线；白炽灯丝、二极管等非线性元件不适用。
 				</span>
 			</p>
 

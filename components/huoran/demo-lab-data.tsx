@@ -143,19 +143,19 @@ export const DEMO_LAB_LESSONS: Record<DemoLabLessonId, DemoLabLessonConfig> = {
 		subject: "物理",
 		shortTitle: "欧姆定律",
 		tabLabel: "物理 · 欧姆定律",
-		title: "电压和电阻变化时，电流怎么跟着变？",
-		lead: "在理想直流电源和温度不变的条件下，通过欧姆定值电阻的电流满足 I = U / R。先拖动电压滑块、替换定值电阻观察电路读数和 I–U 直线斜率，再做一道换例检验。",
+		title: "电压和电阻变化时，电流怎么变？",
+		lead: "先拖动电压滑块，再换电阻挡位，观察读数和 I–U 直线斜率；然后完成下方换例检验。",
 		explorerBlock: {
 			type: "explorer",
 			preset: "ohms-law",
 			initial: 6,
-			caption: "拖动电源电压 U 时，工作点沿同一条过原点直线移动；只有替换定值电阻 R，I–U 直线斜率 1/R 才会改变。",
+			caption: "调电压 U 时，点沿原直线移动；只有换定值电阻 R，斜率 1/R 才变化。",
 		},
 		questions: [
 			{
 				id: "ohms-variant-1",
-				stem: "在理想直流电源和温度不变的条件下，一只欧姆定值电阻两端加电压 U₁ = 9 V 时，测得电流 I₁ = 0.60 A。若换用另一台理想直流电源，将它两端电压调为 U₂ = 15 V（未超额定功率），此时该电阻阻值 R 与电流 I₂ 分别是多少？",
-				conditionNote: "条件：固定理想直流电源、温度不变的欧姆定值电阻，核对物理量与单位（V、A、Ω）。",
+				stem: "理想直流电源且温度不变，一只欧姆定值电阻在 U₁ = 9 V 时电流 I₁ = 0.60 A。将电压调至 U₂ = 15 V（未超额定功率），求此时的 R 与 I₂。",
+				conditionNote: "核对物理量与单位（V、A、Ω），先求阻值再求新电流。",
 				correctOptionId: "a",
 				options: [
 					{
@@ -187,8 +187,8 @@ export const DEMO_LAB_LESSONS: Record<DemoLabLessonId, DemoLabLessonConfig> = {
 			},
 			{
 				id: "ohms-retry-1",
-				stem: "换一组数字：在理想直流电源和温度不变的条件下，另一只欧姆定值电阻两端加电压 U₁ = 10 V 时，测得电流 I₁ = 0.40 A。现将理想直流电源电压调低至 U₂ = 6 V，此时该电阻阻值 R 与电流 I₂ 分别是多少？",
-				conditionNote: "条件：固定理想直流电源、温度不变的欧姆定值电阻，核对物理量与单位（V、A、Ω）。",
+				stem: "理想直流电源且温度不变，另一只欧姆定值电阻在 U₁ = 10 V 时电流 I₁ = 0.40 A。将电压调低至 U₂ = 6 V，求此时的 R 与 I₂。",
+				conditionNote: "核对物理量与单位（V、A、Ω），先求阻值再求新电流。",
 				correctOptionId: "b",
 				options: [
 					{
@@ -225,18 +225,18 @@ export const DEMO_LAB_LESSONS: Record<DemoLabLessonId, DemoLabLessonConfig> = {
 		subject: "编程",
 		shortTitle: "二分查找",
 		tabLabel: "编程 · 二分查找",
-		title: "有序数组里找目标数，为什么每次都能排掉一半？",
-		lead: "在严格递增数组里，维护闭区间 [low, high]（下标从 0 开始）并向下取整计算 mid = Math.floor((low + high) / 2)。先单步执行下方演示观察指针与伪代码高亮，再做一道换例检验。",
+		title: "有序数组闭区间未命中时，为什么每次至少排掉一半？",
+		lead: "有序数组下标从 0 起，用闭区间 [low, high] 与向下取整找中点。先选 56（可命中）或 30（不存在的目标）单步预测方向，再做下方换例检验。",
 		explorerBlock: {
 			type: "explorer",
 			preset: "binary-search",
-			caption: "每次比较 arr[mid] 与目标值后，都能排除 mid 及一侧全部元素，直到命中或 low > high 返回 -1。",
+			caption: "未命中时，每次比较排除 mid 及一侧元素（至少一半）；直到命中或 low > high 返回 -1。",
 		},
 		questions: [
 			{
 				id: "bs-variant-1",
-				stem: "在严格递增数组 arr = [4, 9, 15, 22, 31, 40, 52]（下标从 0 到 6）中查找 target = 15。采用闭区间 [low, high] 与向下取整 mid = Math.floor((low + high) / 2)，从 low = 0、high = 6 开始，完成第 1 次比较后，下一步查找范围 [low, high] 应更新为什么？",
-				conditionNote: "约定：严格递增数组、下标从 0 开始、闭区间 [low, high]、向下取整。",
+				stem: "严格递增数组 arr = [4, 9, 15, 22, 31, 40, 52]（下标从 0 起），按闭区间 [low, high] 与向下取整查找 15。从 [0, 6] 开始，第 1 次比较后区间更新为什么？",
+				conditionNote: "中点取 mid = (low + high) // 2，排除不可能含目标的一侧。",
 				correctOptionId: "b",
 				options: [
 					{
@@ -249,7 +249,7 @@ export const DEMO_LAB_LESSONS: Record<DemoLabLessonId, DemoLabLessonConfig> = {
 						id: "b",
 						letter: "B",
 						label: "low = 0，high = 2",
-						feedback: "判断正确。第 1 步 mid = Math.floor((0 + 6) / 2) = 3，arr[3] = 22 > 15；因为数组严格递增，下标 3 到 6 均大于 15，所以下一步闭区间收缩为 high = mid - 1 = 2，即 [0, 2]。",
+						feedback: "判断正确。第 1 步 mid = (0 + 6) // 2 = 3，arr[3] = 22 > 15；因为数组严格递增，下标 3 到 6 均大于 15，所以下一步闭区间收缩为 high = mid - 1 = 2，即 [0, 2]。",
 					},
 					{
 						id: "c",
@@ -268,32 +268,32 @@ export const DEMO_LAB_LESSONS: Record<DemoLabLessonId, DemoLabLessonConfig> = {
 			},
 			{
 				id: "bs-retry-1",
-				stem: "换一组数字：在严格递增数组 arr = [3, 11, 18, 25, 34, 47]（下标从 0 到 5）中查找 target = 20。采用闭区间 [low, high] 与向下取整 mid = Math.floor((low + high) / 2)，前面两步已将区间收缩到 low = 3、high = 3（arr[3] = 25）。这一步比较结束后，循环如何停止并返回 -1？",
-				conditionNote: "约定：严格递增数组、下标从 0 开始、闭区间 [low, high]、向下取整。",
+				stem: "严格递增数组 arr = [3, 11, 18, 25, 34, 47]（下标从 0 起），按闭区间 [low, high] 与向下取整查找 20。区间已缩至 [3, 3]（arr[3] = 25），这一步后循环如何结束？",
+				conditionNote: "中点取 mid = (low + high) // 2，注意闭区间何时为空。",
 				correctOptionId: "a",
 				options: [
 					{
 						id: "a",
 						letter: "A",
-						label: "arr[3] = 25 > 20，更新 high = mid - 1 = 2，此时 low = 3 > high = 2，闭区间为空，返回 -1",
+						label: "arr[3] = 25 > 20，令 high = mid - 1 = 2；此时 low = 3 > high = 2，区间为空，返回 -1",
 						feedback: "判断正确。闭区间 [3, 3] 仍含最后一个元素，取 mid = 3 得 arr[3] = 25 > 20，于是更新 high = mid - 1 = 2；此时 low = 3 > high = 2，区间为空，循环结束并返回 -1。",
 					},
 					{
 						id: "b",
 						letter: "B",
-						label: "arr[3] = 25 > 20，更新 low = mid + 1 = 4，此时 low = 4 > high = 3，返回 -1",
+						label: "arr[3] = 25 > 20，令 low = mid + 1 = 4；此时 low = 4 > high = 3，返回 -1",
 						feedback: "虽然 low > high 都会终止循环，但这一步改错了边界。arr[3] = 25 比目标 20 大，目标若存在只能在左侧，应左移上界 high = mid - 1 = 2，而不是右移 low。",
 					},
 					{
 						id: "c",
 						letter: "C",
-						label: "当 low == high 时就已经算未找到，不用比较 arr[3] 就直接返回 -1",
+						label: "low == high 时就不再比较 arr[3]，直接返回 -1",
 						feedback: "闭区间 [low, high] 在 low == high 时还剩最后一个元素 arr[low] 没检查（如果找的是 25 正是在这一步命中）。循环条件必须写 while low <= high，比较完 arr[3] 后再更新指针结束。",
 					},
 					{
 						id: "d",
 						letter: "D",
-						label: "arr[3] = 25 > 20，更新 high = mid = 3，区间一直停在 [3, 3] 不会缩小",
+						label: "arr[3] = 25 > 20，令 high = mid = 3，区间停在 [3, 3] 不缩小",
 						feedback: "把 high 写成 mid（3）是常见的死循环错误。闭区间排除 mid 后必须写 high = mid - 1 = 2，才能让 low = 3 > high = 2 正常退出并返回 -1。",
 					},
 				],
