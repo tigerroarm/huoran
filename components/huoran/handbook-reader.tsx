@@ -15,6 +15,8 @@ import {
 	EyeIcon,
 	EyeOffIcon,
 	Loader2Icon,
+	PauseIcon,
+	PlayIcon,
 	PrinterIcon,
 	RefreshCwIcon,
 	RotateCcwIcon,
@@ -134,22 +136,17 @@ export function HandbookReader({
 	initial: HandbookRecord;
 	memory?: LearnerMemory;
 }) {
+	// A reopened or different handbook never inherits consent to keep writing.
+	return <HandbookReaderContent key={initial.id} initial={initial} memory={memory} />;
+}
+
+function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; memory?: LearnerMemory }) {
 	const [record, setRecord] = useState(initial);
 	const [working, setWorking] = useState(false);
+	const [autoContinue, setAutoContinue] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [activeChapter, setActiveChapter] = useState(0);
 	const running = useRef(false);
-	const prevHandbookIdRef = useRef(initial.id);
-
-	// 仅在切换到不同讲义（initial.id 变化）时同步记录并复位状态，避免同讲义重渲染清掉当前阅读位置或错误提示。
-	useEffect(() => {
-		if (prevHandbookIdRef.current !== initial.id) {
-			prevHandbookIdRef.current = initial.id;
-			setRecord(initial);
-			setError(null);
-			setActiveChapter(0);
-		}
-	}, [initial]);
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
@@ -177,21 +174,25 @@ export function HandbookReader({
 			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, { method: "POST" });
 			const data = await response.json() as { handbook?: HandbookRecord; added?: boolean; pending?: boolean; error?: string };
 			if (!response.ok || !data.handbook) {
+				setAutoContinue(false);
 				setError(data.error ?? "这一章没写出来。可以再试一次。");
 				return;
 			}
 			if (data.handbook.status === "failed") {
+				setAutoContinue(false);
 				setRecord(data.handbook);
 				setError(data.handbook.error || "这一章没写出来。可以再试一次。");
 				return;
 			}
 			if (data.pending) {
+				setAutoContinue(false);
 				setRecord(data.handbook);
 				setError("这一章还在写。稍等一下再试。");
 				return;
 			}
 			setRecord(data.handbook);
 		} catch {
+			setAutoContinue(false);
 			setError("网络断了，写到一半的内容还在。");
 		} finally {
 			running.current = false;
@@ -200,11 +201,10 @@ export function HandbookReader({
 	};
 
 	useEffect(() => {
-		if (ready || error) return;
+		if (!autoContinue || ready || error || working) return;
 		void generate();
-		// The loop is driven by the record length; generate reads the latest
-		// id from state and is intentionally not a dependency.
-	}, [record.chapters.length, ready, error]);
+		// Only explicit consent in the current reader allows another chapter.
+	}, [record.chapters.length, ready, error, working, autoContinue]);
 
 	useEffect(() => {
 		if (typeof IntersectionObserver === "undefined" || record.chapters.length === 0) return;
@@ -228,22 +228,34 @@ export function HandbookReader({
 	}, [record.chapters]);
 
 	const rewrite = async (index: number) => {
-		const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ index }),
-		});
-		if (!rewritten.ok) {
-			setError("没能从这一章重写。已经写好的内容还在。");
-			return;
-		}
-		const response = await fetch(`/api/huoran/handbooks/${record.id}`);
-		const data = await response.json() as { handbook?: HandbookRecord };
-		if (data.handbook) {
-			setError(null);
-			setRecord(data.handbook);
-		} else {
-			setError("重写已经开始，但没能重新读到这本讲义。");
+		if (running.current) return;
+		running.current = true;
+		setWorking(true);
+		setAutoContinue(false);
+		try {
+			const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ index }),
+			});
+			if (!rewritten.ok) {
+				setError("没能从这一章重写。已经写好的内容还在。");
+				return;
+			}
+			const response = await fetch(`/api/huoran/handbooks/${record.id}`);
+			const data = await response.json() as { handbook?: HandbookRecord };
+			if (data.handbook) {
+				setError(null);
+				setRecord(data.handbook);
+				setAutoContinue(true);
+			} else {
+				setError("重写已经开始，但没能重新读到这本讲义。");
+			}
+		} catch {
+			setError("网络断了，已保存的内容还在。");
+		} finally {
+			running.current = false;
+			setWorking(false);
 		}
 	};
 
@@ -284,6 +296,30 @@ export function HandbookReader({
 							}}
 						/>
 					</div>
+
+					{!ready && (
+						<div data-print-hidden="true" className="mt-4 flex flex-col gap-2">
+							<Button
+								type="button"
+								variant={autoContinue ? "outline" : "default"}
+								size="sm"
+								disabled={!autoContinue && working}
+								onClick={() => {
+									if (autoContinue) setAutoContinue(false);
+									else {
+										setError(null);
+										setAutoContinue(true);
+									}
+								}}
+							>
+								{autoContinue ? <PauseIcon /> : <PlayIcon />}
+								{autoContinue ? "暂停写作" : done === 0 ? "开始写作" : "继续写作"}
+							</Button>
+							<span role="status" className="text-xs text-[var(--text-secondary)]">
+								{!autoContinue && working ? "本章完成后暂停" : autoContinue ? "每章完成后保存" : done === 0 ? "目录已就绪，开始后逐章生成" : "已暂停，已完成章节仍可阅读"}
+							</span>
+						</div>
+					)}
 
 					<ol className="mt-4 space-y-1">
 						{record.outline.map((item, index) => {
@@ -386,6 +422,7 @@ export function HandbookReader({
 								{done} / {total} 章
 							</span>
 						</div>
+
 					</header>
 
 					{(error || record.error) && (
@@ -399,7 +436,7 @@ export function HandbookReader({
 									type="button"
 									onClick={() => {
 										setError(null);
-										void generate();
+										setAutoContinue(true);
 									}}
 									className="mt-2 text-[13px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
 								>
@@ -469,7 +506,7 @@ export function HandbookReader({
 											<TargetIcon className="size-3.5" /> 出题检验
 										</Link>
 									</div>
-									<ConfirmInline
+									{!working && (!autoContinue || ready) && <ConfirmInline
 										trigger={
 											<span className="inline-flex items-center gap-1">
 												<RefreshCwIcon className="size-3" /> 重写本章
@@ -481,27 +518,29 @@ export function HandbookReader({
 										tone="default"
 										triggerClassName="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[13.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 										onConfirm={() => rewrite(chapter.index)}
-									/>
+									/>}
 								</footer>
 							</section>
 						))}
 
 						{!ready && (
-							<section className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
+							<section data-print-hidden="true" className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
 								<div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
-									<Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" />
+									{working || autoContinue ? <Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" /> : <PauseIcon className="size-4 text-[var(--text-muted)]" />}
 									{working
 										? `正在撰写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}`
-										: "准备撰写下一章…"}
+										: autoContinue ? "准备撰写下一章…" : "尚未生成的章节"}
 								</div>
 								<p className="mt-2 text-[13px] text-[var(--text-secondary)]">
-									每写完一章会自动落盘保存，你现在就可以先阅读已完成部分。
+									{working || autoContinue
+										? "每写完一章会自动保存。暂停会在当前章写完后生效。"
+										: "已完成的章节会保留；点击上方写作按钮才会继续生成。"}
 								</p>
-								<div className="mt-5 space-y-2.5">
+								{(working || autoContinue) && <div className="mt-5 space-y-2.5">
 									<div className="h-2.5 w-3/4 rounded bg-[var(--border-hairline)]" />
 									<div className="h-2.5 w-full rounded bg-[var(--border-hairline)]" />
 									<div className="h-2.5 w-5/6 rounded bg-[var(--border-hairline)]" />
-								</div>
+								</div>}
 							</section>
 						)}
 
