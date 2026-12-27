@@ -47,6 +47,7 @@ export { learningConnectionPost } from "./learning-connection.ts";
 export * from "./material-outline.ts";
 export * from "./home-dashboard.ts";
 export { isPublicDemo } from "./public-demo.ts";
+export * from "./desktop-downloads.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
 // The canonical segment discovery/resolution lives in the agent layer
 // (composition is an agent concern); the barrel re-exports it for the

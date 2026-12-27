@@ -119,6 +119,8 @@ Sources: [`electron/main.cjs`](../electron/main.cjs), [`desktop-entry.cjs`](../e
 
 The web deployment is produced from the `huoran-v1` branch by the hosting provider. Desktop publication and web deployment remain separate operations.
 
+The public [download page](https://huoran.vercel.app/demo/downloads) requests GitHub's latest stable release metadata when opened. It shows direct links only for an official `vX.Y.Z` release with all 11 expected assets, positive sizes, completed uploads and matching repository URLs. This check uses metadata. The release workflow remains responsible for verifying feeds and the macOS signing and notarization steps. The download page caches results for up to five minutes per server process. After publication, check all four download links and compare any displayed SHA-256 digests with the downloaded files. Personal instances redirect this page to the local demo without querying GitHub.
+
 ### Desktop profile continuity
 
 The visible app name is separate from the storage identity. A fresh install uses `豁然 Huoran` in the OS application-data directory. An existing `LearnHarness` profile is opened in place when the renamed profile is absent or only an empty scaffold. No files are copied or merged, and an already populated renamed profile takes precedence if both exist; the legacy directory remains intact. Development profiles apply the same rule to the separate `-dev` directories. The read-only learning skill follows the same packaged-profile precedence; use its `--data-dir` option to read a specific retained copy.

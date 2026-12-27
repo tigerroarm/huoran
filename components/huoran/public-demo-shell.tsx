@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
+	ArrowLeftIcon,
 	DownloadIcon,
 	ExternalLinkIcon,
 	InfoIcon,
@@ -14,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
 	classifyPublicDemoNavigation,
 	PUBLIC_DEMO_DESKTOP_RELEASE_URL,
+	PUBLIC_DEMO_DOWNLOADS_PATH,
 	PUBLIC_DEMO_SELF_HOST_URL,
 	type PublicDemoThemeBoots,
 } from "./public-demo-contract";
@@ -29,18 +32,20 @@ interface NavigationNotice {
 
 const HOME_NOTICE: NavigationNotice = {
 	kind: "home",
-	message: "已回到公开示范课顶部；个人工作台与完整功能见桌面版发布页或自托管指南。",
+	message: "已回到公开示范课顶部；桌面版与完整功能见「下载豁然」或自托管指南。",
 };
 
 const BLOCKED_PRIVATE_NOTICE: NavigationNotice = {
 	kind: "blocked-private",
-	message: "公开示范课只开放当前体验内容，不提供个人页面与后台 API；完整功能见桌面版发布页或自托管指南。",
+	message: "公开示范课只开放当前体验内容，不提供个人页面与后台 API；桌面版与完整功能见「下载豁然」或自托管指南。",
 };
 
 /**
  * 公开示范课隔离外壳：
  * - 零个人上下文依赖（不连接 SSE、不挂载 Sidebar/Plugins/Appearance/UpdateBanner）；
- * - 清晰呈现「公开示范课」、不收密钥与个人数据、学习记录保存在本机，并提供桌面版发布页与自托管入口；
+ * - 清晰呈现「公开示范课」、不收密钥与个人数据、学习记录保存在本机，并提供站内「下载豁然」入口；
+ * - 下载入口使用普通锚点不预取，仅在显式点击后打开 /demo/downloads；下载页顶部回到示范课且不指回本页；
+ * - GitHub 发布页与自托管指南保留为页脚兜底；
  * - 对 children（如独立实现的 DemoLesson）中的「返回首页」及私有路径提供受控导航处理；
  * - 兼顾桌面宽屏与 390px 手机端阅读，所有交互控件满足移动端 44px 触控目标与键盘焦点规范。
  */
@@ -53,6 +58,8 @@ export function PublicDemoShell({
 }) {
 	const mainRef = useRef<HTMLElement>(null);
 	const [notice, setNotice] = useState<NavigationNotice | null>(null);
+	const pathname = usePathname();
+	const isDownloadsPage = pathname?.replace(/\/+$/, "") === PUBLIC_DEMO_DOWNLOADS_PATH;
 
 	// React 子组件已恢复并消费各自意图；外壳挂载时卸载首屏预加载监听并清空状态。
 	useIsomorphicLayoutEffect(() => {
@@ -146,7 +153,7 @@ export function PublicDemoShell({
 			</a>
 
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8">
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-3 py-2 sm:gap-3 sm:px-6 lg:px-8">
 					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
 						<Link
 							href="/demo"
@@ -178,44 +185,62 @@ export function PublicDemoShell({
 						</span>
 					</div>
 
-					{/* 单一主题切换实例与下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
+					{/* 单一主题切换实例与站内下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
 					<div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
 						<PublicDemoThemeToggle themeBoots={themeBoots} />
 						<nav aria-label="公开示范课操作" className="flex items-center gap-1.5 sm:gap-2">
-							<Button
-								asChild
-								variant="outline"
-								size="sm"
-								className="hidden min-h-11 sm:inline-flex sm:min-h-9"
-							>
-								<a
-									href={PUBLIC_DEMO_SELF_HOST_URL}
-									target="_blank"
-									rel="noopener noreferrer"
+							{isDownloadsPage ? (
+								<Button
+									asChild
+									variant="outline"
+									size="sm"
+									className="min-h-11 gap-1 px-2 text-xs sm:min-h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
 								>
-									<ServerIcon className="size-4 shrink-0" aria-hidden="true" />
-									<span>自托管部署</span>
-									<ExternalLinkIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-								</a>
-							</Button>
-							<Button
-								asChild
-								variant="default"
-								size="sm"
-								className="min-h-11 gap-1 px-2 text-xs sm:min-h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
-							>
-								<a
-									href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
-									target="_blank"
-									rel="noopener noreferrer"
-									data-testid="public-demo-desktop-link"
-									aria-label="桌面版发布页（GitHub，新标签打开）"
-								>
-									<DownloadIcon className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />
-									<span className="sm:hidden">桌面版</span>
-									<span className="hidden sm:inline">桌面版发布页</span>
-								</a>
-							</Button>
+									<a
+										href="/demo"
+										data-testid="public-demo-back-link"
+										aria-label="回到公开示范课"
+									>
+										<ArrowLeftIcon className="hidden size-4 shrink-0 sm:block" aria-hidden="true" />
+										<span>回到示范课</span>
+									</a>
+								</Button>
+							) : (
+								<>
+									<Button
+										asChild
+										variant="outline"
+										size="sm"
+										className="hidden min-h-11 sm:inline-flex sm:min-h-9"
+									>
+										<a
+											href={PUBLIC_DEMO_SELF_HOST_URL}
+											target="_blank"
+											rel="noopener noreferrer"
+										>
+											<ServerIcon className="size-4 shrink-0" aria-hidden="true" />
+											<span>自托管部署</span>
+											<ExternalLinkIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+										</a>
+									</Button>
+									{/* 站内下载入口使用普通锚点走整页跳转，避免 next/link 在首屏预取或额外请求。 */}
+									<Button
+										asChild
+										variant="default"
+										size="sm"
+										className="min-h-11 gap-1 px-2 text-xs sm:min-h-9 sm:gap-1.5 sm:px-3 sm:text-sm"
+									>
+										<a
+											href={PUBLIC_DEMO_DOWNLOADS_PATH}
+											data-testid="public-demo-downloads-link"
+											aria-label="下载豁然"
+										>
+											<DownloadIcon className="size-3.5 shrink-0 sm:size-4" aria-hidden="true" />
+											<span>下载豁然</span>
+										</a>
+									</Button>
+								</>
+							)}
 						</nav>
 					</div>
 				</div>
@@ -226,7 +251,7 @@ export function PublicDemoShell({
 				data-testid="public-demo-notice-strip"
 				className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
 			>
-				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-4 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
+				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-3 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
 					<ShieldCheckIcon className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 					<p className="min-w-0 flex-1 text-pretty">
 						公开示范课：
@@ -272,23 +297,24 @@ export function PublicDemoShell({
 				id="public-demo-main"
 				ref={mainRef}
 				tabIndex={-1}
-				className="mx-auto flex w-full max-w-6xl flex-1 min-w-0 flex-col px-4 py-3 outline-none sm:px-6 sm:py-6 lg:px-8"
+				className="mx-auto flex w-full max-w-6xl flex-1 min-w-0 flex-col px-3 py-3 outline-none sm:px-6 sm:py-6 lg:px-8"
 			>
 				{children}
 			</main>
 
 			<footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-shell)]">
-				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
+				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
 					<p>豁然 Huoran</p>
 					<div className="flex flex-wrap items-center gap-x-4">
 						<a
 							href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}
 							target="_blank"
 							rel="noopener noreferrer"
+							data-testid="public-demo-desktop-link"
 							className="inline-flex min-h-11 items-center gap-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:min-h-8"
 						>
 							<DownloadIcon className="size-3.5 shrink-0" aria-hidden="true" />
-							<span>桌面版发布页</span>
+							<span>GitHub 发布页</span>
 						</a>
 						<a
 							href={PUBLIC_DEMO_SELF_HOST_URL}

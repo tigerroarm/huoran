@@ -2,7 +2,7 @@
 
 **一个越教越懂你的 AI 私人老师。** 把卡住的那一步写下来，让它换个方法讲，做一道变式题，再过几天看看自己还记不记得。换模型时，课程、学习记忆和答题记录都留在你的学习空间里。
 
-[先体验一节示范课](https://huoran.vercel.app/demo) · [上手指南](docs/getting-started.md) · [桌面版发行页](https://github.com/tigerroarm/huoran/releases) · [开发文档](docs/README.md) · [协议](LICENSE)
+[先体验一节示范课](https://huoran.vercel.app/demo) · [上手指南](docs/getting-started.md) · [下载豁然](https://huoran.vercel.app/demo/downloads) · [开发文档](docs/README.md) · [协议](LICENSE)
 
 Huoran is an open-source learning harness for AI-native education. It combines a local learning record, structured lessons, practice, assessment and spaced review with the model of your choice.
 
@@ -16,7 +16,7 @@ Huoran is an open-source learning harness for AI-native education. It combines a
 
 ### 桌面客户端
 
-[查看 GitHub Releases](https://github.com/tigerroarm/huoran/releases)。正式包发布后，macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。发行页没有对应文件时，该平台的正式包尚未发布。构建演练的安装包仅供测试。
+[下载豁然](https://huoran.vercel.app/demo/downloads)会显示正式版发布状态。macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。也可以在 [GitHub Releases](https://github.com/tigerroarm/huoran/releases) 查看发行记录。没有正式包时可以先上[网页版示范课](https://huoran.vercel.app/demo)。构建演练的安装包仅供测试。
 
 桌面版会启动本机服务，把个人数据保存在系统的应用数据目录。开发者可按[桌面版构建和发布](docs/desktop-release.md)从源码启动。
 

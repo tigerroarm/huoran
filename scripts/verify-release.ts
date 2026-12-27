@@ -71,6 +71,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { PRODUCT_NAME, expectedAssets, type ExpectedAssets } from "../lib/desktop-release-assets.ts";
 
 const require = createRequire(import.meta.url);
 const yaml = require("js-yaml") as { load(source: string): unknown };
@@ -87,15 +88,7 @@ export type DraftSelection =
 	| { ok: true; release: ReleaseRecord; warnings: string[] }
 	| Failures;
 
-/** The full expected asset inventory for one version (11 files). */
-export type ExpectedAssets = {
-	version: string;
-	mac: { dmg: string; zip: string; feed: string };
-	win: { exe: string; feed: string };
-	linux: { appImage: string; deb: string; feed: string };
-	/** Every asset name the draft must hold, and no others. */
-	files: string[];
-};
+export { expectedAssets, type ExpectedAssets };
 
 type Issue = string;
 type Issues = Issue[];
@@ -104,9 +97,6 @@ type Issues = Issue[];
 // Version + expected assets
 // ---------------------------------------------------------------------------
 
-/** Verified product name spelled into every artifact (electron-builder.yml productName). */
-const PRODUCT_NAME = "Huoran";
-
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 export function checkVersion(version: unknown): { ok: true; version: string } | { ok: false; errors: Issues } {
@@ -114,34 +104,6 @@ export function checkVersion(version: unknown): { ok: true; version: string } | 
 		return { ok: false, errors: [`package.json version must be a plain semver string, got ${JSON.stringify(version)}`] };
 	}
 	return { ok: true, version };
-}
-
-/** The exact asset set the installed builder emits for this repo's config. */
-export function expectedAssets(version: string): ExpectedAssets {
-	const mac = {
-		dmg: `${PRODUCT_NAME}-${version}-arm64.dmg`,
-		zip: `${PRODUCT_NAME}-${version}-arm64-mac.zip`,
-		feed: "latest-mac.yml",
-	};
-	const win = {
-		exe: `${PRODUCT_NAME}-${version}-x64-setup.exe`,
-		feed: "latest.yml",
-	};
-	const linux = {
-		appImage: `${PRODUCT_NAME}-${version}-x86_64.AppImage`,
-		deb: `${PRODUCT_NAME}-${version}-amd64.deb`,
-		feed: "latest-linux.yml",
-	};
-	// Sidecar differential-update blockmaps: emitted for dmg, mac zip and
-	// NSIS exe (createBlockmap); AppImage/deb have none in app-builder-lib 26.15.3.
-	const blockmaps = [mac.dmg, mac.zip, win.exe].map((name) => `${name}.blockmap`);
-	return {
-		version,
-		mac,
-		win,
-		linux,
-		files: [mac.dmg, mac.zip, win.exe, linux.appImage, linux.deb, ...blockmaps, mac.feed, win.feed, linux.feed],
-	};
 }
 
 // ---------------------------------------------------------------------------
