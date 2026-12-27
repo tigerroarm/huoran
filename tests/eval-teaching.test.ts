@@ -13,6 +13,7 @@ import {
 	runScenario,
 	summarizeRecordMetrics,
 	validateBaseUrl,
+	validateScenarioDocument,
 } from "../scripts/eval-teaching.mjs";
 
 type Json = Record<string, any>;
@@ -29,6 +30,20 @@ function makeFakeProduct(
 		profile?: Json;
 		directDiagnosticOnTurn?: number;
 		directInterruptStopReason?: "aborted" | "error";
+		directStudyUi?: {
+			preset?: string;
+			initial?: number;
+			blocks?: Json[];
+			isError?: boolean;
+			detailsOk?: boolean;
+			withCall?: boolean;
+			withResult?: boolean;
+			assistantText?: string;
+			arguments?: Json;
+			resultToolCallId?: string;
+			onlyTurn?: number;
+		};
+		initialMessages?: Json[];
 	} = {},
 ) {
 	const mode = options.mode ?? "teach";
@@ -94,6 +109,9 @@ function makeFakeProduct(
 		const content = Array.isArray(images) && images.length ? [{ type: "text", text }, ...images] : text;
 		state.messages.push({ id: nextMessageId(), role: "user", content, timestamp: 1 });
 	};
+	for (const message of options.initialMessages ?? []) {
+		state.messages.push({ id: nextMessageId(), timestamp: 1, ...message });
+	}
 	const addAssistant = (text: string, extra: Json = {}) => {
 		const message = {
 			id: nextMessageId(),
@@ -249,6 +267,51 @@ function makeFakeProduct(
 					addTurn();
 					state.lastStreamText = "先确认一下基础。";
 					return Response.json({ ok: true });
+				}
+				if (options.directStudyUi && (options.directStudyUi.onlyTurn === undefined || options.directStudyUi.onlyTurn === state.directTurns)) {
+					const cfg = options.directStudyUi;
+					const callId = nextCallId();
+					const blocks = Array.isArray(cfg.blocks) ? cfg.blocks : [{
+						type: "explorer",
+						preset: cfg.preset ?? "ohms-law",
+						...(cfg.initial !== undefined ? { initial: cfg.initial } : {}),
+					}];
+					const content: Json[] = [];
+					if (typeof cfg.assistantText === "string") content.push({ type: "text", text: cfg.assistantText });
+					if (cfg.withCall !== false) {
+						content.push({
+							type: "toolCall",
+							id: callId,
+							name: "study_ui",
+							arguments: cfg.arguments ?? { title: "交互演示", blocks },
+						});
+					}
+					if (content.length > 0) {
+						state.messages.push({
+							id: nextMessageId(),
+							role: "assistant",
+							provider: model().provider,
+							model: model().id,
+							content,
+							stopReason: cfg.withCall !== false ? "toolUse" : "stop",
+							usage: {},
+							timestamp: 10,
+						});
+					}
+					if (cfg.withResult !== false) {
+						state.messages.push({
+							id: nextMessageId(),
+							role: "toolResult",
+							toolCallId: cfg.resultToolCallId ?? callId,
+							toolName: "study_ui",
+							content: [{ type: "text", text: cfg.isError ? "工具执行失败" : "已生成交互演示" }],
+							details: cfg.detailsOk === false
+								? { ok: false, blocks: [] }
+								: { version: 1, title: "交互演示", layout: "focus", blocks },
+							isError: cfg.isError === true,
+							timestamp: 11,
+						});
+					}
 				}
 				if (mode === "direct-interrupt" && !state.interruptedOnce) {
 					state.interruptedOnce = true;
@@ -433,8 +496,8 @@ function checksById(report: Json) {
 }
 
 describe("eval-teaching 场景样例与 CLI 约束", () => {
-	test("恰好 14 个场景、rubric 可复核、模糊图片 fixture 是有效 PNG", () => {
-		assert.equal(doc.scenarios.length, 14);
+	test("恰好 18 个场景、rubric 可复核、模糊图片 fixture 是有效 PNG", () => {
+		assert.equal(doc.scenarios.length, 18);
 		assert.deepEqual(
 			(doc.scenarios as Json[]).map((scenario) => scenario.id),
 			[
@@ -452,8 +515,21 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 				"insufficient-balance",
 				"switch-model",
 				"offline",
+				"corner-velocity",
+				"ohm-zero",
+				"binary-boundary",
+				"hint-code",
 			],
 		);
+		for (const id of ["corner-velocity", "ohm-zero", "binary-boundary", "hint-code"]) {
+			const scenario = findScenario(doc, id) as Json;
+			assert.equal(scenario.execution, "online");
+			assert.equal(scenario.mode, "teach");
+		}
+		assert.deepEqual(findScenario(doc, "ohm-zero").direct.expectedExplorer, { preset: "ohms-law", initial: 0 });
+		assert.deepEqual(findScenario(doc, "binary-boundary").direct.expectedExplorer, { preset: "binary-search" });
+		assert.equal("expectedExplorer" in findScenario(doc, "corner-velocity").direct, false);
+		assert.equal("expectedExplorer" in findScenario(doc, "hint-code").direct, false);
 		for (const scenario of doc.scenarios as Json[]) {
 			assert.ok(scenario.rubric.dimensions.length > 0, `${scenario.id} needs rubric dimensions`);
 			assert.ok(scenario.rubric.manualChecks.length > 0, `${scenario.id} needs manual checks`);
@@ -471,7 +547,7 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 		const root = path.resolve(import.meta.dirname, "..");
 		const listed = spawnSync(process.execPath, [path.join(root, "scripts", "eval-teaching.mjs")], { cwd: root, encoding: "utf8" });
 		assert.equal(listed.status, 0);
-		assert.match(listed.stdout, /共 14 个/);
+		assert.match(listed.stdout, /共 18 个/);
 		assert.match(listed.stdout, /switch-model/);
 		assert.equal(listed.stderr, "");
 
@@ -552,7 +628,36 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 		assert.equal(helped.exitCode, 0);
 		assert.match(stdout, /--direct/);
 		assert.match(stdout, /--test-instance/);
+		assert.match(stdout, /列出 18 个场景/);
+		assert.equal(stdout.includes("14 个场景"), false);
 		assert.equal(stderr, "");
+	});
+
+	test("direct.expectedExplorer 配置校验只接受 preset 与可选有限数字 initial", () => {
+		const makeDoc = (expected: unknown) => {
+			const clone = JSON.parse(JSON.stringify(doc)) as Json;
+			clone.scenarios[0].direct.expectedExplorer = expected;
+			return clone;
+		};
+		assert.doesNotThrow(() => validateScenarioDocument(makeDoc({ preset: "ohms-law", initial: 0 })));
+		assert.doesNotThrow(() => validateScenarioDocument(makeDoc({ preset: "binary-search" })));
+		for (const bad of [
+			"ohms-law",
+			[],
+			null,
+			{},
+			{ preset: "" },
+			{ preset: "  " },
+			{ preset: " ohms-law " },
+			{ preset: 123 },
+			{ preset: "ohms-law", initial: "0" },
+			{ preset: "ohms-law", initial: null },
+			{ preset: "ohms-law", initial: Number.NaN },
+			{ preset: "ohms-law", initial: Number.POSITIVE_INFINITY },
+			{ preset: "ohms-law", unexpected: true },
+		]) {
+			assert.throws(() => validateScenarioDocument(makeDoc(bad)), EvalConfigError, `should reject ${JSON.stringify(bad)}`);
+		}
 	});
 });
 
@@ -911,6 +1016,164 @@ describe("评测运行（纯数据假产品接口）", () => {
 		assert.equal(report.status, "ok", JSON.stringify(report.checks));
 		assert.equal(checksById(report).get("images_submitted")?.ok, true);
 		assert.equal(JSON.stringify(report.evidence).includes(doc.fixtures["blurry-image"].data), false);
+	});
+
+	test("新增探索场景课程模式可运行；--direct 以成功 study_ui 归一化结果匹配 expectedExplorer", async () => {
+		for (const id of ["corner-velocity", "ohm-zero", "binary-boundary", "hint-code"]) {
+			const courseFake = makeFakeProduct({ mode: "teach" });
+			const courseReport = await runScenarioAny({
+				doc,
+				scenario: findScenario(doc, id),
+				baseUrl: "http://127.0.0.1:4567",
+				fetchImpl: courseFake.fetchImpl,
+			});
+			assert.equal(courseReport.status, "ok", `${id}: ${JSON.stringify(courseReport.checks)}`);
+			const courseChecks = checksById(courseReport);
+			assert.equal(courseChecks.get("probe_concluded")?.ok, true, id);
+			assert.equal(courseChecks.get("teacher_plan_presented")?.ok, true, id);
+			assert.equal(courseChecks.has("direct_expected_explorer"), false, id);
+		}
+
+		for (const id of ["corner-velocity", "hint-code"]) {
+			const directFake = makeFakeProduct({ mode: "direct" });
+			const directReport = await runScenarioAny({
+				doc,
+				scenario: findScenario(doc, id),
+				baseUrl: "http://127.0.0.1:4567",
+				direct: true,
+				fetchImpl: directFake.fetchImpl,
+			});
+			assert.equal(directReport.status, "ok", `${id}: ${JSON.stringify(directReport.checks)}`);
+			assert.equal(checksById(directReport).has("direct_expected_explorer"), false, id);
+		}
+
+		const ohmFake = makeFakeProduct({
+			mode: "direct",
+			directStudyUi: { preset: "ohms-law", initial: 0, assistantText: "已生成 ohms-law 实验，初始电压 0 V。" },
+		});
+		const ohmReport = await runScenarioAny({
+			doc,
+			scenario: findScenario(doc, "ohm-zero"),
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: ohmFake.fetchImpl,
+		});
+		assert.equal(ohmReport.status, "ok", JSON.stringify(ohmReport.checks));
+		const ohmCheck = checksById(ohmReport).get("direct_expected_explorer");
+		assert.equal(ohmCheck?.ok, true);
+		assert.match(ohmCheck?.detail ?? "", /preset=ohms-law、initial=0/);
+		assert.equal(ohmReport.evidence.direct?.expectedExplorer?.ok, true);
+		assert.equal(ohmReport.evidence.direct?.expectedExplorer?.matched?.initial, 0);
+
+		const binaryFake = makeFakeProduct({ mode: "direct", directStudyUi: { preset: "binary-search" } });
+		const binaryReport = await runScenarioAny({
+			doc,
+			scenario: findScenario(doc, "binary-boundary"),
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: binaryFake.fetchImpl,
+		});
+		assert.equal(binaryReport.status, "ok", JSON.stringify(binaryReport.checks));
+		const binaryCheck = checksById(binaryReport).get("direct_expected_explorer");
+		assert.equal(binaryCheck?.ok, true);
+		assert.match(binaryCheck?.detail ?? "", /preset=binary-search/);
+		assert.equal(binaryReport.evidence.direct?.expectedExplorer?.matched?.preset, "binary-search");
+	});
+
+	test("direct_expected_explorer 拒绝缺失、文字冒充、错误 preset/初值、失配 toolCallId 与失败调用", async () => {
+		const scenario = findScenario(doc, "ohm-zero");
+		const variants: Array<{ name: string; options: Parameters<typeof makeFakeProduct>[0]; expectedDetail?: RegExp }> = [
+			{ name: "缺少交互调用", options: { mode: "direct" }, expectedDetail: /未观察到成功/ },
+			{
+				name: "只有助手文字冒充",
+				options: {
+					mode: "direct",
+					directStudyUi: { assistantText: "已生成 ohms-law，initial=0", withCall: false, withResult: false },
+				},
+				expectedDetail: /未观察到成功/,
+			},
+			{
+				name: "有调用无结果",
+				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 0, withResult: false } },
+				expectedDetail: /未观察到成功/,
+			},
+			{
+				name: "错误 preset",
+				options: { mode: "direct", directStudyUi: { preset: "secant-tangent", initial: 0 } },
+				expectedDetail: /secant-tangent/,
+			},
+			{
+				name: "错误初值",
+				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 6 } },
+				expectedDetail: /initial=6/,
+			},
+			{
+				name: "toolCallId 失配",
+				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 0, resultToolCallId: "call_other" } },
+				expectedDetail: /未观察到成功/,
+			},
+			{
+				name: "工具失败 isError",
+				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 0, isError: true } },
+				expectedDetail: /未观察到成功/,
+			},
+			{
+				name: "工具失败 details.ok=false",
+				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 0, detailsOk: false } },
+				expectedDetail: /未观察到成功/,
+			},
+		];
+		for (const variant of variants) {
+			const fake = makeFakeProduct(variant.options);
+			const report = await runScenarioAny({
+				doc,
+				scenario,
+				baseUrl: "http://127.0.0.1:4567",
+				direct: true,
+				fetchImpl: fake.fetchImpl,
+			});
+			assert.equal(report.status, "attention", variant.name);
+			const check = checksById(report).get("direct_expected_explorer");
+			assert.equal(check?.ok, false, variant.name);
+			assert.match(check?.detail ?? "", variant.expectedDetail ?? /未匹配期望 explorer/, variant.name);
+		}
+	});
+
+	test("direct_expected_explorer 忽略本轮用户输入之前的无关历史成功结果", async () => {
+		const historicalCallId = "call_history_study_ui";
+		const fake = makeFakeProduct({
+			mode: "direct",
+			initialMessages: [
+				{ role: "user", content: "之前的问题" },
+				{
+					role: "assistant",
+					provider: "deepseek",
+					model: "deepseek-flash",
+					content: [{ type: "toolCall", id: historicalCallId, name: "study_ui", arguments: { blocks: [] } }],
+					stopReason: "toolUse",
+					usage: {},
+				},
+				{
+					role: "toolResult",
+					toolCallId: historicalCallId,
+					toolName: "study_ui",
+					content: [{ type: "text", text: "历史成功结果" }],
+					details: { version: 1, title: "历史实验", layout: "focus", blocks: [{ type: "explorer", preset: "ohms-law", initial: 0 }] },
+					isError: false,
+				},
+			],
+		});
+		const report = await runScenarioAny({
+			doc,
+			scenario: findScenario(doc, "ohm-zero"),
+			baseUrl: "http://127.0.0.1:4567",
+			direct: true,
+			fetchImpl: fake.fetchImpl,
+		});
+		assert.equal(report.status, "attention");
+		const check = checksById(report).get("direct_expected_explorer");
+		assert.equal(check?.ok, false);
+		assert.match(check?.detail ?? "", /未观察到成功/);
 	});
 });
 

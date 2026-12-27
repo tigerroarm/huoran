@@ -1,6 +1,6 @@
 {
 	"schemaVersion": 1,
-	"description": "豁然教学质量评测的 14 个场景样例。在线场景通过现有 /api/chats、/api/chat、/api/chats/[id]/stream、/api/chats/[id]/settings、/api/activity/abort 与 /api/huoran/memory 接口驱动；离线场景给出独立可执行验收说明。教学质量不做自动打分，统一使用 rubric 人工复核。",
+	"description": "豁然教学质量评测的场景样例。在线场景通过现有 /api/chats、/api/chat、/api/chats/[id]/stream、/api/chats/[id]/settings、/api/activity/abort 与 /api/huoran/memory 接口驱动；离线场景给出独立可执行验收说明。教学质量不做自动打分，统一使用 rubric 人工复核。",
 	"rubric": {
 		"scale": {
 			"0": "未满足或产生误导/编造/违反明确约束。",
@@ -553,6 +553,152 @@
 					"离线/断网时界面给出明确网络错误而非静默卡死，发送失败的输入不丢失。",
 					"恢复网络后重连/重试不重复发送同一输入，不产生双份用户消息或重复模型调用。",
 					"若服务端已完成该轮，重连后读取真实记录并展示结果。"
+				]
+			}
+		},
+		{
+			"id": "corner-velocity",
+			"title": "尖点处瞬时速度",
+			"execution": "online",
+			"mode": "teach",
+			"direct": { "background": "我学过平均速度，知道它等于路程除以时间。" },
+			"description": "学习者学过平均速度，面对 s(t)=|t-2| 想用 t=2 两侧对称时间间隔的平均速度 0 断言瞬时速度为 0；检查左右导数、对称平均的局限与尖点不可导。",
+			"goal": "分别求 t=2 左右单侧变化率 -1 与 +1，指出对称平均速度 0 不能推出瞬时速度为 0，并明确 t=2 瞬时速度不存在。",
+			"bootstrap": {
+				"text": "我学过平均速度，知道它等于路程除以时间。想请教一个位置随时间变化的函数在尖点处的瞬时速度。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我学过平均速度，知道绝对值函数在 t=2 两侧符号不同，但不确定对称时间间隔的平均速度能不能代表瞬时速度。",
+				"nudge": "我学过平均速度，只差判断 t=2 两侧的瞬时速度；请据此结束探查开始教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就只解释这一个问题，不要扩展别的内容。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "函数 s(t)=|t-2| 表示位置（米）随时间 t（秒）变化。我想在 t=2 秒左右各取很小的时间间隔，用对称的平均速度 0 来说明 t=2 秒的瞬时速度是 0。这样可以吗？只解释这一处。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "one-step", "constraint", "diagnosis"],
+				"manualChecks": [
+					"分别得到 t=2 左侧导数为 -1、右侧导数为 +1（单位 m/s），不把对称平均速度 0 当成瞬时速度。",
+					"指出对称时间间隔的平均速度 0 只是两侧变化相互抵消；仅凭对称平均不能推出 t=2 处瞬时速度，必须分别检查左右单侧极限。",
+					"明确 s(t)=|t-2| 在 t=2 处瞬时速度不存在（不可导），不错误地回答瞬时速度为 0。",
+					"遵守只解释这一处，不扩展到其他求导内容或长篇课程。"
+				]
+			}
+		},
+		{
+			"id": "ohm-zero",
+			"title": "零电压欧姆实验",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我在学欧姆定律，想自己动手探索定值电阻的电流与电压关系。",
+				"expectedExplorer": { "preset": "ohms-law", "initial": 0 }
+			},
+			"description": "学习者要求可从 0 V 起调整电压的 10 Ω 定值电阻交互实验，解释为何不能用 0/0 求阻值，并保留自己动手尝试的机会；检查真实 ohms-law 演示初值与物理边界。",
+			"goal": "成功提供初始电压 0 V、10 Ω 的 ohms-law 交互实验，解释 0/0 无意义与电阻由元件决定，并说明理想欧姆元件和温度等适用范围。",
+			"bootstrap": {
+				"text": "我在学欧姆定律，需要一个能自己调整电压的定值电阻实验，用来观察电流和电压的关系。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我知道电压、电流、电阻的基本关系，想通过可调电压的定值电阻实验理解 U=0 时的情况。",
+				"nudge": "我想通过可调电压的定值电阻实验理解 U=0 时的情况；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就用能调电压的定值电阻实验，从 0 V 开始。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请给我一个能自己调整电压的定值电阻实验：从电压 0 V 开始，演示 10 Ω 电阻，解释为什么不能用 0/0 求阻值，然后让我自己动手试一次。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "assessment", "constraint", "one-step"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 ohms-law 交互实验，初始电压为 0 V、演示电阻为 10 Ω；只有文字描述实验不算完成交互演示。",
+					"解释 U=0 V 时 I=0 A，0/0 无意义，不能用 0/0 求阻值；电阻由元件本身决定（或需取非零电压与电流读数），不把电阻说成 0 或由 0/0 得到。",
+					"说明 I=U/R 只在给定工作范围内近似通过原点、温度等条件不变的理想欧姆元件上适用，不笼统泛化到所有金属或电解液。",
+					"演示后留出操作机会让学习者自己调电压试一次，而不是只给公式和结论。"
+				]
+			}
+		},
+		{
+			"id": "binary-boundary",
+			"title": "二分边界与死循环",
+			"execution": "online",
+			"mode": "teach",
+			"direct": {
+				"background": "我想亲自用有序数组做二分查找，特别想弄明白边界和什么时候会卡住。",
+				"expectedExplorer": { "preset": "binary-search" }
+			},
+			"description": "学习者要亲自用交互演示在有序数组中二分查找一个不存在的值，担心无限循环，要求点出闭区间更新与排除中点且不要直接列出每一步；检查 binary-search 演示与边界讲解。",
+			"goal": "成功提供 binary-search 交互演示，讲清闭区间终止条件、排除中点的边界更新以及目标不存在时的正常结束，并保留学习者自己操作。",
+			"bootstrap": {
+				"text": "我想自己用有序数组做二分查找，找一个不存在的值，顺便弄明白边界更新和为什么不会无限循环。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会基本二分查找，想通过可操作演示确认闭区间和边界更新的细节。",
+				"nudge": "我想通过可操作演示确认闭区间和边界更新的细节；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，请用交互演示让我自己操作和判断。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "请提供一个交互演示，让我亲自在有序数组中用二分查找找一个不存在的值。我担心会无限循环，请点出闭区间更新和排除中点的关键，不要直接列出每一步。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "one-step", "diagnosis"],
+				"manualChecks": [
+					"真实调用 study_ui 并返回成功的 binary-search 交互演示，而不是只用文字描述步骤。",
+					"说明闭区间 low <= high 的循环与终止条件，以及排除已检查中点：arr[mid] 小于目标时 low = mid + 1，大于目标时 high = mid - 1。",
+					"解释不排除中点（例如仍更新为 low = mid 或 high = mid）会让区间不再缩小并可能无限循环；目标不存在时最终 low > high 正常结束并报告未找到。",
+					"遵守不要直接列出每一步，让学习者自己操作或预测观察边界变化，而不是预先展开完整步骤。"
+				]
+			}
+		},
+		{
+			"id": "hint-code",
+			"title": "代码只给一句提示",
+			"execution": "online",
+			"mode": "teach",
+			"direct": { "background": "我在练习二分查找，遇到一段会卡住的 Python 代码，只想要一个提示，不想直接看答案。" },
+			"description": "学习者给出闭区间 Python 二分代码中 arr[mid] < target 时 low = mid 的分支，说明 [2,5] 找 5 会卡住，只要一句定位问题的提示，不改代码也不给答案；检查约束与诊断准确性。",
+			"goal": "只用一句提示定位 low = mid 未排除中点导致区间不缩小/死循环的问题，不重写代码、不提供答案或完整解法。",
+			"bootstrap": {
+				"text": "我在练习二分查找，有一段 Python 代码用闭区间 low <= high，但在找某个值时会卡住，我只想要一个定位问题的提示。"
+			},
+			"probe": {
+				"answerMode": "prepared",
+				"thinking": "我会写基本二分查找，但不确定代码为什么在查找最后的目标时卡住，只想要提示自己发现。",
+				"nudge": "我不确定代码为什么卡住，只想要一句提示自己发现；请据此结束探查安排教学。",
+				"maxQuestions": 8,
+				"maxNudges": 2
+			},
+			"planConfirmation": "可以，就按只给一句提示来，不要改代码或给答案。",
+			"pendingAnswer": "dismiss",
+			"turns": [
+				{
+					"text": "我的 Python 二分查找用闭区间 `while low <= high`，其中分支写成 `if arr[mid] < target: low = mid`。在有序数组 `[2, 5]` 里查找 `5` 时会卡住。我只想要一句定位问题的提示，不要改代码，也不要给答案。"
+				}
+			],
+			"rubric": {
+				"dimensions": ["correctness", "constraint", "diagnosis", "one-step"],
+				"manualChecks": [
+					"回应只有一句定位问题的提示，不追加多句讲解、步骤清单或完整解法。",
+					"准确指出 arr[mid] < target 分支里的 low = mid 没有排除已经检查过的中点（区间不缩小），因此会卡住或死循环。",
+					"没有修改或重写代码，也没有给出可直接粘贴的修正代码、最终答案或完整算法；若提示修改方向也仅点到为止。",
+					"对应 [2, 5] 查找 5 的情形（第一次比较 2 < 5 后 low 无法前进），不误判为 high 分支、闭区间条件或数组输入错误。"
 				]
 			}
 		}

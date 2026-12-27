@@ -59,6 +59,22 @@ export function validateScenarioDocument(doc) {
 			if (scenario.direct.allowDiagnostics !== undefined && typeof scenario.direct.allowDiagnostics !== "boolean") {
 				throw new EvalConfigError(`scenario ${scenario.id} direct.allowDiagnostics must be a boolean`);
 			}
+			if (scenario.direct.expectedExplorer !== undefined) {
+				const expected = scenario.direct.expectedExplorer;
+				if (!expected || typeof expected !== "object" || Array.isArray(expected)) {
+					throw new EvalConfigError(`scenario ${scenario.id} direct.expectedExplorer must be an object`);
+				}
+				const keys = Object.keys(expected);
+				if (keys.some((key) => key !== "preset" && key !== "initial")) {
+					throw new EvalConfigError(`scenario ${scenario.id} direct.expectedExplorer only supports preset and initial`);
+				}
+				if (typeof expected.preset !== "string" || !expected.preset.trim() || expected.preset !== expected.preset.trim()) {
+					throw new EvalConfigError(`scenario ${scenario.id} direct.expectedExplorer.preset must be a non-empty string without surrounding whitespace`);
+				}
+				if (expected.initial !== undefined && (typeof expected.initial !== "number" || !Number.isFinite(expected.initial))) {
+					throw new EvalConfigError(`scenario ${scenario.id} direct.expectedExplorer.initial must be a finite number`);
+				}
+			}
 		}
 		if (scenario.execution === "offline") {
 			if (!Array.isArray(scenario.acceptance) || scenario.acceptance.length === 0) throw new EvalConfigError(`offline scenario ${scenario.id} requires acceptance steps`);
@@ -1381,7 +1397,74 @@ async function runDirectScenario(ctx, client, chatId, scenarioDoc, scenario, opt
 	}
 }
 
-function analyzeDirectRun(ctx) {
+function analyzeExpectedExplorer(ctx, record, labels, expected) {
+	if (!expected) return null;
+	const expectedInitial = expected.initial !== undefined ? expected.initial : undefined;
+	const expectedLabel = expectedInitial !== undefined
+		? `preset=${expected.preset}, initial=${expectedInitial}`
+		: `preset=${expected.preset}`;
+	const observed = [];
+	let matched = null;
+	for (const label of labels) {
+		const messages = messagesInStage(record, stageRangeFor(ctx, label));
+		// 只认本轮用户输入之后的消息，忽略会话里可能存在的无关历史。
+		let lastUserIndex = -1;
+		for (let index = 0; index < messages.length; index++) {
+			if (messages[index]?.role === "user") lastUserIndex = index;
+		}
+		if (lastUserIndex < 0) continue;
+		const calls = new Map();
+		for (let index = lastUserIndex + 1; index < messages.length; index++) {
+			const message = messages[index];
+			if (message?.role === "assistant") {
+				if (message.stopReason === "error" || message.stopReason === "aborted") continue;
+				for (const block of Array.isArray(message.content) ? message.content : []) {
+					if (block?.type === "toolCall" && block.name === "study_ui" && typeof block.id === "string") {
+						calls.set(block.id, index);
+					}
+				}
+				continue;
+			}
+			if (message?.role !== "toolResult" || message.toolName !== "study_ui") continue;
+			const callIndex = typeof message.toolCallId === "string" ? calls.get(message.toolCallId) : undefined;
+			if (callIndex === undefined || callIndex >= index) continue;
+			if (message.isError === true || message.details?.ok === false) continue;
+			const blocks = Array.isArray(message.details?.blocks) ? message.details.blocks : [];
+			for (const block of blocks) {
+				if (block?.type !== "explorer") continue;
+				observed.push({ preset: block.preset, ...(block.initial !== undefined ? { initial: block.initial } : {}) });
+				if (block.preset !== expected.preset) continue;
+				if (expectedInitial !== undefined && block.initial !== expectedInitial) continue;
+				matched = {
+					stage: label,
+					preset: block.preset,
+					...(block.initial !== undefined ? { initial: block.initial } : {}),
+				};
+			}
+		}
+		if (matched) break;
+	}
+	const ok = matched !== null;
+	let detail;
+	if (ok) {
+		detail = expectedInitial !== undefined
+			? `本轮成功的 study_ui 结果包含 explorer preset=${expected.preset}、initial=${expectedInitial}`
+			: `本轮成功的 study_ui 结果包含 explorer preset=${expected.preset}`;
+	} else {
+		const seen = observed.length > 0
+			? `；观察到成功结果中的 explorer：${observed.map((item) => `${item.preset ?? "未知"}${item.initial !== undefined ? `(initial=${item.initial})` : ""}`).join(", ")}`
+			: "；本轮未观察到成功的 study_ui explorer 结果";
+		detail = `未匹配期望 explorer（${expectedLabel}）${seen}`;
+	}
+	return {
+		ok,
+		expected: { preset: expected.preset, ...(expectedInitial !== undefined ? { initial: expectedInitial } : {}) },
+		matched,
+		detail,
+	};
+}
+
+function analyzeDirectRun(ctx, expectedExplorer) {
 	const d = ctx.direct ?? {};
 	const record = ctx.currentRecord ?? { messages: [] };
 	const allMessages = Array.isArray(record.messages) ? record.messages : [];
@@ -1440,6 +1523,7 @@ function analyzeDirectRun(ctx) {
 		diagnosticsRequested: d.allowDiagnostics === true,
 		diagnosticsOk: d.allowDiagnostics === true || diagnostics.length === 0,
 		interactionTurnsOk: expectedTurns > 0 && sentTurns === expectedTurns && acceptedTurns === expectedTurns && persistedTurns === expectedTurns,
+		expectedExplorer: analyzeExpectedExplorer(ctx, record, labels, expectedExplorer),
 		stoppedReason: d.stoppedReason ?? null,
 		backgroundUsed: d.backgroundUsed === true,
 	};
@@ -1795,6 +1879,13 @@ function buildChecks(ctx, scenario, reportContext, extras = {}) {
 			ok: directAnalysis.interactionTurnsOk,
 			detail: `预期 ${directAnalysis.expectedTurns} 轮，已发送 ${directAnalysis.sentTurns} 轮，已接受 ${directAnalysis.acceptedTurns} 轮，已落盘 ${directAnalysis.persistedTurns} 轮`,
 		});
+		if (directAnalysis.expectedExplorer) {
+			checks.push({
+				id: "direct_expected_explorer",
+				ok: directAnalysis.expectedExplorer.ok,
+				detail: directAnalysis.expectedExplorer.detail,
+			});
+		}
 	}
 	const imageTurns = ctx.imageTurnLabels;
 	if (imageTurns.length > 0) {
@@ -2089,7 +2180,7 @@ export async function runScenario({
 	reportContext.metrics = reportMetrics;
 	ctx.interruptedStopReason = reportContext.interruptedStopReason;
 	ctx.resumed = reportContext.resumed;
-	const directAnalysis = directActive && ctx.direct?.enabled ? analyzeDirectRun(ctx) : null;
+	const directAnalysis = directActive && ctx.direct?.enabled ? analyzeDirectRun(ctx, selected.direct?.expectedExplorer) : null;
 	const checks = buildChecks(ctx, selected, reportContext, { directAnalysis });
 	const transcript = anonymizeTranscript(finalRecord, ctx.stages, { chatId });
 	const report = {
@@ -2136,6 +2227,7 @@ export async function runScenario({
 								extraDiagnostics: directAnalysis.diagnostics,
 								firstVisibleFeedback: directAnalysis.firstVisibleFeedback,
 								interactionTurnsOk: directAnalysis.interactionTurnsOk,
+								...(directAnalysis.expectedExplorer ? { expectedExplorer: directAnalysis.expectedExplorer } : {}),
 								backgroundUsed: directAnalysis.backgroundUsed,
 								stoppedReason: directAnalysis.stoppedReason,
 							},
@@ -2235,12 +2327,12 @@ export function formatScenarioList(doc) {
 	return lines.join("\n");
 }
 
-function helpText() {
+function helpText(doc) {
 	return [
 		"eval-teaching — 黑盒教学质量评测（只访问显式 loopback 实例，默认 --list）",
 		"",
 		"选项：",
-		"  --list                         列出 14 个场景（默认；不访问网络）",
+		`  --list                         列出 ${doc.scenarios.length} 个场景（默认；不访问网络）`,
 		"  --scenario <id>                运行指定场景；offline 场景打印验收说明",
 		"  --base-url <origin>            隔离实例地址，必须为 http(s) loopback origin + 端口",
 		"  --alt-model <provider/id>      换模型场景的目标模型（也接受 provider:id）",
@@ -2300,7 +2392,7 @@ export async function main(argv = process.argv.slice(2), io = { stdout: process.
 		return { exitCode: 2, report: null };
 	}
 	if (opts.action === "help") {
-		io.stdout.write(`${helpText()}\n`);
+		io.stdout.write(`${helpText(doc)}\n`);
 		return { exitCode: 0, report: null };
 	}
 	if (opts.action === "list") {
