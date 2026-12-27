@@ -101,6 +101,39 @@ describe("study_ui explorer block", () => {
 		assert.equal(spec.blocks[5]?.preset, "quadratic-parabola");
 	});
 
+	it("uses the real time, dimension and binary search controls regardless of model-supplied bounds", () => {
+		for (const [preset, initial, expected] of [
+			["flux-induction", 0.04, [0, 6.28, 0.04, 0.04]],
+			["flux-induction", 1.03, [0, 6.28, 0.04, 1.04]],
+			["flux-induction", 60, [0, 6.28, 0.04, 6.28]],
+			["attention-weights", 0, [1, 512, 1, 1]],
+			["attention-weights", 16.8, [1, 512, 1, 17]],
+			["attention-weights", 1024, [1, 512, 1, 512]],
+			["binary-search", 5, [0, 7, 1, 0]],
+		] as const) {
+			const spec = normalizeStudyUi({ blocks: [{ type: "explorer", preset, min: 9, max: 80, step: 5, initial }] });
+			const block = spec.blocks[0]!;
+			assert.deepEqual([block.min, block.max, block.step, block.initial], expected);
+			assert.deepEqual(normalizeStudyUi(spec).blocks, spec.blocks);
+		}
+	});
+
+	it("keeps the secant endpoint visible and all restored values on the same slider grid", () => {
+		for (const [min, max, step, initial, expected] of [
+			[0.1, 20, 0.05, 15, [0.1, 1.5, 0.05, 1.5]],
+			[20, 20, 0, 0, [0.05, 1.5, 0.05, 0.05]],
+			[1.49, 1.5, 0.05, 1.5, [1.49, 1.5, 0.01, 1.5]],
+			[0.2, 1.4, 0.3, 0.65, [0.2, 1.4, 0.3, 0.8]],
+			[0.1, 1.5, 0.25, 1.5, [0.1, 1.35, 0.25, 1.35]],
+			[0.05, 0.051, 1e-15, Number.NaN, [0.05, 1.5, 0.05, 0.6]],
+		] as const) {
+			const spec = normalizeStudyUi({ blocks: [{ type: "explorer", preset: "secant-tangent", min, max, step, initial }] });
+			const block = spec.blocks[0]!;
+			assert.deepEqual([block.min, block.max, block.step, block.initial], expected);
+			assert.deepEqual(normalizeStudyUi(spec).blocks, spec.blocks);
+		}
+	});
+
 	it("matches the fixed parabola coefficient controls, including the constant-function boundary", () => {
 		for (const [initial, expected] of [
 			[undefined, 1], [Number.NaN, 1], [0, 0], [-0.05, 0], [0.05, 0.1], [-0.15, -0.1],
