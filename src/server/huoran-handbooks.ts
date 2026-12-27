@@ -52,6 +52,7 @@ export interface HandbookGenerationOptions {
 
 const FAILURE_MESSAGES: Record<HandbookFailureCode, string> = {
 	model_unconfigured: "还没有配置可用的文字模型，请先在设置中连接模型后重试。",
+	model_unavailable: MODEL_FAILURE_MESSAGES.model_unavailable,
 	cancelled: "已取消本次生成，已完成的章节仍然保留。",
 	timeout: "模型响应超时，已完成的章节仍然保留，请重试。",
 	auth: MODEL_FAILURE_MESSAGES.auth,
@@ -66,6 +67,7 @@ const FAILURE_MESSAGES: Record<HandbookFailureCode, string> = {
 
 const FAILURE_RETRYABLE: Record<HandbookFailureCode, boolean> = {
 	model_unconfigured: false,
+	model_unavailable: false,
 	cancelled: true,
 	timeout: true,
 	auth: false,

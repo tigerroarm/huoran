@@ -137,8 +137,8 @@ function responseFor(code: LearningConnectionErrorCode, error = ERROR_MESSAGES[c
 	return Response.json({ ok: false, code, error }, { status, headers: NO_STORE_HEADERS });
 }
 
-function failure(code: LearningConnectionErrorCode): HandshakeResult {
-	return { ok: false, code, error: ERROR_MESSAGES[code] };
+function failure(code: LearningConnectionErrorCode, error = ERROR_MESSAGES[code]): HandshakeResult {
+	return { ok: false, code, error };
 }
 
 function resolveDeps(overrides: LearningConnectionDeps): ResolvedDeps {
@@ -202,10 +202,10 @@ function classifyError(error: unknown, status?: number): HandshakeResult {
 		case "network": return failure("network_error");
 		case "timeout": return failure("timeout");
 		case "model_unconfigured": return failure("not_configured");
+		case "model_unavailable": return failure("model_unavailable", MODEL_FAILURE_MESSAGES.model_unavailable);
 		case "too_large": return failure("model_unavailable");
 	}
-	if (status === 404) return failure("model_unavailable");
-	if (status !== undefined && status >= 500) return failure("network_error");
+	if (status !== undefined && status >= 500) return failure("network_error", MODEL_FAILURE_MESSAGES.provider_error);
 	const text = rawErrorText(error).toLowerCase();
 	if (/no api key|not configured|missing[\s\S]{0,30}(api )?key|api key[\s\S]{0,30}missing/.test(text)) return failure("not_configured");
 	if (text.includes("gousagelimiterror") || /insufficient[_\s-]?quota|insufficient[_\s-]?balance|insufficient[_\s-]?credit|credit balance|out of credits|payment required|\bbilling\b|\b402\b|余额|欠费/.test(text)) return failure("insufficient_balance");

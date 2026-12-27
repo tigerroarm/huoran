@@ -49,6 +49,7 @@ export type HandbookStatus = "outline" | "writing" | "ready" | "failed";
 
 export type HandbookFailureCode =
 	| "model_unconfigured"
+	| "model_unavailable"
 	| "cancelled"
 	| "timeout"
 	| "auth"
