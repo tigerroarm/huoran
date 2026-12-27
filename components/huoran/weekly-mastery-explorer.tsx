@@ -43,21 +43,15 @@ function isNonNegativeInteger(value: unknown): value is number {
 	return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-function parseOptionalTimestamp(
-	record: Record<string, unknown>,
-	key: "independentAt" | "variantAt" | "dueAt",
-): { ok: true; value?: number } | { ok: false } {
-	if (!(key in record) || record[key] === undefined) return { ok: true };
-	const value = record[key];
-	if (
-		typeof value !== "number"
-		|| !Number.isFinite(value)
-		|| value < 0
-		|| Number.isNaN(new Date(value).getTime())
-	) {
-		return { ok: false };
-	}
-	return { ok: true, value };
+function isTimestamp(value: unknown): value is number {
+	return typeof value === "number"
+		&& Number.isFinite(value)
+		&& value >= 0
+		&& !Number.isNaN(new Date(value).getTime());
+}
+
+function isOptionalTimestamp(value: unknown): value is number | undefined {
+	return value === undefined || isTimestamp(value);
 }
 
 /** 严格校验服务端 7 天新增掌握契约；坏字段整体拒绝，绝不用空值或 0 补齐。 */
@@ -66,12 +60,7 @@ export function parseWeeklyMasteryReport(raw: unknown): WeeklyMasteryReport | nu
 	const { date, from, total, nextOffset, items } = raw;
 	if (!isCalendarDate(date) || !isCalendarDate(from)) return null;
 	if (!isNonNegativeInteger(total)) return null;
-	if (
-		nextOffset !== null
-		&& !isNonNegativeInteger(nextOffset)
-	) {
-		return null;
-	}
+	if (nextOffset !== null && !isNonNegativeInteger(nextOffset)) return null;
 	if (!Array.isArray(items)) return null;
 	const parsedItems: WeeklyMasteryItem[] = [];
 	for (const entry of items) {
@@ -85,6 +74,9 @@ export function parseWeeklyMasteryReport(raw: unknown): WeeklyMasteryReport | nu
 			stage,
 			activeErrors,
 			firstMasteredAt,
+			independentAt,
+			variantAt,
+			dueAt,
 		} = entry;
 		if (
 			typeof topicId !== "string"
@@ -99,17 +91,13 @@ export function parseWeeklyMasteryReport(raw: unknown): WeeklyMasteryReport | nu
 			|| typeof stage !== "string"
 			|| !LEARNING_STAGES.has(stage)
 			|| !isNonNegativeInteger(activeErrors)
-			|| typeof firstMasteredAt !== "number"
-			|| !Number.isFinite(firstMasteredAt)
-			|| firstMasteredAt < 0
-			|| Number.isNaN(new Date(firstMasteredAt).getTime())
+			|| !isTimestamp(firstMasteredAt)
+			|| !isOptionalTimestamp(independentAt)
+			|| !isOptionalTimestamp(variantAt)
+			|| !isOptionalTimestamp(dueAt)
 		) {
 			return null;
 		}
-		const independentAt = parseOptionalTimestamp(entry, "independentAt");
-		const variantAt = parseOptionalTimestamp(entry, "variantAt");
-		const dueAt = parseOptionalTimestamp(entry, "dueAt");
-		if (!independentAt.ok || !variantAt.ok || !dueAt.ok) return null;
 		const item: WeeklyMasteryItem = {
 			topicId,
 			topicTitle,
@@ -120,9 +108,9 @@ export function parseWeeklyMasteryReport(raw: unknown): WeeklyMasteryReport | nu
 			activeErrors,
 			firstMasteredAt,
 		};
-		if (independentAt.value !== undefined) item.independentAt = independentAt.value;
-		if (variantAt.value !== undefined) item.variantAt = variantAt.value;
-		if (dueAt.value !== undefined) item.dueAt = dueAt.value;
+		if (independentAt !== undefined) item.independentAt = independentAt;
+		if (variantAt !== undefined) item.variantAt = variantAt;
+		if (dueAt !== undefined) item.dueAt = dueAt;
 		parsedItems.push(item);
 	}
 	return {
@@ -233,8 +221,7 @@ export async function fetchWeeklyMasteryPage(
 		if (signal?.aborted) return { ok: false, kind: "aborted" };
 		if (timedOut) return { ok: false, kind: "timeout" };
 		const report = parseWeeklyMasteryReport(raw);
-		if (!report) return { ok: false, kind: "invalid" };
-		return { ok: true, report };
+		return report ? { ok: true, report } : { ok: false, kind: "invalid" };
 	} catch (error) {
 		if (signal?.aborted) return { ok: false, kind: "aborted" };
 		if (timedOut || isAbortLike(error)) return { ok: false, kind: "timeout" };
@@ -305,7 +292,7 @@ export function formatWeeklyMasteryTimestamp(ms: number, timeZone?: string | nul
 	return `${year}-${month}-${day} ${hour}:${minute}`;
 }
 
-/** 7 天新增掌握的计入条件：0 值时用不占空间的 title 与读屏说明保留口径。 */
+/** 7 天新增掌握的计入条件：0 值时可在原地展开，不请求明细接口。 */
 export const WEEKLY_MASTERY_CRITERIA_TEXT =
 	"先独立答对，再通过变式，并在至少 7 天后延迟复习首次通过；缺失的证据不计入。";
 
@@ -333,10 +320,87 @@ function initialLoadingState(timeZone: string | null = null): ExplorerState {
 	};
 }
 
+function errorState(timeZone: string | null, error: string): ExplorerState {
+	return { ...initialLoadingState(timeZone), status: "error", error };
+}
+
+function WeeklyMasteryErrorRow({
+	testId,
+	message,
+	retryTestId,
+	retryDisabled = false,
+	onRetry,
+}: {
+	testId: string;
+	message: string;
+	retryTestId: string;
+	retryDisabled?: boolean;
+	onRetry: () => void;
+}) {
+	return (
+		<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+			<p role="alert" data-testid={testId} className="min-w-0 font-ui text-xs text-[var(--semantic-stuck)]">
+				{message}
+			</p>
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				data-testid={retryTestId}
+				disabled={retryDisabled}
+				onClick={onRetry}
+				className="min-h-11 sm:min-h-8"
+			>
+				<RefreshCwIcon className="size-3.5" aria-hidden="true" />
+				重试
+			</Button>
+		</div>
+	);
+}
+
 export interface WeeklyMasteryToggleProps {
 	open: boolean;
 	onToggle: () => void;
 	controlsId?: string;
+}
+
+function MasteryDisclosureButton({
+	open,
+	onToggle,
+	controlsId,
+	testId,
+	collapsedLabel,
+	expandedLabel,
+	ariaLabel,
+}: {
+	open: boolean;
+	onToggle: () => void;
+	controlsId: string;
+	testId: string;
+	collapsedLabel: string;
+	expandedLabel: string;
+	ariaLabel: string;
+}) {
+	return (
+		<Button
+			type="button"
+			variant="ghost"
+			size="sm"
+			data-testid={testId}
+			aria-expanded={open}
+			aria-controls={controlsId}
+			aria-label={ariaLabel}
+			onClick={onToggle}
+			className="min-h-11 px-2 text-xs text-[var(--text-secondary)] sm:min-h-7"
+		>
+			{open ? (
+				<ChevronUpIcon className="size-3.5" aria-hidden="true" />
+			) : (
+				<ChevronDownIcon className="size-3.5" aria-hidden="true" />
+			)}
+			<span>{open ? expandedLabel : collapsedLabel}</span>
+		</Button>
+	);
 }
 
 /** 紧贴「7 天新增掌握」数字的可发现展开/收起按钮；移动端保持 44px 触控高度。 */
@@ -346,24 +410,34 @@ export function WeeklyMasteryToggle({
 	controlsId = WEEKLY_MASTERY_PANEL_ID,
 }: WeeklyMasteryToggleProps) {
 	return (
-		<Button
-			type="button"
-			variant="ghost"
-			size="sm"
-			data-testid="weekly-mastery-toggle"
-			aria-expanded={open}
-			aria-controls={controlsId}
-			aria-label={open ? "收起 7 天新增掌握明细" : "展开 7 天新增掌握明细"}
-			onClick={onToggle}
-			className="min-h-11 px-2 text-xs text-[var(--text-secondary)] sm:min-h-7"
-		>
-			{open ? (
-				<ChevronUpIcon className="size-3.5" aria-hidden="true" />
-			) : (
-				<ChevronDownIcon className="size-3.5" aria-hidden="true" />
-			)}
-			<span>{open ? "收起明细" : "展开明细"}</span>
-		</Button>
+		<MasteryDisclosureButton
+			open={open}
+			onToggle={onToggle}
+			controlsId={controlsId}
+			testId="weekly-mastery-toggle"
+			collapsedLabel="展开明细"
+			expandedLabel="收起明细"
+			ariaLabel={open ? "收起 7 天新增掌握明细" : "展开 7 天新增掌握明细"}
+		/>
+	);
+}
+
+/** 0 值时只解释达成条件：原生按钮支持键盘展开，移动端 44px 触控，不触发接口请求。 */
+export function WeeklyMasteryZeroHelpToggle({
+	open,
+	onToggle,
+	controlsId = WEEKLY_MASTERY_ZERO_HELP_ID,
+}: WeeklyMasteryToggleProps) {
+	return (
+		<MasteryDisclosureButton
+			open={open}
+			onToggle={onToggle}
+			controlsId={controlsId}
+			testId="weekly-mastery-zero-help-toggle"
+			collapsedLabel="如何达到掌握"
+			expandedLabel="收起说明"
+			ariaLabel={open ? "收起如何达到掌握条件" : "展开如何达到掌握条件"}
+		/>
 	);
 }
 
@@ -430,16 +504,7 @@ export function WeeklyMasteryExplorer({
 			moreAbortRef.current?.abort();
 			initialAbortRef.current = null;
 			moreAbortRef.current = null;
-			setState({
-				status: "error",
-				report: null,
-				items: [],
-				currentOffset: 0,
-				timeZone: null,
-				error: "正在确认当前考试课程，暂时无法读取掌握明细。",
-				loadingMore: false,
-				moreError: null,
-			});
+			setState(errorState(null, "正在确认当前考试课程，暂时无法读取掌握明细。"));
 			return;
 		}
 
@@ -449,14 +514,14 @@ export function WeeklyMasteryExplorer({
 		const controller = new AbortController();
 		initialAbortRef.current = controller;
 		const timeZone = detectLocalTimeZone();
-		const url = buildWeeklyMasteryUrl({
-			timeZone,
-			courseId: requestCourseId,
-			offset: 0,
-			limit: WEEKLY_MASTERY_PAGE_LIMIT,
-		});
 		setState(initialLoadingState(timeZone));
 		void (async () => {
+			const url = buildWeeklyMasteryUrl({
+				timeZone,
+				courseId: requestCourseId,
+				offset: 0,
+				limit: WEEKLY_MASTERY_PAGE_LIMIT,
+			});
 			const result = await fetchWeeklyMasteryPage(url, {
 				signal: controller.signal,
 				timeoutMs,
@@ -470,29 +535,11 @@ export function WeeklyMasteryExplorer({
 			}
 			if (!result.ok) {
 				if (result.kind === "aborted") return;
-				setState({
-					status: "error",
-					report: null,
-					items: [],
-					currentOffset: 0,
-					timeZone,
-					error: describeWeeklyMasteryRequestError(result),
-					loadingMore: false,
-					moreError: null,
-				});
+				setState(errorState(timeZone, describeWeeklyMasteryRequestError(result)));
 				return;
 			}
 			if (!weeklyMasteryReportMatchesCourse(result.report, requestCourseId)) {
-				setState({
-					status: "error",
-					report: null,
-					items: [],
-					currentOffset: 0,
-					timeZone,
-					error: "返回的掌握明细不属于当前考试课程，已拒绝显示，请重试。",
-					loadingMore: false,
-					moreError: null,
-				});
+				setState(errorState(timeZone, "返回的掌握明细不属于当前考试课程，已拒绝显示，请重试。"));
 				return;
 			}
 			setState({
@@ -538,13 +585,12 @@ export function WeeklyMasteryExplorer({
 		moreAbortRef.current?.abort();
 		moreAbortRef.current = controller;
 		setState((previous) => ({ ...previous, loadingMore: true, moreError: null }));
-		const url = buildWeeklyMasteryUrl({
+		const result = await fetchWeeklyMasteryPage(buildWeeklyMasteryUrl({
 			timeZone,
 			courseId: requestCourseId,
 			offset: nextOffset,
 			limit: WEEKLY_MASTERY_PAGE_LIMIT,
-		});
-		const result = await fetchWeeklyMasteryPage(url, {
+		}), {
 			signal: controller.signal,
 			timeoutMs,
 		});
@@ -656,27 +702,13 @@ export function WeeklyMasteryExplorer({
 				</div>
 			)}
 
-			{state.status === "error" && (
-				<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-					<p
-						role="alert"
-						data-testid="weekly-mastery-error"
-						className="min-w-0 font-ui text-xs text-[var(--semantic-stuck)]"
-					>
-						{state.error}
-					</p>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						data-testid="weekly-mastery-retry"
-						onClick={() => setRetryNonce((value) => value + 1)}
-						className="min-h-11 sm:min-h-8"
-					>
-						<RefreshCwIcon className="size-3.5" aria-hidden="true" />
-						重试
-					</Button>
-				</div>
+			{state.status === "error" && state.error && (
+				<WeeklyMasteryErrorRow
+					testId="weekly-mastery-error"
+					message={state.error}
+					retryTestId="weekly-mastery-retry"
+					onRetry={() => setRetryNonce((value) => value + 1)}
+				/>
 			)}
 
 			{state.status === "ready" && report && (
@@ -718,27 +750,13 @@ export function WeeklyMasteryExplorer({
 					)}
 
 					{state.moreError && (
-						<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-							<p
-								role="alert"
-								data-testid="weekly-mastery-more-error"
-								className="min-w-0 font-ui text-xs text-[var(--semantic-stuck)]"
-							>
-								{state.moreError}
-							</p>
-							<Button
-								type="button"
-								variant="outline"
-								size="sm"
-								data-testid="weekly-mastery-more-retry"
-								disabled={state.loadingMore}
-								onClick={() => void loadMore()}
-								className="min-h-11 sm:min-h-8"
-							>
-								<RefreshCwIcon className="size-3.5" aria-hidden="true" />
-								重试
-							</Button>
-						</div>
+						<WeeklyMasteryErrorRow
+							testId="weekly-mastery-more-error"
+							message={state.moreError}
+							retryTestId="weekly-mastery-more-retry"
+							retryDisabled={state.loadingMore}
+							onRetry={() => void loadMore()}
+						/>
 					)}
 
 					{canLoadMore && (
@@ -791,6 +809,12 @@ function WeeklyMasteryItemRow({
 	const dueText = item.dueAt !== undefined
 		? formatWeeklyMasteryTimestamp(item.dueAt, timeZone)
 		: "未记录";
+	const evidence = [
+		{ label: "独立答对：", value: independentText, missing: item.independentAt === undefined },
+		{ label: "变式通过：", value: variantText, missing: item.variantAt === undefined },
+		{ label: "至少 7 天后延迟复习首次通过：", value: masteredText, missing: false },
+		{ label: "下次复习：", value: dueText, missing: item.dueAt === undefined },
+	] as const;
 
 	return (
 		<li
@@ -832,32 +856,16 @@ function WeeklyMasteryItemRow({
 				)}
 			</p>
 
-			<dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 font-ui text-xs sm:grid-cols-2">
-				<div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-					<dt className="shrink-0 text-[var(--text-muted)]">独立答对：</dt>
-					<dd className={cn("min-w-0 break-words", item.independentAt === undefined ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]")}>
-						{independentText}
-					</dd>
-				</div>
-				<div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-					<dt className="shrink-0 text-[var(--text-muted)]">变式通过：</dt>
-					<dd className={cn("min-w-0 break-words", item.variantAt === undefined ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]")}>
-						{variantText}
-					</dd>
-				</div>
-				<div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-					<dt className="shrink-0 text-[var(--text-muted)]">至少 7 天后延迟复习首次通过：</dt>
-					<dd className="min-w-0 break-words text-[var(--text-secondary)]">
-						{masteredText}
-					</dd>
-				</div>
-				<div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
-					<dt className="shrink-0 text-[var(--text-muted)]">下次复习：</dt>
-					<dd className={cn("min-w-0 break-words", item.dueAt === undefined ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]")}>
-						{dueText}
-					</dd>
-				</div>
-			</dl>
+			<div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 font-ui text-xs sm:grid-cols-2">
+				{evidence.map((entry) => (
+					<dl key={entry.label} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
+						<dt className="shrink-0 text-[var(--text-muted)]">{entry.label}</dt>
+						<dd className={cn("min-w-0 break-words", entry.missing ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]")}>
+							{entry.value}
+						</dd>
+					</dl>
+				))}
+			</div>
 		</li>
 	);
 }

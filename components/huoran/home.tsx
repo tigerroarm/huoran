@@ -86,6 +86,7 @@ import {
 	WEEKLY_MASTERY_ZERO_HELP_ID,
 	WeeklyMasteryExplorer,
 	WeeklyMasteryToggle,
+	WeeklyMasteryZeroHelpToggle,
 } from "./weekly-mastery-explorer";
 import { useHomeComposerDraft } from "./home-composer-draft";
 import { buildMaterialUrl, SUPPORTED_MATERIAL_LABELS } from "./material-types";
@@ -1856,11 +1857,17 @@ function BottomStatsSection({
 	const masteryCourseId = scope === "exam" ? activeExamCourse?.id ?? null : null;
 	const masteryCourseTitle = scope === "exam" ? activeExamCourse?.title ?? null : null;
 	const showMasteryExplorer = hasMasteryCount && (scope !== "exam" || masteryCourseId !== null);
+	const showZeroMasteryHelp = stats !== null && stats.masteredWeek === 0;
 	const [masteryOpen, setMasteryOpen] = useState(false);
+	const [zeroHelpOpen, setZeroHelpOpen] = useState(false);
 
 	useEffect(() => {
 		if (!showMasteryExplorer) setMasteryOpen(false);
 	}, [showMasteryExplorer]);
+
+	useEffect(() => {
+		setZeroHelpOpen(false);
+	}, [scope, showZeroMasteryHelp]);
 
 	const metrics = [
 		{
@@ -1924,23 +1931,24 @@ function BottomStatsSection({
 						<RhythmChart days={dashboard.rhythm.days} />
 					</div>
 					<div className="sm:col-span-7">
-						<dl className="grid grid-cols-2 gap-x-4 gap-y-4">
+						<div className="grid grid-cols-2 gap-x-4 gap-y-4">
 							{metrics.map((metric) => {
 								const isMasteredWeek = metric.key === "masteredWeek";
-								const zeroMasteryHelp = isMasteredWeek && stats !== null && stats.masteredWeek === 0;
+								const zeroMasteryHelp = isMasteredWeek && showZeroMasteryHelp;
 								return (
-									<div key={metric.key}>
-										<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
-											{metric.label}
-										</dt>
-										<div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-											<dd
-												data-testid={metric.testId}
-												aria-describedby={zeroMasteryHelp ? WEEKLY_MASTERY_ZERO_HELP_ID : undefined}
-												className="lh-tabular font-mono text-xl font-semibold text-[var(--text-primary)]"
-											>
-												{metric.value}
-											</dd>
+									<div key={metric.key} className="min-w-0">
+										<div className="flex flex-wrap items-end gap-x-2 gap-y-1">
+											<dl className="min-w-0">
+												<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
+													{metric.label}
+												</dt>
+												<dd
+													data-testid={metric.testId}
+													className="lh-tabular mt-1 font-mono text-xl font-semibold text-[var(--text-primary)]"
+												>
+													{metric.value}
+												</dd>
+											</dl>
 											{isMasteredWeek && showMasteryExplorer && (
 												<WeeklyMasteryToggle
 													open={masteryOpen}
@@ -1948,31 +1956,43 @@ function BottomStatsSection({
 													controlsId={WEEKLY_MASTERY_PANEL_ID}
 												/>
 											)}
+											{zeroMasteryHelp && (
+												<WeeklyMasteryZeroHelpToggle
+													open={zeroHelpOpen}
+													onToggle={() => setZeroHelpOpen((value) => !value)}
+													controlsId={WEEKLY_MASTERY_ZERO_HELP_ID}
+												/>
+											)}
 										</div>
-										{zeroMasteryHelp && (
-											<span id={WEEKLY_MASTERY_ZERO_HELP_ID} className="sr-only">
-												7 天新增掌握为 0：{WEEKLY_MASTERY_CRITERIA_TEXT}
-											</span>
-										)}
 									</div>
 								);
 							})}
-						</dl>
+						</div>
 
-						<dl className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
-							<div className="flex items-baseline gap-1.5">
+						{showZeroMasteryHelp && (
+							<p
+								id={WEEKLY_MASTERY_ZERO_HELP_ID}
+								hidden={!zeroHelpOpen}
+								className="mt-3 font-ui text-xs text-[var(--text-muted)]"
+							>
+								7 天新增掌握为 0：{WEEKLY_MASTERY_CRITERIA_TEXT}
+							</p>
+						)}
+
+						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
+							<dl className="flex items-baseline gap-1.5">
 								<dt title="今天首次达到稳定掌握的知识点数。">今日新掌握</dt>
 								<dd data-testid="home-stat-mastered-today" className="lh-tabular font-mono text-[var(--text-primary)]">
 									{stats ? stats.masteredToday : "—"}
 								</dd>
-							</div>
-							<div className="flex items-baseline gap-1.5">
+							</dl>
+							<dl className="flex items-baseline gap-1.5">
 								<dt title="间隔至少 7 天的独立复习中答对的题数 / 已作答的题数。">延迟复习答对</dt>
 								<dd data-testid="home-stat-delayed" className="lh-tabular font-mono text-[var(--text-primary)]">
 									{stats ? `${stats.delayedCorrect} / ${stats.delayedTotal}` : "—"}
 								</dd>
-							</div>
-						</dl>
+							</dl>
+						</div>
 					</div>
 				</div>
 

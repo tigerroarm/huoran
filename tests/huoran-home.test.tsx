@@ -3033,9 +3033,36 @@ describe("weekly mastery explorer contracts and UI", () => {
 		});
 		assert.equal(invalid.ok, false);
 		if (!invalid.ok) assert.equal(invalid.kind, "invalid");
+
+		const httpError = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => Response.json({ error: "找不到这门课程。" }, { status: 404 })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.deepEqual(httpError, { ok: false, kind: "http", status: 404, message: "找不到这门课程。" });
+
+		const malformed = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => new Response("{bad", { headers: { "content-type": "application/json" } })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.equal(malformed.ok, false);
+		if (!malformed.ok) assert.equal(malformed.kind, "invalid");
+
+		const html = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => new Response("<html></html>", { headers: { "content-type": "text/html" } })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.equal(html.ok, false);
+		if (!html.ok) assert.equal(html.kind, "invalid");
+
+		const network = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => { throw new TypeError("offline"); }) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.equal(network.ok, false);
+		if (!network.ok) assert.equal(network.kind, "network");
 	});
 
-	it("zero mastery keeps a space-free explanation and never requests by default", async () => {
+	it("zero mastery offers a 44px keyboard-expandable explanation and never requests by default", async () => {
 		const masteryRequests: string[] = [];
 		await withMountedHome(
 			{
@@ -3059,15 +3086,42 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.match(label?.getAttribute("title") ?? "", /独立答对/);
 				assert.match(label?.getAttribute("title") ?? "", /变式/);
 				assert.match(label?.getAttribute("title") ?? "", /至少 7 天/);
+
 				const help = document.getElementById("weekly-mastery-zero-help");
 				assert.ok(help);
 				assert.match(help.textContent ?? "", /7 天新增掌握为 0/);
 				assert.match(help.textContent ?? "", /独立答对/);
-				assert.ok(help.className.includes("sr-only"));
-				assert.equal(
-					document.querySelector("[data-testid=\"home-stat-mastered-week\"]")?.getAttribute("aria-describedby"),
-					"weekly-mastery-zero-help",
-				);
+				assert.equal(help.className.includes("sr-only"), false);
+				assert.equal(help.hasAttribute("hidden"), true);
+
+				const helpToggle = document.querySelector("[data-testid=\"weekly-mastery-zero-help-toggle\"]") as HTMLButtonElement | null;
+				assert.ok(helpToggle);
+				assert.equal(helpToggle.tagName, "BUTTON");
+				assert.equal(helpToggle.getAttribute("type"), "button");
+				assert.equal(helpToggle.getAttribute("aria-expanded"), "false");
+				assert.equal(helpToggle.getAttribute("aria-controls"), "weekly-mastery-zero-help");
+				assert.ok((helpToggle.className ?? "").includes("min-h-11"), "mobile touch target stays 44px");
+				assert.match(helpToggle.textContent ?? "", /如何达到掌握/);
+				assert.doesNotMatch(helpToggle.textContent ?? "", /点击查看/);
+				assert.equal(helpToggle.hasAttribute("disabled"), false);
+
+				for (const dl of document.querySelectorAll("[data-testid=\"home-stats-section\"] dl")) {
+					for (const child of [...dl.children]) {
+						assert.ok(child.tagName === "DT" || child.tagName === "DD", `dl direct children must be dt/dd, got ${child.tagName}`);
+					}
+				}
+
+				await act(async () => { helpToggle.click(); });
+				assert.equal(helpToggle.getAttribute("aria-expanded"), "true");
+				assert.equal(help.hasAttribute("hidden"), false);
+				assert.equal(masteryRequests.length, 0, "expanding local help must not fetch mastery");
+				assert.equal(fetchedUrls.some((url) => url.startsWith("/api/huoran/learning/mastery")), false);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+
+				await act(async () => { helpToggle.click(); });
+				assert.equal(helpToggle.getAttribute("aria-expanded"), "false");
+				assert.equal(help.hasAttribute("hidden"), true);
+				assert.equal(masteryRequests.length, 0);
 			},
 		);
 	});
@@ -3143,6 +3197,8 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.equal(fetchedUrls.some((url) => url.startsWith("/api/huoran/learning/mastery")), false);
 
 				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				assert.ok((toggle.className ?? "").includes("min-h-11"), "toggle keeps 44px touch target");
+				assert.equal(toggle.getAttribute("aria-expanded"), "false");
 				await act(async () => { toggle.click(); });
 				await flush();
 				assert.equal(toggle.getAttribute("aria-expanded"), "true");
@@ -3156,6 +3212,11 @@ describe("weekly mastery explorer contracts and UI", () => {
 
 				const panel = document.querySelector("[data-testid=\"weekly-mastery-panel\"]");
 				assert.ok(panel);
+				for (const dl of panel.querySelectorAll("dl")) {
+					for (const child of [...dl.children]) {
+						assert.ok(child.tagName === "DT" || child.tagName === "DD", `dl direct children must be dt/dd, got ${child.tagName}`);
+					}
+				}
 				assert.match(panel.textContent ?? "", /2026-12-30 至 2027-01-05/);
 				assert.match(panel.textContent ?? "", /全部课程/);
 				assert.match(panel.textContent ?? "", /共 12 个知识点，已显示 10 个/);
@@ -3534,6 +3595,66 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_one\"]"));
 				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_two\"]"));
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-more-error\"]"), null);
+			},
+		);
+	});
+
+	it("load-more into a changed date range discards the page and reloads from offset 0", async () => {
+		const masteryRequests: string[] = [];
+		let firstPageCalls = 0;
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					const offset = new URL(url, "http://localhost").searchParams.get("offset");
+					if (offset === "10") {
+						return Response.json(makeMasteryReport({
+							date: "2027-01-06",
+							from: "2026-12-31",
+							total: 2,
+							nextOffset: null,
+							items: [makeMasteryItem({ topicId: "topic_next_day", topicTitle: "跨日新明细" })],
+						}));
+					}
+					firstPageCalls += 1;
+					if (firstPageCalls === 1) {
+						return Response.json(makeMasteryReport({
+							total: 2,
+							nextOffset: 10,
+							items: [makeMasteryItem({ topicId: "topic_today", topicTitle: "当天明细" })],
+						}));
+					}
+					return Response.json(makeMasteryReport({
+						date: "2027-01-06",
+						from: "2026-12-31",
+						total: 1,
+						nextOffset: null,
+						items: [makeMasteryItem({ topicId: "topic_next_day", topicTitle: "跨日新明细" })],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_today\"]"));
+
+				const next = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				await act(async () => { next.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 3, "date change triggers a fresh offset 0 request");
+				const offsets = masteryRequests.map((url) => new URL(url, "http://localhost").searchParams.get("offset"));
+				assert.deepEqual(offsets, ["0", "10", "0"]);
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_next_day\"]"));
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-item-topic_today\"]"), null);
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-panel\"]")?.textContent ?? "",
+					/2026-12-31 至 2027-01-06/,
+				);
 			},
 		);
 	});
