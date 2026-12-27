@@ -108,6 +108,20 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"- 至少写 2 个 blocks，最多 8 个；每个 block 都要有干货内容。\n" +
 		"- 生活类比或核心洞见用 `callout`（tone: \"analogy\" | \"warning\" | \"success\" | \"info\"）。\n" +
 		"- 中文像老师当面讲，短句，具体；公式用 $...$ 或 $$...$$；不要输出 HTML、React 或脚本。\n\n" +
+		"参数结构（必须遵守，避免校验失败）：\n" +
+		"- `blocks` 直接传对象数组（每个元素是 JSON 对象），`actions` 以及 `items`、`options`、`cards`、`bars`、`rows` 等所有嵌套数组、对象也都直接传数组/对象；不要把数组或对象用 `JSON.stringify` 包成 JSON 字符串，也不要双重字符串化。字符串里的引号、换行和反斜杠按正常 JSON 规则转义。\n" +
+		"- 最小合法输入（`blocks` 与嵌套数据都是原生 JSON 数组/对象）：\n" +
+		"```json\n" +
+		JSON.stringify({
+			title: "为什么会有四季",
+			summary: "地轴倾斜让同一纬度在不同季节获得的太阳辐射不同。",
+			blocks: [
+				{ type: "explain", body: "地轴倾斜造成太阳高度角和昼长的季节变化。" },
+				{ type: "bars", title: "示意占比", unit: "%", bars: [{ label: "甲", value: 60 }, { label: "乙", value: 40 }] },
+			],
+			actions: [{ label: "举个例子", prompt: "用本地气候再解释一次。" }],
+		}, null, 2) +
+		"\n```\n\n" +
 		"示例 1（交互图解 + 公式 + 对比）：\n" +
 		"```json\n" +
 		JSON.stringify({
