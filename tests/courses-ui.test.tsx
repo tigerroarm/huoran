@@ -730,6 +730,13 @@ describe("CourseWorkspace UI interactions", () => {
 			document.body.textContent!.includes("共 2 门课程 · 今日到期 1 个知识点 · 未解决错题 1 道"),
 			"页头应直接显示实际学习状态",
 		);
+		const headerSummary = byTestId("course-header-summary");
+		assert.match(
+			headerSummary.getAttribute("title") ?? "",
+			/含待订正和已订正待复习/,
+			"页头未解决错题应说明包含已订正待复习的错题",
+		);
+		assert.match(headerSummary.textContent ?? "", /（未解决错题含待订正和已订正待复习）/);
 		assert.ok(!document.body.textContent!.includes("真实作答证据"));
 		assert.ok(!document.body.textContent!.includes("课程与学习路径"));
 		assert.ok(!document.body.textContent!.includes("知识点与前置关系"));
@@ -751,7 +758,8 @@ describe("CourseWorkspace UI interactions", () => {
 		// mastered 且无错题的真实延迟复习展示到期；guided 错题不走“已到期复习”。
 		assert.match(byTestId("course-topic-row-topic-b1").textContent ?? "", /已到期复习/);
 		assert.match(byTestId("topic-review-topic-b1").textContent ?? "", /复习到期/);
-		assert.match(byTestId("course-topic-row-topic-b2").textContent ?? "", /错题 1/);
+		assert.match(byTestId("course-topic-row-topic-b2").textContent ?? "", /待订正 1/);
+		assert.doesNotMatch(byTestId("course-topic-row-topic-b2").textContent ?? "", /(^|[^待])错题 1/);
 		assert.doesNotMatch(byTestId("course-topic-row-topic-b2").textContent ?? "", /已到期复习|下次复习/);
 		assert.match(byTestId("topic-review-topic-b2").textContent ?? "", /修复错题/);
 		assert.match(byTestId("topic-prerequisites-topic-b3").textContent ?? "", /平均变化率与瞬时变化率/);
@@ -819,7 +827,8 @@ describe("CourseWorkspace UI interactions", () => {
 		}
 		assert.match(byTestId("topic-review-guided-short").textContent ?? "", /独立检查/);
 		assert.match(byTestId("topic-review-independent-short").textContent ?? "", /变式检验/);
-		assert.match(byTestId("course-topic-row-guided-error").textContent ?? "", /错题 1/);
+		assert.match(byTestId("course-topic-row-guided-error").textContent ?? "", /待订正 1/);
+		assert.doesNotMatch(byTestId("course-topic-row-guided-error").textContent ?? "", /(^|[^待])错题 1/);
 		assert.match(byTestId("topic-review-guided-error").textContent ?? "", /修复错题/);
 
 		const attentionTab = [...document.querySelectorAll('[role="group"] button')].find(
@@ -827,6 +836,10 @@ describe("CourseWorkspace UI interactions", () => {
 		) as HTMLButtonElement | undefined;
 		assert.ok(attentionTab);
 		assert.equal(attentionTab.textContent?.replace(/\s+/g, ""), "待处理2");
+		assert.equal(
+			attentionTab.getAttribute("title"),
+			"包含待订正错题或已到期复习的知识点",
+		);
 		await act(async () => {
 			attentionTab.click();
 			await flush();
@@ -836,6 +849,101 @@ describe("CourseWorkspace UI interactions", () => {
 		assert.equal(queryTestId("course-topic-row-guided-short"), null);
 		assert.equal(queryTestId("course-topic-row-independent-short"), null);
 		assert.equal(queryTestId("course-topic-row-future-mastered"), null);
+	});
+
+	test("已订正待复习的错题只在汇总显示未解决，知识点行不标待订正，且不自行扣减归档统计", async () => {
+		const now = Date.now();
+		const snapshot = sampleSnapshot();
+		const b2Topic = snapshot.topics.find((topic) => topic.id === "topic-b2")!;
+		b2Topic.stage = "independent";
+		b2Topic.activeErrors = 0;
+		b2Topic.reason = "已独立订正，等待后续复习巩固。";
+
+		const qB2 = snapshot.questions.find((question) => question.id === "q-b2")!;
+		const wrongAttempt = {
+			id: "att-b2-wrong",
+			at: now - 120_000,
+			questionId: "q-b2",
+			topicId: "topic-b2",
+			choice: 1,
+			answer: 0,
+			correct: false,
+			assistance: "none" as const,
+			kind: "practice" as const,
+			explanation: "订正后仍需及时复习。",
+		};
+		const correctedAttempt = {
+			...wrongAttempt,
+			id: "att-b2-corrected",
+			at: now - 60_000,
+			choice: 0,
+			correct: true,
+		};
+
+		snapshot.courses.push({
+			id: "course-archived",
+			title: "已归档课程",
+			goal: "",
+			minutes: 15,
+			createdAt: Date.UTC(2026, 11, 2),
+			archivedAt: Date.UTC(2026, 11, 20),
+		});
+		snapshot.topics.push({
+			id: "topic-archived",
+			courseId: "course-archived",
+			title: "归档知识点",
+			stage: "independent",
+			attempts: 2,
+			independentCorrect: 2,
+			activeErrors: 0,
+			reason: "已独立订正，等待后续复习巩固。",
+			prerequisites: [],
+		});
+		const qArchived = {
+			id: "q-archived",
+			topicId: "topic-archived",
+			prompt: "归档练习题",
+			options: ["A", "B"],
+			source: "course" as const,
+			hasHint: false,
+		};
+		snapshot.questions.push(qArchived);
+		const archivedWrongAttempt = {
+			...wrongAttempt,
+			id: "att-archived-wrong",
+			questionId: "q-archived",
+			topicId: "topic-archived",
+		};
+		snapshot.mistakes = [
+			{ question: qB2, attempt: wrongAttempt, history: [wrongAttempt, correctedAttempt] },
+			{ question: qArchived, attempt: archivedWrongAttempt, history: [archivedWrongAttempt] },
+		];
+		// scope=all 服务端统计已包含归档；前端必须直接展示，不得按在学课程自行相减。
+		snapshot.stats.openErrors = 2;
+		snapshot.stats.correctedToday = 1;
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountWorkspace({ initialCourseId: "course-b" });
+
+		const header = byTestId("course-header-summary");
+		assert.match(header.textContent ?? "", /未解决错题 2 道（含已归档）/);
+		assert.doesNotMatch(header.textContent ?? "", /未解决错题 1 道/);
+		assert.match(header.getAttribute("title") ?? "", /含待订正和已订正待复习/);
+		assert.match(header.getAttribute("title") ?? "", /并包含已归档课程的未解决错题/);
+
+		const activeCourse = byTestId("course-item-course-b");
+		assert.match(activeCourse.textContent ?? "", /未解决错题 1/);
+		assert.match(activeCourse.textContent ?? "", /含待订正和已订正待复习/);
+		const detailPending = byTestId("course-detail-pending");
+		assert.match(detailPending.textContent ?? "", /未解决错题 1/);
+		assert.match(detailPending.textContent ?? "", /未解决错题含待订正和已订正待复习/);
+		assert.doesNotMatch(byTestId("course-topic-row-topic-b2").textContent ?? "", /待订正/);
+
+		await click("course-archived-item-course-archived");
+		assert.equal(byTestId("course-detail-title").textContent, "已归档课程");
+		assert.match(byTestId("course-header-summary").textContent ?? "", /未解决错题 2 道（含已归档）/);
+		assert.match(byTestId("course-detail-pending").textContent ?? "", /未解决错题 1/);
+		assert.doesNotMatch(byTestId("course-topic-row-topic-archived").textContent ?? "", /待订正/);
 	});
 
 	test("知识点仅凭可信 materialRef 显示看原文链接，旧数据或仅有 citation 不猜测链接", async () => {

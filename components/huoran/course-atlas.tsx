@@ -354,8 +354,16 @@ export function CourseAtlas({
 									{summary.dueCount}
 								</dd>
 							</div>
-							<div className="flex items-center gap-1">
-								<dt>待订正</dt>
+							{/* summary.openErrors 来自 openErrorsByCourse，表示未解决错题（含待订正和已订正待复习）。 */}
+							<div
+								data-testid="course-atlas-open-errors"
+								title="含待订正和已订正待复习的错题，稳定掌握后才算解决"
+								className="flex items-center gap-1"
+							>
+								<dt>
+									未解决错题
+									<span className="sr-only">（含待订正和已订正待复习）</span>
+								</dt>
 								<dd className={summary.openErrors > 0 ? "text-[var(--semantic-stuck)]" : undefined}>
 									{summary.openErrors}
 								</dd>
@@ -662,7 +670,10 @@ export function CourseAtlas({
 																	</span>
 																)}
 																{topic.activeErrors > 0 && (
-																	<span className="lh-tabular text-[var(--semantic-stuck)]">
+																	<span
+																		title="尚未独立答对的原错题，需先独立订正"
+																		className="lh-tabular text-[var(--semantic-stuck)]"
+																	>
 																		待订正 {topic.activeErrors}
 																	</span>
 																)}
@@ -731,7 +742,10 @@ export function CourseAtlas({
 													</span>
 												)}
 												{selectedTopic.activeErrors > 0 && (
-													<span className="lh-tabular rounded-full border border-[var(--border-hairline)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-stuck)]">
+													<span
+														title="尚未独立答对的原错题，需先独立订正"
+														className="lh-tabular rounded-full border border-[var(--border-hairline)] px-2 py-0.5 text-xs font-medium text-[var(--semantic-stuck)]"
+													>
 														待订正 {selectedTopic.activeErrors}
 													</span>
 												)}

@@ -1484,16 +1484,32 @@ function ReviewStatsStrip({ stats }: { stats: ReviewSnapshot["stats"] }) {
 					{stats.masteredToday}
 				</dd>
 			</div>
-			<div className="flex items-baseline gap-1">
+			<div
+				className="flex items-baseline gap-1"
+				title="今天独立答对原错题的题数；订正后仍需后续复习巩固才算解决"
+			>
 				<dt>今日订正</dt>
 				<dd className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">
 					{stats.correctedToday}
 				</dd>
 			</div>
-			<div className="flex items-baseline gap-1">
-				<dt>未解决错题</dt>
+			{/* stats.openErrors 统计所有未解决错题（含待订正和已订正待复习），刚独立订正后仍计入其中直到稳定掌握。 */}
+			<div
+				data-testid="review-stats-open-errors"
+				className="flex items-baseline gap-1"
+				title="含待订正和已订正待复习的错题，稳定掌握后才算解决"
+			>
+				<dt>
+					未解决错题
+					<span className="sr-only">（含待订正和已订正待复习）</span>
+				</dt>
 				<dd className="lh-tabular font-mono font-semibold text-[var(--semantic-stuck)]">
-					<Link href="/mistakes" className="hover:underline">
+					<Link
+						href="/mistakes"
+						title="查看错题本（未解决错题含待订正和已订正待复习）"
+						aria-label={`未解决错题 ${stats.openErrors} 道（含待订正和已订正待复习），查看错题本`}
+						className="hover:underline"
+					>
 						{stats.openErrors}
 					</Link>
 				</dd>

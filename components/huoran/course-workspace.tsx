@@ -719,6 +719,8 @@ export function CourseWorkspace({
 		selectedCourse && !isSelectedArchived && archiveConfirmingId === selectedCourse.id,
 	);
 
+	// scope=all 时服务端 stats.openErrors 已涵盖全部可见课程（含已归档），前端原样展示不自行加减。
+	const hasHeaderStats = Boolean(snapshot && courses.length > 0 && activeCourses.length > 0);
 	const headerSummary = useMemo(() => {
 		if (!snapshot) return "正在读取课程…";
 		if (courses.length === 0) return "还没有课程";
@@ -726,8 +728,14 @@ export function CourseWorkspace({
 			return `在学课程已全部归档（${archivedCourses.length} 门） · 可在已归档课程中恢复`;
 		}
 		const archivedNote = archivedCourses.length > 0 ? ` · 已归档 ${archivedCourses.length} 门` : "";
-		return `共 ${activeCourses.length} 门课程${archivedNote} · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道`;
+		const archivedOpenErrorsNote = archivedCourses.length > 0 ? "（含已归档）" : "";
+		return `共 ${activeCourses.length} 门课程${archivedNote} · 今日到期 ${snapshot.stats.due} 个知识点 · 未解决错题 ${snapshot.stats.openErrors} 道${archivedOpenErrorsNote}`;
 	}, [activeCourses.length, archivedCourses.length, courses.length, snapshot]);
+	const headerSummaryTitle = hasHeaderStats
+		? archivedCourses.length > 0
+			? "未解决错题含待订正和已订正待复习，并包含已归档课程的未解决错题"
+			: "未解决错题含待订正和已订正待复习，稳定掌握后才算解决"
+		: undefined;
 
 	return (
 		<div className="space-y-6">
@@ -737,8 +745,15 @@ export function CourseWorkspace({
 					<h1 className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
 						课程
 					</h1>
-					<p className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+					<p
+						data-testid="course-header-summary"
+						title={headerSummaryTitle}
+						className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]"
+					>
 						{headerSummary}
+						{hasHeaderStats && (
+							<span className="sr-only">（未解决错题含待订正和已订正待复习）</span>
+						)}
 					</p>
 				</div>
 
@@ -1006,8 +1021,12 @@ export function CourseWorkspace({
 																</span>
 															)}
 															{summary.openErrorCount > 0 && (
-																<span className="text-[var(--semantic-stuck)]">
-																	· 错题 {summary.openErrorCount}
+																<span
+																	title="含待订正和已订正待复习的错题"
+																	className="text-[var(--semantic-stuck)]"
+																>
+																	· 未解决错题 {summary.openErrorCount}
+																	<span className="sr-only">（含待订正和已订正待复习）</span>
 																</span>
 															)}
 														</span>
@@ -1249,10 +1268,18 @@ export function CourseWorkspace({
 										</dd>
 									</div>
 
-									<div className="space-y-1">
+									{/* openErrorCount 统计本课全部未解决错题（含待订正与已订正待复习），区别于知识点行的待订正数。 */}
+									<div
+										className="space-y-1"
+										title="未解决错题含待订正和已订正待复习，稳定掌握后才算解决"
+									>
 										<dt className="text-xs text-[var(--text-muted)]">待处理</dt>
-										<dd className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]">
-											到期 {selectedSummary.dueCount} · 错题 {selectedSummary.openErrorCount}
+										<dd
+											data-testid="course-detail-pending"
+											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
+										>
+											到期 {selectedSummary.dueCount} · 未解决错题 {selectedSummary.openErrorCount}
+											<span className="sr-only">（未解决错题含待订正和已订正待复习）</span>
 										</dd>
 									</div>
 								</dl>

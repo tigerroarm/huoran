@@ -395,7 +395,17 @@ describe("course-atlas UI", () => {
 		assert.match(document.body.textContent ?? "", /知识点3/);
 		assert.match(document.body.textContent ?? "", /已掌握1\/3/);
 		assert.match(document.body.textContent ?? "", /到期1/);
-		assert.match(document.body.textContent ?? "", /待订正1/);
+		assert.match(document.body.textContent ?? "", /待订正 1/);
+		assert.doesNotMatch(document.body.textContent ?? "", /待订正1/);
+		const openErrorsSummary = byTestId("course-atlas-open-errors");
+		assert.match(openErrorsSummary.textContent ?? "", /未解决错题/);
+		assert.match(openErrorsSummary.textContent ?? "", /含待订正和已订正待复习/);
+		assert.equal(openErrorsSummary.querySelector("dd")?.textContent, "1");
+		assert.match(openErrorsSummary.getAttribute("title") ?? "", /含待订正和已订正待复习/);
+		assert.equal(
+			byTestId("course-atlas-topic-topic-b2").querySelector("[title]")?.getAttribute("title"),
+			"尚未独立答对的原错题，需先独立订正",
+		);
 
 		// 服务端计划第一项有 questionId 时直达该题；第二项无题时按知识点进入。
 		const planLinks = [...byTestId("course-atlas-plan").querySelectorAll("a")].map((link) =>
@@ -488,7 +498,8 @@ describe("course-atlas UI", () => {
 
 		await mountAtlas("course-due");
 		assert.match(document.body.textContent ?? "", /到期1/);
-		assert.match(document.body.textContent ?? "", /待订正1/);
+		assert.match(document.body.textContent ?? "", /待订正 1/);
+		assert.doesNotMatch(document.body.textContent ?? "", /待订正1/);
 
 		// 待订正默认聚焦；它不再被误标为到期或给出复习日期。
 		assert.equal(byTestId("course-atlas-selected-title").textContent, "迁移错题");
@@ -531,6 +542,32 @@ describe("course-atlas UI", () => {
 		assert.doesNotMatch(
 			byTestId("course-atlas-selected-reason").parentElement?.textContent ?? "",
 			/到期于 /,
+		);
+	});
+
+	test("已订正待复习的错题计入未解决汇总，但知识点与详情不标待订正", async () => {
+		const snapshot = sampleHomeSnapshot();
+		const b2Topic = snapshot.topics.find((topic) => topic.id === "topic-b2")!;
+		b2Topic.stage = "independent";
+		b2Topic.activeErrors = 0;
+		snapshot.plan = [];
+		snapshot.openErrorsByCourse = { "course-b": 1 };
+		globalThis.fetch = async () => Response.json(snapshot);
+
+		await mountAtlas("course-b");
+
+		const openErrorsSummary = byTestId("course-atlas-open-errors");
+		assert.match(openErrorsSummary.textContent ?? "", /未解决错题/);
+		assert.match(openErrorsSummary.textContent ?? "", /含待订正和已订正待复习/);
+		assert.equal(openErrorsSummary.querySelector("dd")?.textContent, "1");
+		assert.match(openErrorsSummary.getAttribute("title") ?? "", /稳定掌握后才算解决/);
+		assert.doesNotMatch(byTestId("course-atlas-topic-topic-b2").textContent ?? "", /待订正/);
+		assert.doesNotMatch(byTestId("course-atlas-topic-topic-b1").textContent ?? "", /待订正/);
+		assert.doesNotMatch(byTestId("course-atlas-topic-topic-b3").textContent ?? "", /待订正/);
+		assert.equal(byTestId("course-atlas-selected-title").textContent, "导数的几何意义");
+		assert.doesNotMatch(
+			byTestId("course-atlas-selected-title").parentElement?.textContent ?? "",
+			/待订正/,
 		);
 	});
 

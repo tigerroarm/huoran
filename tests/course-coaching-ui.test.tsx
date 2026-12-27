@@ -449,11 +449,20 @@ describe("StudentCourseCoach", () => {
 		assert.match(previewText, /平均变化率与瞬时变化率/);
 		assert.match(previewText, /稳定掌握/);
 		assert.match(previewText, /独立答对 4/);
-		assert.match(previewText, /未解决错题 1/);
+		assert.match(previewText, /待订正错题 1/);
+		assert.match(previewText, /待订正错题 0/);
+		assert.doesNotMatch(previewText, /未解决错题/);
+		assert.match(
+			byTestId("course-report-term-note").textContent ?? "",
+			/待订正错题只计尚未独立答对的原题，为 0 不代表已稳定掌握/,
+		);
 		assert.doesNotMatch(previewText, /huoran\.report|课程引用|course-b|topic-b1|topic-b2/);
+		assert.doesNotMatch(previewText, /activeErrors|openErrors|口径|指标|快照|未验证证据/);
 		const sharingNote = byTestId("course-report-sharing-note").textContent ?? "";
 		assert.match(sharingNote, /报告只包含课程名称/);
 		assert.match(sharingNote, /学习阶段/);
+		assert.match(sharingNote, /待订正错题数/);
+		assert.doesNotMatch(sharingNote, /未解决错题/);
 		assert.doesNotMatch(sharingNote, /课程引用|courseRef|topicRef|huoran\.report/);
 		assert.match(sharingNote, /不含姓名、账号、题目原文、作答明细或对话记录/);
 		assert.match(sharingNote, /无身份签名/);
@@ -825,6 +834,20 @@ describe("TeacherCourseCoach", () => {
 			reportPanel.textContent ?? "",
 			/course-b|topic-b1|topic-b2|courseRef|topicRef|huoran\.report|课程引用/,
 		);
+		assert.doesNotMatch(reportPanel.textContent ?? "", /未解决错题/);
+		assert.match(
+			byTestId("course-coach-teacher-term-note").textContent ?? "",
+			/待订正错题只计尚未独立答对的原题；为 0 不代表已稳定掌握/,
+		);
+		assert.match(
+			byTestId("course-coach-teacher-term-note").textContent ?? "",
+			/已订正的错题仍需后续复习/,
+		);
+		const teacherTopicsText = byTestId("course-coach-teacher-topics").textContent ?? "";
+		assert.match(teacherTopicsText, /待订正错题 0/);
+		assert.match(teacherTopicsText, /待订正错题 1/);
+		assert.doesNotMatch(teacherTopicsText, /未解决错题/);
+		assert.doesNotMatch(panel.textContent ?? "", /activeErrors|openErrors|口径|指标|快照|未验证证据/);
 		assert.doesNotMatch(panel.textContent ?? "", /无需模型|密钥|个人实例|huoran\.report|courseRef|topicRef/);
 		assert.equal(byTestId<HTMLTextAreaElement>("course-coach-teacher-textarea").value, "");
 		assert.equal(panel.querySelector('[data-testid^="course-coach-teacher-topic-input-"]'), null);
@@ -868,5 +891,48 @@ describe("TeacherCourseCoach", () => {
 		await pressEscape(byTestId("course-coach-teacher-panel"));
 		assert.equal(queryTestId("course-coach-teacher-panel"), null);
 		assert.equal(document.activeElement, byTestId("course-coach-teacher-toggle"));
+	});
+
+	test("待订正为 0 不等于全部掌握：保留非稳定阶段并提示已订正错题仍需复习", async () => {
+		mockWorkspaceFetch({ snapshot: emptySnapshot() });
+		const report = sampleReport({
+			topics: [
+				{
+					ref: "topic-independent",
+					title: "独立答对但尚未巩固",
+					stage: "independent",
+					attempts: 3,
+					independentCorrect: 2,
+					activeErrors: 0,
+				},
+				{
+					ref: "topic-mastered",
+					title: "稳定掌握的知识点",
+					stage: "mastered",
+					attempts: 5,
+					independentCorrect: 4,
+					activeErrors: 0,
+				},
+			],
+		});
+
+		await mountWorkspace();
+		await click("course-coach-teacher-toggle");
+		await setInputValue("course-coach-teacher-textarea", JSON.stringify(report));
+		await click("course-coach-teacher-read");
+
+		const reportPanel = byTestId("course-coach-teacher-report");
+		assert.match(
+			byTestId("course-coach-teacher-term-note").textContent ?? "",
+			/为 0 不代表已稳定掌握，已订正的错题仍需后续复习/,
+		);
+		const firstTopic = byTestId("course-coach-teacher-topic-0");
+		assert.match(firstTopic.textContent ?? "", /独立答对/);
+		assert.match(firstTopic.textContent ?? "", /待订正错题 0/);
+		assert.doesNotMatch(firstTopic.textContent ?? "", /稳定掌握/);
+		const secondTopic = byTestId("course-coach-teacher-topic-1");
+		assert.match(secondTopic.textContent ?? "", /稳定掌握/);
+		assert.match(secondTopic.textContent ?? "", /待订正错题 0/);
+		assert.doesNotMatch(reportPanel.textContent ?? "", /未解决错题|activeErrors|openErrors/);
 	});
 });

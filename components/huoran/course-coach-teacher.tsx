@@ -310,6 +310,13 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 							</span>{" "}
 							个知识点。
 						</p>
+						{/* 报告仅含待订正原题计数（activeErrors），不含已订正待复习；提醒教师结合学习阶段判断掌握情况。 */}
+						<p
+							data-testid="course-coach-teacher-term-note"
+							className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]"
+						>
+							待订正错题只计尚未独立答对的原题；为 0 不代表已稳定掌握，已订正的错题仍需后续复习，请结合学习阶段判断。
+						</p>
 					</div>
 
 					{report.topics.length === 0 ? (
@@ -350,8 +357,11 @@ export function TeacherCourseCoach({ onClose }: { onClose: () => void }) {
 														</span>
 													)}
 												</div>
-												<p className="lh-tabular mt-1 text-xs text-[var(--text-muted)]">
-													作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 未解决错题 {topic.activeErrors}
+												<p
+													title="仅统计尚未独立答对的原题；为 0 不代表已稳定掌握，请结合学习阶段判断"
+													className="lh-tabular mt-1 text-xs text-[var(--text-muted)]"
+												>
+													作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 待订正错题 {topic.activeErrors}
 												</p>
 											</div>
 											<Button

@@ -704,7 +704,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 								>
 									<InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" />
 									<p className="min-w-0">
-										报告只包含课程名称、生成时间和各知识点的学习阶段、作答次数、独立答对数与未解决错题数；不含姓名、账号、题目原文、作答明细或对话记录。文件无身份签名，下载后由你决定交给谁。
+										报告只包含课程名称、生成时间和各知识点的学习阶段、作答次数、独立答对数与待订正错题数；不含姓名、账号、题目原文、作答明细或对话记录。文件无身份签名，下载后由你决定交给谁。
 									</p>
 								</div>
 
@@ -723,9 +723,18 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 								)}
 
 								<div>
-									<h5 className="lh-tabular text-xs font-medium text-[var(--text-muted)]">
-										知识点聚合（{report.topics.length}）
-									</h5>
+									{/* 报告里的 activeErrors 仅统计尚未独立答对的原错题（待订正），不含已订正待复习的题。 */}
+									<div className="flex flex-wrap items-baseline justify-between gap-2">
+										<h5 className="lh-tabular text-xs font-medium text-[var(--text-muted)]">
+											知识点聚合（{report.topics.length}）
+										</h5>
+										<p
+											data-testid="course-report-term-note"
+											className="text-xs text-[var(--text-muted)]"
+										>
+											待订正错题只计尚未独立答对的原题，为 0 不代表已稳定掌握。
+										</p>
+									</div>
 									{report.topics.length === 0 ? (
 										<p className="mt-2 text-sm text-[var(--text-secondary)]">
 											这份报告没有知识点记录。
@@ -751,8 +760,11 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 																{LEARNING_STAGE_LABEL[topic.stage]}
 															</span>
 														</div>
-														<span className="lh-tabular shrink-0 text-xs text-[var(--text-muted)]">
-															作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 未解决错题 {topic.activeErrors}
+														<span
+															title="仅统计尚未独立答对的原题；待订正为 0 不代表已稳定掌握"
+															className="lh-tabular shrink-0 text-xs text-[var(--text-muted)]"
+														>
+															作答 {topic.attempts} · 独立答对 {topic.independentCorrect} · 待订正错题 {topic.activeErrors}
 														</span>
 													</li>
 												);
