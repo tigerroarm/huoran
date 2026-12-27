@@ -70,4 +70,3 @@ export function clearPracticeDraft(questionId: string, sessionId: string) {
 	const remaining = drafts.filter(d => d.questionId !== questionId || d.sessionId !== sessionId);
 	if (remaining.length !== drafts.length) store(remaining);
 }
-
