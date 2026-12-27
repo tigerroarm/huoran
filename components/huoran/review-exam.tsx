@@ -19,6 +19,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import type { LearningExam, PracticeQuestion } from "@/src/core";
@@ -1489,10 +1490,15 @@ export function ReviewExam({
 											className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
 										>
 											<div className="flex flex-wrap items-start justify-between gap-2">
-												<p className="min-w-0 break-words text-xs font-medium text-[var(--text-secondary)]">
+												<div className="min-w-0 break-words text-xs font-medium text-[var(--text-secondary)]">
 													第 {questionIndex >= 0 ? questionIndex + 1 : "?"} 题
-													{question?.prompt ? ` · ${question.prompt}` : ""}
-												</p>
+													{question?.prompt && (
+														<>
+															{" · "}
+															<InlineHostMarkdown text={question.prompt} plainMath />
+														</>
+													)}
+												</div>
 												<Button
 													type="button"
 													variant="ghost"
@@ -1920,7 +1926,7 @@ function ExamQuestionCard({
 			)}
 
 			<div className="lh-prose mt-4 text-base text-[var(--text-primary)]" data-testid="practice-prompt">
-				{question.prompt}
+				<HostMarkdown text={question.prompt} plainMath />
 			</div>
 			{question.citation && (
 				<p className="mt-2 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
@@ -1962,7 +1968,7 @@ function ExamQuestionCard({
 							>
 								{letter}
 							</span>
-							<span className="min-w-0 flex-1 leading-relaxed">{optionText}</span>
+							<InlineHostMarkdown text={optionText} plainMath className="min-w-0 flex-1 leading-relaxed" />
 						</button>
 					);
 				})}
@@ -2081,15 +2087,22 @@ function ExamPreservedDraftContent({
 	draft: ExamDraft;
 	question?: PracticeQuestion;
 }) {
-	const choiceLabel = draft.choice !== null
-		? `${formatOptionLetter(draft.choice)}${question?.options[draft.choice] ? ` · ${question.options[draft.choice]}` : ""}`
-		: null;
+	const hasChoice = draft.choice !== null;
+	const choiceText = hasChoice ? (question?.options[draft.choice!] ?? "") : "";
 	return (
 		<dl className="mt-3 space-y-2 text-sm text-[var(--text-secondary)]">
-			{choiceLabel && (
+			{hasChoice && (
 				<div className="flex flex-wrap gap-x-2 gap-y-0.5">
 					<dt className="shrink-0 text-xs font-medium text-[var(--text-muted)]">原选择</dt>
-					<dd className="min-w-0 break-words text-[var(--text-primary)]">{choiceLabel}</dd>
+					<dd className="min-w-0 break-words text-[var(--text-primary)]">
+						<span className="font-mono">{formatOptionLetter(draft.choice!)}</span>
+						{choiceText && (
+							<>
+								{" · "}
+								<InlineHostMarkdown text={choiceText} plainMath />
+							</>
+						)}
+					</dd>
 				</div>
 			)}
 			{draft.reasoning.trim().length > 0 && (
@@ -2276,21 +2289,26 @@ function ExamReportPanel({
 								)}
 							</div>
 
-							<p className="mt-2 text-sm font-medium leading-relaxed text-[var(--text-primary)]">
-								{item.question.prompt}
-							</p>
+							<div className="mt-2 text-sm font-medium leading-relaxed text-[var(--text-primary)]">
+								<InlineHostMarkdown text={item.question.prompt} plainMath />
+							</div>
 
 							{attempt ? (
 								<div className="mt-3 space-y-1.5 text-sm text-[var(--text-secondary)]">
-									<p>
+									<div>
 										{referenceDisputed ? "你的选择：" : "我的答案："}
 										<span className="font-mono font-semibold text-[var(--text-primary)]">
 											{formatOptionLetter(attempt.choice)}
 										</span>
-										{item.question.options[attempt.choice] ? ` · ${item.question.options[attempt.choice]}` : ""}
+										{item.question.options[attempt.choice] && (
+											<>
+												{" · "}
+												<InlineHostMarkdown text={item.question.options[attempt.choice]!} plainMath />
+											</>
+										)}
 										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
-									</p>
-									<p>
+									</div>
+									<div>
 										{referenceDisputed ? "题库答案：" : "正确答案："}
 										<span
 											className={cn(
@@ -2302,13 +2320,18 @@ function ExamReportPanel({
 										>
 											{formatOptionLetter(attempt.answer)}
 										</span>
-										{item.question.options[attempt.answer] ? ` · ${item.question.options[attempt.answer]}` : ""}
-									</p>
+										{item.question.options[attempt.answer] && (
+											<>
+												{" · "}
+												<InlineHostMarkdown text={item.question.options[attempt.answer]!} plainMath />
+											</>
+										)}
+									</div>
 									<p>
 										{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
 									</p>
 									{!referenceDisputed && attempt.error && (
-										<p
+										<div
 											className={cn(
 												"text-base leading-relaxed",
 												referenceDisputed
@@ -2319,15 +2342,15 @@ function ExamReportPanel({
 											<span className="font-semibold">
 												可能的原因：
 											</span>
-											{attempt.error}
-										</p>
+											<InlineHostMarkdown text={attempt.error} plainMath />
+										</div>
 									)}
-									<p className="text-base leading-relaxed text-[var(--text-primary)]">
+									<div className="text-base leading-relaxed text-[var(--text-primary)]">
 										<span className="font-semibold">
 											{referenceDisputed ? "题库解析：" : "正确解法："}
 										</span>
-										{attempt.explanation}
-									</p>
+										<InlineHostMarkdown text={attempt.explanation} plainMath />
+									</div>
 									{referenceDisputed && (
 										<p
 											data-testid={`exam-report-disputed-note-${idx}`}
