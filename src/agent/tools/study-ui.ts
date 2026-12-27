@@ -1,6 +1,12 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { STUDY_UI_TOOL, normalizeStudyUi, studyUiFallbackTitle } from "../../core/study-ui.ts";
+import {
+	STUDY_UI_TOOL,
+	normalizeStudyUi,
+	studyUiFallbackTitle,
+	type StudyUiExplorerPreset,
+	type StudyUiSpec,
+} from "../../core/study-ui.ts";
 import { serverExecute } from "../tool-execute.ts";
 
 /**
@@ -54,14 +60,21 @@ const blockSchema = Type.Object({
 	answer: Type.Optional(Type.String()),
 	explanation: Type.Optional(Type.String()),
 	preset: Type.Optional(Type.String({
-		description: "explorer 交互图解预设：secant-tangent（割线逼近切线/导数瞬时速度）、flux-induction（磁通量与感应电动势/楞次定律）、attention-weights（Transformer 缩放点积注意力 softmax 随 d_k 变化）、quadratic-parabola（二次函数顶点与根）、binary-search（二分查找/有序数组中查目标数：真实二分步骤、上下界与中点、伪代码高亮、左/右预测与未找到边界）、ohms-law（欧姆定律：理想直流电源与定值电阻，电阻 R=5/10/20/30/60 Ω，初始 10 Ω，滑块为电压 U 0..12 V；只在给定工作范围内近似为通过原点直线、温度等条件不变的欧姆元件上用 I=U/R，不能笼统说金属或电解液满足，R=U/I 是定义式不能当作电压决定电阻，I=0 时不可相除）。",
+		description:
+			"explorer 交互图解预设（参数与控件以真实能力为准）：\n" +
+			"- secant-tangent：割线逼近切线/导数瞬时速度；min/max/step/initial/paramLabel 控制 Δt 滑块。\n" +
+			"- flux-induction：磁通量与感应电动势/楞次定律；仅 initial/paramLabel 控制相位 t。\n" +
+			"- attention-weights：Transformer 缩放点积注意力 softmax 随 d_k 变化；仅 initial 控制 d_k（1..512）。\n" +
+			"- quadratic-parabola：二次函数顶点与根；initial 为初始 a（显式 0 保留），默认 a=1、h=0.5、k=-1.5。\n" +
+			"- binary-search：固定有序数组二分查找/不存在的目标；仅 title/caption 展示内容，没有滑块或可拖动边界。\n" +
+			"- ohms-law：欧姆定律：理想直流电源与定值电阻，电阻 R=5/10/20/30/60 Ω，初始 10 Ω，滑块为电压 U 0..12 V，initial 为初始电压（默认 6，显式 0 保留）；只在给定工作范围内近似为通过原点直线、温度等条件不变的欧姆元件上用 I=U/R，不能笼统说金属或电解液满足，R=U/I 是定义式不能当作电压决定电阻，I=0 时不可相除。",
 	})),
 	caption: Type.Optional(Type.String()),
-	paramLabel: Type.Optional(Type.String()),
-	min: Type.Optional(Type.Number()),
-	max: Type.Optional(Type.Number()),
-	step: Type.Optional(Type.Number()),
-	initial: Type.Optional(Type.Number()),
+	paramLabel: Type.Optional(Type.String({ description: "explorer 滑块标签；仅 secant-tangent、flux-induction 使用。" })),
+	min: Type.Optional(Type.Number({ description: "explorer 滑块最小值；仅 secant-tangent 的 Δt 滑块实际使用。" })),
+	max: Type.Optional(Type.Number({ description: "explorer 滑块最大值；仅 secant-tangent 的 Δt 滑块实际使用。" })),
+	step: Type.Optional(Type.Number({ description: "explorer 滑块步长；仅 secant-tangent 的 Δt 滑块实际使用。" })),
+	initial: Type.Optional(Type.Number({ description: "explorer 初始值：secant-tangent 的 Δt、flux-induction 的相位 t、attention-weights 的 d_k、quadratic-parabola 的 a、ohms-law 的初始电压；范围内显式 0 保留；binary-search 不使用。" })),
 });
 
 export const studyUiInputSchema = Type.Object({
@@ -88,6 +101,121 @@ function parseStructuredString(value: unknown): unknown {
 	}
 }
 
+interface ExplorerToolMeta {
+	preset: StudyUiExplorerPreset;
+	initial: Record<string, number>;
+	operations: string[];
+	constraints: string[];
+}
+
+const EXPLORER_OPERATIONS: Record<StudyUiExplorerPreset, readonly string[]> = {
+	"secant-tangent": [
+		"拖动 Δt 滑块（min/max/step 生效）",
+		"播放或暂停 Δt 逼近动画",
+		"点击快照或重置 Δt",
+	],
+	"flux-induction": [
+		"拖动相位 t 滑块",
+		"切换 ω = 1 或 2",
+		"点击转动/暂停",
+	],
+	"attention-weights": [
+		"拖动 d_k 滑块（1..512）",
+		"点击常见维度 1/4/16/64/256/512",
+		"切换不缩放（Q·Kᵀ）或除以 √d_k",
+	],
+	"quadratic-parabola": [
+		"拖动 a、h、k 滑块",
+		"重置为 a=1、h=0.5、k=-1.5",
+	],
+	"binary-search": [
+		"选择目标数 56（命中）或 30（未找到）",
+		"点击上一步/下一步查看 low、high、mid 与伪代码高亮",
+		"点击重置回到第 1 步",
+		"预测下一步去左半区或右半区并即时核对",
+	],
+	"ohms-law": [
+		"拖动电压 U 滑块 0..12 V（步进 1 V）",
+		"更换定值电阻 5/10/20/30/60 Ω（初始 10 Ω）",
+		"先猜再试：选择预测、代入电路核对、再试一题或一键重置",
+	],
+};
+
+const EXPLORER_CONSTRAINTS: Record<StudyUiExplorerPreset, readonly string[]> = {
+	"secant-tangent": [
+		"s(t)=t²，t₀=1，切线斜率 v(1)=2",
+		"割线斜率 Δs/Δt=(s(1+Δt)−s(1))/Δt；Δt→0 时趋近切线斜率 2",
+	],
+	"flux-induction": [
+		"Φ(t)=cos(ωt)，感应电动势 E(t)=−dΦ/dt=ω sin(ωt)，ω=1 或 2",
+		"楞次定律：磁通增大时感应磁场与原磁场反向，减小时同向；磁通极值处变化率为 0、电动势为 0",
+		"相位滑块范围 0..2π，步长 0.04",
+	],
+	"attention-weights": [
+		"注意力权重为 softmax(Q·Kᵀ/√d_k)；不缩放时为 softmax(Q·Kᵀ)",
+		"d_k 越大未缩放点积方差越大、softmax 越易饱和；除以 √d_k 使方差约回到 1",
+		"d_k 范围 1..512；使用固定的 4 个 token 示例分数",
+	],
+	"quadratic-parabola": [
+		"f(x)=a(x−h)²+k，顶点 (h,k)；a>0 开口向上，a<0 开口向下",
+		"a=0 时是常数函数 y=k，不是二次函数",
+		"a≠0 且 −k/a≥0 时实根为 x=h±√(−k/a)，否则无实根",
+		"默认（重置）a=1、h=0.5、k=-1.5；滑块范围 a∈[-2.5,2.5]、h∈[-3,3]、k∈[-4,4]",
+	],
+	"binary-search": [
+		"固定升序数组 [2,5,8,12,16,23,38,56]（下标 0..7）；目标 56 可命中，30 不存在",
+		"闭区间 low ≤ high；mid=floor((low+high)/2)",
+		"arr[mid]<target 时 low=mid+1，arr[mid]>target 时 high=mid−1（排除中点，避免区间不缩小）",
+		"命中返回下标；low>high 时正常结束并报告未找到（返回 −1）",
+		"没有滑块，不能手动拖动 low/high 边界；min/max/step/initial 不用于此预设",
+	],
+	"ohms-law": [
+		"理想直流电源与定值电阻，I=U/R；U=0 时 I=0 A，电阻由元件决定",
+		"只在给定工作范围内近似为通过原点直线、温度等条件不变的欧姆元件上用 I=U/R；不能笼统说金属或电解液满足",
+		"R=U/I 是定义式，不能当作电压决定电阻；I=0 时不可相除（0/0 无意义）",
+		"I–U 直线斜率 1/R 只由定值电阻决定；电压 0..12 V（步进 1 V），电阻档位 5/10/20/30/60 Ω，初始 10 Ω",
+	],
+};
+
+function explorerInitial(
+	preset: StudyUiExplorerPreset,
+	initial: number | undefined,
+): Record<string, number> {
+	switch (preset) {
+		case "ohms-law":
+			return { voltage: initial ?? 6, resistor: 10 };
+		case "binary-search":
+			return { target: 56, stepIndex: 0 };
+		case "flux-induction":
+			return { phase: initial ?? 1.04 };
+		case "attention-weights":
+			return { d_k: initial ?? 64 };
+		case "quadratic-parabola":
+			return { a: initial ?? 1, h: 0.5, k: -1.5 };
+		default:
+			return { deltaT: initial ?? 0.6 };
+	}
+}
+
+/**
+ * 只为本次规范化结果里真实出现的 explorer 块生成本次预设、初值、操作与数学约束。
+ * 不读题面或标题/说明关键词，避免按案例或文字猜测能力；结果不写入 details/存档。
+ */
+function explorerToolMeta(spec: StudyUiSpec): ExplorerToolMeta[] | undefined {
+	const out: ExplorerToolMeta[] = [];
+	for (const block of spec.blocks) {
+		if (block.type !== "explorer") continue;
+		const preset = block.preset ?? "secant-tangent";
+		out.push({
+			preset,
+			initial: explorerInitial(preset, block.initial),
+			operations: [...EXPLORER_OPERATIONS[preset]],
+			constraints: [...EXPLORER_CONSTRAINTS[preset]],
+		});
+	}
+	return out.length > 0 ? out : undefined;
+}
+
 export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 	name: STUDY_UI_TOOL,
 	label: STUDY_UI_TOOL,
@@ -107,6 +235,14 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"  • 其他流程、因果链、结构关系、概念地图 → 用 `diagram`（Mermaid graph LR / graph TD / sequenceDiagram）\n" +
 		"  • 数值大小、权重占比、前后对比 → 用 `bars`（横向比例条）\n" +
 		"- 至少写 2 个 blocks，最多 8 个；每个 block 都要有干货内容。\n" +
+		"explorer 预设真实能力（构造参数以此为准，不能虚构操作）：\n" +
+		"- secant-tangent：拖动 Δt（min/max/step/initial/paramLabel 生效），播放/暂停逼近、快照与重置；s(t)=t²，t₀=1。\n" +
+		"- flux-induction：拖动相位 t（initial/paramLabel 生效），切换 ω=1/2、转动/暂停；Φ=cos(ωt)，E=−dΦ/dt。\n" +
+		"- attention-weights：拖动 d_k（仅 initial 生效，1..512），点常见维度、切换是否除以 √d_k；比较 softmax 权重。\n" +
+		"- quadratic-parabola：调 a/h/k 滑块与重置；initial 为初始 a（显式 0 保留），默认 a=1、h=0.5、k=-1.5，a=0 时是常数 y=k。\n" +
+		"- binary-search：固定有序数组 [2,5,8,12,16,23,38,56]，选择目标 56/30、上一步/下一步、重置、预测左/右；没有滑块，不能手动拖动 low/high 边界（min/max/step/initial 不生效）。\n" +
+		"- ohms-law：调电压滑块 0..12 V（步进 1，initial 为初始电压，默认 6，显式 0 保留）、更换定值电阻 5/10/20/30/60 Ω（默认 10 Ω）、先猜再试。\n" +
+		"调用成功只表示服务端生成受控讲解结构，不代表客户端已渲染、学生已操作或已学会。\n" +
 		"- 用 `ohms-law` 时只在给定工作范围内近似为通过原点直线、温度等条件不变的欧姆元件上用 I=U/R：不能笼统说金属或电解液满足，R=U/I 是定义式不能当作电压决定电阻，I=0 时不可相除。\n" +
 		"- 生活类比或核心洞见用 `callout`（tone: \"analogy\" | \"warning\" | \"success\" | \"info\"）。\n" +
 		"- 中文像老师当面讲，短句，具体；公式用 $...$ 或 $$...$$；不要输出 HTML、React 或脚本。\n\n" +
@@ -168,6 +304,15 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		const fallback = typeof raw.title === "string" ? raw.title : studyUiFallbackTitle(
 			typeof raw.summary === "string" ? raw.summary : "图文讲解",
 		);
-		return normalizeStudyUi(input, fallback);
+		const spec = normalizeStudyUi(input, fallback);
+		const explorer = explorerToolMeta(spec);
+		if (!explorer) return spec;
+		// 模型可见文本保留原 spec 顶层字段并附带精简 explorer 元数据；
+		// details 保持原始合法 spec，避免元数据进入存档或改变前端契约。
+		// toToolResult 的 { text, details } 分支会把 text 作为 content、details 原样保留。
+		return {
+			text: JSON.stringify({ ...spec, explorer }),
+			details: spec,
+		};
 	}),
 };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { validateToolArguments, type ToolCall } from "@earendil-works/pi-ai";
 import { studyUiTool } from "../src/agent/tools/study-ui.ts";
+import { normalizeStudyUi } from "../src/core/study-ui.ts";
 
 function toolCall(argumentsValue: unknown): ToolCall {
 	return {
@@ -15,6 +16,15 @@ function toolCall(argumentsValue: unknown): ToolCall {
 function prepareAndValidate(input: unknown) {
 	const prepared = studyUiTool.prepareArguments!(input);
 	return validateToolArguments(studyUiTool, toolCall(prepared)) as Record<string, unknown>;
+}
+
+async function executeAndReadText(input: unknown) {
+	const validated = prepareAndValidate(input);
+	const result = await studyUiTool.execute("call_study_ui", validated);
+	assert.notEqual(result.isError, true);
+	const textPart = result.content.find((part) => part.type === "text");
+	if (!textPart || textPart.type !== "text") throw new Error("missing text content");
+	return { result, text: JSON.parse(textPart.text) as Record<string, unknown> };
 }
 
 describe("study_ui 工具的结构化输入约束", () => {
@@ -92,5 +102,152 @@ describe("study_ui 工具的结构化输入约束", () => {
 			() => validateToolArguments(studyUiTool, toolCall(stringifiedNested)),
 			/blocks\.0\.bars\.0: expected object, got string/,
 		);
+	});
+});
+
+describe("study_ui explorer 返回契约", () => {
+	it("工具说明按真实 preset 能力说明控件与参数，不虚构操作或结果", () => {
+		const description = studyUiTool.description;
+		assert.match(description, /没有滑块/);
+		assert.match(description, /不能手动拖动/);
+		assert.match(description, /显式 0 保留/);
+		assert.match(description, /不代表客户端已渲染、学生已操作或已学会/);
+		assert.doesNotMatch(description, /卡片已渲染|学生已学会|已掌握/);
+	});
+
+	it("没有 explorer 块时文本与 details 保持原 spec，不按题面关键词添加元数据", async () => {
+		const input = {
+			title: "二分查找与欧姆定律的文字说明",
+			summary: "题面里写 binary-search、ohms-law 和拖动边界，但没有请求交互块。",
+			blocks: [
+				{ type: "explain", body: "binary-search 没有滑块，ohms-law 满足 I=U/R。" },
+				{ type: "callout", tone: "warning", body: "caption 提到 secant-tangent 也仍只是文字。" },
+			],
+			actions: [{ label: "继续", prompt: "继续讲" }],
+		};
+		const { result, text } = await executeAndReadText(input);
+		const details = result.details as unknown as Record<string, unknown>;
+		assert.equal("explorer" in text, false);
+		assert.equal("explorer" in details, false);
+		assert.deepEqual(details, normalizeStudyUi(input, input.title));
+		assert.deepEqual(text, JSON.parse(JSON.stringify(details)));
+		assert.deepEqual(Object.keys(text).sort(), ["actions", "blocks", "layout", "title", "version"]);
+	});
+
+	it("只附带本次实际 explorer 的预设、初值、操作与数学约束，details 仍是原始合法 spec", async () => {
+		const input = {
+			title: "本次只请求三个交互块",
+			blocks: [
+				{ type: "explorer", preset: "quadratic-parabola", initial: 0 },
+				{ type: "explorer", preset: "binary-search" },
+				{ type: "explorer", preset: "ohms-law", initial: 0 },
+				{ type: "callout", tone: "info", body: "正文提到 attention-weights、flux-induction、secant-tangent，但本次没有这些 explorer。" },
+			],
+		};
+		const { result, text } = await executeAndReadText(input);
+		const expectedSpec = normalizeStudyUi(input, input.title);
+		assert.deepEqual(result.details, expectedSpec);
+		const details = result.details as unknown as Record<string, unknown>;
+		assert.equal("explorer" in details, false);
+		const explorer = text.explorer as Array<{
+			preset: string;
+			initial: Record<string, number>;
+			operations: string[];
+			constraints: string[];
+		}>;
+		assert.ok(Array.isArray(explorer));
+		assert.deepEqual(explorer.map((entry) => entry.preset), ["quadratic-parabola", "binary-search", "ohms-law"]);
+		assert.deepEqual(explorer[0]?.initial, { a: 0, h: 0.5, k: -1.5 });
+		assert.deepEqual(explorer[1]?.initial, { target: 56, stepIndex: 0 });
+		assert.deepEqual(explorer[2]?.initial, { voltage: 0, resistor: 10 });
+		for (const entry of explorer) {
+			assert.deepEqual(Object.keys(entry).sort(), ["constraints", "initial", "operations", "preset"]);
+		}
+		const binaryOperations = explorer[1]!.operations.join("；");
+		assert.match(binaryOperations, /目标数 56/);
+		assert.doesNotMatch(binaryOperations, /拖动|滑块/);
+		const binaryConstraints = explorer[1]!.constraints.join("；");
+		assert.match(binaryConstraints, /low ≤ high/);
+		assert.match(binaryConstraints, /low=mid\+1/);
+		assert.match(binaryConstraints, /high=mid−1/);
+		assert.match(binaryConstraints, /拖动 low\/high/);
+		const quadraticConstraints = explorer[0]!.constraints.join("；");
+		assert.match(quadraticConstraints, /a=0 时是常数函数/);
+		assert.match(quadraticConstraints, /默认（重置）a=1、h=0\.5、k=-1\.5/);
+		const ohmsConstraints = explorer[2]!.constraints.join("；");
+		for (const pattern of [/通过原点/, /温度等条件不变/, /欧姆元件/, /I=U\/R/, /金属/, /电解液/, /R=U\/I/, /电压决定电阻/, /I=0/, /不可相除/]) {
+			assert.match(ohmsConstraints, pattern);
+		}
+		assert.doesNotMatch(JSON.stringify(explorer), /已渲染|已学会|已掌握|学生会/);
+		const serializedSpec = JSON.parse(JSON.stringify(expectedSpec)) as Record<string, unknown>;
+		assert.deepEqual(Object.keys(text).sort(), [...Object.keys(serializedSpec), "explorer"].sort());
+		assert.deepEqual(text.blocks, serializedSpec.blocks);
+	});
+
+	it("二次函数默认 a=1、h=0.5、k=-1.5，显式 initial=0 在 spec 与元数据中都保留", async () => {
+		const defaultRun = await executeAndReadText({
+			title: "默认二次函数",
+			blocks: [{ type: "explorer", preset: "quadratic-parabola" }],
+		});
+		const defaultMeta = (defaultRun.text.explorer as Array<{ initial: Record<string, number> }>)[0]!;
+		assert.deepEqual(defaultMeta.initial, { a: 1, h: 0.5, k: -1.5 });
+
+		const zeroRun = await executeAndReadText({
+			title: "零初值二次函数",
+			blocks: [{ type: "explorer", preset: "quadratic-parabola", initial: 0 }],
+		});
+		const zeroMeta = (zeroRun.text.explorer as Array<{ initial: Record<string, number> }>)[0]!;
+		assert.deepEqual(zeroMeta.initial, { a: 0, h: 0.5, k: -1.5 });
+		const zeroBlock = (zeroRun.result.details as { blocks: Array<{ initial?: number }> }).blocks[0]!;
+		assert.equal(zeroBlock.initial, 0);
+	});
+
+	it("六个 explorer 预设都只返回各自的默认初值、实际操作与核心约束", async () => {
+		const presets = [
+			"secant-tangent",
+			"flux-induction",
+			"attention-weights",
+			"quadratic-parabola",
+			"binary-search",
+			"ohms-law",
+		];
+		const { text } = await executeAndReadText({
+			title: "六种交互图解",
+			blocks: presets.map((preset) => ({ type: "explorer", preset })),
+		});
+		const explorer = text.explorer as Array<{
+			preset: string;
+			initial: Record<string, number>;
+			operations: string[];
+			constraints: string[];
+		}>;
+		assert.deepEqual(explorer.map((entry) => entry.preset), presets);
+		assert.deepEqual(explorer.map((entry) => entry.initial), [
+			{ deltaT: 0.6 },
+			{ phase: 1.04 },
+			{ d_k: 64 },
+			{ a: 1, h: 0.5, k: -1.5 },
+			{ target: 56, stepIndex: 0 },
+			{ voltage: 6, resistor: 10 },
+		]);
+		for (const entry of explorer) {
+			assert.ok(entry.operations.length > 0);
+			assert.ok(entry.constraints.length > 0);
+			assert.doesNotMatch(JSON.stringify(entry), /渲染|学会|掌握/);
+		}
+	});
+
+	it("预设与约束只由真实 explorer 块决定，题面或 caption 关键词不改变返回", async () => {
+		const { text } = await executeAndReadText({
+			title: "二次函数、二分查找和欧姆定律都在文字里",
+			summary: "binary-search、quadratic-parabola、ohms-law、拖动边界。",
+			blocks: [
+				{ type: "explorer", preset: "secant-tangent", title: "二次函数", caption: "拖动二分边界看欧姆定律" },
+				{ type: "explain", body: "flux-induction 和 attention-weights 只是文字。" },
+			],
+		});
+		const explorer = text.explorer as Array<{ preset: string }>;
+		assert.deepEqual(explorer.map((entry) => entry.preset), ["secant-tangent"]);
+		assert.doesNotMatch(JSON.stringify(explorer[0]), /二分|欧姆|softmax|磁通/);
 	});
 });
