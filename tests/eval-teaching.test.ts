@@ -495,9 +495,33 @@ function checksById(report: Json) {
 	return new Map<string, Json>((report.checks as Json[]).map((check) => [check.id, check]));
 }
 
+const directExplorerScenarios: Array<{ id: string; expected: { preset: string; initial?: number } }> = [
+	{ id: "ohm-zero", expected: { preset: "ohms-law", initial: 0 } },
+	{ id: "binary-boundary", expected: { preset: "binary-search" } },
+	{ id: "parabola-zero", expected: { preset: "quadratic-parabola", initial: 0 } },
+	{ id: "flux-sign", expected: { preset: "flux-induction", initial: 2 } },
+	{ id: "attention-scale", expected: { preset: "attention-weights", initial: 512 } },
+	{ id: "secant-compare", expected: { preset: "secant-tangent", initial: 0.5 } },
+];
+const directWithoutExplorerIds = ["corner-velocity", "hint-code"];
+
+function learnerFacingText(scenario: Json) {
+	const turns = Array.isArray(scenario.turns) ? scenario.turns : [];
+	return [
+		scenario.direct?.background,
+		scenario.bootstrap?.text,
+		scenario.probe?.thinking,
+		scenario.probe?.nudge,
+		scenario.planConfirmation,
+		...turns.map((turn: Json) => turn?.text),
+	]
+		.filter((text) => typeof text === "string")
+		.join("\n");
+}
+
 describe("eval-teaching 场景样例与 CLI 约束", () => {
-	test("恰好 18 个场景、rubric 可复核、模糊图片 fixture 是有效 PNG", () => {
-		assert.equal(doc.scenarios.length, 18);
+	test("恰好 22 个场景、rubric 可复核、模糊图片 fixture 是有效 PNG", () => {
+		assert.equal(doc.scenarios.length, 22);
 		assert.deepEqual(
 			(doc.scenarios as Json[]).map((scenario) => scenario.id),
 			[
@@ -519,17 +543,33 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 				"ohm-zero",
 				"binary-boundary",
 				"hint-code",
+				"parabola-zero",
+				"flux-sign",
+				"attention-scale",
+				"secant-compare",
 			],
 		);
-		for (const id of ["corner-velocity", "ohm-zero", "binary-boundary", "hint-code"]) {
+		for (const { id, expected } of directExplorerScenarios) {
 			const scenario = findScenario(doc, id) as Json;
-			assert.equal(scenario.execution, "online");
-			assert.equal(scenario.mode, "teach");
+			assert.equal(scenario.execution, "online", id);
+			assert.equal(scenario.mode, "teach", id);
+			assert.deepEqual(scenario.direct.expectedExplorer, expected, id);
+			assert.equal(typeof scenario.direct.background, "string", id);
+			assert.ok(scenario.direct.background.trim().length > 0, id);
+			assert.equal(scenario.probe?.answerMode, "prepared", id);
+			assert.equal(scenario.turns.length, 1, id);
+			assert.ok(scenario.rubric.manualChecks.some((check: string) => check.includes("study_ui")), `${id} rubric should require real study_ui`);
+			const prompt = learnerFacingText(scenario);
+			assert.equal(prompt.includes("study_ui"), false, `${id} prompt should not mention tool name`);
+			assert.equal(prompt.includes(expected.preset), false, `${id} prompt should not mention preset`);
 		}
-		assert.deepEqual(findScenario(doc, "ohm-zero").direct.expectedExplorer, { preset: "ohms-law", initial: 0 });
-		assert.deepEqual(findScenario(doc, "binary-boundary").direct.expectedExplorer, { preset: "binary-search" });
-		assert.equal("expectedExplorer" in findScenario(doc, "corner-velocity").direct, false);
-		assert.equal("expectedExplorer" in findScenario(doc, "hint-code").direct, false);
+		for (const id of directWithoutExplorerIds) {
+			const scenario = findScenario(doc, id) as Json;
+			assert.equal(scenario.execution, "online", id);
+			assert.equal(scenario.mode, "teach", id);
+			assert.equal("expectedExplorer" in scenario.direct, false, id);
+			assert.equal(learnerFacingText(scenario).includes("study_ui"), false, `${id} prompt should not mention tool name`);
+		}
 		for (const scenario of doc.scenarios as Json[]) {
 			assert.ok(scenario.rubric.dimensions.length > 0, `${scenario.id} needs rubric dimensions`);
 			assert.ok(scenario.rubric.manualChecks.length > 0, `${scenario.id} needs manual checks`);
@@ -547,7 +587,7 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 		const root = path.resolve(import.meta.dirname, "..");
 		const listed = spawnSync(process.execPath, [path.join(root, "scripts", "eval-teaching.mjs")], { cwd: root, encoding: "utf8" });
 		assert.equal(listed.status, 0);
-		assert.match(listed.stdout, /共 18 个/);
+		assert.match(listed.stdout, /共 22 个/);
 		assert.match(listed.stdout, /switch-model/);
 		assert.equal(listed.stderr, "");
 
@@ -628,8 +668,9 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 		assert.equal(helped.exitCode, 0);
 		assert.match(stdout, /--direct/);
 		assert.match(stdout, /--test-instance/);
-		assert.match(stdout, /列出 18 个场景/);
+		assert.match(stdout, /列出 22 个场景/);
 		assert.equal(stdout.includes("14 个场景"), false);
+		assert.equal(stdout.includes("18 个场景"), false);
 		assert.equal(stderr, "");
 	});
 
@@ -639,8 +680,16 @@ describe("eval-teaching 场景样例与 CLI 约束", () => {
 			clone.scenarios[0].direct.expectedExplorer = expected;
 			return clone;
 		};
-		assert.doesNotThrow(() => validateScenarioDocument(makeDoc({ preset: "ohms-law", initial: 0 })));
-		assert.doesNotThrow(() => validateScenarioDocument(makeDoc({ preset: "binary-search" })));
+		for (const valid of [
+			{ preset: "ohms-law", initial: 0 },
+			{ preset: "binary-search" },
+			{ preset: "quadratic-parabola", initial: 0 },
+			{ preset: "flux-induction", initial: 2 },
+			{ preset: "attention-weights", initial: 512 },
+			{ preset: "secant-tangent", initial: 0.5 },
+		]) {
+			assert.doesNotThrow(() => validateScenarioDocument(makeDoc(valid)), `should accept ${JSON.stringify(valid)}`);
+		}
 		for (const bad of [
 			"ohms-law",
 			[],
@@ -1019,7 +1068,8 @@ describe("评测运行（纯数据假产品接口）", () => {
 	});
 
 	test("新增探索场景课程模式可运行；--direct 以成功 study_ui 归一化结果匹配 expectedExplorer", async () => {
-		for (const id of ["corner-velocity", "ohm-zero", "binary-boundary", "hint-code"]) {
+		const explorerScenarioIds = directExplorerScenarios.map(({ id }) => id);
+		for (const id of [...directWithoutExplorerIds, ...explorerScenarioIds]) {
 			const courseFake = makeFakeProduct({ mode: "teach" });
 			const courseReport = await runScenarioAny({
 				doc,
@@ -1034,7 +1084,7 @@ describe("评测运行（纯数据假产品接口）", () => {
 			assert.equal(courseChecks.has("direct_expected_explorer"), false, id);
 		}
 
-		for (const id of ["corner-velocity", "hint-code"]) {
+		for (const id of directWithoutExplorerIds) {
 			const directFake = makeFakeProduct({ mode: "direct" });
 			const directReport = await runScenarioAny({
 				doc,
@@ -1047,42 +1097,42 @@ describe("评测运行（纯数据假产品接口）", () => {
 			assert.equal(checksById(directReport).has("direct_expected_explorer"), false, id);
 		}
 
-		const ohmFake = makeFakeProduct({
-			mode: "direct",
-			directStudyUi: { preset: "ohms-law", initial: 0, assistantText: "已生成 ohms-law 实验，初始电压 0 V。" },
-		});
-		const ohmReport = await runScenarioAny({
-			doc,
-			scenario: findScenario(doc, "ohm-zero"),
-			baseUrl: "http://127.0.0.1:4567",
-			direct: true,
-			fetchImpl: ohmFake.fetchImpl,
-		});
-		assert.equal(ohmReport.status, "ok", JSON.stringify(ohmReport.checks));
-		const ohmCheck = checksById(ohmReport).get("direct_expected_explorer");
-		assert.equal(ohmCheck?.ok, true);
-		assert.match(ohmCheck?.detail ?? "", /preset=ohms-law、initial=0/);
-		assert.equal(ohmReport.evidence.direct?.expectedExplorer?.ok, true);
-		assert.equal(ohmReport.evidence.direct?.expectedExplorer?.matched?.initial, 0);
-
-		const binaryFake = makeFakeProduct({ mode: "direct", directStudyUi: { preset: "binary-search" } });
-		const binaryReport = await runScenarioAny({
-			doc,
-			scenario: findScenario(doc, "binary-boundary"),
-			baseUrl: "http://127.0.0.1:4567",
-			direct: true,
-			fetchImpl: binaryFake.fetchImpl,
-		});
-		assert.equal(binaryReport.status, "ok", JSON.stringify(binaryReport.checks));
-		const binaryCheck = checksById(binaryReport).get("direct_expected_explorer");
-		assert.equal(binaryCheck?.ok, true);
-		assert.match(binaryCheck?.detail ?? "", /preset=binary-search/);
-		assert.equal(binaryReport.evidence.direct?.expectedExplorer?.matched?.preset, "binary-search");
+		for (const { id, expected } of directExplorerScenarios) {
+			const fake = makeFakeProduct({
+				mode: "direct",
+				directStudyUi: {
+					preset: expected.preset,
+					...(expected.initial !== undefined ? { initial: expected.initial } : {}),
+					assistantText: `已生成 ${expected.preset} 交互实验。`,
+				},
+			});
+			const report = await runScenarioAny({
+				doc,
+				scenario: findScenario(doc, id),
+				baseUrl: "http://127.0.0.1:4567",
+				direct: true,
+				fetchImpl: fake.fetchImpl,
+			});
+			assert.equal(report.status, "ok", `${id}: ${JSON.stringify(report.checks)}`);
+			const check = checksById(report).get("direct_expected_explorer");
+			assert.equal(check?.ok, true, id);
+			const expectedDetail = expected.initial !== undefined
+				? `preset=${expected.preset}、initial=${expected.initial}`
+				: `preset=${expected.preset}`;
+			assert.ok((check?.detail ?? "").includes(expectedDetail), `${id}: ${check?.detail}`);
+			assert.equal(report.evidence.direct?.expectedExplorer?.ok, true, id);
+			assert.deepEqual(report.evidence.direct?.expectedExplorer?.expected, expected, id);
+			assert.equal(report.evidence.direct?.expectedExplorer?.matched?.preset, expected.preset, id);
+			if (expected.initial !== undefined) {
+				assert.equal(report.evidence.direct?.expectedExplorer?.matched?.initial, expected.initial, id);
+			} else {
+				assert.equal(Object.hasOwn(report.evidence.direct?.expectedExplorer?.matched ?? {}, "initial"), false, id);
+			}
+		}
 	});
 
-	test("direct_expected_explorer 拒绝缺失、文字冒充、错误 preset/初值、失配 toolCallId 与失败调用", async () => {
-		const scenario = findScenario(doc, "ohm-zero");
-		const variants: Array<{ name: string; options: Parameters<typeof makeFakeProduct>[0]; expectedDetail?: RegExp }> = [
+	test("direct_expected_explorer 拒绝缺失、文字冒充、错误 preset/初值、缺失必需初值、失配 toolCallId 与失败调用", async () => {
+		const variants: Array<{ name: string; scenarioId?: string; options: Parameters<typeof makeFakeProduct>[0]; expectedDetail?: RegExp }> = [
 			{ name: "缺少交互调用", options: { mode: "direct" }, expectedDetail: /未观察到成功/ },
 			{
 				name: "只有助手文字冒充",
@@ -1122,12 +1172,48 @@ describe("评测运行（纯数据假产品接口）", () => {
 				options: { mode: "direct", directStudyUi: { preset: "ohms-law", initial: 0, detailsOk: false } },
 				expectedDetail: /未观察到成功/,
 			},
+			{
+				name: "quadratic-parabola 错误 preset（即使初值同为 0）",
+				scenarioId: "parabola-zero",
+				options: { mode: "direct", directStudyUi: { preset: "secant-tangent", initial: 0 } },
+				expectedDetail: /secant-tangent/,
+			},
+			{
+				name: "quadratic-parabola 缺失必需初值 a=0",
+				scenarioId: "parabola-zero",
+				options: { mode: "direct", directStudyUi: { preset: "quadratic-parabola" } },
+				expectedDetail: /观察到成功结果中的 explorer：quadratic-parabola$/,
+			},
+			{
+				name: "quadratic-parabola 错误初值",
+				scenarioId: "parabola-zero",
+				options: { mode: "direct", directStudyUi: { preset: "quadratic-parabola", initial: 1 } },
+				expectedDetail: /initial=1/,
+			},
+			{
+				name: "flux-induction 错误初值",
+				scenarioId: "flux-sign",
+				options: { mode: "direct", directStudyUi: { preset: "flux-induction", initial: 1 } },
+				expectedDetail: /initial=1/,
+			},
+			{
+				name: "attention-weights 错误初值",
+				scenarioId: "attention-scale",
+				options: { mode: "direct", directStudyUi: { preset: "attention-weights", initial: 64 } },
+				expectedDetail: /initial=64/,
+			},
+			{
+				name: "secant-tangent 错误初值",
+				scenarioId: "secant-compare",
+				options: { mode: "direct", directStudyUi: { preset: "secant-tangent", initial: 0.05 } },
+				expectedDetail: /initial=0.05/,
+			},
 		];
 		for (const variant of variants) {
 			const fake = makeFakeProduct(variant.options);
 			const report = await runScenarioAny({
 				doc,
-				scenario,
+				scenario: findScenario(doc, variant.scenarioId ?? "ohm-zero"),
 				baseUrl: "http://127.0.0.1:4567",
 				direct: true,
 				fetchImpl: fake.fetchImpl,
