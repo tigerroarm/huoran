@@ -171,36 +171,24 @@ export function createLearningCourse(store: LearningLedger, input: LearningCours
 	return course;
 }
 
-function isBuiltinPack(raw: unknown): raw is LearningBuiltinPack {
-	return typeof raw === "string" && (LEARNING_BUILTIN_PACKS as readonly string[]).includes(raw);
-}
+const builtinCourses: Record<LearningBuiltinPack, CoursePack> = {
+	calculus: calculusCourse,
+	"ohms-law": ohmsLawCourse,
+	"binary-search": binarySearchCourse,
+};
 
-/** 固定 ID 到内置包内容：只接受元组内的值，再用显式分支取包，避免原型链键名被误当成课程包。 */
-function builtinCoursePack(pack: LearningBuiltinPack): CoursePack {
-	switch (pack) {
-		case "calculus": return calculusCourse;
-		case "ohms-law": return ohmsLawCourse;
-		case "binary-search": return binarySearchCourse;
-	}
-}
-
-function resolveBuiltinPack(raw: unknown): { id: LearningBuiltinPack; pack: CoursePack } {
-	if (!isBuiltinPack(raw)) throw new LearningError("找不到这个内置课程包。", 400);
-	return { id: raw, pack: builtinCoursePack(raw) };
+function requireBuiltinPack(raw: string): LearningBuiltinPack {
+	// 先匹配契约列出的固定 ID，再查映射，避免把原型链上的键当成课程。
+	const id = LEARNING_BUILTIN_PACKS.find(key => key === raw);
+	if (!id) throw new LearningError("找不到这个内置课程包。", 400);
+	return id;
 }
 
 export function importCourse(store: LearningLedger, raw: unknown, now: number): LearningCourse {
 	let pack: CoursePack;
-	let builtinPack: LearningBuiltinPack | undefined;
-	if (typeof raw === "string") {
-		const builtin = resolveBuiltinPack(raw);
-		builtinPack = builtin.id;
-		try { pack = parseCoursePack(builtin.pack); }
-		catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
-	} else {
-		try { pack = parseCoursePack(raw); }
-		catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
-	}
+	const builtinPack = typeof raw === "string" ? requireBuiltinPack(raw) : undefined;
+	try { pack = parseCoursePack(builtinPack ? builtinCourses[builtinPack] : raw); }
+	catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
 	return createLearningCourse(store, { title: pack.title, goal: pack.goal, topics: pack.topics.map(t => t.title) }, now, pack, builtinPack);
 }
 
@@ -292,7 +280,7 @@ function recentCourseFirst(a: ContinueCourseCandidate, b: ContinueCourseCandidat
 
 /** 继续内置课程：优先接续在学副本，仅剩归档副本时报告 archived 而不擅自恢复，否则新建。 */
 export function continueBuiltinCourse(store: LearningLedger, pack: string, now: number): LearningResult {
-	const { id } = resolveBuiltinPack(pack);
+	const id = requireBuiltinPack(pack);
 	const candidates: ContinueCourseCandidate[] = [];
 	for (const [order, course] of store.courses().entries()) {
 		const topics = builtinPackTopics(store, course, id);
