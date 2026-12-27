@@ -153,10 +153,66 @@ type LocalError = {
 
 type TaskBaseline = {
 	chapterCount: number;
+	recordStatus: HandbookRecord["status"];
+	recordUpdatedAt: string;
+	failureKey: string;
 	chapterId?: string;
 	chapterUpdatedAt?: string;
 	chapterBlocksJson?: string;
 };
+
+const CANCEL_VERIFY_DELAYS_MS = [0, 180, 420] as const;
+const CANCEL_VERIFY_BUDGET_MS = 2500;
+
+function failureFingerprint(record: HandbookRecord): string {
+	if (record.status !== "failed" && !record.failure && !record.error) return "";
+	return JSON.stringify({
+		status: record.status,
+		code: record.failure?.code ?? null,
+		stage: record.failure?.stage ?? null,
+		chapterIndex: record.failure?.chapterIndex ?? null,
+		at: record.failure?.at ?? null,
+		message: record.failure?.message ?? record.error ?? null,
+	});
+}
+
+function buildTaskBaseline(record: HandbookRecord, rewriteIndex?: number): TaskBaseline {
+	const existing = typeof rewriteIndex === "number"
+		? record.chapters.find((chapter) => chapter.index === rewriteIndex)
+		: undefined;
+	return {
+		chapterCount: record.chapters.length,
+		recordStatus: record.status,
+		recordUpdatedAt: record.updatedAt,
+		failureKey: failureFingerprint(record),
+		chapterId: existing?.id,
+		chapterUpdatedAt: existing?.updatedAt,
+		chapterBlocksJson: existing ? JSON.stringify(existing.blocks) : undefined,
+	};
+}
+
+function isFreshFailure(latest: HandbookRecord, baseline: TaskBaseline): boolean {
+	if (latest.status !== "failed") return false;
+	if (baseline.recordStatus !== "failed") return true;
+	return latest.updatedAt !== baseline.recordUpdatedAt
+		|| failureFingerprint(latest) !== baseline.failureKey;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<boolean> {
+	if (ms <= 0) return Promise.resolve(!signal.aborted);
+	if (signal.aborted) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve(true);
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
 
 function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; memory?: LearnerMemory }) {
 	const [record, setRecord] = useState(initial);
@@ -168,14 +224,22 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 	const [activeChapter, setActiveChapter] = useState(0);
 	const running = useRef(false);
 	const abortRef = useRef<AbortController | null>(null);
+	const verifyAbortRef = useRef<AbortController | null>(null);
+	const taskSeqRef = useRef(0);
 	const mountedRef = useRef(true);
+	const failureAlertRef = useRef<HTMLDivElement>(null);
 
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
+			taskSeqRef.current += 1;
+			abortRef.current?.abort();
+			verifyAbortRef.current?.abort();
 		};
 	}, []);
+
+	const isStaleTask = (seq: number) => !mountedRef.current || taskSeqRef.current !== seq;
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
@@ -209,6 +273,25 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		: null;
 	const failedNextChapter = !allWritten && !working && !autoContinue && Boolean(displayError) && !failedRewriteChapter;
 	const isComplete = allWritten && !working && !displayError && record.status !== "failed";
+
+	const failureAnnouncementKey = displayError
+		? localError
+			? `local:${localError.kind}:${localError.chapterIndex ?? ""}:${localError.message}`
+			: `persisted:${record.updatedAt}:${record.failure?.at ?? ""}:${record.failure?.code ?? ""}:${record.failure?.chapterIndex ?? ""}:${displayError}`
+		: null;
+	const lastFailureKeyRef = useRef<string | null>(failureAnnouncementKey);
+
+	useEffect(() => {
+		const prev = lastFailureKeyRef.current;
+		lastFailureKeyRef.current = failureAnnouncementKey;
+		if (!failureAnnouncementKey || failureAnnouncementKey === prev) return;
+		const alertEl = failureAlertRef.current;
+		if (!alertEl) return;
+		const reduceMotion = typeof window !== "undefined"
+			&& window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+		alertEl.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "nearest" });
+		alertEl.focus({ preventScroll: true });
+	}, [failureAnnouncementKey]);
 
 	const statusText = cancelling
 		? "正在取消并核对状态…"
@@ -247,77 +330,99 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		[memory?.entries],
 	);
 
-	const verifyAfterCancel = async (task: ActiveTask, baseline: TaskBaseline) => {
+	const verifyAfterCancel = async (task: ActiveTask, baseline: TaskBaseline, seq: number) => {
+		verifyAbortRef.current?.abort();
+		const verifyController = new AbortController();
+		verifyAbortRef.current = verifyController;
+		const budgetTimer = setTimeout(() => verifyController.abort(), CANCEL_VERIFY_BUDGET_MS);
+		let sawValidResponse = false;
+		let latestChanged: HandbookRecord | null = null;
 		try {
-			const response = await fetch(`/api/huoran/handbooks/${record.id}`, { cache: "no-store" });
-			const data = await response.json().catch(() => null) as { handbook?: HandbookRecord; error?: string } | null;
-			if (!mountedRef.current) return;
-			if (!response.ok || !data?.handbook) {
-				setLocalError({
-					kind: "cancel_unconfirmed",
-					chapterIndex: task.kind === "rewrite" ? task.chapterIndex : undefined,
-					message: "已中止本地请求，但未能核对讲义最新状态，请刷新确认后再继续。",
-				});
-				return;
-			}
-			const latest = data.handbook;
-			setRecord(latest);
-
-			if (latest.status === "failed") {
-				if (task.kind === "rewrite" && typeof latest.failure?.chapterIndex !== "number") {
-					setLocalError({
-						kind: "rewrite",
-						chapterIndex: task.chapterIndex,
-						message: latest.failure?.message ?? latest.error ?? "这一章重写未完成，原章仍可阅读。",
+			for (const delayMs of CANCEL_VERIFY_DELAYS_MS) {
+				const shouldContinue = await sleepWithSignal(delayMs, verifyController.signal);
+				if (isStaleTask(seq)) return;
+				if (!shouldContinue || verifyController.signal.aborted) break;
+				let response: Response;
+				try {
+					response = await fetch(`/api/huoran/handbooks/${record.id}`, {
+						cache: "no-store",
+						signal: verifyController.signal,
 					});
-				} else {
-					setLocalError(null);
+				} catch {
+					if (isStaleTask(seq)) return;
+					if (verifyController.signal.aborted) break;
+					continue;
 				}
-				return;
+				const data = await response.json().catch(() => null) as { handbook?: HandbookRecord; error?: string } | null;
+				if (isStaleTask(seq)) return;
+				if (!response.ok || !data?.handbook) continue;
+
+				sawValidResponse = true;
+				const latest = data.handbook;
+				if (latest.updatedAt !== baseline.recordUpdatedAt) {
+					latestChanged = latest;
+				}
+
+				if (isFreshFailure(latest, baseline)) {
+					setRecord(latest);
+					if (task.kind === "rewrite" && typeof latest.failure?.chapterIndex !== "number") {
+						setLocalError({
+							kind: "rewrite",
+							chapterIndex: task.chapterIndex,
+							message: latest.failure?.message ?? latest.error ?? "这一章重写未完成，原章仍可阅读。",
+						});
+					} else {
+						setLocalError(null);
+					}
+					return;
+				}
+
+				const targetChapter = latest.chapters.find((chapter) => chapter.index === task.chapterIndex);
+				const completedInRace = task.kind === "generate"
+					? latest.chapters.length > baseline.chapterCount || Boolean(targetChapter)
+					: Boolean(
+						targetChapter
+						&& (
+							targetChapter.updatedAt !== baseline.chapterUpdatedAt
+							|| targetChapter.id !== baseline.chapterId
+							|| JSON.stringify(targetChapter.blocks) !== baseline.chapterBlocksJson
+						),
+					);
+				if (completedInRace) {
+					setRecord(latest);
+					setLocalError(null);
+					setNotice(
+						task.kind === "rewrite"
+							? `取消前第 ${task.chapterIndex + 1} 章已完成重写并保存，已显示最新内容。`
+							: `取消前第 ${task.chapterIndex + 1} 章已完成并保存，已停止继续生成。`,
+					);
+					return;
+				}
 			}
 
-			const targetChapter = latest.chapters.find((chapter) => chapter.index === task.chapterIndex);
-			const completedInRace = task.kind === "generate"
-				? latest.chapters.length > baseline.chapterCount || Boolean(targetChapter)
-				: Boolean(
-					targetChapter
-					&& (
-						targetChapter.updatedAt !== baseline.chapterUpdatedAt
-						|| targetChapter.id !== baseline.chapterId
-						|| JSON.stringify(targetChapter.blocks) !== baseline.chapterBlocksJson
-					),
-				);
-			if (completedInRace) {
-				setLocalError(null);
-				setNotice(
-					task.kind === "rewrite"
-						? `取消前第 ${task.chapterIndex + 1} 章已完成重写并保存，已显示最新内容。`
-						: `取消前第 ${task.chapterIndex + 1} 章已完成并保存，已停止继续生成。`,
-				);
-				return;
-			}
-
+			if (isStaleTask(seq)) return;
+			if (latestChanged) setRecord(latestChanged);
 			setLocalError({
 				kind: "cancel_unconfirmed",
 				chapterIndex: task.kind === "rewrite" ? task.chapterIndex : undefined,
-				message: task.kind === "rewrite"
-					? `已中止本地请求，服务端尚未确认取消；第 ${task.chapterIndex + 1} 章原内容仍可阅读，请稍后刷新核对。`
-					: "已中止本地请求，服务端尚未确认取消；已完成章节仍可阅读，请稍后刷新核对。",
+				message: sawValidResponse
+					? task.kind === "rewrite"
+						? `已中止本地请求，服务端尚未确认取消；第 ${task.chapterIndex + 1} 章原内容仍可阅读，请稍后刷新核对。`
+						: "已中止本地请求，服务端尚未确认取消；已完成章节仍可阅读，请稍后刷新核对。"
+					: "已中止本地请求，但未能核对讲义最新状态，请刷新确认后再继续。",
 			});
-		} catch {
-			if (!mountedRef.current) return;
-			setLocalError({
-				kind: "cancel_unconfirmed",
-				chapterIndex: task.kind === "rewrite" ? task.chapterIndex : undefined,
-				message: "已中止本地请求，但未能核对讲义最新状态，请刷新确认后再继续。",
-			});
+		} finally {
+			clearTimeout(budgetTimer);
+			if (verifyAbortRef.current === verifyController) verifyAbortRef.current = null;
 		}
 	};
 
 	const generate = async () => {
-		if (running.current) return;
+		if (running.current || allWritten) return;
+		const seq = ++taskSeqRef.current;
+		verifyAbortRef.current?.abort();
 		const task: ActiveTask = { kind: "generate", chapterIndex: nextChapterIndex };
-		const baseline: TaskBaseline = { chapterCount: record.chapters.length };
+		const baseline = buildTaskBaseline(record);
 		running.current = true;
 		setActiveTask(task);
 		setCancelling(false);
@@ -336,11 +441,11 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				pending?: boolean;
 				error?: string;
 			} | null;
-			if (!mountedRef.current) return;
+			if (isStaleTask(seq)) return;
 			if (!response.ok || !data?.handbook) {
 				setAutoContinue(false);
 				if (controller.signal.aborted && response.status !== 409) {
-					await verifyAfterCancel(task, baseline);
+					await verifyAfterCancel(task, baseline, seq);
 					return;
 				}
 				if (data?.handbook) setRecord(data.handbook);
@@ -378,21 +483,35 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				setAutoContinue(false);
 			}
 		} catch {
-			if (!mountedRef.current) return;
+			if (isStaleTask(seq)) return;
 			setAutoContinue(false);
 			if (controller.signal.aborted) {
-				await verifyAfterCancel(task, baseline);
+				await verifyAfterCancel(task, baseline, seq);
 				return;
 			}
 			setLocalError({ kind: "generate", message: "网络断了，写到一半的内容还在。" });
 		} finally {
 			if (abortRef.current === controller) abortRef.current = null;
-			running.current = false;
-			if (mountedRef.current) {
-				setCancelling(false);
-				setActiveTask(null);
+			if (taskSeqRef.current === seq) {
+				running.current = false;
+				if (mountedRef.current) {
+					setCancelling(false);
+					setActiveTask(null);
+				}
 			}
 		}
+	};
+
+	const startAutoContinue = () => {
+		if (running.current || working || cancelling || allWritten) return;
+		setAutoContinue(true);
+		void generate();
+	};
+
+	const retryNextChapter = () => {
+		if (running.current || working || cancelling || allWritten) return;
+		setAutoContinue(false);
+		void generate();
 	};
 
 	const cancelOperation = () => {
@@ -405,10 +524,14 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 	};
 
 	useEffect(() => {
-		if (!autoContinue || allWritten || working) return;
+		if (!autoContinue || allWritten || working || cancelling || running.current) return;
+		if (localError || record.status === "failed") {
+			setAutoContinue(false);
+			return;
+		}
 		void generate();
 		// Only explicit consent in the current reader allows another chapter.
-	}, [record.chapters.length, allWritten, working, autoContinue]);
+	}, [record.chapters.length, record.status, allWritten, working, cancelling, autoContinue, localError]);
 
 	useEffect(() => {
 		if (typeof IntersectionObserver === "undefined" || record.chapters.length === 0) return;
@@ -433,14 +556,10 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 
 	const rewrite = async (index: number) => {
 		if (running.current) return;
-		const existing = record.chapters.find((chapter) => chapter.index === index);
+		const seq = ++taskSeqRef.current;
+		verifyAbortRef.current?.abort();
 		const task: ActiveTask = { kind: "rewrite", chapterIndex: index };
-		const baseline: TaskBaseline = {
-			chapterCount: record.chapters.length,
-			chapterId: existing?.id,
-			chapterUpdatedAt: existing?.updatedAt,
-			chapterBlocksJson: existing ? JSON.stringify(existing.blocks) : undefined,
-		};
+		const baseline = buildTaskBaseline(record, index);
 		running.current = true;
 		setActiveTask(task);
 		setCancelling(false);
@@ -462,10 +581,10 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				pending?: boolean;
 				error?: string;
 			} | null;
-			if (!mountedRef.current) return;
+			if (isStaleTask(seq)) return;
 			if (!response.ok || !data?.handbook) {
 				if (controller.signal.aborted && response.status !== 409) {
-					await verifyAfterCancel(task, baseline);
+					await verifyAfterCancel(task, baseline, seq);
 					return;
 				}
 				if (data?.handbook) setRecord(data.handbook);
@@ -508,9 +627,9 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				setNotice(`取消前第 ${index + 1} 章已完成重写并保存，已显示最新内容。`);
 			}
 		} catch {
-			if (!mountedRef.current) return;
+			if (isStaleTask(seq)) return;
 			if (controller.signal.aborted) {
-				await verifyAfterCancel(task, baseline);
+				await verifyAfterCancel(task, baseline, seq);
 				return;
 			}
 			setLocalError({
@@ -520,10 +639,12 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 			});
 		} finally {
 			if (abortRef.current === controller) abortRef.current = null;
-			running.current = false;
-			if (mountedRef.current) {
-				setCancelling(false);
-				setActiveTask(null);
+			if (taskSeqRef.current === seq) {
+				running.current = false;
+				if (mountedRef.current) {
+					setCancelling(false);
+					setActiveTask(null);
+				}
 			}
 		}
 	};
@@ -577,14 +698,10 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									type="button"
 									variant={autoContinue ? "outline" : "default"}
 									size="sm"
-									disabled={!autoContinue && working}
+									disabled={!autoContinue && (working || cancelling)}
 									onClick={() => {
 										if (autoContinue) setAutoContinue(false);
-										else {
-											setLocalError(null);
-											setNotice(null);
-											setAutoContinue(true);
-										}
+										else startAutoContinue();
 									}}
 								>
 									{autoContinue ? <PauseIcon /> : <PlayIcon />}
@@ -717,18 +834,21 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 
 					{displayError && (
 						<div
+							ref={failureAlertRef}
+							tabIndex={-1}
 							role="alert"
 							data-testid="handbook-failure"
-							className="mt-6 rounded-lg border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--text-primary)]"
+							className="mt-6 scroll-mt-6 rounded-lg border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-sm text-[var(--text-primary)]"
 						>
 							<p className="text-[var(--semantic-stuck)]">{displayError}</p>
 							{failedRewriteChapter ? (
 								<>
 									{localError?.kind !== "cancel_unconfirmed" && localError?.kind !== "conflict" && (
 										<p className="mt-1 text-sm text-[var(--text-secondary)]">
+											第 {failedRewriteChapter.index + 1} 章《<PlainMathText text={failedRewriteChapter.title} />》
 											{record.failure?.code === "cancelled" && !localError
-												? `第 ${failedRewriteChapter.index + 1} 章《${failedRewriteChapter.title}》本次重写已取消，原章仍可阅读。`
-												: `第 ${failedRewriteChapter.index + 1} 章《${failedRewriteChapter.title}》重写失败，原章仍可阅读。`}
+												? "本次重写已取消，原章仍可阅读。"
+												: "重写失败，原章仍可阅读。"}
 										</p>
 									)}
 									<div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -736,6 +856,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 											type="button"
 											variant="outline"
 											size="sm"
+											disabled={working || cancelling}
 											onClick={() => void rewrite(failedRewriteChapter.index)}
 										>
 											<RefreshCwIcon />
@@ -747,7 +868,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 								<>
 									{localError?.kind !== "cancel_unconfirmed" && localError?.kind !== "conflict" && (
 										<p className="mt-1 text-sm text-[var(--text-secondary)]">
-											第 {nextChapterIndex + 1} 章《{record.outline[nextChapterIndex]?.title ?? ""}》尚未完成，已完成 {done} / {total} 章仍可阅读。
+											第 {nextChapterIndex + 1} 章《<PlainMathText text={record.outline[nextChapterIndex]?.title ?? ""} />》尚未完成，已完成 {done} / {total} 章仍可阅读。
 										</p>
 									)}
 									<div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -755,11 +876,8 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 											type="button"
 											variant="outline"
 											size="sm"
-											onClick={() => {
-												setLocalError(null);
-												setNotice(null);
-												setAutoContinue(true);
-											}}
+											disabled={working || cancelling}
+											onClick={retryNextChapter}
 										>
 											<RefreshCwIcon />
 											重试本章
@@ -885,17 +1003,27 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 							<section data-print-hidden="true" className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
 								<div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
 									{isGeneratingNext
-										? <Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" />
+										? <Loader2Icon className="size-4 shrink-0 animate-spin text-[var(--accent-primary)]" />
 										: failedNextChapter
-											? <AlertCircleIcon className="size-4 text-[var(--semantic-stuck)]" />
-											: <PauseIcon className="size-4 text-[var(--text-muted)]" />}
-									{activeTask?.kind === "generate"
-										? `正在撰写第 ${activeTask.chapterIndex + 1} 章：${record.outline[activeTask.chapterIndex]?.title ?? ""}`
-										: isGeneratingNext
-											? "准备撰写下一章…"
-											: failedNextChapter
-												? `第 ${nextChapterIndex + 1} 章尚未完成：${record.outline[nextChapterIndex]?.title ?? ""}`
-												: `剩余 ${total - done} 章尚未生成`}
+											? <AlertCircleIcon className="size-4 shrink-0 text-[var(--semantic-stuck)]" />
+											: <PauseIcon className="size-4 shrink-0 text-[var(--text-muted)]" />}
+									<span className="min-w-0">
+										{activeTask?.kind === "generate" ? (
+											<>
+												正在撰写第 {activeTask.chapterIndex + 1} 章：
+												<PlainMathText text={record.outline[activeTask.chapterIndex]?.title ?? ""} />
+											</>
+										) : isGeneratingNext ? (
+											"准备撰写下一章…"
+										) : failedNextChapter ? (
+											<>
+												第 {nextChapterIndex + 1} 章尚未完成：
+												<PlainMathText text={record.outline[nextChapterIndex]?.title ?? ""} />
+											</>
+										) : (
+											`剩余 ${total - done} 章尚未生成`
+										)}
+									</span>
 								</div>
 								<p className="mt-2 text-[13px] text-[var(--text-secondary)]">
 									{isGeneratingNext
