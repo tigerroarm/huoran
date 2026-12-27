@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { validStudyDate, type GradedAttempt, type LearningCommand, type PracticeQuestion } from "@/src/core";
+import { validStudyDate, type GradedAttempt, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { isCourseArchived } from "./course-helpers";
 import { ExamAgenda, ExamAgendaToggle } from "./exam-agenda";
@@ -60,11 +60,6 @@ export interface ReviewWorkspaceProps {
 	initialSnapshot?: ReviewSnapshot;
 	fetchImpl?: typeof fetch;
 }
-
-/** 兼容核心命令独立补充的可选 selfCheckAttemptId，避免使用 any。 */
-type GenerateLearningCommand = Extract<LearningCommand, { action: "generate" }> & {
-	selfCheckAttemptId?: string;
-};
 
 interface ReviewRound {
 	id: number;
@@ -664,6 +659,8 @@ export function ReviewWorkspace({
 	};
 
 	const handleContinue = () => {
+		if (generatingRef.current) return;
+		setGenerateError(null);
 		touchedRef.current = true;
 		activitySeqRef.current += 1;
 		if (safeIndex < queue.length - 1) {
@@ -690,15 +687,16 @@ export function ReviewWorkspace({
 		const token = ++generationSeqRef.current;
 		const version = contextVersionRef.current;
 		const refreshCourseId = courseIdRef.current || undefined;
-		const normalizedSelfCheckAttemptId = selfCheckAttemptId?.trim();
-		const command: GenerateLearningCommand = {
-			action: "generate",
-			topicId,
-			...(variantOf ? { variantOf } : {}),
-			...(normalizedSelfCheckAttemptId ? { selfCheckAttemptId: normalizedSelfCheckAttemptId } : {}),
-		};
 		try {
-			const result = await sendLearningCommand(command, fetchImpl);
+			const result = await sendLearningCommand(
+				{
+					action: "generate",
+					topicId,
+					...(variantOf ? { variantOf } : {}),
+					...(selfCheckAttemptId ? { selfCheckAttemptId } : {}),
+				},
+				fetchImpl,
+			);
 			if (token !== generationSeqRef.current) return;
 			if (!result.questionId) {
 				setGenerateError("题目生成返回为空，请重试。");
