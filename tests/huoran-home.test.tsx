@@ -1153,22 +1153,27 @@ describe("HuoranHome three-state UI", () => {
 			// 问答 / 刷题模式切换与拖图/拍照、我的资料、免费示范课与试题入口。
 			assert.ok(document.querySelector('[data-testid="home-composer-input"]'));
 			assert.equal(document.querySelector('[data-testid="home-materials-link"]')?.getAttribute("href"), "/materials");
-			// 输入框底部工具条一行排列：窄屏隐藏文字保留图标、可访问名称与悬停提示，主按钮右对齐。
+			// 输入框底部工具条按自身容器宽度收敛为图标：窄容器隐藏文字但保留图标、可访问名称与悬停提示，主按钮右对齐。
 			const submit = document.querySelector('[data-testid="home-composer-submit"]');
 			const toolbar = submit?.parentElement;
+			assert.ok(toolbar?.className.includes("@container"), "composer toolbar adapts to its own width");
 			assert.ok(toolbar?.className.includes("flex-nowrap"), "composer tools stay in one row on phones");
 			assert.ok(submit?.className.includes("ml-auto") && submit?.className.includes("shrink-0"), "primary action stays right-aligned");
+			assert.ok(submit?.className.includes("min-h-11") && submit?.className.includes("min-w-11"), "compact submit keeps a 44px touch target");
+			assert.equal(submit?.getAttribute("aria-label"), "开始问答");
+			assert.equal(submit?.getAttribute("title"), "开始问答");
+			assert.ok(submit?.querySelector("span")?.className.includes("hidden @xl:inline"));
 			const tools = toolbar?.firstElementChild as HTMLElement | null;
 			assert.ok(tools?.className.includes("min-w-0") && tools?.className.includes("flex-1"));
 			const imageButton = [...document.querySelectorAll('button')].find((el) => el.getAttribute("aria-label") === "拖图或拍照上传题目");
 			assert.ok(imageButton?.getAttribute("title") === "拖图或拍照上传题目");
 			assert.ok(imageButton?.className.includes("min-h-11") && imageButton?.className.includes("min-w-11"));
-			assert.ok(imageButton?.querySelector("span")?.className.includes("hidden sm:inline"));
+			assert.ok(imageButton?.querySelector("span")?.className.includes("hidden @xl:inline"));
 			const materialsLink = document.querySelector('[data-testid="home-materials-link"]');
 			assert.equal(materialsLink?.getAttribute("aria-label"), "我的资料");
 			assert.equal(materialsLink?.getAttribute("title"), "我的资料");
 			assert.ok(materialsLink?.className.includes("min-h-11") && materialsLink?.className.includes("min-w-11"));
-			assert.ok(materialsLink?.querySelector("span")?.className.includes("hidden sm:inline"));
+			assert.ok(materialsLink?.querySelector("span")?.className.includes("hidden @xl:inline"));
 			// 首页本地选择单份文档/视频的入口与可访问名称。
 			const materialInput = document.querySelector('[data-testid="home-material-input"]') as HTMLInputElement | null;
 			assert.ok(materialInput);
@@ -1181,7 +1186,7 @@ describe("HuoranHome three-state UI", () => {
 			assert.ok(materialPick);
 			assert.equal(materialPick.getAttribute("aria-label"), "导入一份文档或视频");
 			assert.ok(materialPick.className.includes("min-h-11") && materialPick.className.includes("min-w-11"));
-			assert.ok(materialPick.querySelector("span")?.className.includes("hidden sm:inline"));
+			assert.ok(materialPick.querySelector("span")?.className.includes("hidden @xl:inline"));
 			const mainHtml = document.querySelector("main")?.innerHTML ?? "";
 			const composerIndex = mainHtml.indexOf('data-testid="home-composer-input"');
 			const demoIndex = mainHtml.indexOf('data-testid="home-demo-strip"');
@@ -1220,6 +1225,104 @@ describe("HuoranHome three-state UI", () => {
 			// 语音不可用时不展示语音按钮。
 			assert.equal(document.querySelector('[data-testid="home-voice-button"]'), null);
 		});
+	});
+
+	it("composer toolbar: container-based compact mode keeps all tools, 44px targets and accessible names across home states, modes and attachments", async () => {
+		const assertToolbarContract = (
+			document: Document,
+			mode: "first" | "returning" | "exam",
+			submitLabel: string,
+			toolCount: number,
+		) => {
+			assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), mode);
+			const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement | null;
+			assert.ok(submit, `${mode}: submit remains present`);
+			const toolbar = submit.parentElement;
+			assert.ok(toolbar, `${mode}: submit stays inside the composer toolbar`);
+			assert.ok(toolbar.className.includes("@container"), "toolbar adapts to its actual width, including a narrow desktop with sidebar");
+			assert.ok(toolbar.className.includes("flex-nowrap"), "controls stay in one row without overlapping");
+			assert.ok(submit.className.includes("ml-auto") && submit.className.includes("shrink-0"));
+			assert.ok(submit.className.includes("min-h-11") && submit.className.includes("min-w-11"), "compact submit keeps a 44px touch target");
+			assert.ok(submit.className.includes("@xl:px-4"), "full label spacing returns only when the container is wide");
+			assert.equal(submit.getAttribute("aria-label"), submitLabel);
+			assert.equal(submit.getAttribute("title"), submitLabel);
+			const submitText = submit.querySelector("span");
+			assert.equal(submitText?.textContent?.trim(), submitLabel, "submit label remains in DOM for wide containers");
+			assert.ok(submitText?.className.includes("hidden @xl:inline"));
+			assert.ok(submit.querySelector("svg"), "compact submit keeps the existing direction icon");
+			const tools = toolbar.firstElementChild as HTMLElement | null;
+			assert.ok(tools);
+			assert.ok(tools.className.includes("min-w-0") && tools.className.includes("flex-1"));
+			const controls = [...tools.querySelectorAll("button, a")];
+			assert.equal(controls.length, toolCount, `${mode}: every tool remains available`);
+			for (const control of controls) {
+				assert.ok(control.getAttribute("aria-label"), "icon-only tools keep accessible names");
+				assert.ok(control.getAttribute("title"), "icon-only tools keep titles");
+				assert.ok(!control.className.includes("hidden"), "function controls are never hidden");
+				assert.ok(control.className.includes("min-h-11") && control.className.includes("min-w-11"), "touch targets stay 44px");
+				const label = control.querySelector("span");
+				assert.ok(label?.textContent?.trim(), "tool label remains in DOM for wide containers");
+				assert.ok(label?.className.includes("hidden @xl:inline"));
+			}
+		};
+
+		// 新用户态：320 宽、联网语音（最长标签）+ 已附加图片 + 三种模式。
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, viewportWidth: 320, nativeSpeech: true },
+			async ({ document, window, flush }) => {
+				assertToolbarContract(document, "first", "开始问答", 4);
+				const image = new File([new Uint8Array([137, 80, 78, 71])], "第一题.png", { type: "image/png" });
+				await dropHomeFiles(window, document, [image]);
+				await flush();
+				assert.ok(document.querySelector('[data-testid="home-composer-images"] img'), "attached image remains visible");
+				assertToolbarContract(document, "first", "开始问答", 4);
+				for (const [label, submitLabel] of [["系统课", "开始学习"], ["刷题", "开始刷题"], ["问答", "开始问答"]] as const) {
+					const option = [...document.querySelectorAll('[role="radio"]')].find((el) => el.textContent?.trim() === label) as HTMLButtonElement | undefined;
+					assert.ok(option, `${label} mode option exists`);
+					await act(async () => { option.click(); });
+					assertToolbarContract(document, "first", submitLabel, 4);
+				}
+			},
+		);
+
+		// 继续学习态：覆盖 320/360/390/412/768，以及 864 桌面临界宽度与侧边栏展开后的可用宽度。
+		for (const viewportWidth of [320, 360, 390, 412, 768, 864, 1024]) {
+			await withMountedHome(
+				{ dashboard: activeDashboard(), catalog: readyCatalog(), initialConfigured: true, viewportWidth, nativeSpeech: true },
+				async ({ document }) => {
+					assert.equal(
+						document.querySelector('[data-testid="sidebar-toggle"]')?.getAttribute("aria-hidden"),
+						String(viewportWidth >= 864),
+						`${viewportWidth}: desktop threshold toggles the inline sidebar state used for width squeeze coverage`,
+					);
+					assertToolbarContract(document, "returning", "开始问答", 4);
+				},
+			);
+		}
+
+		// 备考态：带语音入口与提交按钮，窄宽同样不丢功能。
+		const examSnapshot = makeSnapshot({
+			date: "2026-12-27",
+			courses: [{ id: "exam-toolbar", title: "线代期末", goal: "", examDate: "2099-01-05", minutes: 30, createdAt: 1 }],
+			topics: [{ id: "t1", courseId: "exam-toolbar", title: "特征值", stage: "guided", attempts: 1, independentCorrect: 0, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: { masteredToday: 0, masteredWeek: 0, correctedToday: 0, due: 0, openErrors: 0, delayedCorrect: 0, delayedTotal: 0 },
+		});
+		for (const viewportWidth of [320, 768]) {
+			await withMountedHome(
+				{
+					dashboard: emptyDashboard(),
+					catalog: readyCatalog(),
+					initialConfigured: true,
+					viewportWidth,
+					nativeSpeech: true,
+					learningResponse: async () => Response.json(examSnapshot),
+				},
+				async ({ document, flush }) => {
+					await flush();
+					assertToolbarContract(document, "exam", "开始问答", 4);
+				},
+			);
+		}
 	});
 
 	it("header keeps brand, sidebar, 44px controls, and compact connected status on 320px with a long custom model name", async () => {
@@ -1803,7 +1906,7 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(button);
 				assert.equal(button.getAttribute("data-voice-mode"), "network");
 				assert.ok(button.className.includes("min-h-11") && button.className.includes("min-w-11"));
-				assert.ok(button.querySelector("span")?.className.includes("hidden sm:inline"));
+				assert.ok(button.querySelector("span")?.className.includes("hidden @xl:inline"));
 				assert.match(button.getAttribute("title") ?? "", /联网语音输入.*录音会发送到浏览器的在线语音服务/);
 				assert.equal(
 					fetchedUrls.some((u) => u.includes("/api/stt/token")),

@@ -838,6 +838,7 @@ export function HuoranHome({
 	const firstRunSummaryText = "对话与学习记录保存在当前学习空间；使用云模型时，发送的内容会传给模型服务。";
 
 	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
+	const submitLabel = mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答";
 
 	// 三种首页状态共用的输入反馈区；联网语音同意提示紧贴输入框，未同意前不会开始录音。
 	const composerNotices = (
@@ -1024,8 +1025,8 @@ export function HuoranHome({
 				className="w-full resize-none bg-transparent px-4 py-3 font-ui text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:px-5"
 			/>
 
-			{/* 输入栏底部工具条：手机一行放熟悉图标与可访问名称，主按钮固定在右侧。 */}
-			<div className="flex flex-nowrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
+			{/* 输入栏底部工具条：按工具条自身宽度收敛为图标或完整文字，始终保留 44px 触控目标且不挤压主按钮。 */}
+			<div className="@container flex flex-nowrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
 					<input
 						ref={fileInputRef}
@@ -1055,7 +1056,7 @@ export function HuoranHome({
 						className="min-h-11 min-w-11 px-2 text-[var(--text-secondary)] sm:min-h-8 sm:min-w-0 sm:px-2.5"
 					>
 						<ImagePlusIcon className="size-4" />
-						<span className="hidden sm:inline">拖图 / 拍照</span>
+						<span className="hidden @xl:inline">拖图 / 拍照</span>
 					</Button>
 					<Button
 						type="button"
@@ -1071,7 +1072,7 @@ export function HuoranHome({
 						{importingMaterialName
 							? <Loader2Icon className="size-4 animate-spin" />
 							: <UploadIcon className="size-4" />}
-						<span className="hidden sm:inline">{importingMaterialName ? "导入中…" : "导入资料"}</span>
+						<span className="hidden @xl:inline">{importingMaterialName ? "导入中…" : "导入资料"}</span>
 					</Button>
 
 					<Button
@@ -1082,7 +1083,7 @@ export function HuoranHome({
 					>
 						<Link href="/materials" data-testid="home-materials-link" aria-label="我的资料" title="我的资料">
 							<FolderOpenIcon className="size-4" />
-							<span className="hidden sm:inline">我的资料</span>
+							<span className="hidden @xl:inline">我的资料</span>
 						</Link>
 					</Button>
 
@@ -1111,7 +1112,7 @@ export function HuoranHome({
 							)}
 						>
 							{listening ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-							<span className="hidden sm:inline">{listening ? "正在听写…" : voiceLabel}</span>
+							<span className="hidden @xl:inline">{listening ? "正在听写…" : voiceLabel}</span>
 						</Button>
 					)}
 				</div>
@@ -1121,15 +1122,15 @@ export function HuoranHome({
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
 					disabled={busy || (!topic.trim() && images.length === 0)}
-					className="ml-auto min-h-11 shrink-0 px-4 sm:min-h-9"
+					aria-label={submitLabel}
+					title={submitLabel}
+					className="ml-auto min-h-11 min-w-11 shrink-0 px-2 sm:min-h-9 @xl:px-4"
 				>
 					{busy ? (
 						<Loader2Icon className="size-4 animate-spin" />
 					) : (
 						<>
-							<span>
-								{mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答"}
-							</span>
+							<span className="hidden @xl:inline">{submitLabel}</span>
 							<ArrowRightIcon className="size-4" />
 						</>
 					)}
