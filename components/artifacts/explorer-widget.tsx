@@ -5,6 +5,7 @@ import { PauseIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { BinarySearchExplorer } from "@/components/artifacts/binary-search-explorer";
+import { OhmsLawExplorer } from "@/components/artifacts/ohms-law-explorer";
 import { SecantTangentExplorer } from "@/components/artifacts/secant-tangent-explorer";
 import { MetricCell, formatNum, prefersReducedMotion, roundToStep } from "@/components/artifacts/explorer-primitives";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,8 @@ function ExplorerCaption({ text }: { text: string }) {
  */
 export function ExplorerWidget({ block }: { block: StudyUiBlock }) {
 	switch (block.preset) {
+		case "ohms-law":
+			return <OhmsLawExplorer block={block} captionRenderer={ExplorerCaption} />;
 		case "binary-search":
 			return <BinarySearchExplorer block={block} />;
 		case "flux-induction":
