@@ -50,7 +50,7 @@ export const DEMO_EXPLORER_BLOCK: StudyUiBlock = {
 	max: 1.5,
 	step: 0.05,
 	initial: DEMO_INITIAL_DT,
-	caption: "随着时间间隔 Δt 不断缩小，赤陶橙割线逐渐与钴蓝切线重合，平均速度 Δs/Δt 从 3.00 m/s 逼近 2.00 m/s。",
+	caption: "随着时间间隔 Δt 不断缩小，赤陶橙割线逐渐与钴蓝切线重合。想一想，Δt = 0.05 s 时的平均速度等于切线斜率吗？",
 };
 
 export interface DemoChoiceOption {
@@ -71,28 +71,28 @@ export const DEMO_PREDICTION_OPTIONS: readonly DemoPredictionOption[] = [
 		letter: "A",
 		label: "1 m/s",
 		detail: "把前 1 秒的位移 1 m 直接除以 1 s",
-		reflection: "你猜的是 1 m/s（前 1 秒的平均速度）。拖动滑块后会看到：因为小车一直在加速，t = 1 s 那一刻已经比前 1 秒平均速度更快，达到 2.00 m/s。",
+		reflection: "你猜的是 1 m/s（0 到 1 s 的平均速度）。小车一直在加速，t = 1 s 这一刻的瞬时速度比前 1 秒平均速度更快，是极限 2.00 m/s。",
 	},
 	{
 		id: "p2",
 		letter: "B",
 		label: "2 m/s",
 		detail: "比前 1 秒平均速度 1 m/s 快，但比第 2 秒平均速度 3 m/s 慢",
-		reflection: "你的直觉命中了！拖动滑块把 Δt 缩到 0.05 s，可以看到平均速度从 3.00 m/s 一路收敛到 2.00 m/s。",
+		reflection: "你的直觉命中了。拖动滑块把 Δt 缩到 0.05 s，平均速度是 2.05 m/s，只是很接近 2.00 m/s。瞬时速度是 Δt 趋近 0 时的极限 2.00 m/s。",
 	},
 	{
 		id: "p3",
 		letter: "C",
 		label: "3 m/s",
 		detail: "直接取 t = 1 s 到 t = 2 s 的平均速度",
-		reflection: "你猜的是 3 m/s（第 2 秒的平均速度）。拖动滑块缩小 Δt 后会发现：3 m/s 混进了 1 s 之后继续加速的部分，t = 1 s 当下的真实速度其实是 2.00 m/s。",
+		reflection: "你猜的是 3 m/s（1 到 2 s 的平均速度）。缩小 Δt 后会发现，3 m/s 混进了 1 s 之后继续加速的部分。t = 1 s 的瞬时速度是极限 2.00 m/s。",
 	},
 	{
 		id: "p4",
 		letter: "D",
 		label: "算不出来",
 		detail: "某一瞬间没有时间间隔，Δs / Δt 会变成 0 / 0",
-		reflection: "你抓住了最关键的矛盾：直接代 Δt = 0 确实是 0/0。拖动滑块看看——只要不断缩小 Δt，割线斜率会稳定逼近一个确定数字 2.00 m/s。",
+		reflection: "你注意到了关键：Δt = 0 时分母为 0，原式没有定义，不能直接代入。拖动滑块看看，Δt 越来越接近 0 时，平均速度 Δs / Δt 趋近一个确定的有限值 2.00 m/s，这个极限才是导数。",
 	},
 ];
 
@@ -128,9 +128,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 		],
 		correctOptionId: "a",
 		hint: "先想想分母为 0 时除法有没有意义，再把分子 (1 + Δt)² − 1 展开，看看消去 Δt 后平均速度变成了什么式子。",
-		answerText: "参考答案：A。在 Δt ≠ 0 时先化简 [(1 + Δt)² − 1] / Δt = 2 + Δt，再令 Δt → 0，平均速度稳定收敛到 2 m/s。",
+		answerText:
+			"参考答案：A。Δt ≠ 0 时，[(1 + Δt)² − 1] / Δt 约分得到 2 + Δt。当 Δt 趋近 0 时，差商若趋近同一个有限值，这个极限才是导数，即 2 m/s。",
 		explanation:
-			"在单一瞬间，位移变化 Δs 与时间间隔 Δt 同为 0，直接相除会得到无定义的 0/0。导数的本质是在 Δt ≠ 0 时先消去公因子，得到割线斜率 2 + Δt，再让 Δt 趋近 0，使割线贴近切线，从而得到唯一确定的瞬时速度 2 m/s。",
+			"Δt = 0 时分母为 0，Δs / Δt 没有定义，不能直接代入。本题在 Δt ≠ 0 时约分得到 Δs / Δt = 2 + Δt，这是区间上的平均速度。当 Δt 趋近 0 时，若差商从两侧都趋近同一个有限值，这个极限才是导数，也就是 t = 1 s 的瞬时速度 2 m/s。",
 		retry: {
 			id: "q1-retry",
 			tag: "错题复练 · 概念",
@@ -143,8 +144,9 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 			],
 			correctOptionId: "a",
 			hint: "把 Δt = 1.0、0.5、0.2、0.05 依次代入 2 + Δt，观察数列往哪个极限值靠拢。",
-			answerText: "参考答案：A。代入 2 + Δt 依次得到 3.00、2.50、2.20、2.05 m/s，向切线斜率 2.00 m/s 逼近。",
-			explanation: "时间间隔 Δt 缩小时，位移增量 Δs 同步缩小，但两者的比值 2 + Δt 不会归零，而是稳定趋近切线斜率 2.00 m/s。",
+			answerText:
+				"参考答案：A。代入 2 + Δt 依次得到 3.00、2.50、2.20、2.05 m/s。0.05 s 时的 2.05 m/s 只是近似，瞬时速度是极限 2.00 m/s。",
+			explanation: "时间间隔 Δt 缩小时，位移 Δs 同步缩小，但比值 2 + Δt 趋近 2.00 m/s。Δt = 0.05 s 时平均速度 2.05 m/s 只是近似，极限 2.00 m/s 才是瞬时速度。",
 		},
 	},
 	{
@@ -158,10 +160,10 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 			{ id: "d", letter: "D", label: "平均速度 2.25 m/s，瞬时速度 4.00 m/s" },
 		],
 		correctOptionId: "b",
-		hint: "先算位移差 Δs = s(2.5) − s(2)，别忘了除以 Δt = 0.5；瞬时速度则把 t = 2 代入导数 s'(t) = 2t，不要沿用 t = 1 的数值。",
-		answerText: "参考答案：B。Δs = 6.25 − 4 = 2.25 m，平均速度 2.25 / 0.5 = 4.50 m/s；瞬时速度 v(2) = 2 × 2 = 4.00 m/s。",
+		hint: "先算位移 Δs = s(2.5) − s(2)，别忘了除以 Δt = 0.5。瞬时速度则把 t = 2 代入导数 s'(t) = 2t，不要沿用 t = 1 的数值。",
+		answerText: "参考答案：B。位移 Δs = 6.25 − 4 = 2.25 m，平均速度 2.25 / 0.5 = 4.50 m/s。瞬时速度 v(2) = 2 × 2 = 4.00 m/s。",
 		explanation:
-			"在 [2, 2.5] 上，Δs = 2.5² − 2² = 2.25 m，除以时间间隔 Δt = 0.5 s 得到平均速度 4.50 m/s（注意 2.25 是位移差而不是速度）。因为小车在这半秒内继续加速，区间平均速度高于起点 t = 2 s 的瞬时速度 v(2) = s'(2) = 4.00 m/s。",
+			"在 [2, 2.5] 上，位移 Δs = 2.5² − 2² = 2.25 m，除以时间间隔 Δt = 0.5 s 得到平均速度 4.50 m/s（注意 2.25 是位移，不是速度）。因为小车在这半秒内继续加速，区间平均速度高于起点 t = 2 s 的瞬时速度 v(2) = s'(2) = 4.00 m/s。",
 		retry: {
 			id: "q2-retry",
 			tag: "错题复练 · 换时刻",
@@ -212,7 +214,7 @@ export const DEMO_PRACTICE_QUESTIONS: readonly DemoPracticeQuestion[] = [
 ];
 
 export const DEMO_TAKEAWAYS: readonly string[] = [
-	"平均速度 = 割线斜率：在 [t₀, t₀ + Δt] 上，Δs / Δt 描述的是整段时间的平均快慢。",
-	"瞬时速度 = 切线斜率 = 导数：先在 Δt ≠ 0 时化简比值，再让 Δt → 0，割线收敛为切线。",
+	"平均速度 = 位移 Δs / 时间 Δt = 割线斜率。在 [t₀, t₀ + Δt] 上，Δs 是位移，不是路程。",
+	"瞬时速度 = 切线斜率 = 导数。Δt ≠ 0 时先化简差商，当 Δt 趋近 0 时，若差商趋近同一个有限值，这个极限才是导数。",
 	"同一方法可迁移：对 s(t) = a·t²，化简后平均速度为 2at₀ + a·Δt，因此任意时刻瞬时速度为 s'(t) = 2at。",
 ];

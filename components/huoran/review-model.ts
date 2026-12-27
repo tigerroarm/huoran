@@ -30,7 +30,7 @@ export interface ReviewQueueItem {
 	courseId?: string;
 	courseTitle?: string;
 	stageLabel?: string;
-	kind: StudyTask["kind"] | "exam" | "redo";
+	kind: StudyTask["kind"] | "exam" | "redo" | "single";
 	reason: string;
 	minutes: number;
 	/** 若该知识点暂无现成题目，则为 undefined，界面引导先 generate 再 start。 */
@@ -77,13 +77,14 @@ export interface CompletedRecord {
 export const DURATION_PRESETS = [5, 10, 20, 30] as const;
 
 export const TASK_KIND_LABEL: Record<ReviewQueueItem["kind"], string> = {
-	review: "到期复习",
-	repair: "错题修复",
-	learn: "新知巩固",
-	variant: "变式检验",
-	check: "抽查检验",
+	review: "复习",
+	repair: "订正错题",
+	learn: "开始学习",
+	variant: "同类题再试",
+	check: "抽查复习",
 	exam: "模拟考试",
-	redo: "错题复做",
+	redo: "重做错题",
+	single: "单题练习",
 };
 
 export const ASSISTANCE_LABEL: Record<GradedAttempt["assistance"], string> = {
@@ -104,8 +105,8 @@ export function resolveExamCourseId(snapshot: ReviewSnapshot, courseId: string):
 export const QUESTION_SOURCE_LABEL: Record<PracticeQuestion["source"], string> = {
 	course: "课程题库",
 	handbook: "讲义自测",
-	chat: "对话沉淀",
-	generated: "定向生成",
+	chat: "对话练习",
+	generated: "新生成的题",
 };
 
 /** 解析并清洗 URL 查询参数，保持与 /review?topic=&question=&mode=exam&course= 契约一致。 */
@@ -198,7 +199,8 @@ function makeQueueItem(
 		topicTitle: topic?.title ?? params.fallbackTitle,
 		courseId: topic?.courseId ?? course?.id,
 		courseTitle: course?.title,
-		stageLabel: topic ? LEARNING_STAGE_LABEL[topic.stage] : undefined,
+		// 初学知识点用「新课」替代内部阶段名，避免和「开始学习」并排时像未开始状态。
+		stageLabel: topic ? (topic.stage === "new" ? "新课" : LEARNING_STAGE_LABEL[topic.stage]) : undefined,
 		kind: params.kind,
 		reason: params.reason,
 		minutes: params.minutes,
@@ -251,7 +253,8 @@ export function buildReviewQueue(
 		let focusedTaskIndex = -1;
 		if (focused) {
 			// 首页计划任务同时携带 topic + question 时沿用任务本身的原因与时长；
-			// 独立 /review?question= 仍保持“原题重做”的既有队列语义。
+			// 独立 /review?question= 或缺少匹配计划任务时使用中性「单题练习」，
+			// 不得把从未作答的新题误标为「订正错题」。
 			if (options.topicId) {
 				focusedTaskIndex = snapshot.plan.findIndex(
 					(task) => task.topicId === options.topicId && task.questionId === focused.id,
@@ -263,9 +266,9 @@ export function buildReviewQueue(
 			items.push(
 				makeQueueItem(`question:${focused.id}`, topic, course, {
 					topicId: focused.topicId,
-					fallbackTitle: focusedTask?.title ?? "指定练习题",
-					kind: focusedTask?.kind ?? "repair",
-					reason: focusedTask?.reason || "来自定向练习入口，提交后实时更新掌握记录",
+					fallbackTitle: focusedTask?.title ?? "做这道题",
+					kind: focusedTask?.kind ?? "single",
+					reason: focusedTask?.reason || "先自己试一次，提交后会保存这次作答。",
 					minutes: focusedTask?.minutes ?? 2,
 					question: focused,
 				}),
@@ -306,7 +309,7 @@ export function buildReviewQueue(
 					topicId: options.topicId!,
 					fallbackTitle: topic?.title ?? "当前知识点",
 					kind: index === 0 ? "review" : "check",
-					reason: topic?.reason || "按知识点专项巩固",
+					reason: topic?.reason || "按这个知识点练几道题",
 					minutes: 2,
 					question,
 				}),
@@ -318,7 +321,7 @@ export function buildReviewQueue(
 				topicId: options.topicId,
 				fallbackTitle: topic?.title ?? "当前知识点",
 				kind: "learn",
-				reason: topic?.reason || "该知识点暂无现成练习题，可立即生成一道。",
+				reason: topic?.reason || "这个知识点还没有题目，可以先生成一道。",
 				minutes: 3,
 				question: undefined,
 			}),
@@ -385,7 +388,7 @@ export function buildExamQueue(
 	return items;
 }
 
-/** 将本轮答错的记录整理为新的错题复做队列。 */
+/** 将本轮答错的记录整理为新的错题重做队列。 */
 export function buildRedoQueue(
 	records: readonly CompletedRecord[],
 	snapshot: ReviewSnapshot,
@@ -403,9 +406,9 @@ export function buildRedoQueue(
 		items.push(
 			makeQueueItem(`redo:${record.question.id}:${record.attempt.id}`, topic, course, {
 				topicId: record.question.topicId,
-				fallbackTitle: topic?.title ?? "错题复做",
+				fallbackTitle: topic?.title ?? "重做错题",
 				kind: "redo",
-				reason: record.attempt.error || "刚才答错了这道题，再独立做一遍确认真正掌握",
+				reason: record.attempt.error || "刚才答错了这道题，再自己试一次。",
 				minutes: 2,
 				question: record.question,
 			}),

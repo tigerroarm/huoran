@@ -63,6 +63,13 @@ import {
 	type LearningExamAnswer,
 	type LearningExamHistoryItem,
 } from "./review-exam-model";
+import {
+	REASONING_REVIEW_JUDGMENT_LABEL,
+	REASONING_REVIEW_REFERENCE_NOTE,
+	ReasoningReview,
+	parseReasoningReview,
+	type ReasoningReviewJudgment,
+} from "./reasoning-review";
 
 export interface ReviewExamProps {
 	snapshot: ReviewSnapshot;
@@ -166,6 +173,7 @@ export function ReviewExam({
 	const [historyLoading, setHistoryLoading] = useState(false);
 	const [historyError, setHistoryError] = useState<string | null>(null);
 	const [openingHistoryId, setOpeningHistoryId] = useState<string | null>(null);
+	const [reviewJudgments, setReviewJudgments] = useState<Record<string, ReasoningReviewJudgment>>({});
 
 	const examRef = useRef<LearningExam | null>(null);
 	const examSeqRef = useRef(0);
@@ -1019,6 +1027,12 @@ export function ReviewExam({
 		onRedoWrong(wrongRecords);
 	};
 
+	const handleReviewJudgment = useCallback((attemptId: string, judgment: ReasoningReviewJudgment) => {
+		setReviewJudgments((previous) =>
+			previous[attemptId] === judgment ? previous : { ...previous, [attemptId]: judgment },
+		);
+	}, []);
+
 	const handleChangeCourse = (nextCourseId: string) => {
 		if (!nextCourseId) return;
 		if (nextCourseId === (exam?.courseId ?? selectedCourseId)) return;
@@ -1507,6 +1521,9 @@ export function ReviewExam({
 							onRetake={handleRetake}
 							retaking={retaking}
 							retakeError={retakeError}
+							fetchImpl={fetchImpl}
+							reviewJudgments={reviewJudgments}
+							onReviewJudgment={handleReviewJudgment}
 						/>
 					) : currentQuestion && currentItem ? (
 						<ExamQuestionCard
@@ -1616,6 +1633,13 @@ export function ReviewExam({
 									const savedAnswer = item.question
 										? answersByQuestionId.get(item.question.id)
 										: undefined;
+									const recordJudgment = record
+										? (reviewJudgments[record.attempt.id]
+											?? parseReasoningReview(record.attempt.reasoningReview)?.judgment
+											?? null)
+										: null;
+									const recordReference = recordJudgment === "reference";
+									const recordConcept = recordJudgment === "concept";
 									const isCurrent = !examSubmitted && idx === safeIndex;
 									return (
 										<li key={item.key}>
@@ -1643,8 +1667,16 @@ export function ReviewExam({
 															{item.topicTitle}
 														</span>
 														{record ? (
-															record.attempt.correct ? (
-																<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)]" aria-label="已答对" />
+															recordReference ? (
+																<AlertCircleIcon
+																	className="size-3.5 shrink-0 text-[var(--text-muted)]"
+																	aria-label="题目或参考答案待核对"
+																/>
+															) : record.attempt.correct ? (
+																<CheckCircle2Icon
+																	className="size-3.5 shrink-0 text-[var(--semantic-mastered)]"
+																	aria-label={recordConcept ? "选项正确，思路还需核对" : "已答对"}
+																/>
 															) : (
 																<XCircleIcon className="size-3.5 shrink-0 text-[var(--semantic-stuck)]" aria-label="需复做" />
 															)
@@ -1652,9 +1684,11 @@ export function ReviewExam({
 															<LockIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-label="已锁定" />
 														) : null}
 													</div>
-													<div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-														<span>{TASK_KIND_LABEL[item.kind]}</span>
-														<span className="lh-tabular font-mono">{item.minutes}m</span>
+													<div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+														<span className="min-w-0 break-words">{TASK_KIND_LABEL[item.kind]}</span>
+														<span className="lh-tabular shrink-0 font-mono whitespace-nowrap">
+															{item.minutes} 分钟
+														</span>
 													</div>
 												</div>
 											</button>
@@ -2013,6 +2047,9 @@ function ExamReportPanel({
 	onRetake,
 	retaking,
 	retakeError,
+	fetchImpl,
+	reviewJudgments,
+	onReviewJudgment,
 }: {
 	courseTitle: string;
 	queue: readonly ReviewQueueItem[];
@@ -2023,6 +2060,9 @@ function ExamReportPanel({
 	onRetake: () => void;
 	retaking: boolean;
 	retakeError: string | null;
+	fetchImpl?: typeof fetch;
+	reviewJudgments: Record<string, ReasoningReviewJudgment>;
+	onReviewJudgment: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
 }) {
 	return (
 		<section
@@ -2047,7 +2087,7 @@ function ExamReportPanel({
 						{unansweredCount > 0 ? ` · 未作答 ${unansweredCount} 题` : null}
 					</p>
 					<p data-testid="exam-report-redo-note" className="mt-1 text-xs text-[var(--text-muted)]">
-						看过本报告后，24 小时内重做本卷已答题不计入独立，仍可错题复做或重新开考。
+						看过本报告后，24 小时内重做本卷已答题不算独立作答；错题复做或重新开考不受影响。
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
@@ -2098,6 +2138,13 @@ function ExamReportPanel({
 					const record = recordsByKey[item.key];
 					if (!item.question) return null;
 					const attempt = record?.attempt;
+					const attemptJudgment = attempt
+						? (reviewJudgments[attempt.id]
+							?? parseReasoningReview(attempt.reasoningReview)?.judgment
+							?? null)
+						: null;
+					const referenceDisputed = attemptJudgment === "reference";
+					const conceptNeedsCheck = attemptJudgment === "concept";
 					return (
 						<li
 							key={item.key}
@@ -2109,9 +2156,17 @@ function ExamReportPanel({
 									第 {idx + 1} 题 · {item.topicTitle}
 								</span>
 								{attempt ? (
-									attempt.correct ? (
+									referenceDisputed ? (
+										<span className="inline-flex min-w-0 items-start gap-1 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+											<AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+											<span className="min-w-0 break-words">
+												{REASONING_REVIEW_JUDGMENT_LABEL.reference}
+											</span>
+										</span>
+									) : attempt.correct ? (
 										<span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--semantic-mastered)]">
-											<CheckCircle2Icon className="size-3.5" /> 回答正确
+											<CheckCircle2Icon className="size-3.5" />
+											{conceptNeedsCheck ? "选项正确，思路还需核对" : "回答正确"}
 										</span>
 									) : (
 										<span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--semantic-stuck)]">
@@ -2130,7 +2185,7 @@ function ExamReportPanel({
 							{attempt ? (
 								<div className="mt-3 space-y-1.5 text-sm text-[var(--text-secondary)]">
 									<p>
-										我的答案：
+										{referenceDisputed ? "你的选择：" : "我的答案："}
 										<span className="font-mono font-semibold text-[var(--text-primary)]">
 											{formatOptionLetter(attempt.choice)}
 										</span>
@@ -2138,25 +2193,58 @@ function ExamReportPanel({
 										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
 									</p>
 									<p>
-										正确答案：
-										<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
+										{referenceDisputed ? "题库答案：" : "正确答案："}
+										<span
+											className={cn(
+												"font-mono font-semibold",
+												referenceDisputed
+													? "text-[var(--text-primary)]"
+													: "text-[var(--semantic-mastered)]",
+											)}
+										>
 											{formatOptionLetter(attempt.answer)}
 										</span>
 										{item.question.options[attempt.answer] ? ` · ${item.question.options[attempt.answer]}` : ""}
 									</p>
-									{attempt.reasoning && (
-										<p>我的思路：{attempt.reasoning}</p>
-									)}
-									{attempt.error && (
-										<p className="text-base leading-relaxed text-[var(--semantic-stuck)]">
-											<span className="font-semibold">错误原因：</span>
+									<p>
+										{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
+									</p>
+									{!referenceDisputed && attempt.error && (
+										<p
+											className={cn(
+												"text-base leading-relaxed",
+												referenceDisputed
+													? "text-[var(--text-primary)]"
+													: "text-[var(--semantic-stuck)]",
+											)}
+										>
+											<span className="font-semibold">
+												可能的原因：
+											</span>
 											{attempt.error}
 										</p>
 									)}
 									<p className="text-base leading-relaxed text-[var(--text-primary)]">
-										<span className="font-semibold">正确解法：</span>
+										<span className="font-semibold">
+											{referenceDisputed ? "题库解析：" : "正确解法："}
+										</span>
 										{attempt.explanation}
 									</p>
+									{referenceDisputed && (
+										<p
+											data-testid={`exam-report-disputed-note-${idx}`}
+											className="text-xs leading-relaxed text-[var(--text-secondary)]"
+										>
+											{REASONING_REVIEW_REFERENCE_NOTE}
+										</p>
+									)}
+									<ReasoningReview
+										attempt={attempt}
+										fetchImpl={fetchImpl}
+										onJudgment={onReviewJudgment}
+										hideReferenceSummary={referenceDisputed}
+										className="border-t border-[var(--border-hairline)] pt-3"
+									/>
 								</div>
 							) : (
 								<p className="mt-2 text-xs text-[var(--text-muted)]">

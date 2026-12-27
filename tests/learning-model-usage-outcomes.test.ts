@@ -140,6 +140,21 @@ describe("独立模型调用日志：来源、覆盖与旧兼容", () => {
 		assert.match(weekly.definition, /model-usage\.jsonl/);
 	});
 
+	it("思路批阅 reasoning_review 调用按同一独立调用日志计价并计入统计", () => {
+		const data = tempDir();
+		writeLines(data, [usageLine({ id: "call_reasoning", operation: "reasoning_review", at: INSIDE })]);
+		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(report.sources.modelUsage.status, "ok");
+		assert.equal(report.sources.modelUsage.validCalls, 1);
+		const weekly = report.metrics.weeklyModelCost;
+		assert.equal(weekly.amount, 1);
+		assert.equal(weekly.status, "complete");
+		assert.equal(weekly.complete, true);
+		assert.equal(weekly.usage.pricedEntries, 1);
+		assert.equal(weekly.usage.bySource.modelUsage.pricedEntries, 1);
+		assert.match(weekly.definition, /reasoning reviews/);
+	});
+
 	it("无日志文件时保留旧 weeklyModelCost 字段与旧 missing 兼容", () => {
 		const data = tempDir();
 		const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);

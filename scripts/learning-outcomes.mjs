@@ -1323,7 +1323,7 @@ function computeWeeklyCost(chats, modelUsage) {
 		usage,
 		definition: modelUsage.status === "missing"
 			? "sum of API-priced model usage (chat turns and chat extraction runs) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete"
-			: "sum of API-priced model usage (chat turns, chat extraction runs, and independent lesson calls in huoran/model-usage.jsonl) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete",
+			: "sum of API-priced model usage (chat turns, chat extraction runs, and independent lesson calls including question generation, reasoning reviews, outlines, and handbooks in huoran/model-usage.jsonl) timestamped inside the local 7-day window, in USD per the Pi catalog; subscription usage is excluded and counted; unpriced/missing-time/incomplete records make the result non-complete",
 	};
 	if (chats.status === "missing" && modelUsage.status === "missing") {
 		return { ...base, status: "missing", reason: "chats_data_missing" };

@@ -33,6 +33,6 @@ export default async function DemoPage({
 		);
 	}
 
-	const { DemoPageChrome } = await import("@/components/huoran/demo-page-chrome");
-	return <DemoPageChrome initialStep={initialStep} />;
+	const { PrivateDemoPage } = await import("../_private/private-demo-page");
+	return <PrivateDemoPage initialStep={initialStep} />;
 }

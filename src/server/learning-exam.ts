@@ -35,15 +35,27 @@ function examResult(exam: LearningExam): LearningResult {
 	return { exam: examView(exam) };
 }
 
-/** 迟交重放可能校正历史作答类别；读取已交卷报告时以作答表为准，修正考试内嵌副本。 */
+/** 迟交重放可能校正历史作答类别，事后批阅会补上思路评语；读取已交卷报告时以作答表为准。 */
 function reconcileExam(store: LearningLedger, exam: StoredExam): StoredExam {
 	if (!exam.attempts?.length) return exam;
 	let changed = false;
 	const attempts = exam.attempts.map(snapshot => {
 		const current = store.attempt(snapshot.id);
-		if (!current || current.kind === snapshot.kind) return snapshot;
+		if (!current) return snapshot;
+		const beforeReview = snapshot.reasoningReview;
+		const afterReview = current.reasoningReview;
+		const sameReview = beforeReview === afterReview
+			|| (beforeReview !== undefined && afterReview !== undefined
+				&& beforeReview.judgment === afterReview.judgment
+				&& beforeReview.feedback === afterReview.feedback
+				&& beforeReview.nextStep === afterReview.nextStep);
+		const sameKind = current.kind === snapshot.kind;
+		if (sameKind && sameReview) return snapshot;
 		changed = true;
-		return { ...snapshot, kind: current.kind };
+		const merged = { ...snapshot, kind: current.kind };
+		if (afterReview) merged.reasoningReview = { ...afterReview };
+		else delete merged.reasoningReview;
+		return merged;
 	});
 	return changed ? { ...exam, attempts } : exam;
 }

@@ -9,6 +9,8 @@ import {
 	DEMO_ANCHOR_T0,
 	DEMO_EXPLORER_BLOCK,
 	DEMO_PRACTICE_QUESTIONS,
+	DEMO_PREDICTION_OPTIONS,
+	DEMO_TAKEAWAYS,
 	demoAverageVelocity,
 	demoDisplacement,
 	demoInstantVelocity,
@@ -106,6 +108,34 @@ describe("demo lesson math and explorer alignment", () => {
 		assert.equal(normalized.blocks[0]?.initial, 1.0);
 		assert.equal(normalized.blocks[0]?.min, 0.05);
 		assert.equal(normalized.blocks[0]?.max, 1.5);
+	});
+
+	it("states the derivative as a two-layer limit and separates 0.05 s approximation from instantaneous velocity", () => {
+		const q1 = DEMO_PRACTICE_QUESTIONS.find((question) => question.id === "q1")!;
+		const q1Retry = q1.retry;
+		// 反例：不得再把导数概括成「先消去公因子」，也不得把 0/0 当成可代入的值。
+		assert.doesNotMatch(q1.explanation, /导数的本质是在 Δt ≠ 0 时先消去公因子/);
+		assert.match(q1.explanation, /Δt = 0 时分母为 0/);
+		assert.match(q1.explanation, /不能直接代入/);
+		assert.match(q1.explanation, /Δt ≠ 0 时约分得到 Δs \/ Δt = 2 \+ Δt/);
+		assert.match(q1.explanation, /趋近同一个有限值，这个极限才是导数/);
+		assert.match(q1Retry.explanation, /2\.05 m\/s 只是近似/);
+		assert.match(q1Retry.explanation, /极限 2\.00 m\/s 才是瞬时速度/);
+
+		// 图中只画正 Δt，负 Δt 从另一侧检验，两侧差商都趋近有限值 2。
+		assert.equal(Number(demoAverageVelocity(DEMO_ANCHOR_T0, -0.05).toFixed(2)), 1.95);
+		assert.ok(Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, -0.05) - demoInstantVelocity(DEMO_ANCHOR_T0)) < 0.1);
+		assert.ok(Math.abs(demoAverageVelocity(DEMO_ANCHOR_T0, 0.05) - demoInstantVelocity(DEMO_ANCHOR_T0)) < 0.1);
+		assert.ok(Number.isNaN(demoAverageVelocity(DEMO_ANCHOR_T0, 0)));
+
+		const p2 = DEMO_PREDICTION_OPTIONS.find((option) => option.id === "p2")!;
+		assert.match(p2.reflection, /2\.05 m\/s/);
+		assert.match(p2.reflection, /极限 2\.00 m\/s/);
+		assert.doesNotMatch(p2.reflection, /收敛到 2\.00 m\/s/);
+
+		const takeaways = DEMO_TAKEAWAYS.join("\n");
+		assert.match(takeaways, /Δs 是位移，不是路程/);
+		assert.match(takeaways, /趋近同一个有限值，这个极限才是导数/);
 	});
 
 	it("ensures every practice and retry question has a valid correct option and non-leaking hint", () => {
@@ -539,9 +569,14 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 				"answer_revealed",
 			);
 
-			// 全部提交后，错题回顾与复练区出现。
-			assert.ok(host.querySelector('[data-testid="demo-wrong-review"]'));
+			// 全部提交后，错题回顾与再试一次区出现。
+			const wrongReview = host.querySelector('[data-testid="demo-wrong-review"]')!;
+			assert.ok(wrongReview);
 			assert.ok(host.querySelector('[data-testid="demo-wrong-item-q2"]'));
+			assert.match(wrongReview.querySelector("#demo-practice-wrong-heading")?.textContent ?? "", /错题回顾与再试一次/);
+			assert.doesNotMatch(wrongReview.querySelector("#demo-practice-wrong-heading")?.textContent ?? "", /复练/);
+			assert.match(wrongReview.textContent ?? "", /已做对同类题 0 \/ 1/);
+			assert.match(wrongReview.textContent ?? "", /再试一次 #1/);
 
 			// 切换到摘要步骤，验证诚实评估绝不宣称独立完成或已掌握。
 			await act(async () => {
@@ -687,6 +722,10 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 			assert.equal(stepNav.querySelectorAll("button").length, 4);
 			assert.match(host.querySelector('[data-testid="demo-step-tab-predict"]')?.className ?? "", /min-h-11/);
 			assert.match(host.querySelector('[data-testid="demo-step-tab-explore"]')?.getAttribute("aria-label") ?? "", /第 2 步/);
+			const summaryTab = host.querySelector('[data-testid="demo-step-tab-summary"]')!;
+			assert.match(summaryTab.getAttribute("aria-label") ?? "", /第 4 步：4\. 回顾与小结/);
+			assert.match(summaryTab.textContent ?? "", /4 回顾/);
+			assert.doesNotMatch(summaryTab.textContent ?? "", /复练/);
 
 			// 验证在公开模式下依然可切换到探索步并持久化，再通过清空恢复初始状态。
 			await act(async () => {
@@ -700,6 +739,43 @@ describe("DemoLesson standalone UI, public/private modes, and /demo route contra
 				host.querySelector<HTMLButtonElement>('[data-testid="demo-clear-local-accept"]')?.click();
 			});
 			assert.equal(storage.getItem(DEMO_STORAGE_KEY), null);
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("opens explore with a prediction prompt and keeps the derivation collapsed", async () => {
+		setupDom();
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+
+		try {
+			await act(async () => {
+				root.render(<DemoLesson initialStep="explore" showHeader={false} homeHref={null} />);
+			});
+			const stage = host.querySelector('[data-testid="demo-stage-explore"]')!;
+			const prompt = stage.querySelector('[data-testid="demo-explore-prompt"]');
+			assert.ok(prompt);
+			assert.match(prompt.textContent ?? "", /先猜一猜/);
+			assert.match(prompt.textContent ?? "", /Δt 缩到 0\.05 s 时，平均速度会接近哪个有限值/);
+			assert.match(prompt.textContent ?? "", /先预测.*再拖动.*最后回答/);
+			assert.ok(stage.querySelector('[data-testid="explorer-widget"]'));
+
+			const derivation = stage.querySelector('[data-testid="demo-explore-derivation"]');
+			assert.ok(derivation);
+			assert.equal(derivation.tagName, "DETAILS");
+			assert.equal(derivation.hasAttribute("open"), false, "一打开观察步骤不得直接展开推导答案");
+			const summary = derivation.querySelector("summary");
+			assert.ok(summary);
+			assert.match(summary.textContent ?? "", /拖动后再看一句话推导/);
+			assert.match(summary.className, /min-h-11/, "移动端摘要触控目标保持 44px");
+			const derivationText = derivation.textContent ?? "";
+			assert.match(derivationText, /是位移，不是路程/);
+			assert.match(derivationText, /图中用正 Δt 往后看，用负 Δt 检查另一侧，两侧都趋近 2 m\/s/);
+			assert.match(derivationText, /Δt = 0\.05 s 时平均速度是 2\.05 m\/s，只是近似/);
+			assert.match(derivationText, /两者不能混同/);
 		} finally {
 			await act(async () => root.unmount());
 			host.remove();
@@ -979,17 +1055,23 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 					host.querySelector<HTMLButtonElement>('[data-testid="demo-next-to-summary"]')?.click();
 				});
 				assert.equal(host.querySelector('[data-testid="demo-continue-calculus"]'), null);
-				assert.ok(host.querySelector('[data-testid="demo-wrong-review"]'));
+				const wrongReview = host.querySelector('[data-testid="demo-wrong-review"]')!;
+				assert.ok(wrongReview);
+				assert.match(wrongReview.querySelector("#demo-summary-wrong-heading")?.textContent ?? "", /错题回顾与再试一次/);
+				assert.match(wrongReview.textContent ?? "", /已做对同类题 0 \/ 1/);
 
-				// 独立答对 q2 复练变式（正确项为 c，不看提示与答案）。
+				// 不看提示与答案做对 q2 同类变式（正确项为 c）。
 				await act(async () => {
 					host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-option-c"]')?.click();
 				});
 				await act(async () => {
 					host.querySelector<HTMLButtonElement>('[data-testid="demo-retry-q2-submit"]')?.click();
 				});
+				const passedReview = host.querySelector('[data-testid="demo-wrong-review"]')!;
+				assert.match(passedReview.textContent ?? "", /已做对同类题 1 \/ 1/);
+				assert.doesNotMatch(passedReview.textContent ?? "", /已独立复练通过/);
 				const continueBtn = host.querySelector<HTMLButtonElement>('[data-testid="demo-continue-calculus"]');
-				assert.ok(continueBtn, "错题全部独立复练通过后应展示「接着学导数」主按钮");
+				assert.ok(continueBtn, "错题全部做对后应展示「接着学导数」主按钮");
 				assert.equal(continueBtn.getAttribute("data-variant"), "default");
 				assert.match(continueBtn.textContent ?? "", /接着学导数/);
 				assert.match(continueBtn.className, /min-h-11/);
@@ -1420,7 +1502,8 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 			// 反例：总结区不再出现重复「返回工作台」，也不再使用易混淆的「再来一次」「只重做练习题」「去课程页选课」。
 			const summarySection = host.querySelector('[data-testid="demo-stage-summary"]')!;
 			assert.doesNotMatch(host.textContent ?? "", /返回工作台/);
-			assert.doesNotMatch(summarySection.textContent ?? "", /去课程页选课|只重做练习题/);
+			assert.doesNotMatch(summarySection.textContent ?? "", /去课程页选课|只重做练习题|本节复练|待复练错题/);
+			assert.match(summarySection.textContent ?? "", /还没做对的错题/);
 			assert.equal(summarySection.querySelector('a[href="/"]'), null, "总结操作区不重复渲染返回首页/工作台链接");
 
 			// 页头与页尾均保留「返回首页」可达性且满足移动端 44px 触控高度（页头左侧另有品牌链接，故按文案精准定位）。
@@ -1449,6 +1532,8 @@ describe("DemoLesson private continue-course flow and public isolation", () => {
 
 			const restartBtn = secondaryGroup.querySelector<HTMLButtonElement>('[data-testid="demo-restart-lesson"]')!;
 			const retryBtn = secondaryGroup.querySelector<HTMLButtonElement>('[data-testid="demo-retry-practice"]')!;
+			assert.doesNotMatch(secondaryGroup.textContent ?? "", /本节复练/);
+			assert.match(secondaryGroup.className, /flex-wrap/, "短屏下次级操作可换行不挤压按钮");
 			assert.equal(restartBtn.textContent?.trim(), "重学整节课");
 			assert.equal(retryBtn.textContent?.trim(), "重做三道题");
 			assert.equal(restartBtn.getAttribute("data-variant"), "ghost");

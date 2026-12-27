@@ -728,6 +728,12 @@ export function ReviewWorkspace({
 		) ?? null
 		: null;
 	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
+	// 单题队列按该题实际时长呈现，避免与顶部时间预算（如 10 分钟）并排时看似矛盾。
+	const queueHeading = isRedo
+		? "重做错题"
+		: queue.length === 1
+			? `本轮练习 · 约 ${queue[0]!.minutes} 分钟`
+			: `今日安排 · 约 ${snapshot.minutes} 分钟`;
 
 	return (
 		<div className="space-y-3 md:space-y-4">
@@ -1075,7 +1081,7 @@ export function ReviewWorkspace({
 					<section>
 						<div className="flex items-center justify-between gap-2">
 							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
-								{isRedo ? "错题复做" : `今日安排 · 约 ${snapshot.minutes} 分钟`}
+								{queueHeading}
 							</h2>
 							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
 								{completedRecords.length}/{queue.length}
@@ -1112,21 +1118,21 @@ export function ReviewWorkspace({
 													{idx + 1}.
 												</span>
 												<div className="min-w-0 flex-1">
-													<div className="flex items-center justify-between gap-2">
-														<span className="truncate text-sm font-medium text-[var(--text-primary)]">
+													<div className="flex items-start justify-between gap-2">
+														<span className="min-w-0 break-words text-sm font-medium text-[var(--text-primary)]">
 															{item.topicTitle}
 														</span>
 														{record ? (
 															record.attempt.correct ? (
 																<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)]" aria-label="已答对" />
 															) : (
-																<XCircleIcon className="size-3.5 shrink-0 text-[var(--semantic-stuck)]" aria-label="需复做" />
+																<XCircleIcon className="size-3.5 shrink-0 text-[var(--semantic-stuck)]" aria-label="需要重做" />
 															)
 														) : null}
 													</div>
-													<div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-														<span>{TASK_KIND_LABEL[item.kind]}</span>
-														<span className="lh-tabular font-mono">{item.minutes}m</span>
+													<div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+														<span className="min-w-0 break-words">{TASK_KIND_LABEL[item.kind]}</span>
+														<span className="lh-tabular shrink-0 font-mono whitespace-nowrap">{item.minutes} 分钟</span>
 													</div>
 												</div>
 											</button>
@@ -1159,7 +1165,7 @@ function RoundSummaryPanel({
 			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
 		>
 			<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">
-				{isRedo ? "本轮错题复做已完成" : "本轮复习完成"}
+				{isRedo ? "本轮错题重做完成" : "本轮复习完成"}
 			</h2>
 			<p className="mt-2 text-sm text-[var(--text-secondary)]">
 				共提交 <span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.total}</span> 题，答对{" "}
@@ -1175,7 +1181,7 @@ function RoundSummaryPanel({
 						className="min-h-11 sm:min-h-9"
 						onClick={onRedoWrong}
 					>
-						<RotateCcwIcon className="size-4" /> 立即复做 {summary.wrongCount} 道错题
+						<RotateCcwIcon className="size-4" /> 重做这 {summary.wrongCount} 道错题
 					</Button>
 				)}
 				<Button

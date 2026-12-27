@@ -3,15 +3,20 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { MoonIcon, SunIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { ThemeMode } from "@/src/core";
 import {
 	PUBLIC_DEMO_THEME_STORAGE_KEY,
-	publicDemoThemeBoot,
-} from "./public-demo-boot";
+	type PublicDemoThemeBoots,
+	type ThemeMode,
+} from "./public-demo-contract";
+import { takePublicDemoPreloadTheme } from "./public-demo-preload";
 
 /** 将公开示范课选中的主题类与语义 CSS 变量同步到根元素 <html>。 */
-export function applyPublicDemoTheme(root: HTMLElement, mode: ThemeMode): void {
-	const { theme, vars } = publicDemoThemeBoot(mode);
+export function applyPublicDemoTheme(
+	root: HTMLElement,
+	mode: ThemeMode,
+	themeBoots: PublicDemoThemeBoots,
+): void {
+	const { theme, vars } = themeBoots[mode];
 	root.classList.toggle("dark", theme.mode === "dark");
 	root.classList.toggle("light", theme.mode === "light");
 	for (const [name, value] of Object.entries(vars)) {
@@ -46,31 +51,34 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
  */
 export function PublicDemoThemeToggle({
 	initialMode = "light",
+	themeBoots,
 	className,
 }: {
 	initialMode?: ThemeMode;
+	themeBoots: PublicDemoThemeBoots;
 	className?: string;
 }) {
 	const [mode, setMode] = useState<ThemeMode>(initialMode);
 	const lightButtonRef = useRef<HTMLButtonElement>(null);
 	const darkButtonRef = useRef<HTMLButtonElement>(null);
 
-	// 挂载后若浏览器本地保存过上次选择的主题，则无网络请求恢复。
+	// 挂载后恢复主题：优先消费水合前的提前点击意图，再读浏览器本地选择；
+	// 存储不可用时仍由内存意图与首屏脚本保证主题不丢。
 	useIsomorphicLayoutEffect(() => {
-		const stored = readStoredMode();
-		if (stored && stored !== initialMode) {
-			setMode(stored);
-			applyPublicDemoTheme(document.documentElement, stored);
-		}
-	}, [initialMode]);
+		const pending = takePublicDemoPreloadTheme();
+		const stored = pending ?? readStoredMode();
+		if (!stored) return;
+		if (stored !== initialMode) setMode(stored);
+		applyPublicDemoTheme(document.documentElement, stored, themeBoots);
+	}, [initialMode, themeBoots]);
 
 	const selectMode = useCallback((target: ThemeMode) => {
 		setMode(target);
 		if (typeof document !== "undefined") {
-			applyPublicDemoTheme(document.documentElement, target);
+			applyPublicDemoTheme(document.documentElement, target, themeBoots);
 		}
 		writeStoredMode(target);
-	}, []);
+	}, [themeBoots]);
 
 	const onKeyDown = useCallback(
 		(event: KeyboardEvent<HTMLDivElement>) => {
@@ -110,6 +118,7 @@ export function PublicDemoThemeToggle({
 				type="button"
 				role="radio"
 				aria-checked={mode === "light"}
+				data-public-demo-theme="light"
 				aria-label="切换至浅色模式"
 				title="浅色模式（纸墨）"
 				onClick={() => selectMode("light")}
@@ -126,6 +135,7 @@ export function PublicDemoThemeToggle({
 				type="button"
 				role="radio"
 				aria-checked={mode === "dark"}
+				data-public-demo-theme="dark"
 				aria-label="切换至深色模式"
 				title="深色模式（石墨）"
 				onClick={() => selectMode("dark")}

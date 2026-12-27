@@ -5,6 +5,7 @@ import "katex/dist/katex.min.css";
 import "./globals.css";
 import { PublicDemoShell } from "@/components/huoran/public-demo-shell";
 import { publicDemoThemeBoot } from "@/components/huoran/public-demo-boot";
+import { PUBLIC_DEMO_PRELOAD_SCRIPT } from "@/components/huoran/public-demo-preload";
 import { isPublicDemo, readThemeBoot } from "@/src/server";
 import {
 	SITE_DESCRIPTION,
@@ -92,7 +93,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// 公开示范模式严格隔离：跳过 readThemeBoot() 与一切个人上下文 Provider、
 	// 插件、侧栏、更新横幅和 SSE /api，仅复用既有主题 token 与 Noto/Geist 字体。
 	if (isPublicDemo()) {
-		const { theme, vars } = publicDemoThemeBoot("light");
+		// 公开首屏仅按内置主题动态生成浅/深两组 CSS vars：服务端渲染浅色首帧，
+		// 同时把两组可序列化数据传给客户端壳，供主题按钮零运行时 core 依赖切换。
+		const themeBoots = {
+			light: publicDemoThemeBoot("light"),
+			dark: publicDemoThemeBoot("dark"),
+		};
+		const { theme, vars } = themeBoots.light;
 		return (
 			<html
 				lang="zh-CN"
@@ -101,30 +108,21 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 				suppressHydrationWarning
 			>
 				<body className="min-h-dvh antialiased">
-					<PublicDemoShell>{children}</PublicDemoShell>
+					{/* 静态受控预加载监听先于公开壳解析：仅用固定白名单语义属性，不拼接服务端数据。 */}
+					<script
+						data-public-demo-preload="true"
+						dangerouslySetInnerHTML={{ __html: PUBLIC_DEMO_PRELOAD_SCRIPT }}
+					/>
+					<PublicDemoShell themeBoots={themeBoots}>{children}</PublicDemoShell>
 				</body>
 			</html>
 		);
 	}
 
-	// 公开模式已在上方返回；私人专属 Provider 与更新横幅仅在私人分支按需加载，
-	// 避免公开示范首屏加载或初始化个人工作区组件。
+	// 公开模式已在上方返回；私人主题记录与专属服务端包装仅在私人分支按需加载，
+	// 公开示范首屏不解析或初始化任何个人工作区模块。
 	const { appearance, theme, vars } = readThemeBoot();
-	const [
-		{ AppShell, SidebarProvider },
-		{ ActivityProvider },
-		{ ServerEventsProvider },
-		{ AppearanceProvider },
-		{ PluginsProvider },
-		{ default: UpdateBanner },
-	] = await Promise.all([
-		import("@/components/sidebar"),
-		import("@/components/activity-dock"),
-		import("@/components/server-events"),
-		import("@/components/settings/appearance"),
-		import("@/components/plugins"),
-		import("@/components/update-banner"),
-	]);
+	const { PrivateWorkspaceLayout } = await import("./_private/private-workspace-layout");
 	return (
 		<html
 			lang="zh-CN"
@@ -133,22 +131,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">
-			{/* The notification channel rides OUTSIDE everything: sidebar, dock,
-				 and pages all subscribe as the polls retire (push S3, 2026-10-02). */}
-			<ServerEventsProvider>
-				<PluginsProvider>
-					<AppearanceProvider initialAppearance={appearance} initialTheme={theme}>
-						<SidebarProvider>
-							<ActivityProvider>
-								<AppShell>{children}</AppShell>
-							</ActivityProvider>
-						</SidebarProvider>
-					</AppearanceProvider>
-				</PluginsProvider>
-			</ServerEventsProvider>
-			{/* Auto-update banner (Wave C): fixed card, Electron-only pushes. */}
-			<UpdateBanner />
-		</body>
+				<PrivateWorkspaceLayout appearance={appearance} theme={theme}>
+					{children}
+				</PrivateWorkspaceLayout>
+			</body>
 		</html>
 	);
 }

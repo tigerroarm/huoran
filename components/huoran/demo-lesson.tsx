@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -8,13 +8,14 @@ import {
 	ArrowLeftIcon,
 	ArrowRightIcon,
 	CheckCircle2Icon,
+	ChevronDownIcon,
 	InfoIcon,
 	Loader2Icon,
 	RefreshCwIcon,
 	RotateCcwIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { ExplorerWidget } from "@/components/artifacts/explorer-widget";
+import { SecantTangentExplorer } from "@/components/artifacts/secant-tangent-explorer";
 import { HuoranBrand } from "@/components/huoran/brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -31,6 +32,7 @@ import {
 	DEMO_PREDICTION_OPTIONS,
 	DEMO_TAKEAWAYS,
 } from "./demo-lesson-data";
+import { takePublicDemoPreloadLesson } from "./public-demo-preload";
 import {
 	DEMO_STEPS,
 	DEMO_STEP_LABELS,
@@ -78,6 +80,7 @@ export interface DemoLessonProps {
 
 const SURFACE_CARD = "rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]";
 const BTN_TOUCH = "min-h-11 sm:min-h-9";
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 const TIME_SNAPSHOTS = [
 	{ t: "t = 0 s", s: "s = 0 m", highlight: false },
 	{ t: "t = 1 s", s: "s = 1 m", highlight: true },
@@ -87,7 +90,12 @@ const STEP_SHORT_LABELS: Record<DemoStep, string> = {
 	predict: "1 预测",
 	explore: "2 观察",
 	practice: "3 练习",
-	summary: "4 复练",
+	summary: "4 回顾",
+};
+// 展示层用「回顾与小结」替换内部环节名，避免学生把末步误解成重复刷题。
+const STEP_DISPLAY_LABELS: Record<DemoStep, string> = {
+	...DEMO_STEP_LABELS,
+	summary: "4. 回顾与小结",
 };
 
 function getBrowserStorage(): Storage | null {
@@ -123,7 +131,7 @@ type ContinueCalculusFeedback =
  * 对外契约：
  * - 命名导出 `DemoLesson`，零 Sidebar / Settings / Appearance / ServerEvents 上下文依赖，公开版可直接挂载。
  * - 公开模式全程零模型调用、零网络请求、零个人链接与副作用；示范进度仅存当前浏览器 localStorage，支持二次确认清空。
- * - 仅私人环境（明确传入 `coursesHref`）且三题全交、无待复练错题时展示「接着学导数」，只有主动点击才请求
+ * - 仅私人环境（明确传入 `coursesHref`）且三题全交、没有还没做对的错题时展示「接着学导数」，只有主动点击才请求
  *   `POST /api/huoran/learning { action: "continue-course", pack: "calculus" }`，正式练习与示范记录分开且成绩不迁移。
  * - 严格区分本节完成与长期掌握，绝不宣称已掌握。
  */
@@ -147,7 +155,7 @@ export function DemoLesson({
 	const [clearNotice, setClearNotice] = useState<string | null>(null);
 	const [continueBusy, setContinueBusy] = useState(false);
 	const [continueFeedback, setContinueFeedback] = useState<ContinueCalculusFeedback>({ kind: "idle" });
-	const explorerWrapRef = useRef<HTMLDivElement | null>(null);
+	const explorerWrapRef = useRef<HTMLFieldSetElement | null>(null);
 	const clearTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const stageRef = useRef<HTMLDivElement | null>(null);
 	// 同步防双击锁与卸载取消控制器；公开站绝不触发请求，始终保持空句柄。
@@ -158,6 +166,12 @@ export function DemoLesson({
 	const [stageRevealNonce, setStageRevealNonce] = useState(0);
 	// 清空后跳过紧随其后的一次持久化写入，保证 localStorage 键真正保持清空直到再次交互。
 	const skipNextPersistRef = useRef(true);
+	// 预加载意图按恢复键缓存一次，避免严格模式重跑 effect 时丢掉已消费的意图。
+	const preloadIntentKeyRef = useRef<string | null>(null);
+	const preloadIntentRef = useRef<{ prediction: string | null; step: DemoStep | null }>({
+		prediction: null,
+		step: null,
+	});
 
 	const cancelContinueCalculus = useCallback(() => {
 		continueAbortRef.current?.abort();
@@ -177,7 +191,8 @@ export function DemoLesson({
 		};
 	}, []);
 
-	useEffect(() => {
+	// 先恢复本机进度，再应用水合前的提前点击意图，避免 SSR 未恢复的旧步骤覆盖学生进度。
+	useIsomorphicLayoutEffect(() => {
 		const storage = getBrowserStorage();
 		let hasExisting = false;
 		try {
@@ -186,11 +201,26 @@ export function DemoLesson({
 			// 本机存储被限时保持空白首帧，不阻断示范课阅读。
 			hasExisting = false;
 		}
-		const restored = readLocalDemoState(storage, initialStep, storageKey);
-		skipNextPersistRef.current = !hasExisting;
+		const intentKey = `${initialStep ?? ""}\u0000${storageKey}`;
+		if (preloadIntentKeyRef.current !== intentKey) {
+			preloadIntentKeyRef.current = intentKey;
+			preloadIntentRef.current = takePublicDemoPreloadLesson();
+		}
+		const pending = preloadIntentRef.current;
+		let restored = readLocalDemoState(storage, initialStep, storageKey);
+		if (pending.prediction !== null) {
+			restored = selectPrediction(restored, pending.prediction);
+		}
+		let stepChanged = false;
+		if (pending.step !== null && pending.step !== restored.currentStep) {
+			restored = setDemoStep(restored, pending.step);
+			stepChanged = true;
+		}
+		skipNextPersistRef.current = !hasExisting && pending.prediction === null && pending.step === null;
 		setState(restored);
 		setExplorerInitialDt(restored.observedDt);
 		setHydrated(true);
+		if (stepChanged) setStageRevealNonce((nonce) => nonce + 1);
 	}, [initialStep, storageKey]);
 
 	useEffect(() => {
@@ -318,14 +348,14 @@ export function DemoLesson({
 				<div className="space-y-1.5">
 					<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
 						<h2 id={sectionId} className="text-base font-semibold text-[var(--text-primary)] sm:text-lg">
-							错题回顾与同类复练（{wrongQuestions.length} 题）
+							错题回顾与再试一次（{wrongQuestions.length} 题）
 						</h2>
 						<span className="font-mono text-xs text-[var(--text-muted)] lh-tabular">
-							已独立复练通过 {summary.retryIndependentPassedIds.length} / {wrongQuestions.length}
+							已做对同类题 {summary.retryIndependentPassedIds.length} / {wrongQuestions.length}
 						</span>
 					</div>
 					<p className="text-sm leading-relaxed text-[var(--text-secondary)]">
-						先对照原错选看清卡点，再不看提示、不翻答案独立做对同类变式题，才算通过复练。
+						先对照原错选看清卡点，再不看提示、不翻答案做对同类题，才算过关。
 					</p>
 				</div>
 
@@ -362,7 +392,7 @@ export function DemoLesson({
 
 								<DemoQuestionCard
 									question={question.retry}
-									indexLabel={`复练 #${idx + 1}`}
+									indexLabel={`再试一次 #${idx + 1}`}
 									attempt={state.retryAttempts[question.id] ?? createEmptyAttempt()}
 									testIdPrefix={`demo-retry-${question.id}`}
 									onSelect={(optionId) => setState((prev) => selectRetryOption(prev, question.id, optionId))}
@@ -382,10 +412,10 @@ export function DemoLesson({
 		{ label: "独立答对", value: `${summary.independentCorrectCount} / ${summary.totalQuestions}`, tone: "text-[var(--semantic-mastered)]" },
 		{ label: "借助提示", value: `${summary.hintAssistedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
 		{ label: "看过答案", value: `${summary.answerRevealedCount} 题`, tone: "text-[var(--semantic-stuck)]" },
-		{ label: "待复练错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
+		{ label: "还没做对的错题", value: `${summary.unresolvedWrongIds.length} 题`, tone: "text-[var(--text-primary)]" },
 	] as const;
 
-	// 只有私人环境（明确传课程链接）且三题已全部提交、没有待复练错题时，才展示「接着学导数」主按钮。
+	// 只有私人环境（明确传课程链接）且三题已全部提交、没有还没做对的错题时，才展示「接着学导数」主按钮。
 	const normalizedCoursesHref =
 		typeof coursesHref === "string" && coursesHref.trim().length > 0 ? coursesHref.trim() : null;
 	const isIncomplete = summary.submittedCount < summary.totalQuestions;
@@ -395,7 +425,7 @@ export function DemoLesson({
 	// 归档反馈出现时，将「前往课程页恢复」提升为唯一主按钮，避免与「接着学导数」同屏竞争主操作。
 	const isArchivedFeedback =
 		canContinueCalculus && continueFeedback.kind === "archived" && normalizedCoursesHref !== null;
-	// 有继续练习或私人课程入口时，将主流程与「本节复练」辅助操作明确分层。
+	// 有继续练习或私人课程入口时，将主流程与重学/重做辅助操作明确分层。
 	const hasContinueGroup = isIncomplete || canContinueCalculus || normalizedCoursesHref !== null;
 	const secondaryActionVariant =
 		hasContinueGroup || hasUnresolvedWrong ? "ghost" : "outline";
@@ -510,8 +540,9 @@ export function DemoLesson({
 									key={step}
 									type="button"
 									data-testid={`demo-step-tab-${step}`}
+									data-public-demo-step={step}
 									aria-current={active ? "step" : undefined}
-									aria-label={`第 ${index + 1} 步：${DEMO_STEP_LABELS[step]}${completed ? "（已完成）" : ""}`}
+									aria-label={`第 ${index + 1} 步：${STEP_DISPLAY_LABELS[step]}${completed ? "（已完成）" : ""}`}
 									onClick={() => goToStep(step)}
 									className={cn(
 										"flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-medium transition-colors sm:justify-between sm:gap-2 sm:px-3 sm:text-sm",
@@ -521,7 +552,7 @@ export function DemoLesson({
 									)}
 								>
 									<span className="sm:hidden">{STEP_SHORT_LABELS[step]}</span>
-									<span className="hidden min-w-0 truncate sm:inline">{DEMO_STEP_LABELS[step]}</span>
+									<span className="hidden min-w-0 truncate sm:inline">{STEP_DISPLAY_LABELS[step]}</span>
 									{completed && (
 										<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)] sm:size-4" aria-hidden="true" />
 									)}
@@ -552,7 +583,7 @@ export function DemoLesson({
 								小车在 t = 1 s 那一刻的速度是多少？
 							</h2>
 							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:text-base sm:leading-relaxed">
-								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒）。三个整秒时刻的位置：
+								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒），这里的 s 是相对起点的位置。三个整秒时刻的位置：
 							</p>
 							<div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-center font-mono text-xs lh-tabular">
 								{TIME_SNAPSHOTS.map((snap) => (
@@ -573,8 +604,9 @@ export function DemoLesson({
 							</div>
 							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
 								在 <span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 到{" "}
-								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，小车跑了 3 m，平均速度是{" "}
-								<span className="font-mono font-medium text-[var(--text-primary)]">3 m/s</span>。那么在{" "}
+								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，位移{" "}
+								<span className="font-mono text-[var(--text-primary)]">Δs = 4 − 1 = 3 m</span>，平均速度{" "}
+								<span className="font-mono text-[var(--text-primary)]">Δs / Δt = 3 m/s</span>。那么在{" "}
 								<span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 这一瞬间，仪表盘显示的瞬时速度最接近哪一项？
 							</p>
 
@@ -588,6 +620,7 @@ export function DemoLesson({
 											role="radio"
 											aria-checked={active}
 											data-testid={`demo-predict-option-${option.id}`}
+											data-public-demo-prediction={option.id}
 											onClick={() => setState((prev) => selectPrediction(prev, option.id))}
 											className={cn(
 												"flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
@@ -618,10 +651,10 @@ export function DemoLesson({
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="ghost" size="sm" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
+							<Button type="button" variant="ghost" size="sm" data-public-demo-step="practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								直接去做题练习
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-explore" data-public-demo-step="explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<span>{selectedPrediction ? "带着猜测去拖动验证" : "去拖动图解观察"}</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -633,25 +666,33 @@ export function DemoLesson({
 				{state.currentStep === "explore" && (
 					<section data-testid="demo-stage-explore" aria-labelledby="demo-explore-heading" className="space-y-3">
 						<div className="space-y-1.5">
-							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 拖动滑块缩小时间间隔</p>
+							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 先预测再拖动观察</p>
 							<h2 id="demo-explore-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
-								把 Δt 从 1.00 s 拖向 0.05 s，看割线怎样变成切线
+								把 Δt 从 1.00 s 拖向 0.05 s，平均速度会接近哪里？
 							</h2>
-							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
-								拖动滑块或点「逼近」，看 Δt 变小时，割线斜率（平均速度）怎样稳定靠拢切线斜率 2.00 m/s。
+							<p data-testid="demo-explore-prompt" className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
+								<span className="font-medium text-[var(--text-primary)]">先猜一猜：</span>
+								Δt 缩到 0.05 s 时，平均速度会接近哪个有限值？先预测，再拖动滑块或点「逼近」，最后回答。
 							</p>
 						</div>
 
 						<DemoCarTrack dt={state.observedDt} />
 
-						<div
+						<fieldset
 							ref={explorerWrapRef}
+							disabled={!hydrated}
+							inert={!hydrated || undefined}
+							aria-disabled={!hydrated || undefined}
+							className={cn(
+								"m-0 min-w-0 border-0 p-0",
+								!hydrated && "[&_button]:cursor-not-allowed [&_button]:opacity-60 [&_input]:cursor-not-allowed [&_input]:opacity-60",
+							)}
 							onChange={syncExplorerDt}
 							onInput={syncExplorerDt}
 							onClick={() => queueMicrotask(syncExplorerDt)}
 						>
-							<ExplorerWidget key={explorerResetKey} block={explorerBlock} />
-						</div>
+							<SecantTangentExplorer key={explorerResetKey} block={explorerBlock} />
+						</fieldset>
 
 						{selectedPrediction && (
 							<div data-testid="demo-prediction-reflection" className="border-l-2 border-[var(--accent-primary)] pl-3 text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -662,29 +703,49 @@ export function DemoLesson({
 							</div>
 						)}
 
-						<div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
-							<h3 className="text-sm font-semibold text-[var(--text-primary)]">一句话推导</h3>
-							<ul className="space-y-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-								<li>
-									<span className="font-mono text-[var(--text-primary)]">平均速度 = Δs / Δt = [(1 + Δt)² − 1] / Δt = 2 + Δt</span>
-								</li>
-								<li>
-									当 <span className="font-mono text-[var(--text-primary)]">Δt → 0</span>，割线与切线重合，平均速度收敛到{" "}
-									<span className="font-mono font-medium text-[var(--accent-primary)]">v(1) = 2.00 m/s</span>。
-								</li>
-								<li>
-									推广到任意时刻 <span className="font-mono text-[var(--text-primary)]">t</span>：导数{" "}
-									<span className="font-mono text-[var(--text-primary)]">s&apos;(t) = 2t</span> 就是该时刻的瞬时速度。
-								</li>
-							</ul>
+						<div className="border-t border-[var(--border-hairline)] pt-3">
+							<details data-testid="demo-explore-derivation" className="group">
+								<summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] sm:min-h-9 [&::-webkit-details-marker]:hidden">
+									<ChevronDownIcon className="size-4 shrink-0 text-[var(--text-muted)] transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+									<span>拖动后再看一句话推导</span>
+								</summary>
+								<ul className="mt-2 space-y-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">s(t)</span> 是相对起点的位置，
+										<span className="font-mono text-[var(--text-primary)]">Δs = s(t₀ + Δt) − s(t₀)</span> 是位移，不是路程。平均速度按位移定义为{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δs / Δt</span>。小车单向直线运动时路程与位移大小相等，但平均速度仍按位移计算。
+									</li>
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">Δt = 0</span> 时分母为 0，原式没有定义。平均速度{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δs / Δt</span> 就是差商。本题{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt ≠ 0</span> 时约分得{" "}
+										<span className="font-mono text-[var(--text-primary)]">[(1 + Δt)² − 1] / Δt = 2 + Δt</span>。
+									</li>
+									<li>
+										当 <span className="font-mono text-[var(--text-primary)]">Δt</span> 趋近 0 时，若差商趋近同一个有限值，这个极限才是导数。图中用正{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt</span> 往后看，用负{" "}
+										<span className="font-mono text-[var(--text-primary)]">Δt</span> 检查另一侧，两侧都趋近{" "}
+										<span className="font-mono text-[var(--text-primary)]">2 m/s</span>。
+									</li>
+									<li>
+										<span className="font-mono text-[var(--text-primary)]">Δt = 0.05 s</span> 时平均速度是{" "}
+										<span className="font-mono text-[var(--text-primary)]">2.05 m/s</span>，只是近似。瞬时速度是极限{" "}
+										<span className="font-mono font-medium text-[var(--accent-primary)]">v(1) = 2 m/s</span>，两者不能混同。
+									</li>
+									<li>
+										推广到任意时刻 <span className="font-mono text-[var(--text-primary)]">t</span>：导数{" "}
+										<span className="font-mono text-[var(--text-primary)]">s&apos;(t) = 2t</span> 就是该时刻的瞬时速度。
+									</li>
+								</ul>
+							</details>
 						</div>
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="outline" size="sm" onClick={() => goToStep("predict")} className={BTN_TOUCH}>
+							<Button type="button" variant="outline" size="sm" data-public-demo-step="predict" onClick={() => goToStep("predict")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到预测</span>
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-practice" data-public-demo-step="practice" onClick={() => goToStep("practice")} className={BTN_TOUCH}>
 								<span>进入独立练习（{DEMO_PRACTICE_QUESTIONS.length} 题）</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -697,7 +758,7 @@ export function DemoLesson({
 					<section data-testid="demo-stage-practice" aria-labelledby="demo-practice-heading" className="space-y-4">
 						<div className="flex flex-wrap items-end justify-between gap-2">
 							<div className="space-y-1">
-								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与变式检验</p>
+								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与同类题练习</p>
 								<h2 id="demo-practice-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
 									独立完成 {DEMO_PRACTICE_QUESTIONS.length} 道小题
 								</h2>
@@ -710,7 +771,15 @@ export function DemoLesson({
 							</span>
 						</div>
 
-						<div className="space-y-3">
+						<fieldset
+							disabled={!hydrated}
+							inert={!hydrated || undefined}
+							aria-disabled={!hydrated || undefined}
+							className={cn(
+								"m-0 min-w-0 space-y-3 border-0 p-0",
+								!hydrated && "[&_button]:cursor-not-allowed [&_button]:opacity-60",
+							)}
+						>
 							{DEMO_PRACTICE_QUESTIONS.map((question, idx) => (
 								<DemoQuestionCard
 									key={question.id}
@@ -724,16 +793,16 @@ export function DemoLesson({
 									onSubmit={() => setState((prev) => submitQuestion(prev, question.id))}
 								/>
 							))}
-						</div>
+						</fieldset>
 
 						{summary.submittedCount === summary.totalQuestions && renderWrongReviewSection("demo-practice-wrong-heading")}
 
 						<div className="flex flex-wrap items-center justify-between gap-2">
-							<Button type="button" variant="outline" size="sm" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
+							<Button type="button" variant="outline" size="sm" data-public-demo-step="explore" onClick={() => goToStep("explore")} className={BTN_TOUCH}>
 								<ArrowLeftIcon className="size-4" aria-hidden="true" />
 								<span>回到拖动图解</span>
 							</Button>
-							<Button type="button" size="sm" data-testid="demo-next-to-summary" onClick={() => goToStep("summary")} className={BTN_TOUCH}>
+							<Button type="button" size="sm" data-testid="demo-next-to-summary" data-public-demo-step="summary" onClick={() => goToStep("summary")} className={BTN_TOUCH}>
 								<span>查看本节结果</span>
 								<ArrowRightIcon className="size-4" aria-hidden="true" />
 							</Button>
@@ -741,7 +810,7 @@ export function DemoLesson({
 					</section>
 				)}
 
-				{/* 步骤 4：错题复练与本节结果 */}
+				{/* 步骤 4：错题回顾与本节结果 */}
 				{state.currentStep === "summary" && (
 					<section data-testid="demo-stage-summary" aria-labelledby="demo-summary-heading" className="space-y-4">
 						<div
@@ -809,6 +878,7 @@ export function DemoLesson({
 												type="button"
 												size="sm"
 												data-testid="demo-continue-practice"
+												data-public-demo-step="practice"
 												onClick={() => goToStep("practice")}
 												className={BTN_TOUCH}
 											>
@@ -925,19 +995,17 @@ export function DemoLesson({
 								</div>
 							)}
 
-							{/* 辅助复练/重学组：明确区分整节重学与只重做三题；页面头尾已保留返回首页，此处不再重复返回工作台 */}
+							{/* 辅助重学/重做组：明确区分整节重学与只重做三题；窄屏允许换行且按钮保持不缩水，页面头尾已保留返回首页。 */}
 							<div
 								data-testid="demo-summary-secondary-actions"
 								className="flex flex-wrap items-center gap-x-2 gap-y-1.5"
 							>
-								{hasContinueGroup && (
-									<span className="text-xs text-[var(--text-muted)]">本节复练：</span>
-								)}
 								<Button
 									type="button"
 									size="sm"
 									variant={secondaryActionVariant}
 									data-testid="demo-restart-lesson"
+									disabled={!hydrated}
 									onClick={handleRestartLesson}
 									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
 								>
@@ -949,6 +1017,7 @@ export function DemoLesson({
 									size="sm"
 									variant={secondaryActionVariant}
 									data-testid="demo-retry-practice"
+									disabled={!hydrated}
 									onClick={handleRetryPracticeOnly}
 									className={cn(BTN_TOUCH, secondaryActionVariant === "ghost" && "text-[var(--text-secondary)]")}
 								>
@@ -978,6 +1047,7 @@ export function DemoLesson({
 							variant="ghost"
 							size="sm"
 							data-testid="demo-clear-local-trigger"
+							disabled={!hydrated}
 							onClick={() => {
 								setClearNotice(null);
 								setConfirmClearOpen(true);

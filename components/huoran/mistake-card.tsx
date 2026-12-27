@@ -20,10 +20,18 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
+import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
 import { readMaterialRef } from "./material-types";
 import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
+import {
+	REASONING_REVIEW_JUDGMENT_LABEL,
+	REASONING_REVIEW_REFERENCE_NOTE,
+	ReasoningReview,
+	parseReasoningReview,
+	type ReasoningReviewJudgment,
+} from "./reasoning-review";
 import { ATTEMPT_KIND_LABEL, type MistakeViewItem } from "./mistake-model";
 import { MISTAKE_VIEW_ERROR, recordMistakeView, type MistakeViewSection } from "./mistake-view-record";
 
@@ -99,6 +107,12 @@ export function MistakeCard({
 		question: PracticeQuestion;
 		runKey: number;
 	} | null>(null);
+	const [reviewJudgments, setReviewJudgments] = useState<Record<string, ReasoningReviewJudgment>>({});
+	const handleReviewJudgment = (attemptId: string, judgment: ReasoningReviewJudgment) => {
+		setReviewJudgments((previous) =>
+			previous[attemptId] === judgment ? previous : { ...previous, [attemptId]: judgment },
+		);
+	};
 	const [generatingVariant, setGeneratingVariant] = useState(false);
 	const [variantError, setVariantError] = useState<string | null>(null);
 
@@ -194,6 +208,10 @@ export function MistakeCard({
 	const myChoiceText = question.options[attempt.choice] ?? "";
 	const correctLetter = formatOptionLetter(attempt.answer);
 	const correctText = question.options[attempt.answer] ?? "";
+	const attemptJudgment = reviewJudgments[attempt.id]
+		?? parseReasoningReview(attempt.reasoningReview)?.judgment
+		?? null;
+	const referenceDisputed = attemptJudgment === "reference";
 	const materialRef = readMaterialRef(question);
 
 	return (
@@ -236,7 +254,7 @@ export function MistakeCard({
 						</span>
 					)}
 
-					{repeatedErrorCount > 1 && (
+					{repeatedErrorCount > 1 && !referenceDisputed && (
 						<span
 							data-testid={`mistake-repeat-error-${question.id}`}
 							className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
@@ -319,12 +337,12 @@ export function MistakeCard({
 					data-testid={`mistake-helped-note-${question.id}`}
 					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
 				>
-					已在提示、解法或 24 小时内重做的帮助下做对，还需稍后独立再做对一次才算订正。
+					这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。
 				</p>
 			)}
 
 			{/* 同知识点跨题提醒：展开前只给数量与查看提示，绝不在 DOM 中提前泄露具体标签 */}
-			{sharedErrorPattern && (
+			{sharedErrorPattern && !referenceDisputed && (
 				<div
 					data-testid={`mistake-shared-pattern-${question.id}`}
 					className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
@@ -451,18 +469,31 @@ export function MistakeCard({
 				</div>
 			)}
 
-			{/* 主动展开后的完整复盘区：我的答案/思路、错误原因、正确解法；直接展开在卡片内，不再套一层浮卡 */}
+			{/* 主动展开后的完整复盘区：我的答案/思路、可能的原因、正确解法；直接展开在卡片内，不再套一层浮卡 */}
 			{detailsOpen && (
 				<section
 					data-testid={`mistake-solution-panel-${question.id}`}
-					aria-label="错因与正确解法"
+					aria-label={referenceDisputed ? "题库解析" : "错因与正确解法"}
 					className="mt-4 space-y-3 border-t border-[var(--border-hairline)] pt-4 text-sm"
 				>
+					{referenceDisputed && (
+						<p className="flex min-w-0 items-start gap-1.5 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+							<AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+							<span className="min-w-0 break-words">
+								{REASONING_REVIEW_JUDGMENT_LABEL.reference}
+							</span>
+						</p>
+					)}
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
 						<p className="mt-1 text-[var(--text-primary)]">
-							上次答错选择：
-							<span className="font-mono font-semibold text-[var(--semantic-stuck)]">
+							{referenceDisputed ? "你的选择：" : "当时的选择："}
+							<span
+								className={cn(
+									"font-mono font-semibold",
+									referenceDisputed ? "text-[var(--text-primary)]" : "text-[var(--semantic-stuck)]",
+								)}
+							>
 								{myChoiceLetter}
 							</span>
 							{myChoiceText ? ` · ${myChoiceText}` : ""}
@@ -475,27 +506,41 @@ export function MistakeCard({
 						</p>
 					</div>
 
-					<div className="border-t border-[var(--border-hairline)] pt-3">
-						<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">错误原因</h3>
-						<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
-							{attempt.error || "与标准推导路径存在偏差，建议对照下方正确解法复核关键条件。"}
-						</p>
-						{errorPattern && (
-							<p
-								data-testid={`mistake-error-pattern-${question.id}`}
-								className="mt-1.5 text-xs text-[var(--text-secondary)]"
-							>
-								错因标签：
-								<span className="font-medium text-[var(--text-primary)]">{errorPattern}</span>
+					{!referenceDisputed && (
+						<div className="border-t border-[var(--border-hairline)] pt-3">
+							<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">可能的原因</h3>
+							<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+								{attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"}
 							</p>
-						)}
-					</div>
+							{errorPattern && (
+								<p
+									data-testid={`mistake-error-pattern-${question.id}`}
+									className="mt-1.5 text-xs text-[var(--text-secondary)]"
+								>
+									错因标签：
+									<span className="font-medium text-[var(--text-primary)]">{errorPattern}</span>
+								</p>
+							)}
+						</div>
+					)}
 
 					<div className="border-t border-[var(--border-hairline)] pt-3">
-						<h3 className="text-xs font-semibold text-[var(--semantic-mastered)]">正确解法</h3>
+						<h3
+							className={cn(
+								"text-xs font-semibold",
+								referenceDisputed ? "text-[var(--text-secondary)]" : "text-[var(--semantic-mastered)]",
+							)}
+						>
+							{referenceDisputed ? "题库解析" : "正确解法"}
+						</h3>
 						<p className="mt-1.5 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
-							正确答案：
-							<span className="font-mono font-semibold text-[var(--semantic-mastered)]">
+							{referenceDisputed ? "题库答案：" : "正确答案："}
+							<span
+								className={cn(
+									"font-mono font-semibold",
+									referenceDisputed ? "text-[var(--text-primary)]" : "text-[var(--semantic-mastered)]",
+								)}
+							>
 								{correctLetter}
 							</span>
 							{correctText ? ` · ${correctText}` : ""}
@@ -503,7 +548,23 @@ export function MistakeCard({
 						<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
 							{attempt.explanation}
 						</p>
+						{referenceDisputed && (
+							<p
+								data-testid={`mistake-disputed-note-${question.id}`}
+								className="mt-2 break-words text-xs leading-relaxed text-[var(--text-secondary)]"
+							>
+								{REASONING_REVIEW_REFERENCE_NOTE}
+							</p>
+						)}
 					</div>
+
+					<ReasoningReview
+						attempt={attempt}
+						fetchImpl={fetchImpl}
+						onJudgment={handleReviewJudgment}
+						hideReferenceSummary={referenceDisputed}
+						className="border-t border-[var(--border-hairline)] pt-3"
+					/>
 				</section>
 			)}
 
@@ -521,38 +582,56 @@ export function MistakeCard({
 						<p className="mt-2 text-xs text-[var(--text-muted)]">暂无历史记录。</p>
 					) : (
 						<ol className="mt-2 divide-y divide-[var(--border-hairline)]">
-							{orderedHistory.map((entry) => (
-								<li
-									key={entry.id}
-									className="py-2.5 text-xs first:pt-0 last:pb-0"
-								>
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex items-center gap-2">
-											{entry.correct ? (
-												<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-mastered)]">
-													<CheckCircle2Icon className="size-3.5" /> 答对
-												</span>
-											) : (
-												<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-stuck)]">
-													<XCircleIcon className="size-3.5" /> 答错
-												</span>
-											)}
-											<span className="text-[var(--text-secondary)]">{ATTEMPT_KIND_LABEL[entry.kind]}</span>
-											<span className="text-[var(--text-muted)]">· {ASSISTANCE_LABEL[entry.assistance]}</span>
+							{orderedHistory.map((entry) => {
+								const entryJudgment = reviewJudgments[entry.id]
+									?? parseReasoningReview(entry.reasoningReview)?.judgment
+									?? null;
+								const entryReference = entryJudgment === "reference";
+								const entryConcept = entryJudgment === "concept";
+								return (
+									<li
+										key={entry.id}
+										className="py-2.5 text-xs first:pt-0 last:pb-0"
+									>
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<div className="flex items-center gap-2">
+												{entryReference ? (
+													<span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+														<AlertCircleIcon className="size-3.5" /> 题目或参考答案待核对
+													</span>
+												) : entry.correct ? (
+													<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-mastered)]">
+														<CheckCircle2Icon className="size-3.5" />
+														{entryConcept ? "选项正确，思路还需核对" : "答对"}
+													</span>
+												) : (
+													<span className="inline-flex items-center gap-1 font-semibold text-[var(--semantic-stuck)]">
+														<XCircleIcon className="size-3.5" /> 答错
+													</span>
+												)}
+												<span className="text-[var(--text-secondary)]">{ATTEMPT_KIND_LABEL[entry.kind]}</span>
+												<span className="text-[var(--text-muted)]">· {ASSISTANCE_LABEL[entry.assistance]}</span>
+											</div>
+											<span className="lh-tabular font-mono text-[var(--text-muted)]">
+												{formatTimestamp(entry.at)}
+											</span>
 										</div>
-										<span className="lh-tabular font-mono text-[var(--text-muted)]">
-											{formatTimestamp(entry.at)}
-										</span>
-									</div>
-									<p className="mt-1.5 text-[var(--text-primary)]">
-										选择 <span className="font-mono font-semibold">{formatOptionLetter(entry.choice)}</span>
-										{entry.reasoning ? ` · 思路：${entry.reasoning}` : ""}
-									</p>
-									{!entry.correct && entry.error && (
-										<p className="mt-1 text-[var(--semantic-stuck)]">错因：{entry.error}</p>
-									)}
-								</li>
-							))}
+										<p className="mt-1.5 text-[var(--text-primary)]">
+											{entryReference ? "你的选择 " : "选择 "}
+											<span className="font-mono font-semibold">{formatOptionLetter(entry.choice)}</span>
+											{entry.reasoning ? ` · 思路：${entry.reasoning}` : ""}
+										</p>
+										{!entryReference && !entry.correct && entry.error && (
+											<p className="mt-1 text-[var(--semantic-stuck)]">错因：{entry.error}</p>
+										)}
+										{entryReference && (
+											<p className="mt-1 break-words text-[var(--text-secondary)]">
+												{REASONING_REVIEW_REFERENCE_NOTE}
+											</p>
+										)}
+									</li>
+								);
+							})}
 						</ol>
 					)}
 				</section>

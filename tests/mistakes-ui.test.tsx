@@ -391,7 +391,7 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		assert.ok(!document.body.textContent!.includes("每道答错的题都会带着"));
 	});
 
-	it("未主动展开前严格不泄题；点击展开后呈现我的答案/思路、错误原因、正确解法与复习历史", async () => {
+	it("未主动展开前严格不泄题；点击展开后呈现我的答案/思路、可能的原因、正确解法与复习历史", async () => {
 		const snapshot = makeMistakeSnapshot();
 		const fetchMock: typeof fetch = async (_input, init) =>
 			learningActionOf(init) === "view-mistake" ? Response.json({ viewed: true }) : Response.json(snapshot);
@@ -437,10 +437,12 @@ describe("MistakeBook 错题本防泄题与交互契约", () => {
 		assert.ok(!solutionPanel.className.includes("rounded-xl"), "展开区直接附在卡片内，不再套一层浮卡");
 		assert.ok(
 			document.querySelector<HTMLElement>('[data-testid="mistake-error-reason-mq1"]')?.className.includes("text-base"),
-			"错误原因使用正文可读字号",
+			"可能的原因使用正文可读字号",
 		);
-		assert.match(solutionPanel.textContent ?? "", /上次答错选择/);
-		assert.doesNotMatch(solutionPanel.textContent ?? "", /上次选择/);
+		assert.match(solutionPanel.textContent ?? "", /当时的选择/);
+		assert.doesNotMatch(solutionPanel.textContent ?? "", /上次答错选择|上次选择/);
+		assert.match(solutionPanel.textContent ?? "", /可能的原因/);
+		assert.doesNotMatch(solutionPanel.textContent ?? "", /错误原因|错因提示/);
 		assert.match(solutionPanel.textContent ?? "", /我觉得没连续就不能保证符号一致/);
 		assert.match(solutionPanel.textContent ?? "", /混淆了极限定义与连续定义/);
 		assert.match(solutionPanel.textContent ?? "", /正确答案：A/);
@@ -862,13 +864,14 @@ describe("错题查看记录与 24 小时内重练防误判", () => {
 		const cardText = document.querySelector('[data-testid="mistake-card-mq1"]')?.textContent ?? "";
 		assert.ok(!cardText.includes("又答错"));
 		const helpedNote = document.querySelector('[data-testid="mistake-helped-note-mq1"]')?.textContent ?? "";
-		assert.match(helpedNote, /帮助下做对/);
-		assert.match(helpedNote, /还需稍后独立再做对一次才算订正/);
+		assert.match(helpedNote, /借助提示、解法或 24 小时内重做后答对/);
+		assert.match(helpedNote, /之后还需独立答对一次才算订正/);
+		assert.doesNotMatch(helpedNote, /帮助下/);
 
 		await click('[data-testid="mistake-toggle-solution-mq1"]');
 		const panelText = document.querySelector('[data-testid="mistake-solution-panel-mq1"]')?.textContent ?? "";
-		assert.match(panelText, /上次答错选择/);
-		assert.doesNotMatch(panelText, /上次选择/);
+		assert.match(panelText, /当时的选择/);
+		assert.doesNotMatch(panelText, /上次答错选择|上次选择/);
 		assert.match(panelText, /错因标签：漏乘内层导数/);
 		assert.match(panelText, /混淆了极限定义与连续定义/);
 	});
