@@ -37,7 +37,6 @@ const {
 	createHandbook,
 	generateNextChapter,
 	readHandbook,
-	regenerateChapter,
 	writeHandbook,
 } = await import("../src/server/huoran-handbooks.ts");
 const { writeSettings } = await import("../src/store/settings.ts");
@@ -450,30 +449,41 @@ test("路由传递 request.signal：取消当前章节后持久化 cancelled，�
 	assert.equal(retryBody.handbook?.failure, undefined);
 });
 
-test("重写某章保留其前面章节，失败后保留先前章节与错误，重试成功可恢复并最终 ready", async () => {
+test("整本讲义只重写指定一章，失败与重试保留两边的原文章节", async () => {
 	configureModel();
 	const record = writeHandbook(makeRecord("hb_rewrite01", 3, 3));
-	const firstBefore = record.chapters[0]!;
-	const regenerated = await regenerateChapter(record.id, 2);
-	assert.ok(regenerated);
-	assert.equal(regenerated.status, "writing");
-	assert.equal(regenerated.failure, undefined);
-	assert.deepEqual(regenerated.chapters.map((chapter) => chapter.index), [0, 1]);
-	assert.deepEqual(regenerated.chapters[0], firstBefore);
-
+	const post = (body?: string) => chaptersRoute(
+		new Request("http://localhost/api/huoran/handbooks/" + record.id + "/chapters", { method: "POST", body }),
+		{ params: Promise.resolve({ id: record.id }) },
+	);
+	const before = fetchCalls;
+	for (const malformed of ["null", "{", "[]", '{"index":null}', '{"index":0.5}', '{"index":-1}', '{"wrong":1}']) {
+		assert.equal((await post(malformed)).status, 400);
+	}
+	assert.equal((await post('{"index":3}')).status, 404);
+	assert.equal(fetchCalls, before);
 	fetchImpl = () => sseText('{"summary":"坏","blocks":[]}');
-	const failed = await generateNextChapter(record.id);
-	assert.equal(failed?.record.status, "failed");
-	assert.equal(failed?.record.failure?.code, "invalid_output");
-	assert.deepEqual(failed?.record.chapters.map((chapter) => chapter.index), [0, 1], "重写失败必须保留前面章节");
-	assert.equal(failed?.record.failure?.message.includes("格式"), true);
+	const failed = await (await post('{"index":1}')).json();
+	assert.equal(failed.handbook.status, "failed");
+	assert.equal(failed.handbook.failure.code, "invalid_output");
+	assert.equal(failed.handbook.failure.chapterIndex, 1);
+	assert.deepEqual(failed.handbook.chapters, record.chapters);
+	assert.equal(failed.handbook.failure.message.includes("格式"), true);
+	assert.deepEqual((await (await post()).json()).handbook, failed.handbook);
+	assert.deepEqual(readHandbook(record.id), failed.handbook);
 
 	fetchImpl = () => sseText(chapterJson(2));
-	const retried = await generateNextChapter(record.id);
-	assert.equal(retried?.record.status, "ready");
-	assert.equal(retried?.record.chapters.length, 3);
-	assert.equal(retried?.record.chapters[2]?.generatedBy, "model");
-	assert.equal(retried?.record.failure, undefined);
+	const retried = await (await post('{"index":1}')).json();
+	assert.equal(retried.added, false);
+	assert.equal(retried.pending, false);
+	assert.equal(retried.handbook.status, "ready");
+	assert.equal(retried.handbook.chapters.length, 3);
+	assert.deepEqual(retried.handbook.chapters[0], record.chapters[0]);
+	assert.notEqual(retried.handbook.chapters[1].id, record.chapters[1]!.id);
+	assert.equal(retried.handbook.chapters[1].generatedBy, "model");
+	assert.deepEqual(retried.handbook.chapters[2], record.chapters[2]);
+	assert.equal(retried.handbook.failure, undefined);
+	assert.deepEqual(readHandbook(record.id), retried.handbook);
 });
 
 test("历史 template 章节仍可读取、导出并保持兼容", () => {

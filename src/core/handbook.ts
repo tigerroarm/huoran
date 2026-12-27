@@ -63,6 +63,8 @@ export type HandbookFailureCode =
 export interface HandbookFailure {
 	code: HandbookFailureCode;
 	stage: "outline" | "chapter";
+	/** 失败的章节从 0 开始计数。重写失败时，原章仍在原位置。 */
+	chapterIndex?: number;
 	message: string;
 	retryable: boolean;
 	at: string;

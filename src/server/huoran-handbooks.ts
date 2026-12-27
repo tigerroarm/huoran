@@ -36,11 +36,15 @@ import { effectiveSettings } from "./stores.ts";
 import type { LessonUsageTracker } from "./lesson-usage.ts";
 
 const DIR = path.join(PATHS.data, "huoran", "handbooks");
-const CHAPTERS_IN_FLIGHT = new Set<string>();
+// Next 可能把同一份服务打入多个入口。整本讲义共用一个写入锁，防止重写和续写相互覆盖。
+const LOCKS_KEY = Symbol.for("huoran.handbook.chapter-locks.v1");
+const shared = globalThis as typeof globalThis & { [LOCKS_KEY]?: Set<string> };
+const CHAPTERS_IN_FLIGHT = (shared[LOCKS_KEY] ??= new Set<string>());
 
 export const HANDBOOK_GENERATION_LIMITS = Object.freeze({
 	timeoutMs: 90_000,
 	maxOutputChars: 64_000,
+	maxTokens: 8192,
 });
 
 export interface HandbookGenerationOptions {
@@ -180,6 +184,7 @@ const QUOTA_CODE_PATTERNS = [
 	"insufficient_balance",
 	"payment_required",
 	"balance_insufficient",
+	"gousagelimiterror",
 ];
 
 const AUTH_CODE_PATTERNS = [
@@ -285,7 +290,7 @@ function statusFromText(text: string): number | undefined {
 		/^\s*(?:[A-Za-z][\w .-]{0,48}\s*)?\((\d{3})\)\s*[:：-]/,
 		/^\s*(?:\d{3}\s+)?(?:HTTP\s*)?(\d{3})\s*[:：-]\s/,
 		/\b(?:HTTP|status(?:\s*code)?)\s*[:=]?\s*(\d{3})\b/i,
-		/\b(401|402|403|408|413|429|500|502|503|504)\b/,
+		/^\s*(401|402|403|408|413|429|500|502|503|504)\b/,
 	];
 	for (const pattern of patterns) {
 		const match = pattern.exec(text);
@@ -301,7 +306,7 @@ function codesFromValue(value: unknown, depth = 0): string[] {
 	const record = errorRecord(value);
 	if (!record) return [];
 	const codes: string[] = [];
-	for (const key of ["code", "type", "errorCode"]) {
+	for (const key of ["code", "type", "name", "errorCode"]) {
 		const candidate = record[key];
 		if (typeof candidate === "string" && candidate.trim()) codes.push(candidate);
 		if (typeof candidate === "number" && Number.isInteger(candidate)) codes.push(String(candidate));
@@ -332,7 +337,7 @@ function hasCodeSignal(codes: readonly string[], patterns: readonly string[]): b
 }
 
 function hasQuotaSignal(message: string, codes: readonly string[]): boolean {
-	return hasCodeSignal(codes, QUOTA_CODE_PATTERNS) || QUOTA_MESSAGE.test(message);
+	return hasCodeSignal(codes, QUOTA_CODE_PATTERNS) || message.includes("GoUsageLimitError") || QUOTA_MESSAGE.test(message);
 }
 
 function classifyFailureCode(input: {
@@ -438,6 +443,7 @@ async function completeText(
 				sessionId: `handbook_${crypto.randomUUID()}`,
 				signal: combined,
 				maxRetries: 0,
+				maxTokens: Math.min(engine.model.maxTokens || HANDBOOK_GENERATION_LIMITS.maxTokens, HANDBOOK_GENERATION_LIMITS.maxTokens),
 				timeoutMs,
 				onResponse: (response) => {
 					if (response && typeof response.status === "number" && response.status >= 400) {
@@ -465,6 +471,7 @@ async function completeText(
 					if (event.type === "text_delta") {
 						text += event.delta;
 						if (text.length > HANDBOOK_GENERATION_LIMITS.maxOutputChars) {
+							timeoutController.abort();
 							throw new HandbookGenerationError("too_large", stage);
 						}
 					} else if (event.type === "error") {
@@ -475,6 +482,7 @@ async function completeText(
 						};
 						throw classifyGenerationError(errorLike, stage, observedStatus, true);
 					} else if (event.type === "done") {
+						if (event.reason === "length") throw new HandbookGenerationError("too_large", stage);
 						finishedStream = true;
 						break;
 					}
@@ -599,85 +607,95 @@ export async function createHandbook(
 		updatedAt: now,
 		model: completion.model,
 	};
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "outline");
 	return writeHandbook(record);
 }
 
-function failureFor(error: unknown, stage: HandbookFailure["stage"]): HandbookFailure {
-	return classifyGenerationError(error, stage).failure;
+export class HandbookConflictError extends Error {
+	constructor() {
+		super("讲义正在生成或已有更新，请刷新后再试。");
+	}
 }
 
-export async function generateNextChapter(
+async function draftChapter(record: HandbookRecord, index: number, options: HandbookGenerationOptions): Promise<HandbookRecord> {
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "chapter");
+	const item = record.outline[index]!;
+	const { memory } = activeLearningContext();
+	const existing = record.chapters.filter(chapter => chapter.index !== index).map((chapter) => `第${chapter.index + 1}章 ${chapter.title}`).join("\n");
+	const completion = await completeText(
+		CHAPTER_SYSTEM,
+		`整本讲义：${record.title}\n当前主题：${record.topic}\n` +
+		`已经写完：\n${existing || "（这是第一章）"}\n\n` +
+		`现在写第 ${index + 1} 章《${item.title}》。\n这一章的目标：${item.goal}\n` +
+		`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
+		"handbook_chapter",
+		"chapter",
+		options,
+	);
+	const parsed = extractJson(completion.text);
+	const parsedRecord = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+		? parsed as Record<string, unknown>
+		: null;
+	const blocks = normalizeHandbookBlocks(parsedRecord?.blocks);
+	if (!parsedRecord || blocks.length < 2) {
+		throw new HandbookGenerationError("invalid_output", "chapter");
+	}
+	const chapter: HandbookChapter = {
+		id: `ch_${index + 1}_${crypto.randomUUID().replace(/-/g, "").slice(0, 7)}`,
+		index,
+		title: item.title,
+		goal: item.goal,
+		summary: typeof parsedRecord.summary === "string" ? parsedRecord.summary.slice(0, 800) : item.goal,
+		blocks,
+		updatedAt: new Date().toISOString(),
+		generatedBy: "model",
+	};
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "chapter");
+	const chapters = [...record.chapters];
+	chapters[index] = chapter;
+	return {
+		...record,
+		status: chapters.length >= record.outline.length ? "ready" : "writing",
+		chapters,
+		model: completion.model,
+		failure: undefined,
+		error: undefined,
+	};
+}
+
+async function generateChapter(
 	id: string,
-	signalOrOptions?: AbortSignal | HandbookGenerationOptions,
+	rewriteIndex: number | undefined,
+	options: HandbookGenerationOptions,
 ): Promise<{ record: HandbookRecord; added: boolean; pending: boolean } | null> {
-	const options = normalizeGenerationOptions(signalOrOptions);
 	const record = readHandbook(id);
 	if (!record) return null;
-	if (record.chapters.length >= record.outline.length) {
-		if (record.status !== "ready" || record.failure || record.error) {
-			const ready = writeHandbook({ ...record, status: "ready", failure: undefined, error: undefined });
-			return { record: ready, added: false, pending: false };
-		}
-		return { record, added: false, pending: false };
-	}
-	const key = `${id}:${record.chapters.length}`;
+	const index = rewriteIndex ?? record.chapters.length;
+	if (rewriteIndex !== undefined && (record.chapters[index]?.index !== index || !record.outline[index])) return null;
+	const key = fileFor(id);
 	if (CHAPTERS_IN_FLIGHT.has(key)) return { record, added: false, pending: true };
+	if (index >= record.outline.length) return { record, added: false, pending: false };
 	CHAPTERS_IN_FLIGHT.add(key);
 	try {
-		if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "chapter");
-		const index = record.chapters.length;
-		const item = record.outline[index]!;
-		const { memory } = activeLearningContext();
-		const existing = record.chapters.map((chapter) => `第${chapter.index + 1}章 ${chapter.title}`).join("\n");
-		const completion = await completeText(
-			CHAPTER_SYSTEM,
-			`整本讲义：${record.title}\n当前主题：${record.topic}\n` +
-			`已经写完：\n${existing || "（这是第一章）"}\n\n` +
-			`现在写第 ${index + 1} 章《${item.title}》。\n这一章的目标：${item.goal}\n` +
-			`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
-			"handbook_chapter",
-			"chapter",
-			options,
-		);
-		const parsed = extractJson(completion.text);
-		const parsedRecord = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? parsed as Record<string, unknown>
-			: null;
-		const blocks = normalizeHandbookBlocks(parsedRecord?.blocks);
-		if (!parsedRecord || blocks.length < 2) {
-			throw new HandbookGenerationError("invalid_output", "chapter");
+		let next: HandbookRecord;
+		try {
+			next = await draftChapter(record, index, options);
+		} catch (error) {
+			const failure = { ...classifyGenerationError(error, "chapter").failure, chapterIndex: index };
+			next = { ...record, status: "failed", failure, error: failure.message };
 		}
-		const chapter: HandbookChapter = {
-			id: `ch_${index + 1}_${crypto.randomUUID().replace(/-/g, "").slice(0, 7)}`,
-			index,
-			title: item.title,
-			goal: item.goal,
-			summary: typeof parsedRecord.summary === "string" ? parsedRecord.summary.slice(0, 800) : item.goal,
-			blocks,
-			updatedAt: new Date().toISOString(),
-			generatedBy: "model",
-		};
-		const next = writeHandbook({
-			...record,
-			status: record.chapters.length + 1 >= record.outline.length ? "ready" : "writing",
-			chapters: [...record.chapters, chapter],
-			model: completion.model,
-			failure: undefined,
-			error: undefined,
-		});
-		return { record: next, added: true, pending: false };
-	} catch (error) {
-		const failure = failureFor(error, "chapter");
-		const failed = writeHandbook({
-			...record,
-			status: "failed",
-			failure,
-			error: failure.message,
-		});
-		return { record: failed, added: false, pending: false };
+		// 等待模型时可能已删除讲义或恢复了备份。成功和失败都不能覆盖之后的版本。
+		const latest = readHandbook(id);
+		if (!latest) return null;
+		if (JSON.stringify(latest) !== JSON.stringify(record)) throw new HandbookConflictError();
+		return { record: writeHandbook(next), added: rewriteIndex === undefined && !next.failure, pending: false };
 	} finally {
 		CHAPTERS_IN_FLIGHT.delete(key);
 	}
+}
+
+export function generateNextChapter(id: string, signalOrOptions?: AbortSignal | HandbookGenerationOptions) {
+	return generateChapter(id, undefined, normalizeGenerationOptions(signalOrOptions));
 }
 
 export async function regenerateChapter(
@@ -685,19 +703,8 @@ export async function regenerateChapter(
 	index: number,
 	signalOrOptions?: AbortSignal | HandbookGenerationOptions,
 ): Promise<HandbookRecord | null> {
-	const options = normalizeGenerationOptions(signalOrOptions);
-	const record = readHandbook(id);
-	if (!record || !Number.isInteger(index) || index < 0 || index >= record.outline.length) return null;
-	if (options.signal?.aborted) {
-		const failure = new HandbookGenerationError("cancelled", "chapter").failure;
-		return writeHandbook({ ...record, status: "failed", failure, error: failure.message });
-	}
-	const trimmed: HandbookRecord = {
-		...record,
-		status: "writing",
-		error: undefined,
-		failure: undefined,
-		chapters: record.chapters.filter((chapter) => chapter.index < index),
-	};
-	return writeHandbook(trimmed);
+	if (!Number.isSafeInteger(index) || index < 0) return null;
+	const result = await generateChapter(id, index, normalizeGenerationOptions(signalOrOptions));
+	if (result?.pending) throw new HandbookConflictError();
+	return result?.record ?? null;
 }

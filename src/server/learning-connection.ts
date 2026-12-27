@@ -197,7 +197,7 @@ function classifyRawError(raw: string, timedOut = false, cancelled = false): Han
 	if (cancelled) return failure("cancelled");
 	const text = raw.toLowerCase();
 	if (/no api key|not configured|missing[\s\S]{0,30}(api )?key|api key[\s\S]{0,30}missing/.test(text)) return failure("not_configured");
-	if (/insufficient[_\s-]?quota|insufficient[_\s-]?balance|insufficient[_\s-]?credit|credit balance|out of credits|payment required|\bbilling\b|\b402\b|余额|欠费/.test(text)) return failure("insufficient_balance");
+	if (text.includes("gousagelimiterror") || /insufficient[_\s-]?quota|insufficient[_\s-]?balance|insufficient[_\s-]?credit|credit balance|out of credits|payment required|\bbilling\b|\b402\b|余额|欠费/.test(text)) return failure("insufficient_balance");
 	if (/\b429\b|rate[\s_-]?limit|too many requests|resource_exhausted|requests? per (?:minute|second)|限频|频率/.test(text)) return failure("rate_limited");
 	if (/\b401\b|\b403\b|unauthorized|invalid[\s_-]?api[\s_-]?key|incorrect api key|authentication|forbidden|invalid[\s_-]?token|permission denied|expired/.test(text)) return failure("invalid_key");
 	if (/timeout|timed out|etimedout|deadline exceeded/.test(text)) return failure("timeout");
