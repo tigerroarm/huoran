@@ -40,6 +40,12 @@ while (offset !== null) {
 
 `independentAt`、`variantAt` 和 `firstMasteredAt` 以毫秒记录首次掌握所依据的独立答对、变式通过和延迟复习通过时间。旧档缺少可靠依据时，前两项可能省略。`stage`、`activeErrors` 和可选的 `dueAt` 描述当前状态。后来答错或重新掌握，都不会让同一个知识点重复计数。接口只读，不返回题号、选项、答案或学生思路。
 
+### 订正和解决
+
+学生独立订正一道错题后，知识点和师生报告里的 `activeErrors` 会减少。它只统计最近一次做错后还没有独立做对的原题。借助提示、查看答案和 24 小时内重复作答都不能算独立订正。
+
+首页和复习页的 `stats.openErrors` 还包括已订正、等待巩固的题。对应知识点通过变式和延迟复习、达到稳定掌握时，错题记录才带有 `resolvedAt`。这时这道题算已解决。暂停题不参与这两项统计。
+
 ## 备考日历
 
 给在学课程设置目标日期后，调用 `await app.getExamAgenda(courseId, { minutes: 15, timeZone: "Asia/Shanghai" })`。对应的只读接口是 `GET /api/huoran/learning/agenda?courseId=…&minutes=15&timeZone=Asia%2FShanghai`。

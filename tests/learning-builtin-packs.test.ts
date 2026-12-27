@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import type { CoursePack } from "../src/core/course-pack.ts";
 import type { LearningBuiltinPack, LearningCommand } from "../src/core/learning.ts";
+import { DAY_MS } from "../src/core/study-stats.ts";
 
 const root = mkdtempSync(join(tmpdir(), "huoran-builtin-packs-"));
 const dataDir = join(root, "data");
@@ -59,6 +60,45 @@ function answerAt(store: InstanceType<typeof LearningLedger>, questionId: string
 		action: "answer", sessionId, choice,
 	}, at)).attempt!;
 }
+
+test("三门内置课都能离线从错题走到延迟复习，独立订正和稳定掌握分开计数", t => {
+	const { store, run } = bench(t);
+	const timeZone = "Asia/Shanghai";
+	const correctedAt = T0 + DAY_MS + 100;
+	const reviewedAt = correctedAt + 1 + 7 * DAY_MS;
+	for (const pack of LEARNING_BUILTIN_PACKS) {
+		const courseId = run({ action: "continue-course", pack }).courseId!;
+		const { id: topicId } = store.topics(courseId)[0]!;
+		const [original, variant, later] = store.questions(courseId).filter(q => q.topicId === topicId);
+		assert.ok(original && variant && later);
+		answerAt(store, original.id, (original.answer + 1) % original.options.length, T0);
+		const sid = run({ action: "start", questionId: original.id }, T0 + 1).sessionId!;
+		run({ action: "hint", sessionId: sid }, T0 + 2);
+		run({ action: "answer", sessionId: sid, choice: original.answer }, T0 + 3);
+		assert.equal(store.topic(topicId)!.stage, "guided");
+		assert.equal(store.topic(topicId)!.activeErrors, 1);
+		answerAt(store, original.id, original.answer, correctedAt);
+		const corrected = homeLearningSnapshot(store, { courseId, timeZone, now: correctedAt });
+		assert.equal(corrected.topics[0]!.activeErrors, 0);
+		assert.equal(corrected.topics[0]!.stage, "independent");
+		assert.equal(corrected.stats.correctedToday, 1);
+		assert.equal(corrected.stats.openErrors, 1);
+		assert.equal(answerAt(store, variant.id, variant.answer, correctedAt + 1).kind, "variant");
+		const early = homeLearningSnapshot(store, { courseId, timeZone, now: reviewedAt - 1 });
+		assert.equal(early.stats.due, 0);
+		assert.equal(early.stats.masteredWeek, 0);
+		assert.equal(early.topics[0]!.stage, "transfer");
+		const due = reviewLearningSnapshot(store, { courseId, timeZone, now: reviewedAt });
+		assert.ok(due.plan.some(task => task.topicId === topicId && task.kind === "review"));
+		assert.equal(answerAt(store, later.id, later.answer, reviewedAt).kind, "review");
+		const verified = learningSnapshot(store, { courseId, timeZone, now: reviewedAt });
+		assert.equal(verified.mistakes[0]!.resolvedAt, reviewedAt);
+		assert.equal(verified.topics[0]!.stage, "mastered");
+		assert.equal(verified.stats.openErrors, 0);
+		assert.equal(verified.stats.masteredWeek, 1);
+	}
+	assert.equal(homeLearningSnapshot(store, { timeZone, now: reviewedAt }).stats.masteredWeek, 3);
+});
 
 test("内置 ID 元组稳定且私教接口复用；每门新内置课重复接续幂等、改名追加练习与归档恢复都保留同一门课", t => {
 	assert.deepEqual([...LEARNING_BUILTIN_PACKS], ["calculus", "ohms-law", "binary-search"]);

@@ -58,6 +58,7 @@ export interface LearningTopic {
 	masteredAt?: number;
 	attempts: number;
 	independentCorrect: number;
+	/** 最近一次答错后仍未独立做对的原题数。已订正、尚未稳定掌握的题不计在内。 */
 	activeErrors: number;
 	reason: string;
 	prerequisites: string[];
@@ -149,6 +150,7 @@ export interface LearningSnapshot {
 		masteredWeek: number;
 		correctedToday: number;
 		due: number;
+		/** 未解决的错题总数，含尚未独立订正和订正后仍等知识点稳定掌握的题。 */
 		openErrors: number;
 		/** 通过变式至少七天后，独立完成的延迟复习。 */
 		delayedCorrect: number;
