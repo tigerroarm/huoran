@@ -68,8 +68,8 @@ await app.setPolicy({
 | 操作 | 请求要点 |
 | --- | --- |
 | 创建、更新和归档 | `create` 提交课程与知识点。`update` 提交目标、考试日期和分钟数。`archive` 提交课程 ID 和 `archived` 布尔值 |
-| 导入课程包 | `import` 的 `pack` 可以是 `"calculus"` 或[版本 1 课程包对象](../src/core/course-pack.ts)。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
-| 继续内置课 | `await app.send({ action: "continue-course", pack: "calculus" })` 返回 `courseId` 和 `courseState`。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果。需要新副本时用 `import` |
+| 导入课程包 | `import` 的 `pack` 可以是导数 `"calculus"`、欧姆定律 `"ohms-law"`、二分查找 `"binary-search"`，或[版本 1 课程包对象](../src/core/course-pack.ts)。每次导入会创建新副本。知识点按前置顺序排列，最多 200 个，整包最多 2000 题 |
+| 继续内置课 | `await app.send({ action: "continue-course", pack: "ohms-law" })` 返回 `courseId` 和 `courseState`。三门内置课都支持。首次添加为 `created`，继续在学课为 `active`，仅剩归档课为 `archived`。不会自动恢复归档或导入试玩结果 |
 | 请求新题 | `generate` 提交 `topicId`，可选同一知识点的 `variantOf`，调用已连接的模型 |
 | 暂停和恢复 | `pause-question` 提交 `questionId` 和布尔值 `paused`。SDK 使用 `await app.setQuestionPaused(questionId, true)` 暂停，传 `false` 恢复 |
 | 练习 | `start` 提交 `questionId`，返回 `sessionId`。`hint`、`reference`、`solution` 和 `answer` 使用该会话。提交时附 `choice` 和可选的 `reasoning` |

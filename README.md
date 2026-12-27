@@ -16,6 +16,8 @@ Huoran is an open-source learning harness for AI-native education. It combines a
 
 还可以[动手搭配电压和电阻](https://huoran.vercel.app/demo/lab?lesson=ohms-law)，观察电流怎样变化，或[用二分查找找一个不存在的数](https://huoran.vercel.app/demo/lab?lesson=binary-search)。两节短课都可以换一道题再试，练习结果只在当前页面保留。
 
+在个人版里，三节示范课都可以接着练。导数、欧姆定律和二分查找各有 12 道新题，离线也能批改、记录错题和安排复习。
+
 ### 桌面客户端
 
 [下载豁然](https://huoran.vercel.app/demo/downloads)会显示正式版发布状态。macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。也可以在 [GitHub Releases](https://github.com/tigerroarm/huoran/releases) 查看发行记录。没有正式包时可以先上[网页版示范课](https://huoran.vercel.app/demo)。构建演练的安装包仅供测试。
