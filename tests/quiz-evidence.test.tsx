@@ -1062,3 +1062,48 @@ describe("StudyUiCard quiz evidence integration", () => {
 		}
 	});
 });
+
+describe("HandbookReader chapter generation control", () => {
+	it("opens an unfinished handbook without starting requests and pauses at a saved chapter boundary", async () => {
+		const original = makeHandbook();
+		const outline = [...original.outline, { title: "第二章", goal: "第二章目标" }, { title: "第三章", goal: "第三章目标" }];
+		const partial: HandbookRecord = { ...original, status: "writing", outline };
+		const second = { ...original.chapters[0]!, id: "ch_2", index: 1, title: "第二章" };
+		const third = { ...second, id: "ch_3", index: 2, title: "第三章" };
+		const requests: Array<(value: Response) => void> = [];
+		const dom = await mountInDom({
+			fetchImpl: async (input) => {
+				assert.equal(String(input), `/api/huoran/handbooks/${partial.id}/chapters`);
+				return new Promise<Response>(resolve => requests.push(resolve));
+			},
+		});
+		try {
+			await dom.render(<HandbookReader initial={partial} />);
+			assert.equal(requests.length, 0);
+			await click(findButton(dom.rootEl, /继续写作/));
+			assert.equal(requests.length, 1);
+			await click(findButton(dom.rootEl, /暂停写作/));
+			assert.match(dom.rootEl.textContent ?? "", /本章完成后暂停/);
+			const saved: HandbookRecord = { ...partial, chapters: [...partial.chapters, second] };
+			await act(async () => requests[0]!(Response.json({ handbook: saved, added: true })));
+			assert.equal(requests.length, 1);
+			assert.match(dom.rootEl.textContent ?? "", /已暂停/);
+			assert.ok(dom.rootEl.querySelector("#chapter-1"));
+
+			// A reopened partial record is read-only until the student resumes.
+			await dom.render(<HandbookReader key="reopen" initial={saved} />);
+			assert.equal(requests.length, 1);
+			await click(findButton(dom.rootEl, /继续写作/));
+			assert.equal(requests.length, 2);
+			await act(async () => requests[1]!(Response.json({
+				handbook: { ...saved, status: "ready", chapters: [...saved.chapters, third] },
+				added: true,
+			})));
+			assert.equal(requests.length, 2);
+			assert.ok(dom.rootEl.querySelector("#chapter-2"));
+			assert.ok(![...dom.rootEl.querySelectorAll("button")].some(button => /暂停写作|继续写作/.test(button.textContent ?? "")));
+		} finally {
+			await dom.cleanup();
+		}
+	});
+});
