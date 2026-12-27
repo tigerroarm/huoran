@@ -5,8 +5,10 @@ export const LEARNING_STAGE_LABEL: Record<LearningStage, string> = {
 	transfer: "变式答对", mastered: "稳定掌握",
 };
 
-/** 可继续学习的内置课程包身份；只保存在课程记录里，不随课程包导出。 */
-export type LearningBuiltinPack = "calculus";
+/** 可继续学习的内置课程包稳定 ID；只保存在课程记录里，不随课程包导出。 */
+export const LEARNING_BUILTIN_PACKS = ["calculus", "ohms-law", "binary-search"] as const;
+
+export type LearningBuiltinPack = (typeof LEARNING_BUILTIN_PACKS)[number];
 
 /** 继续内置课程的结果：archived 只报告已有归档，不会擅自恢复。 */
 export type CourseContinueState = "created" | "active" | "archived";

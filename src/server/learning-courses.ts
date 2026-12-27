@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { calculusCourse, parseCoursePack, type CoursePack, type PackQuestion } from "../core/course-pack.ts";
 import { createKbIndex, searchKbIndex } from "../core/kb-search.ts";
-import type { LearningBuiltinPack, LearningCourse, LearningCourseInput, LearningResult, LearningTopic, MaterialReference, PracticeQuestion } from "../core/learning.ts";
+import { binarySearchCourse, ohmsLawCourse } from "../core/lab-courses.ts";
+import { LEARNING_BUILTIN_PACKS, type LearningBuiltinPack, type LearningCourse, type LearningCourseInput, type LearningResult, type LearningTopic, type MaterialReference, type PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
 import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
 import { LearningError, required } from "./learning-session.ts";
@@ -170,11 +171,36 @@ export function createLearningCourse(store: LearningLedger, input: LearningCours
 	return course;
 }
 
+function isBuiltinPack(raw: unknown): raw is LearningBuiltinPack {
+	return typeof raw === "string" && (LEARNING_BUILTIN_PACKS as readonly string[]).includes(raw);
+}
+
+/** 固定 ID 到内置包内容：只接受元组内的值，再用显式分支取包，避免原型链键名被误当成课程包。 */
+function builtinCoursePack(pack: LearningBuiltinPack): CoursePack {
+	switch (pack) {
+		case "calculus": return calculusCourse;
+		case "ohms-law": return ohmsLawCourse;
+		case "binary-search": return binarySearchCourse;
+	}
+}
+
+function resolveBuiltinPack(raw: unknown): { id: LearningBuiltinPack; pack: CoursePack } {
+	if (!isBuiltinPack(raw)) throw new LearningError("找不到这个内置课程包。", 400);
+	return { id: raw, pack: builtinCoursePack(raw) };
+}
+
 export function importCourse(store: LearningLedger, raw: unknown, now: number): LearningCourse {
 	let pack: CoursePack;
-	const builtinPack: LearningBuiltinPack | undefined = raw === "calculus" ? "calculus" : undefined;
-	try { pack = parseCoursePack(raw === "calculus" ? calculusCourse : raw); }
-	catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
+	let builtinPack: LearningBuiltinPack | undefined;
+	if (typeof raw === "string") {
+		const builtin = resolveBuiltinPack(raw);
+		builtinPack = builtin.id;
+		try { pack = parseCoursePack(builtin.pack); }
+		catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
+	} else {
+		try { pack = parseCoursePack(raw); }
+		catch (error) { throw new LearningError(error instanceof Error ? error.message : "课程包格式有误。"); }
+	}
 	return createLearningCourse(store, { title: pack.title, goal: pack.goal, topics: pack.topics.map(t => t.title) }, now, pack, builtinPack);
 }
 
@@ -186,9 +212,8 @@ const LEGACY_CALCULUS_ERRORS: Readonly<Record<string, Readonly<Record<number, st
 };
 
 /** 旧版内置课没有身份字段：只有四个知识点的标题/前置关系及原有 12 题的内容、来源、选项与答案全部吻合才算匹配。 */
-function builtinCalculusTopics(store: LearningLedger, course: LearningCourse): LearningTopic[] | undefined {
+function legacyCalculusTopics(store: LearningLedger, course: LearningCourse): LearningTopic[] | undefined {
 	const topics = store.topics(course.id);
-	if (course.builtinPack !== undefined) return course.builtinPack === "calculus" ? topics : undefined;
 	if (topics.length !== calculusCourse.topics.length) return undefined;
 	const titleById = new Map(topics.map(topic => [topic.id, topic.title]));
 	for (const [index, expected] of calculusCourse.topics.entries()) {
@@ -213,6 +238,14 @@ function builtinCalculusTopics(store: LearningLedger, course: LearningCourse): L
 		}
 	}
 	return topics;
+}
+
+/** 只有 calculus 兼容没有身份字段的旧版导数课；新包只认可服务端写入的 builtinPack，不能凭同名或同内容冒充。 */
+function builtinPackTopics(store: LearningLedger, course: LearningCourse, pack: LearningBuiltinPack): LearningTopic[] | undefined {
+	if (course.builtinPack !== undefined) {
+		return course.builtinPack === pack ? store.topics(course.id) : undefined;
+	}
+	return pack === "calculus" ? legacyCalculusTopics(store, course) : undefined;
 }
 
 function sameBuiltinQuestion(stored: StoredQuestion, expected: PackQuestion): boolean {
@@ -259,17 +292,17 @@ function recentCourseFirst(a: ContinueCourseCandidate, b: ContinueCourseCandidat
 
 /** 继续内置课程：优先接续在学副本，仅剩归档副本时报告 archived 而不擅自恢复，否则新建。 */
 export function continueBuiltinCourse(store: LearningLedger, pack: string, now: number): LearningResult {
-	if (pack !== "calculus") throw new LearningError("找不到这个内置课程包。", 400);
+	const { id } = resolveBuiltinPack(pack);
 	const candidates: ContinueCourseCandidate[] = [];
 	for (const [order, course] of store.courses().entries()) {
-		const topics = builtinCalculusTopics(store, course);
+		const topics = builtinPackTopics(store, course, id);
 		if (topics) candidates.push({ course, lastStudyAt: latestStudyAt(topics), order });
 	}
 	const active = candidates.filter(candidate => candidate.course.archivedAt === undefined).sort(recentCourseFirst)[0];
 	if (active) return { courseId: active.course.id, courseState: "active" };
 	const archived = candidates.filter(candidate => candidate.course.archivedAt !== undefined).sort(recentCourseFirst)[0];
 	if (archived) return { courseId: archived.course.id, courseState: "archived" };
-	return { courseId: importCourse(store, "calculus", now).id, courseState: "created" };
+	return { courseId: importCourse(store, id, now).id, courseState: "created" };
 }
 
 /** 课程包只包含教学内容。暂停题不随课程包分享；避免把个人来源 ID、内置身份或未来增加的私有字段带进导出。 */

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LearningSchemaError } from "../store/learning.ts";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
+import { LEARNING_BUILTIN_PACKS } from "../core/learning.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import { isPublicDemo } from "./public-demo.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
@@ -35,7 +36,7 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("understood"), topicId: id }),
 	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional() }),
 	z.strictObject({ action: z.literal("import"), pack: z.unknown() }),
-	z.strictObject({ action: z.literal("continue-course"), pack: z.literal("calculus") }),
+	z.strictObject({ action: z.literal("continue-course"), pack: z.enum(LEARNING_BUILTIN_PACKS) }),
 	z.strictObject({ action: z.literal("exam-start"), courseId: id }),
 	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning, expectedQuestionCount }),
 	z.strictObject({ action: z.literal("exam-submit"), examId: id, expectedQuestionCount }),
