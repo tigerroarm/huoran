@@ -108,14 +108,14 @@ describe("normalizePublicResultUrl (只放行公开 http(s) 结果)", () => {
 describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 	it("requests the fixed RSS endpoint and returns real titles/snippets with source labels", async () => {
 		const xml = bingRssXml([
-			{ title: "A &amp; B", link: "https://example.com/a?x=1&amp;y=2", description: "<![CDATA[<p>Hello <b>world</b> &amp; more</p>]]>" },
-			{ title: "<![CDATA[Second & Title]]>", link: "https://example.org/b", description: "Plain summary" },
-			{ title: "Unsafe", link: "javascript:alert(1)", description: "must drop" },
-			{ title: "Private", link: "http://127.0.0.1/secret", description: "must drop" },
-			{ title: "Duplicate", link: "https://example.com/a?x=1&amp;y=2", description: "duplicate" },
-			{ link: "https://example.net/no-title", description: "no title" },
-			{ title: "Bad scheme", link: "ftp://example.net/file", description: "must drop" },
-			{ title: "Relative", link: "/relative", description: "must drop" },
+			{ title: "A &amp; B", link: "https://example.com/a?x=1&amp;y=2", description: "<![CDATA[<p>Test query: Hello <b>world</b> &amp; more</p>]]>" },
+			{ title: "<![CDATA[Second & Title]]>", link: "https://example.org/b", description: "Plain test query summary" },
+			{ title: "Unsafe test query", link: "javascript:alert(1)", description: "test query must drop" },
+			{ title: "Private test query", link: "http://127.0.0.1/secret", description: "test query must drop" },
+			{ title: "Duplicate test query", link: "https://example.com/a?x=1&amp;y=2", description: "test query duplicate" },
+			{ link: "https://example.net/no-title", description: "test query no title" },
+			{ title: "Bad scheme test query", link: "ftp://example.net/file", description: "test query must drop" },
+			{ title: "Relative test query", link: "/relative", description: "test query must drop" },
 		]);
 		let calls = 0;
 		const provider = bingRssProvider(async (input, init) => {
@@ -124,20 +124,20 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 			assert.equal(url.origin, "https://www.bing.com");
 			assert.equal(url.pathname, "/search");
 			assert.equal(url.searchParams.get("format"), "rss");
-			assert.equal(url.searchParams.get("q"), "query");
+			assert.equal(url.searchParams.get("q"), "test query");
 			assert.equal(init.method, undefined);
 			assert.match(String((init.headers as Record<string, string>).accept), /rss/);
 			assert.ok(init.signal);
 			return new Response(xml, { status: 200 });
 		});
-		const hits = await provider.search("query", 5);
+		const hits = await provider.search("test query", 5);
 		assert.deepEqual(hits, [
-			{ title: "A & B", url: "https://example.com/a?x=1&y=2", snippet: "来源：Bing RSS · Hello world & more" },
-			{ title: "Second & Title", url: "https://example.org/b", snippet: "来源：Bing RSS · Plain summary" },
-			{ title: "https://example.net/no-title", url: "https://example.net/no-title", snippet: "来源：Bing RSS · no title" },
+			{ title: "A & B", url: "https://example.com/a?x=1&y=2", snippet: "来源：Bing RSS · Test query: Hello world & more" },
+			{ title: "Second & Title", url: "https://example.org/b", snippet: "来源：Bing RSS · Plain test query summary" },
+			{ title: "https://example.net/no-title", url: "https://example.net/no-title", snippet: "来源：Bing RSS · test query no title" },
 		]);
 		assert.equal(calls, 1);
-		assert.equal((await provider.search("query", 1)).length, 1);
+		assert.equal((await provider.search("test query", 1)).length, 1);
 	});
 
 	it("rejects HTTP failures, malformed/non-RSS responses and oversized bodies without echoing bodies", async () => {
@@ -184,7 +184,7 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 		assert.equal((await provider.search("q", Number.NaN)).length, 3);
 	});
 
-	it("drops 3-word English results covering only one term and keeps strict-majority matches across title/snippet/url", async () => {
+	it("drops 3-word English results covering only one term and keeps strict-majority title/snippet matches", async () => {
 		const provider = bingRssProvider(async () => new Response(bingRssXml([
 			{ title: "Binary number", link: "https://example.com/binary", description: "binary basics" },
 			{ title: "Binary tree", link: "https://example.com/binary-tree", description: "more binary notes" },
@@ -196,11 +196,28 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 		const hits = await provider.search("binary search algorithm", 5);
 		assert.deepEqual(hits.map((hit) => hit.url), [
 			"https://example.com/a",
-			"https://example.com/binary-search-algorithm",
 			"https://example.com/fullwidth",
 		]);
 		assert.equal(hits[0]?.snippet, "来源：Bing RSS · an algorithm for sorted arrays");
 		assert.equal((await provider.search("binary search algorithm", 1)).length, 1);
+	});
+
+	it("filters Bing dictionary pages whose title only matches one English term in raw RSS shape", async () => {
+		const provider = bingRssProvider(async () => new Response(bingRssXml([
+			{
+				title: "binary - 搜索 词典",
+				link: "https://global.bing.com/dict/search?q=binary&amp;FORM=BDVSP6&amp;cc=cn",
+				description: "Binary tree is often used as a binary search tree...",
+			},
+			{
+				title: "Binary Search",
+				link: "https://example.org/search",
+				description: "An algorithm for sorted arrays.",
+			},
+		])));
+		const hits = await provider.search("binary search algorithm", 5);
+		assert.deepEqual(hits.map((hit) => hit.title), ["Binary Search"]);
+		assert.equal(hits[0]?.url, "https://example.org/search");
 	});
 
 	it("requires strict majorities for 2-word and 4-word queries", async () => {
@@ -218,16 +235,26 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 		assert.deepEqual((await fourWords.search("attention mechanism transformer model", 5)).map((hit) => hit.url), ["https://example.com/three"]);
 	});
 
-	it("drops space-separated Chinese off-topic results and keeps relevant ones", async () => {
+	it("drops space-separated Chinese off-topic results and keeps relevant title/snippet matches", async () => {
 		const encodedUrl = `https://example.com/${encodeURIComponent("欧姆定律 电阻")}`;
 		const provider = bingRssProvider(async () => new Response(bingRssXml([
 			{ title: "钉钉发布新版本", link: "https://example.com/news", description: "钉钉新闻与办公功能" },
 			{ title: "欧姆定律", link: "https://example.com/ohm", description: "电阻、电流与电压的关系" },
+			{ title: "电阻", link: "https://example.com/resistance", description: "欧姆定律与电流的关系" },
 			{ title: "电学基础", link: encodedUrl, description: "相关条目" },
 		])));
 		const hits = await provider.search("欧姆定律 电阻", 5);
-		assert.deepEqual(hits.map((hit) => hit.title), ["欧姆定律", "电学基础"]);
-		assert.equal(hits[1]?.url, encodedUrl);
+		assert.deepEqual(hits.map((hit) => hit.title), ["欧姆定律", "电阻"]);
+	});
+
+	it("segments Chinese natural questions and keeps relevant JavaScript closure pages", async () => {
+		const provider = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "为 - 搜索 词典", link: "https://global.bing.com/dict/search?q=%E4%B8%BA&amp;FORM=BDVSP6&amp;cc=cn", description: "为的例句与释义" },
+			{ title: "JavaScript 闭包", link: "https://example.com/js-closure", description: "闭包是函数与其词法环境的组合" },
+			{ title: "JavaScript 教程", link: "https://example.com/js", description: "介绍作用域与闭包的用法" },
+		])));
+		const hits = await provider.search("为什么 JavaScript 会有闭包", 5);
+		assert.deepEqual(hits.map((hit) => hit.title), ["JavaScript 闭包", "JavaScript 教程"]);
 	});
 
 	it("keeps single-term queries compatible with existing stub results", async () => {
@@ -468,14 +495,14 @@ describe("searchProvider wiring (免费引擎仍以 duckduckgo 身份工作)", (
 	it("searchProvider's free branch uses the fallback chain and keeps the public id", async () => {
 		const { fn, calls } = routeFetch({
 			"lite.duckduckgo.com": () => new Response("limited", { status: 429 }),
-			"www.bing.com": () => new Response(bingRssXml([{ title: "Wired fallback", link: "https://example.org/wired" }])),
+			"www.bing.com": () => new Response(bingRssXml([{ title: "Wired query fallback", link: "https://example.org/wired" }])),
 		});
 		globalThis.fetch = fn as typeof fetch;
 		try {
 			const provider = searchProvider();
 			assert.equal(provider?.id, "duckduckgo");
-			const hits = await provider!.search("query", 5);
-			assert.deepEqual(hits, [{ title: "Wired fallback", url: "https://example.org/wired", snippet: "来源：Bing RSS" }]);
+			const hits = await provider!.search("wired query", 5);
+			assert.deepEqual(hits, [{ title: "Wired query fallback", url: "https://example.org/wired", snippet: "来源：Bing RSS" }]);
 			assert.deepEqual(calls, ["lite.duckduckgo.com", "www.bing.com"]);
 		} finally {
 			globalThis.fetch = realFetch;
