@@ -16,6 +16,11 @@ import {
 	buildBinarySearchSteps,
 } from "../components/artifacts/binary-search-explorer.tsx";
 import { buildOhmsLawChallenges } from "../components/artifacts/ohms-law-explorer.tsx";
+import {
+	BUILTIN_CONTINUE_PACK_LABELS,
+	continueBuiltinCourse,
+	continueCalculusCourse,
+} from "../components/huoran/continue-calculus.ts";
 import { DemoLab } from "../components/huoran/demo-lab.tsx";
 import {
 	DEMO_LAB_LESSONS,
@@ -102,6 +107,7 @@ interface MountedLabEnv {
 	dom: ReturnType<typeof parseHTML>;
 	host: HTMLElement;
 	pushedUrls: string[];
+	assignedUrls: string[];
 	focusCalls: Element[];
 	scrollCalls: Array<{ element: Element; options: unknown }>;
 	fetchCalls: () => number;
@@ -112,12 +118,24 @@ interface MountedLabEnv {
 	cleanup: () => Promise<void>;
 }
 
-async function mountLabDom(initialUrl = "https://huoran.vercel.app/demo/lab"): Promise<MountedLabEnv> {
+async function flushMicrotasks(): Promise<void> {
+	await Promise.resolve();
+	await Promise.resolve();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function mountLabDom(
+	initialUrl = "https://huoran.vercel.app/demo/lab",
+	options?: {
+		fetchImpl?: typeof fetch;
+	},
+): Promise<MountedLabEnv> {
 	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });
 
 	let currentUrl = new URL(initialUrl);
 	const pushedUrls: string[] = [];
+	const assignedUrls: string[] = [];
 	const focusCalls: Element[] = [];
 	const scrollCalls: Array<{ element: Element; options: unknown }> = [];
 	let fetchCalls = 0;
@@ -135,6 +153,9 @@ async function mountLabDom(initialUrl = "https://huoran.vercel.app/demo/lab"): P
 		},
 		get search() {
 			return currentUrl.search;
+		},
+		assign(url: string) {
+			assignedUrls.push(url);
 		},
 	};
 	Object.defineProperty(dom.window, "location", { configurable: true, value: locationProxy });
@@ -186,10 +207,13 @@ async function mountLabDom(initialUrl = "https://huoran.vercel.app/demo/lab"): P
 		KeyboardEvent: dom.window.KeyboardEvent,
 		navigator: { maxTouchPoints: 0, userAgent: "fixture" },
 		IS_REACT_ACT_ENVIRONMENT: true,
-		fetch: () => {
+		fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
 			fetchCalls += 1;
+			if (options?.fetchImpl) {
+				return options.fetchImpl(input, init);
+			}
 			throw new Error("/demo/lab must remain completely offline");
-		},
+		}) as typeof fetch,
 	};
 	const saved = new Map(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
 	for (const [key, value] of Object.entries(globals)) {
@@ -203,6 +227,7 @@ async function mountLabDom(initialUrl = "https://huoran.vercel.app/demo/lab"): P
 		dom,
 		host,
 		pushedUrls,
+		assignedUrls,
 		focusCalls,
 		scrollCalls,
 		fetchCalls: () => fetchCalls,
@@ -365,9 +390,13 @@ describe("app/demo/lab/page.tsx route contract (public & private modes)", () => 
 			assert.equal(privateDefault.props.initialLesson, "ohms-law");
 			assert.equal(privateDefault.props.showHeader, true);
 			assert.equal(privateDefault.props.homeHref, "/");
+			assert.equal(privateDefault.props.coursesHref, "/courses");
 
 			const privateBs = await DemoLabPage({ searchParams: Promise.resolve({ lesson: "binary-search" }) });
 			assert.equal(privateBs.props.initialLesson, "binary-search");
+			assert.equal(privateBs.props.showHeader, true);
+			assert.equal(privateBs.props.homeHref, "/");
+			assert.equal(privateBs.props.coursesHref, "/courses");
 
 			process.env.LH_PUBLIC_DEMO = "1";
 			const publicOhms = await DemoLabPage({ searchParams: Promise.resolve({ lesson: "ohms-law" }) });
@@ -375,9 +404,11 @@ describe("app/demo/lab/page.tsx route contract (public & private modes)", () => 
 			assert.equal(publicOhms.props.initialLesson, "ohms-law");
 			assert.equal(publicOhms.props.showHeader, false);
 			assert.equal(publicOhms.props.homeHref, null);
+			assert.equal(publicOhms.props.coursesHref, null);
 
 			const publicInvalid = await DemoLabPage({ searchParams: Promise.resolve({ lesson: "invalid" }) });
 			assert.equal(publicInvalid.props.initialLesson, "ohms-law");
+			assert.equal(publicInvalid.props.coursesHref, null);
 		} finally {
 			for (const [k, v] of Object.entries(savedEnv)) {
 				if (v === undefined) delete process.env[k];
@@ -578,10 +609,488 @@ describe("DemoLesson entry link and bundle isolation guard", () => {
 				`DemoLab 不得静态依赖重型包 ${heavy}`,
 			);
 		}
+		for (const routerDep of ["next/navigation", "next/router"]) {
+			assert.equal(
+				labGraph.external.includes(routerDep),
+				false,
+				`DemoLab 静态模块图不得依赖路由上下文包 ${routerDep}`,
+			);
+		}
+		const demoLabDirectImports = runtimeImportsOf(path.join(ROOT, "components/huoran/demo-lab.tsx"));
+		for (const directRouterDep of ["next/navigation", "next/link", "next/router"]) {
+			assert.equal(
+				demoLabDirectImports.includes(directRouterDep),
+				false,
+				`DemoLab 本体不得直接导入 ${directRouterDep}`,
+			);
+		}
 
 		// 验证 BinarySearchExplorer 改为按需动态加载 HostMarkdown。
 		const bsSource = fs.readFileSync(path.join(ROOT, "components/artifacts/binary-search-explorer.tsx"), "utf8");
 		assert.doesNotMatch(bsSource, /^\s*import\s+.*from\s+["']@\/components\/host-markdown["']/m);
 		assert.match(bsSource, /dynamic\(\s*\(\)\s*=>\s*import\(["']@\/components\/host-markdown["']\)/);
+	});
+});
+
+describe("continueBuiltinCourse shared helper and DemoLab private continue-course flow", () => {
+	it("supports calculus, ohms-law, and binary-search packs while preserving continueCalculusCourse legacy API", async () => {
+		assert.deepEqual(BUILTIN_CONTINUE_PACK_LABELS, {
+			calculus: "导数",
+			"ohms-law": "欧姆定律",
+			"binary-search": "二分查找",
+		});
+
+		const originalFetch = globalThis.fetch;
+		const captured: Array<{ url: string; method?: string; body: unknown; signal?: AbortSignal | null }> = [];
+		let handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> = async () =>
+			Response.json({ courseId: "c-1", courseState: "created" });
+
+		globalThis.fetch = (async (input, init) => {
+			captured.push({
+				url: String(input),
+				method: init?.method,
+				body: init?.body ? JSON.parse(String(init.body)) : undefined,
+				signal: init?.signal ?? null,
+			});
+			return handler(input, init);
+		}) as typeof fetch;
+
+		try {
+			const c1 = new AbortController();
+			const legacyRes = await continueCalculusCourse(c1.signal);
+			assert.deepEqual(legacyRes, { ok: true, courseId: "c-1", courseState: "created" });
+			assert.deepEqual(captured[0], {
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "continue-course", pack: "calculus" },
+				signal: c1.signal,
+			});
+
+			handler = async () => Response.json({ courseId: "ohms-1", courseState: "active" });
+			const ohmsRes = await continueBuiltinCourse("ohms-law");
+			assert.deepEqual(ohmsRes, { ok: true, courseId: "ohms-1", courseState: "active" });
+			assert.deepEqual(captured[1]?.body, { action: "continue-course", pack: "ohms-law" });
+
+			handler = async () => Response.json({ courseId: "bs-1", courseState: "archived" });
+			const bsRes = await continueBuiltinCourse("binary-search");
+			assert.deepEqual(bsRes, { ok: true, courseId: "bs-1", courseState: "archived" });
+			assert.deepEqual(captured[2]?.body, { action: "continue-course", pack: "binary-search" });
+
+			// 各学科失败提示准确对应课程名。
+			handler = async () => new Response("server busy", { status: 503 });
+			const ohms503 = await continueBuiltinCourse("ohms-law");
+			assert.equal(ohms503.ok, false);
+			if (!ohms503.ok) assert.match(ohms503.error, /欧姆定律.*503/);
+
+			handler = async () => new Response("not-json", { status: 200 });
+			const bsInvalidJson = await continueBuiltinCourse("binary-search");
+			assert.equal(bsInvalidJson.ok, false);
+			if (!bsInvalidJson.ok) assert.match(bsInvalidJson.error, /二分查找.*无法解析/);
+
+			handler = async () => Response.json({ courseId: "   ", courseState: "active" });
+			const calcIncomplete = await continueCalculusCourse();
+			assert.equal(calcIncomplete.ok, false);
+			if (!calcIncomplete.ok) assert.match(calcIncomplete.error, /导数.*不完整/);
+
+			// 已中止的 signal 必须直接返回 aborted 且不再发起网络请求。
+			const preAborted = new AbortController();
+			preAborted.abort();
+			const beforeCount = captured.length;
+			const abortedRes = await continueBuiltinCourse("ohms-law", preAborted.signal);
+			assert.deepEqual(abortedRes, { ok: false, error: "", aborted: true });
+			assert.equal(captured.length, beforeCount);
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it("keeps default and public DemoLab completely free of personal continue controls or learning requests even after submitting", async () => {
+		const env = await mountLabDom("https://huoran.vercel.app/demo/lab");
+		try {
+			// 默认无参组件：零个人入口、零学习请求。
+			await env.render(<DemoLab />);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-hint"]'), null);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-note"]'), null);
+			assert.equal(env.host.querySelector('a[href^="/courses"]'), null);
+			assert.equal(env.host.querySelector('a[href^="/review"]'), null);
+			assert.equal(env.host.querySelector('a[href="/"]'), null);
+
+			await env.click("demo-lab-quiz-option-a");
+			await env.click("demo-lab-quiz-submit");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-note"]'), null);
+			assert.equal(env.host.querySelector('a[href^="/courses"]'), null);
+			assert.equal(env.host.querySelector('a[href^="/review"]'), null);
+
+			// 切到二分查找并提交后同样保持零个人入口与零请求。
+			await env.click("demo-lab-tab-binary-search");
+			await env.click("demo-lab-quiz-option-b");
+			await env.click("demo-lab-quiz-submit");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
+			assert.equal(env.host.querySelector('a[href^="/courses"]'), null);
+			assert.equal(env.fetchCalls(), 0);
+			assert.equal(env.storageWrites(), 0);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
+	it("unlocks demo-lab-continue in private mode after one submission (including wrong answer & retry), isolates across lessons, and routes created/active with fallback", async () => {
+		const requests: Array<{ url: string; method?: string; body: unknown }> = [];
+		const responses = [
+			Response.json({ courseId: "bs-01", courseState: "created" }),
+			Response.json({ courseId: "ohms/02", courseState: "active" }),
+		];
+		const env = await mountLabDom("http://127.0.0.1:3000/demo/lab", {
+			fetchImpl: async (input, init) => {
+				requests.push({
+					url: String(input),
+					method: init?.method,
+					body: init?.body ? JSON.parse(String(init.body)) : undefined,
+				});
+				return responses.shift()!;
+			},
+		});
+
+		try {
+			await env.render(
+				<DemoLab
+					initialLesson="ohms-law"
+					showHeader
+					homeHref="/"
+					coursesHref="/courses"
+				/>,
+			);
+
+			// 提交前：明确提示试玩答案不计入个人记录，不展示继续练习按钮，零请求。
+			assert.match(env.host.querySelector('[data-testid="demo-lab-private-notice"]')?.textContent ?? "", /本页练习不存档，不计入个人掌握/);
+			const preHint = env.host.querySelector('[data-testid="demo-lab-continue-hint"]');
+			assert.ok(preHint);
+			assert.match(preHint.textContent ?? "", /试玩答案不计入个人记录/);
+			assert.match(preHint.textContent ?? "", /欧姆定律/);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
+			assert.equal(requests.length, 0);
+
+			// 错答提交一次换例检验：即刻解锁「继续练习「欧姆定律」」主按钮，且未点击前零 POST。
+			await env.click("demo-lab-quiz-option-b");
+			await env.click("demo-lab-quiz-submit");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')?.getAttribute("data-result"), "incorrect");
+			const ohmsContinueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]');
+			assert.ok(ohmsContinueBtn);
+			assert.equal(ohmsContinueBtn.getAttribute("type"), "button");
+			assert.equal(ohmsContinueBtn.getAttribute("data-variant"), "default");
+			assert.match(ohmsContinueBtn.textContent ?? "", /继续练习.*欧姆定律/);
+			assert.match(ohmsContinueBtn.className, /min-h-11/);
+			const ohmsNote = env.host.querySelector('[data-testid="demo-lab-continue-note"]');
+			assert.ok(ohmsNote);
+			assert.match(ohmsNote.textContent ?? "", /试玩答案不计入个人记录/);
+			assert.match(ohmsNote.textContent ?? "", /12 道独立新题/);
+			assert.equal(requests.length, 0, "未点击继续练习前绝不能提前 POST");
+
+			// 换一组数字重试：仍保留继续练习入口，但降级为 outline 不与「提交答案」竞争主操作。
+			await env.click("demo-lab-quiz-retry");
+			const submitVariant2 = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-submit"]')!;
+			const retryContinueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			assert.equal(submitVariant2.getAttribute("data-variant"), "default");
+			assert.equal(retryContinueBtn.getAttribute("data-variant"), "outline");
+			assert.equal(
+				env.host.querySelectorAll('[data-testid="demo-lab-quiz"] [data-variant="default"]').length,
+				1,
+				"换题重试阶段只允许提交答案一个主按钮",
+			);
+
+			// 切换到未提交过的二分查找：严禁把欧姆定律的解锁状态串到二分查找。
+			await env.click("demo-lab-tab-binary-search");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
+			assert.match(env.host.querySelector('[data-testid="demo-lab-continue-hint"]')?.textContent ?? "", /二分查找/);
+
+			// 在二分查找提交正确选项，点击继续练习 -> POST binary-search（无试玩答案）-> created 跳转对应专练页。
+			await env.click("demo-lab-quiz-option-b");
+			await env.click("demo-lab-quiz-submit");
+			const bsContinueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			assert.match(bsContinueBtn.textContent ?? "", /继续练习.*二分查找/);
+			await act(async () => {
+				bsContinueBtn.click();
+				await flushMicrotasks();
+			});
+			assert.deepEqual(requests[0], {
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "continue-course", pack: "binary-search" },
+			});
+			assert.deepEqual(env.assignedUrls, ["/review?course=bs-01"]);
+
+			// 切回欧姆定律（仍保留已提交一次的解锁态），点击继续练习 -> POST ohms-law -> active 走编码后的专练地址。
+			await env.click("demo-lab-tab-ohms-law");
+			const ohmsRetryContinue = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			await act(async () => {
+				ohmsRetryContinue.click();
+				await flushMicrotasks();
+			});
+			assert.deepEqual(requests[1], {
+				url: "/api/huoran/learning",
+				method: "POST",
+				body: { action: "continue-course", pack: "ohms-law" },
+			});
+			assert.deepEqual(env.assignedUrls, ["/review?course=bs-01", "/review?course=ohms%2F02"]);
+			assert.equal(env.storageWrites(), 0);
+			assert.doesNotMatch(env.host.textContent ?? "", /已掌握|已独立掌握/);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
+	it("handles archived course without auto-restore, isolates archived banner across lessons, and preserves single primary action", async () => {
+		const requests: unknown[] = [];
+		const navigated: string[] = [];
+		const env = await mountLabDom("http://127.0.0.1:3000/demo/lab", {
+			fetchImpl: async (_input, init) => {
+				requests.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+				return Response.json({ courseId: "ohms/arch-9", courseState: "archived" });
+			},
+		});
+
+		try {
+			await env.render(
+				<DemoLab
+					initialLesson="ohms-law"
+					showHeader
+					homeHref="/"
+					coursesHref="/courses"
+					onNavigate={(href) => navigated.push(href)}
+				/>,
+			);
+
+			await env.click("demo-lab-quiz-option-a");
+			await env.click("demo-lab-quiz-submit");
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
+				await flushMicrotasks();
+			});
+
+			assert.equal(requests.length, 1, "归档态绝不得自动补发恢复请求");
+			assert.equal(navigated.length, 0, "归档态绝不得自动跳转到 /review");
+
+			const archivedBox = env.host.querySelector('[data-testid="demo-lab-continue-archived"]')!;
+			assert.ok(archivedBox);
+			assert.match(archivedBox.textContent ?? "", /欧姆定律.*已归档/);
+			assert.match(archivedBox.textContent ?? "", /不会自动恢复/);
+			assert.match(archivedBox.textContent ?? "", /试玩答案/);
+			assert.match(archivedBox.className, /flex-col/);
+			assert.match(archivedBox.className, /sm:flex-row/);
+
+			const detailLink = env.host.querySelector<HTMLAnchorElement>('[data-testid="demo-lab-continue-detail-link"]')!;
+			assert.ok(detailLink);
+			assert.equal(detailLink.getAttribute("href"), "/courses?id=ohms%2Farch-9");
+			assert.equal(detailLink.getAttribute("data-variant"), "default");
+			assert.match(detailLink.className, /min-h-11/);
+
+			// 归档态将「去课程详情查看」升为唯一主按钮，原继续练习按钮降为 outline 且仍可点击。
+			const continueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			assert.equal(continueBtn.getAttribute("data-variant"), "outline");
+			assert.equal(continueBtn.disabled, false);
+			assert.equal(
+				env.host.querySelectorAll('[data-testid="demo-lab-quiz"] [data-variant="default"]').length,
+				1,
+			);
+
+			// 切换到另一课后归档提示立即消失，绝不串到二分查找。
+			await env.click("demo-lab-tab-binary-search");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-archived"]'), null);
+			assert.equal(env.storageWrites(), 0);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
+	it("shows actionable error with retry on network/HTTP/malformed failures and recovers cleanly on retry", async () => {
+		const navigated: string[] = [];
+		let attempt = 0;
+		const env = await mountLabDom("http://127.0.0.1:3000/demo/lab?lesson=binary-search", {
+			fetchImpl: async () => {
+				attempt += 1;
+				if (attempt === 1) throw new Error("offline");
+				if (attempt === 2) return Response.json({ error: "本地课程库正忙" }, { status: 503 });
+				if (attempt === 3) return Response.json({ courseState: "active" }); // 缺失 courseId 反例
+				return Response.json({ courseId: "bs-recovered", courseState: "active" });
+			},
+		});
+
+		try {
+			await env.render(
+				<DemoLab
+					initialLesson="binary-search"
+					showHeader
+					homeHref="/"
+					coursesHref="/courses"
+					onNavigate={(href) => navigated.push(href)}
+				/>,
+			);
+
+			await env.click("demo-lab-quiz-option-a"); // 错答提交同样支持继续练习与失败重试
+			await env.click("demo-lab-quiz-submit");
+
+			// 1. 网络失败
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
+				await flushMicrotasks();
+			});
+			const errorBox = env.host.querySelector('[data-testid="demo-lab-continue-error"]')!;
+			assert.ok(errorBox);
+			assert.equal(errorBox.getAttribute("role"), "alert");
+			assert.match(errorBox.textContent ?? "", /网络连接失败.*二分查找/);
+			assert.match(errorBox.className, /flex-col/);
+			assert.match(errorBox.className, /sm:flex-row/);
+			const retryBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')!;
+			assert.equal(retryBtn.getAttribute("type"), "button");
+			assert.match(retryBtn.className, /min-h-11/);
+			assert.equal(navigated.length, 0);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')?.getAttribute("data-result"), "incorrect");
+
+			// 2. 服务端 503
+			await act(async () => {
+				retryBtn.click();
+				await flushMicrotasks();
+			});
+			assert.match(env.host.querySelector('[data-testid="demo-lab-continue-error"]')?.textContent ?? "", /本地课程库正忙/);
+			assert.equal(navigated.length, 0);
+
+			// 3. 残缺 200 回包
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')?.click();
+				await flushMicrotasks();
+			});
+			assert.match(env.host.querySelector('[data-testid="demo-lab-continue-error"]')?.textContent ?? "", /二分查找.*不完整/);
+			assert.equal(navigated.length, 0);
+
+			// 4. 重试成功 -> 跳转并清空错误提示
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')?.click();
+				await flushMicrotasks();
+			});
+			assert.deepEqual(navigated, ["/review?course=bs-recovered"]);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-error"]'), null);
+		} finally {
+			await env.cleanup();
+		}
+	});
+
+	it("blocks double-click, aborts in-flight requests on lesson switch/popstate/unmount, and drops late slow responses to prevent cross-lesson jumps", async () => {
+		const navigated: string[] = [];
+		const pending: Array<{
+			pack: string;
+			signal?: AbortSignal | null;
+			resolve: (response: Response) => void;
+		}> = [];
+
+		const env = await mountLabDom("http://127.0.0.1:3000/demo/lab?lesson=ohms-law", {
+			fetchImpl: (_input, init) => {
+				const body = init?.body ? (JSON.parse(String(init.body)) as { pack: string }) : { pack: "" };
+				return new Promise<Response>((resolve) => {
+					pending.push({ pack: body.pack, signal: init?.signal ?? null, resolve });
+				});
+			},
+		});
+
+		let cleanedUp = false;
+		const cleanupOnce = async () => {
+			if (cleanedUp) return;
+			cleanedUp = true;
+			await env.cleanup();
+		};
+
+		try {
+			await env.render(
+				<DemoLab
+					initialLesson="ohms-law"
+					showHeader
+					homeHref="/"
+					coursesHref="/courses"
+					onNavigate={(href) => navigated.push(href)}
+				/>,
+			);
+
+			await env.click("demo-lab-quiz-option-a");
+			await env.click("demo-lab-quiz-submit");
+
+			// 1. 防双击：同一 tick 连点两次只发出 1 次 POST，按钮进入禁用加载态。
+			const ohmsBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			await act(async () => {
+				ohmsBtn.click();
+				ohmsBtn.click();
+			});
+			assert.equal(pending.length, 1, "同一 tick 连点不得发出第二次 POST");
+			assert.equal(pending[0]?.pack, "ohms-law");
+			assert.equal(ohmsBtn.disabled, true);
+			assert.match(ohmsBtn.textContent ?? "", /正在打开「欧姆定律」课程/);
+			assert.equal(pending[0]?.signal?.aborted, false);
+
+			// 2. 在途期间切到二分查找：立刻中止旧请求；即使旧慢回包忽略 abort 迟到返回，也绝不串课跳转。
+			await env.click("demo-lab-tab-binary-search");
+			assert.equal(pending[0]?.signal?.aborted, true, "切课必须中止旧短课的在途请求");
+			pending[0]?.resolve(Response.json({ courseId: "ohms-late-after-switch", courseState: "active" }));
+			await act(async () => {
+				await flushMicrotasks();
+			});
+			assert.equal(navigated.length, 0, "切课后旧课慢回包绝不得触发跳转");
+
+			// 3. 在二分查找提交并发起 POST，随后触发浏览器后退（popstate 回到欧姆定律）：必须中止并丢弃慢回包。
+			await env.click("demo-lab-quiz-option-b");
+			await env.click("demo-lab-quiz-submit");
+			const bsBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			assert.equal(bsBtn.disabled, false, "切课后新短课继续按钮不得被旧在途锁卡死");
+			await act(async () => {
+				bsBtn.click();
+			});
+			assert.equal(pending.length, 2);
+			assert.equal(pending[1]?.pack, "binary-search");
+			assert.equal(pending[1]?.signal?.aborted, false);
+
+			await env.triggerPopState("http://127.0.0.1:3000/demo/lab?lesson=ohms-law");
+			assert.equal(pending[1]?.signal?.aborted, true, "浏览器后退必须中止在途请求");
+			pending[1]?.resolve(Response.json({ courseId: "bs-late-after-popstate", courseState: "active" }));
+			await act(async () => {
+				await flushMicrotasks();
+			});
+			assert.equal(navigated.length, 0, "后退后旧课慢回包绝不得触发跳转");
+
+			// 4. 回到欧姆定律发起请求，切走又切回欧姆定律后让旧请求迟到返回：请求序号过期，同样不得误跳。
+			const ohmsAgainBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
+			await act(async () => {
+				ohmsAgainBtn.click();
+			});
+			assert.equal(pending.length, 3);
+			await env.click("demo-lab-tab-binary-search");
+			await env.click("demo-lab-tab-ohms-law");
+			assert.equal(pending[2]?.signal?.aborted, true);
+			pending[2]?.resolve(Response.json({ courseId: "ohms-late-roundtrip", courseState: "active" }));
+			await act(async () => {
+				await flushMicrotasks();
+			});
+			assert.equal(navigated.length, 0, "来回切课后旧序号慢回包绝不得触发跳转");
+
+			// 5. 卸载取消：发起新请求后卸载组件，必须 abort 且迟到回包不触发跳转。
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
+			});
+			assert.equal(pending.length, 4);
+			assert.equal(pending[3]?.signal?.aborted, false);
+
+			// 顺带核对窄屏触控与按钮原生语义约束。
+			for (const btn of env.host.querySelectorAll<HTMLButtonElement>("button")) {
+				assert.equal(btn.getAttribute("type"), "button");
+				assert.match(btn.className, /min-h-11/, `私人短课按钮 ${btn.textContent} 应满足 44px 触控高度`);
+			}
+			assert.match(env.host.querySelector('[data-testid="demo-lab"]')?.className ?? "", /overflow-x-hidden/);
+
+			await cleanupOnce();
+			assert.equal(pending[3]?.signal?.aborted, true, "卸载时必须中止在途请求");
+			pending[3]?.resolve(Response.json({ courseId: "ohms-late-after-unmount", courseState: "active" }));
+			await flushMicrotasks();
+			assert.equal(navigated.length, 0, "卸载后迟到回包绝不得触发跳转");
+		} finally {
+			await cleanupOnce();
+		}
 	});
 });

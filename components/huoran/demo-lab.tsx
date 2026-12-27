@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	AlertCircleIcon,
+	ArchiveIcon,
 	ArrowLeftIcon,
 	ArrowRightIcon,
 	CheckCircle2Icon,
+	Loader2Icon,
+	RefreshCwIcon,
 	RotateCcwIcon,
 } from "lucide-react";
 import { BinarySearchExplorer } from "@/components/artifacts/binary-search-explorer";
@@ -13,6 +16,12 @@ import { OhmsLawExplorer } from "@/components/artifacts/ohms-law-explorer";
 import { HuoranBrand } from "@/components/huoran/brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+	BUILTIN_CONTINUE_PACK_LABELS,
+	continueBuiltinCourse,
+	courseDetailHref,
+	courseReviewHref,
+} from "./continue-calculus";
 import {
 	DEMO_LAB_LESSONS,
 	DEMO_LAB_LESSON_IDS,
@@ -34,7 +43,16 @@ export interface DemoLabProps {
 	showHeader?: boolean;
 	/** 私人模式返回首页链接；公开模式传 null 避免暴露私有根路由。 */
 	homeHref?: string | null;
+	/** 私人模式课程页基础路径（如 "/courses"）；公开模式及默认组件传 null，严禁渲染个人课程入口或发学习请求。 */
+	coursesHref?: string | null;
+	/** 私人模式点击继续练习后的导航回调；缺省回退 window.location.assign，保持默认组件零路由依赖。 */
+	onNavigate?: (href: string) => void;
 }
+
+type DemoLabContinueFeedback =
+	| { kind: "idle" }
+	| { kind: "archived"; lesson: DemoLabLessonId; courseId: string }
+	| { kind: "error"; lesson: DemoLabLessonId; message: string };
 
 const BTN_TOUCH = "min-h-11 sm:min-h-9";
 
@@ -42,20 +60,42 @@ const BTN_TOUCH = "min-h-11 sm:min-h-9";
  * 面向学生的免密钥物理、编程互动短课页（`/demo/lab`）。
  *
  * 对外契约：
- * - 零 core 运行时导入、零全局 Provider / 聊天外壳依赖、零网络请求、零本地存档；绝不写入个人掌握度。
+ * - 零 core 运行时导入、零全局 Provider / 路由 / 聊天外壳依赖、零本地存档；公开模式与默认组件零个人入口、零学习请求。
  * - 直接复用 `OhmsLawExplorer` 与 `BinarySearchExplorer`，通过真实 URL `?lesson=` 与浏览器后退/前进同步切换。
- * - 两门短课的换例检验答案状态按 lesson id 隔离，切课不串答案，提交前不暴露正确答案。
+ * - 两门短课的换例检验答案状态按 lesson id 隔离，切课不串答案，提交前不暴露正确答案，试玩答案绝不写入个人记录。
+ * - 私人模式（显式传入 `coursesHref`）提交一次换例检验后，允许点击「继续练习」主动 POST `continue-course` 接续对应离线课程；
+ *   归档态仅明确提示并由学生主动前往课程详情，不自动恢复；严防双击、切课、后退、卸载或慢回包导致串课跳转。
  */
 export function DemoLab({
 	initialLesson = "ohms-law",
 	showHeader = false,
 	homeHref = null,
+	coursesHref = null,
+	onNavigate,
 }: DemoLabProps) {
 	const [activeLesson, setActiveLesson] = useState<DemoLabLessonId>(initialLesson);
 	const [quizByLesson, setQuizByLesson] = useState<DemoLabQuizStateMap>(() => createInitialQuizStateMap());
+	// 按短课记录是否至少完成过一次换例检验提交；换数字重试保留已解锁状态，跨课严格隔离。
+	const [submittedOnceByLesson, setSubmittedOnceByLesson] = useState<Record<DemoLabLessonId, boolean>>({
+		"ohms-law": false,
+		"binary-search": false,
+	});
+	const [continueBusy, setContinueBusy] = useState(false);
+	const [continueFeedback, setContinueFeedback] = useState<DemoLabContinueFeedback>({ kind: "idle" });
 	// 仅在用户主动切课或触发浏览器后退/前进后移动焦点，避免首屏加载抢焦点或自动滚动。
 	const [focusNonce, setFocusNonce] = useState(0);
 	const lessonSectionRef = useRef<HTMLElement | null>(null);
+	const activeLessonRef = useRef<DemoLabLessonId>(initialLesson);
+	const continueInFlightRef = useRef(false);
+	const continueAbortRef = useRef<AbortController | null>(null);
+	const continueRequestSeqRef = useRef(0);
+	const unmountedRef = useRef(false);
+
+	activeLessonRef.current = activeLesson;
+
+	const normalizedCoursesHref =
+		typeof coursesHref === "string" && coursesHref.trim().length > 0 ? coursesHref.trim() : null;
+	const canContinueCourse = normalizedCoursesHref !== null;
 
 	const lesson = DEMO_LAB_LESSONS[activeLesson];
 	const otherLesson = DEMO_LAB_LESSONS[getOtherDemoLabLesson(activeLesson)];
@@ -63,10 +103,44 @@ export function DemoLab({
 	const question = lesson.questions[quizState.variantIndex];
 	const selectedOption = question.options.find((opt) => opt.id === quizState.selectedOptionId) ?? null;
 	const isCorrect = quizState.submitted && quizState.selectedOptionId === question.correctOptionId;
+	const hasSubmittedCurrentLesson = submittedOnceByLesson[activeLesson];
+	const showContinueAction = canContinueCourse && hasSubmittedCurrentLesson;
+	const isArchivedFeedback =
+		showContinueAction &&
+		continueFeedback.kind === "archived" &&
+		continueFeedback.lesson === activeLesson;
+	const isErrorFeedback =
+		showContinueAction &&
+		continueFeedback.kind === "error" &&
+		continueFeedback.lesson === activeLesson;
+	const courseName = BUILTIN_CONTINUE_PACK_LABELS[activeLesson];
+
+	// 切课、浏览器后退/前进、换题重试或卸载时作废并中止在途 continue-course 请求，严防慢回包串课跳转。
+	const cancelContinueRequest = useCallback(() => {
+		continueRequestSeqRef.current += 1;
+		continueAbortRef.current?.abort();
+		continueAbortRef.current = null;
+		continueInFlightRef.current = false;
+		setContinueBusy(false);
+		setContinueFeedback({ kind: "idle" });
+	}, []);
+
+	useEffect(() => {
+		unmountedRef.current = false;
+		return () => {
+			unmountedRef.current = true;
+			continueRequestSeqRef.current += 1;
+			continueAbortRef.current?.abort();
+			continueAbortRef.current = null;
+			continueInFlightRef.current = false;
+		};
+	}, []);
 
 	const switchLesson = useCallback(
 		(nextLesson: DemoLabLessonId) => {
-			if (nextLesson === activeLesson) return;
+			if (nextLesson === activeLessonRef.current) return;
+			cancelContinueRequest();
+			activeLessonRef.current = nextLesson;
 			setActiveLesson(nextLesson);
 			setFocusNonce((n) => n + 1);
 			if (typeof window !== "undefined" && typeof window.history?.pushState === "function") {
@@ -77,21 +151,23 @@ export function DemoLab({
 				}
 			}
 		},
-		[activeLesson],
+		[cancelContinueRequest],
 	);
 
-	// 监听浏览器返回/前进，保持真实 URL 与当前短课同步。
+	// 监听浏览器返回/前进，保持真实 URL 与当前短课同步，同时中止在途课程接续请求。
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const handlePopState = () => {
 			const params = new URLSearchParams(window.location.search);
 			const nextLesson = parseDemoLabLesson(params.get("lesson"));
+			cancelContinueRequest();
+			activeLessonRef.current = nextLesson;
 			setActiveLesson(nextLesson);
 			setFocusNonce((n) => n + 1);
 		};
 		window.addEventListener("popstate", handlePopState);
 		return () => window.removeEventListener("popstate", handlePopState);
-	}, []);
+	}, [cancelContinueRequest]);
 
 	useEffect(() => {
 		if (focusNonce === 0) return;
@@ -103,17 +179,182 @@ export function DemoLab({
 		section.focus({ preventScroll: true });
 	}, [focusNonce]);
 
+	const navigateTo = useCallback(
+		(href: string) => {
+			if (onNavigate) {
+				onNavigate(href);
+				return;
+			}
+			if (typeof window !== "undefined") {
+				window.location.assign(href);
+			}
+		},
+		[onNavigate],
+	);
+
+	const handleContinueCourse = useCallback(async () => {
+		const targetLesson = activeLessonRef.current;
+		// 公开模式、默认无课程路径或尚未提交过换例检验时严禁发起任何个人学习请求。
+		if (!canContinueCourse || !normalizedCoursesHref || !submittedOnceByLesson[targetLesson]) return;
+		// 同步防双击锁：同一 tick 连点也只发一次 POST。
+		if (continueInFlightRef.current) return;
+
+		continueInFlightRef.current = true;
+		const requestSeq = continueRequestSeqRef.current + 1;
+		continueRequestSeqRef.current = requestSeq;
+		const controller = new AbortController();
+		continueAbortRef.current = controller;
+		setContinueBusy(true);
+		setContinueFeedback({ kind: "idle" });
+
+		const result = await continueBuiltinCourse(targetLesson, controller.signal);
+
+		// 多重防串课守卫：卸载、中止、序号过期或当前已切换短课时静默忽略迟到回包。
+		if (
+			unmountedRef.current ||
+			controller.signal.aborted ||
+			continueAbortRef.current !== controller ||
+			continueRequestSeqRef.current !== requestSeq ||
+			activeLessonRef.current !== targetLesson
+		) {
+			return;
+		}
+
+		continueAbortRef.current = null;
+		continueInFlightRef.current = false;
+		setContinueBusy(false);
+
+		if (!result.ok) {
+			if (result.aborted) return;
+			setContinueFeedback({ kind: "error", lesson: targetLesson, message: result.error });
+			return;
+		}
+
+		if (result.courseState === "archived") {
+			// 已归档课程绝不自动恢复，也不跳进空白专练页；由学生主动决定是否前往课程详情。
+			setContinueFeedback({ kind: "archived", lesson: targetLesson, courseId: result.courseId });
+			return;
+		}
+
+		navigateTo(courseReviewHref(result.courseId));
+	}, [canContinueCourse, normalizedCoursesHref, submittedOnceByLesson, navigateTo]);
+
 	const handleSelectOption = (optionId: string) => {
 		setQuizByLesson((prev) => selectLabQuizOption(prev, activeLesson, optionId));
 	};
 
 	const handleSubmit = () => {
+		if (quizState.submitted || !quizState.selectedOptionId) return;
 		setQuizByLesson((prev) => submitLabQuiz(prev, activeLesson));
+		setSubmittedOnceByLesson((prev) =>
+			prev[activeLesson] ? prev : { ...prev, [activeLesson]: true },
+		);
 	};
 
 	const handleRetry = () => {
+		cancelContinueRequest();
 		setQuizByLesson((prev) => retryLabQuizWithNextVariant(prev, activeLesson));
 	};
+
+	const continueButton = showContinueAction ? (
+		<Button
+			type="button"
+			size="sm"
+			variant={!quizState.submitted || isArchivedFeedback ? "outline" : "default"}
+			data-testid="demo-lab-continue"
+			disabled={continueBusy}
+			onClick={() => void handleContinueCourse()}
+			className={BTN_TOUCH}
+		>
+			{continueBusy ? (
+				<>
+					<Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+					<span>正在打开「{courseName}」课程…</span>
+				</>
+			) : (
+				<>
+					<span>继续练习「{courseName}」</span>
+					<ArrowRightIcon className="size-4" aria-hidden="true" />
+				</>
+			)}
+		</Button>
+	) : null;
+
+	const continueFeedbackPanels = showContinueAction ? (
+		<div className="space-y-2.5">
+			{isArchivedFeedback && normalizedCoursesHref && (
+				<div
+					role="status"
+					aria-live="polite"
+					data-testid="demo-lab-continue-archived"
+					className="flex flex-col gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+				>
+					<div className="flex min-w-0 items-start gap-2">
+						<ArchiveIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+						<div className="min-w-0 space-y-0.5">
+							<p className="font-medium text-[var(--text-primary)]">自有「{courseName}」课程已归档</p>
+							<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+								原有课程记录已保留，不会自动恢复，也不会写入本页试玩答案；由你决定是否前往课程详情查看或恢复。
+							</p>
+						</div>
+					</div>
+					<Button
+						asChild
+						size="sm"
+						variant={quizState.submitted ? "default" : "outline"}
+						className={cn(BTN_TOUCH, "shrink-0")}
+					>
+						<a
+							href={courseDetailHref(continueFeedback.courseId, normalizedCoursesHref)}
+							data-testid="demo-lab-continue-detail-link"
+						>
+							<span>去课程详情查看</span>
+							<ArrowRightIcon className="size-4" aria-hidden="true" />
+						</a>
+					</Button>
+				</div>
+			)}
+
+			{isErrorFeedback && (
+				<div
+					role="alert"
+					data-testid="demo-lab-continue-error"
+					className="flex flex-col gap-2.5 rounded-lg border border-[var(--lh-error)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+				>
+					<div className="flex min-w-0 items-start gap-2">
+						<AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-[var(--lh-error)]" aria-hidden="true" />
+						<div className="min-w-0 space-y-0.5">
+							<p className="break-words font-medium text-[var(--lh-error)]">
+								{continueFeedback.message}
+							</p>
+							<p className="break-words text-xs leading-relaxed text-[var(--text-secondary)]">
+								本页试玩状态仍保留，未写入个人记录，可稍后重试。
+							</p>
+						</div>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						data-testid="demo-lab-continue-retry"
+						disabled={continueBusy}
+						onClick={() => void handleContinueCourse()}
+						className={cn(BTN_TOUCH, "shrink-0")}
+					>
+						<RefreshCwIcon className="size-4" aria-hidden="true" />
+						<span>重试</span>
+					</Button>
+				</div>
+			)}
+
+			<p
+				data-testid="demo-lab-continue-note"
+				className="text-xs leading-relaxed text-[var(--text-muted)] text-pretty"
+			>
+				试玩答案不计入个人记录，也不会写入自有课程进度；继续练习将打开自有「{courseName}」课程专练（12 道独立新题）。
+			</p>
+		</div>
+	) : null;
 
 	const headingId = `demo-lab-heading-${activeLesson}`;
 	const quizHeadingId = `demo-lab-quiz-heading-${activeLesson}`;
@@ -337,19 +578,39 @@ export function DemoLab({
 						</div>
 
 						{!quizState.submitted ? (
-							<div className="flex flex-wrap items-center gap-3 pt-1">
-								<Button
-									type="button"
-									size="sm"
-									data-testid="demo-lab-quiz-submit"
-									disabled={!quizState.selectedOptionId}
-									onClick={handleSubmit}
-									className={BTN_TOUCH}
-								>
-									提交答案
-								</Button>
-								{!quizState.selectedOptionId && (
-									<span className="text-xs text-[var(--text-muted)]">先选一项再提交</span>
+							<div className="space-y-3 pt-1">
+								<div className="flex flex-wrap items-center gap-3">
+									<Button
+										type="button"
+										size="sm"
+										data-testid="demo-lab-quiz-submit"
+										disabled={!quizState.selectedOptionId}
+										onClick={handleSubmit}
+										className={BTN_TOUCH}
+									>
+										提交答案
+									</Button>
+									{!quizState.selectedOptionId && (
+										<span className="text-xs text-[var(--text-muted)]">先选一项再提交</span>
+									)}
+								</div>
+
+								{canContinueCourse && !showContinueAction && (
+									<p
+										data-testid="demo-lab-continue-hint"
+										className="text-xs leading-relaxed text-[var(--text-muted)] text-pretty"
+									>
+										试玩答案不计入个人记录；提交一次换例检验后，可一键继续练习自有「{courseName}」课程（12 道独立新题）。
+									</p>
+								)}
+
+								{showContinueAction && (
+									<div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
+										<div className="flex flex-wrap items-center gap-2">
+											{continueButton}
+										</div>
+										{continueFeedbackPanels}
+									</div>
 								)}
 							</div>
 						) : (
@@ -383,6 +644,7 @@ export function DemoLab({
 								</div>
 
 								<div className="flex flex-wrap items-center gap-2">
+									{continueButton}
 									<Button
 										type="button"
 										variant="outline"
@@ -406,6 +668,8 @@ export function DemoLab({
 										<ArrowRightIcon className="size-4" aria-hidden="true" />
 									</Button>
 								</div>
+
+								{continueFeedbackPanels}
 							</div>
 						)}
 					</section>

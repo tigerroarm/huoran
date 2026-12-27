@@ -11,7 +11,9 @@ export const metadata: Metadata = {
 /**
  * 免密钥物理/编程短课入口页：
  * - `/demo/lab` 默认进入欧姆定律；`/demo/lab?lesson=ohms-law` 与 `/demo/lab?lesson=binary-search` 可直达对应短课。
- * - 公开模式与私人模式共用零 Provider / 零后台请求的 `DemoLab`：公开模式复用上层 `PublicDemoShell` 页眉并隐藏私有根路径。
+ * - 公开模式与私人模式共用零 Provider / 零路由依赖的 `DemoLab`：
+ *   - 公开模式复用上层 `PublicDemoShell` 页眉并隐藏所有私有根路径与个人课程入口，零学习请求；
+ *   - 私人模式复用轻量私有页眉与导航（返回首页 `/`、课程详情 `/courses`），提交一次换例检验后可按需接续对应离线课程。
  */
 export default async function DemoLabPage({
 	searchParams,
@@ -27,6 +29,7 @@ export default async function DemoLabPage({
 			initialLesson={initialLesson}
 			showHeader={!publicMode}
 			homeHref={publicMode ? null : "/"}
+			coursesHref={publicMode ? null : "/courses"}
 		/>
 	);
 }
