@@ -137,7 +137,7 @@ await app.setPolicy({
 
 从 `GET /api/huoran/materials?id=…` 的响应顶层读取 `sourceRevision`。用 `POST /api/huoran/materials/outline` 取得大纲后，创建课程时可提交 `course.sourceId`、该次大纲返回的 `course.sourceRevision` 和 `course.topicAnchors`。每项包含标题 `title` 和从 1 开始的原文行号 `line`。版本已变化时返回 409，重新取得大纲后再提交。
 
-知识点和练习的 `materialRef` 包含 `id`、`line`、`revision` 和可选的 `page`。显示原文时先核对版本。作答期间点开原文要先调用 `app.reference(sessionId)`，成功后按使用提示计。请求只接收会话编号，返回服务端记录的定位，不含题解。交卷后可直接查阅。导出课程包会移除这些本地定位。
+知识点和练习的 `materialRef` 包含 `id`、`line`、`revision` 和可选的 `page`、`focus`。长行的 `focus` 指向当前版本原文里实际命中的词，采用从零开始的 UTF-16 区间 `[start, end)`，最多 160 个码元。显示原文时先核对版本，旧记录没有区间时仍可按行查看。作答期间点开原文要先调用 `app.reference(sessionId)`，成功后按使用提示计。请求只接收会话编号，返回服务端记录的定位，不含题解。交卷后可直接查阅。导出课程包会移除这些本地定位。
 
 ## 在本机统计学习结果
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { calculusCourse, parseCoursePack, type CoursePack, type PackQuestion } from "../core/course-pack.ts";
-import { createKbIndex, searchKbIndex, type KbSearchResult } from "../core/kb-search.ts";
+import { createKbIndex, findMaterialFocus, searchKbIndex, type KbSearchResult } from "../core/kb-search.ts";
 import { binarySearchCourse, ohmsLawCourse } from "../core/lab-courses.ts";
 import { LEARNING_BUILTIN_PACKS, type LearningBuiltinPack, type LearningCourse, type LearningCourseInput, type LearningResult, type LearningTopic, type MaterialReference, type PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
@@ -137,7 +137,10 @@ function topicMaterialReferences(
 			if (typeof title !== "string" || !title.trim()) continue;
 			const hit = searchKbIndex(index, title, { limit: 1, sourceId: material.id })[0];
 			const reference = materialReferenceAt(material, lines, pages, revision, hit && materialHitLine(hit, title, lines));
-			if (reference) references[topicIndex] = reference;
+			if (!reference) continue;
+			const focus = findMaterialFocus(lines[reference.line - 1]!, title, hit?.matchedTerms);
+			if (focus) reference.focus = focus;
+			references[topicIndex] = reference;
 		}
 	}
 	return references;

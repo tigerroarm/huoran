@@ -55,6 +55,8 @@ function isSameMaterialReference(a: MaterialReference, b: MaterialReference): bo
 	return a.id === b.id
 		&& a.line === b.line
 		&& a.revision === b.revision
+		&& a.focus?.start === b.focus?.start
+		&& a.focus?.end === b.focus?.end
 		&& (a.page ?? null) === (b.page ?? null);
 }
 
@@ -540,14 +542,14 @@ export function ReviewPracticeCard({
 			while (startLine > Math.max(1, targetLine - 2) && !sectionLines.has(startLine) && !parsed.pageBreakAtLine.has(startLine - 1)) startLine--;
 			while (endLine < Math.min(parsed.totalLines, targetLine + 2) && !sectionLines.has(endLine + 1) && !parsed.pageBreakAtLine.has(endLine + 1)) endLine++;
 			const lines: ReferenceExcerpt["lines"] = [];
+			const focus = reference.focus ?? materialLineFocus(parsed.lines[targetLine - 1] ?? "", topicTitle);
 			let truncated = false;
 			for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
 				const raw = parsed.lines[lineNo - 1] ?? "";
-				const content = materialLineExcerpt(raw, topicTitle);
+				const content = materialLineExcerpt(raw, topicTitle, 160, lineNo === targetLine ? focus : undefined);
 				if (content !== raw) truncated = true;
 				lines.push({ lineNo, content });
 			}
-			const focus = materialLineFocus(parsed.lines[targetLine - 1] ?? "", topicTitle);
 			setReferenceExcerpt({ title: material.title, lines, truncated, focus });
 		} catch {
 			if (seq !== referenceSeqRef.current) return;

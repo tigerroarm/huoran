@@ -7,7 +7,7 @@
  * - 长文阅读必须基于行窗口切片，避免万行资料一次性渲染造成主线程卡顿。
  */
 
-import type { KbSearchResult, LearningCourseInput, MaterialReference } from "@/src/core";
+import { findMaterialFocus, type KbSearchResult, type LearningCourseInput, type MaterialReference } from "@/src/core";
 
 export type { MaterialReference };
 
@@ -121,18 +121,10 @@ export interface MaterialLocationParams {
 	q?: string;
 }
 
-export interface MaterialLineFocus {
-	start: number;
-	end: number;
-}
+export type MaterialLineFocus = NonNullable<MaterialReference["focus"]>;
 
 /** 只传行内 UTF-16 区间，不把课件内容、问题或知识点写进 URL。 */
-export function materialLineFocus(line: string, topic: string): MaterialLineFocus | undefined {
-	const needle = topic.trim();
-	if (line.length <= 160 || !needle || needle.length > 160) return;
-	const start = line.indexOf(needle);
-	if (start >= 0) return { start, end: start + needle.length };
-}
+export const materialLineFocus = findMaterialFocus;
 
 /** 本机 Tesseract OCR 支持的板书图片格式。 */
 export const IMAGE_MATERIAL_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"] as const;
@@ -652,6 +644,14 @@ function isPositiveInteger(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+function readLineFocus(value: unknown): MaterialLineFocus | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return;
+	const { start, end } = value as Record<string, unknown>;
+	if ((start === 0 || isPositiveInteger(start)) && isPositiveInteger(end) && end > start && end - start <= 160) {
+		return { start, end };
+	}
+}
+
 /** 严格校验结构化 materialRef；缺少版本或行号时拒绝推断，绝不从 citation 猜链接。 */
 export function parseMaterialRef(value: unknown): MaterialReference | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -663,11 +663,13 @@ export function parseMaterialRef(value: unknown): MaterialReference | null {
 	const id = raw.id.trim();
 	const revision = raw.revision.trim();
 	if (!id || !revision) return null;
+	const focus = readLineFocus(raw.focus);
 	return {
 		id,
 		line: raw.line,
 		...(raw.page !== undefined ? { page: raw.page } : {}),
 		revision,
+		...(focus && { focus }),
 	};
 }
 
@@ -788,8 +790,7 @@ export function parseMaterialLocationParams(raw: {
 	const range = pick(raw.focus)?.split("-");
 	const start = range?.[0] === "0" ? 0 : parsePositiveInt(range?.[0]);
 	const end = parsePositiveInt(range?.[1]);
-	const focus = revision && range?.length === 2 && start !== undefined && end && end > start && end - start <= 160
-		? { start, end } : undefined;
+	const focus = revision && range?.length === 2 ? readLineFocus({ start, end }) : undefined;
 	return {
 		id: pick(raw.id),
 		line: parsePositiveInt(pick(raw.line)),
@@ -822,7 +823,7 @@ export function buildMaterialUrl(params: {
 }
 
 /** 结构化原文引用的唯一链接构造入口（含校对 revision）。 */
-export function buildMaterialRefUrl(materialRef: MaterialReference, focus?: MaterialLineFocus): string {
+export function buildMaterialRefUrl(materialRef: MaterialReference, focus = materialRef.focus): string {
 	const url = buildMaterialUrl(materialRef);
 	return focus ? url + "&focus=" + focus.start + "-" + focus.end : url;
 }
