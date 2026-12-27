@@ -173,7 +173,10 @@ describe("study_ui explorer 返回契约", () => {
 		assert.match(binaryConstraints, /拖动 low\/high/);
 		const quadraticConstraints = explorer[0]!.constraints.join("；");
 		assert.match(quadraticConstraints, /a=0 时是常数函数/);
-		assert.match(quadraticConstraints, /默认（重置）a=1、h=0\.5、k=-1\.5/);
+		assert.match(quadraticConstraints, /未指定初值时 a=1、h=0\.5、k=-1\.5/);
+		assert.match(quadraticConstraints, /重置恢复本题初值/);
+		assert.match(quadraticConstraints, /所有实数都是根/);
+		assert.doesNotMatch(explorer[0]!.operations.join(" "), /重置为 a=1/);
 		const ohmsConstraints = explorer[2]!.constraints.join("；");
 		for (const pattern of [/通过原点/, /温度等条件不变/, /欧姆元件/, /I=U\/R/, /金属/, /电解液/, /R=U\/I/, /电压决定电阻/, /I=0/, /不可相除/]) {
 			assert.match(ohmsConstraints, pattern);
@@ -224,12 +227,14 @@ describe("study_ui explorer 返回契约", () => {
 		assert.deepEqual(explorer.map((entry) => entry.preset), presets);
 		assert.deepEqual(explorer.map((entry) => entry.initial), [
 			{ deltaT: 0.6 },
-			{ phase: 1.04 },
+			{ time: 1.04, omega: 1 },
 			{ d_k: 64 },
 			{ a: 1, h: 0.5, k: -1.5 },
 			{ target: 56, stepIndex: 0 },
 			{ voltage: 6, resistor: 10 },
 		]);
+		assert.match(explorer[1]!.constraints.join(" "), /变化率为正时，感应磁场沿负法向/);
+		assert.match(explorer[2]!.constraints.join(" "), /不能用最大权重断定梯度消失/);
 		for (const entry of explorer) {
 			assert.ok(entry.operations.length > 0);
 			assert.ok(entry.constraints.length > 0);

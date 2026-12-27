@@ -26,7 +26,7 @@
 
 - 优先调用 `study_ui` 生成『图文讲解』，按主题选最贴切的块：
   - 导数 / 瞬时速度 / 割线逼近切线 → `explorer`（`preset: "secant-tangent"`）
-  - 法拉第电磁感应 / 磁通量 / 楞次定律「增反减同」 → `explorer`（`preset: "flux-induction"`）
+  - 法拉第电磁感应 / 磁通量 / 楞次定律 → `explorer`（`preset: "flux-induction"`）。先约定正法向，按有符号外磁通量的变化率判断感应方向。
   - Transformer / Self-Attention / 为什么除以 $\sqrt{d_k}$ → `explorer`（`preset: "attention-weights"`）
   - 二次函数图像 / 顶点 / 判别式 → `explorer`（`preset: "quadratic-parabola"`）
   - 二分查找 / 有序数组里缩小查找范围 → `explorer`（`preset: "binary-search"`）
