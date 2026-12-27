@@ -18,7 +18,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { InlineHostMarkdown, HostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
@@ -683,7 +683,7 @@ export function ReviewPracticeCard({
 
 			{/* 题干区域 */}
 			<div className="lh-prose mt-4 text-base text-[var(--text-primary)]" data-testid="practice-prompt">
-				<HostMarkdown text={question.prompt} plainMath />
+				<PlainMathText text={question.prompt} />
 			</div>
 			{(question.citation || materialRef) && (
 				<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
@@ -913,7 +913,7 @@ export function ReviewPracticeCard({
 							>
 								{letter}
 							</span>
-							<InlineHostMarkdown text={optionText} plainMath className="min-w-0 flex-1 leading-relaxed" />
+							<PlainMathText text={optionText} className="min-w-0 flex-1 leading-relaxed" />
 							{isCorrectOption && (
 								<CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-label="正确答案" />
 							)}
@@ -957,9 +957,9 @@ export function ReviewPracticeCard({
 						<LightbulbIcon className="size-3.5 text-[var(--accent-primary)]" />
 						<span>分步提示</span>
 					</div>
-					<div className="mt-1.5 leading-relaxed text-[var(--text-primary)]">
-						<InlineHostMarkdown text={hintText} plainMath />
-					</div>
+					<p className="mt-1.5 leading-relaxed text-[var(--text-primary)]">
+						<PlainMathText text={hintText} />
+					</p>
 				</div>
 			)}
 
@@ -977,9 +977,9 @@ export function ReviewPracticeCard({
 							标准答案：{formatOptionLetter(solution.answer)}
 						</span>
 					</div>
-					<div className="mt-2 leading-relaxed text-[var(--text-primary)]">
-						<InlineHostMarkdown text={solution.explanation} plainMath />
-					</div>
+					<p className="mt-2 leading-relaxed text-[var(--text-primary)]">
+						<PlainMathText text={solution.explanation} />
+					</p>
 				</div>
 			)}
 
@@ -1162,16 +1162,16 @@ export function ReviewPracticeCard({
 					)}
 
 					{!referenceDisputed && attempt.error && (
-						<div className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
+						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
 							<span className="font-semibold">可能的原因：</span>
-							<InlineHostMarkdown text={attempt.error} plainMath />
-						</div>
+							<PlainMathText text={attempt.error} />
+						</p>
 					)}
 
-					<div className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
+					<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
 						<span className="font-semibold">{referenceDisputed ? "题库解析：" : "解析："}</span>
-						<InlineHostMarkdown text={attempt.explanation} plainMath />
-					</div>
+						<PlainMathText text={attempt.explanation} />
+					</p>
 
 					<ReasoningReview
 						attempt={attempt}

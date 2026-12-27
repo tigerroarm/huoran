@@ -19,7 +19,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
 import type { LearningExam, PracticeQuestion } from "@/src/core";
@@ -1490,15 +1490,15 @@ export function ReviewExam({
 											className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
 										>
 											<div className="flex flex-wrap items-start justify-between gap-2">
-												<div className="min-w-0 break-words text-xs font-medium text-[var(--text-secondary)]">
+												<p className="min-w-0 break-words text-xs font-medium text-[var(--text-secondary)]">
 													第 {questionIndex >= 0 ? questionIndex + 1 : "?"} 题
 													{question?.prompt && (
 														<>
 															{" · "}
-															<InlineHostMarkdown text={question.prompt} plainMath />
+															<PlainMathText text={question.prompt} />
 														</>
 													)}
-												</div>
+												</p>
 												<Button
 													type="button"
 													variant="ghost"
@@ -1926,7 +1926,7 @@ function ExamQuestionCard({
 			)}
 
 			<div className="lh-prose mt-4 text-base text-[var(--text-primary)]" data-testid="practice-prompt">
-				<HostMarkdown text={question.prompt} plainMath />
+				<PlainMathText text={question.prompt} />
 			</div>
 			{question.citation && (
 				<p className="mt-2 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
@@ -1968,7 +1968,7 @@ function ExamQuestionCard({
 							>
 								{letter}
 							</span>
-							<InlineHostMarkdown text={optionText} plainMath className="min-w-0 flex-1 leading-relaxed" />
+							<PlainMathText text={optionText} className="min-w-0 flex-1 leading-relaxed" />
 						</button>
 					);
 				})}
@@ -2099,7 +2099,7 @@ function ExamPreservedDraftContent({
 						{choiceText && (
 							<>
 								{" · "}
-								<InlineHostMarkdown text={choiceText} plainMath />
+								<PlainMathText text={choiceText} />
 							</>
 						)}
 					</dd>
@@ -2289,13 +2289,13 @@ function ExamReportPanel({
 								)}
 							</div>
 
-							<div className="mt-2 text-sm font-medium leading-relaxed text-[var(--text-primary)]">
-								<InlineHostMarkdown text={item.question.prompt} plainMath />
-							</div>
+							<p className="mt-2 text-sm font-medium leading-relaxed text-[var(--text-primary)]">
+								<PlainMathText text={item.question.prompt} />
+							</p>
 
 							{attempt ? (
 								<div className="mt-3 space-y-1.5 text-sm text-[var(--text-secondary)]">
-									<div>
+									<p>
 										{referenceDisputed ? "你的选择：" : "我的答案："}
 										<span className="font-mono font-semibold text-[var(--text-primary)]">
 											{formatOptionLetter(attempt.choice)}
@@ -2303,12 +2303,12 @@ function ExamReportPanel({
 										{item.question.options[attempt.choice] && (
 											<>
 												{" · "}
-												<InlineHostMarkdown text={item.question.options[attempt.choice]!} plainMath />
+												<PlainMathText text={item.question.options[attempt.choice]!} />
 											</>
 										)}
 										<span className="text-[var(--text-muted)]"> · {ASSISTANCE_LABEL[attempt.assistance]}</span>
-									</div>
-									<div>
+									</p>
+									<p>
 										{referenceDisputed ? "题库答案：" : "正确答案："}
 										<span
 											className={cn(
@@ -2323,15 +2323,15 @@ function ExamReportPanel({
 										{item.question.options[attempt.answer] && (
 											<>
 												{" · "}
-												<InlineHostMarkdown text={item.question.options[attempt.answer]!} plainMath />
+												<PlainMathText text={item.question.options[attempt.answer]!} />
 											</>
 										)}
-									</div>
+									</p>
 									<p>
 										{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
 									</p>
 									{!referenceDisputed && attempt.error && (
-										<div
+										<p
 											className={cn(
 												"text-base leading-relaxed",
 												referenceDisputed
@@ -2342,15 +2342,15 @@ function ExamReportPanel({
 											<span className="font-semibold">
 												可能的原因：
 											</span>
-											<InlineHostMarkdown text={attempt.error} plainMath />
-										</div>
+											<PlainMathText text={attempt.error} />
+										</p>
 									)}
-									<div className="text-base leading-relaxed text-[var(--text-primary)]">
+									<p className="text-base leading-relaxed text-[var(--text-primary)]">
 										<span className="font-semibold">
 											{referenceDisputed ? "题库解析：" : "正确解法："}
 										</span>
-										<InlineHostMarkdown text={attempt.explanation} plainMath />
-									</div>
+										<PlainMathText text={attempt.explanation} />
+									</p>
 									{referenceDisputed && (
 										<p
 											data-testid={`exam-report-disputed-note-${idx}`}

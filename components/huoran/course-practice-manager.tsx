@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { ChevronDownIcon, ChevronUpIcon, PauseIcon } from "lucide-react";
-import { InlineHostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import type { LearningTopic, PracticeQuestion } from "@/src/core";
 import {
 	groupCoursePracticeQuestions,
@@ -122,12 +122,12 @@ export function CoursePracticeManager({
 																<span className="text-[var(--text-muted)]">可用</span>
 															)}
 														</div>
-														<div
+														<p
 															data-testid={`course-practice-prompt-${question.id}`}
 															className="min-w-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]"
 														>
-															<InlineHostMarkdown text={question.prompt} plainMath />
-														</div>
+															<PlainMathText text={question.prompt} />
+														</p>
 													</div>
 													<div
 														data-testid={`course-practice-action-${question.id}`}

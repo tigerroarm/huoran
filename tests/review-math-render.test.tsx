@@ -46,6 +46,7 @@ Object.assign(globalThis, {
 });
 
 const { createRoot } = await import("react-dom/client");
+const { PlainMathText } = await import("../components/plain-math-text.tsx");
 const { ReviewPracticeCard } = await import("../components/huoran/review-practice-card.tsx");
 const { MistakeCard } = await import("../components/huoran/mistake-card.tsx");
 const { ReviewExam } = await import("../components/huoran/review-exam.tsx");
@@ -200,6 +201,109 @@ describe("convertPlainMathSuperscripts", () => {
 			convertPlainMathSuperscripts("https://example.com/a^2 与 https://example.com/x^2"),
 			"https://example.com/a^2 与 https://example.com/x^2",
 		);
+		assert.equal(convertPlainMathSuperscripts("2*3*4 与 a*b+c*d 与 x_1"), "2*3*4 与 a*b+c*d 与 x_1");
+		assert.equal(
+			convertPlainMathSuperscripts("[x](https://example.com/a_(b)^2)"),
+			"[x](https://example.com/a_(b)^2)",
+		);
+		assert.equal(
+			convertPlainMathSuperscripts("[x](https://example.com/a_(b)^2) 与 y^2"),
+			"[x](https://example.com/a_(b)^2) 与 y²",
+		);
+		assert.equal(convertPlainMathSuperscripts("[ref]: /docs/x^2"), "[ref]: /docs/x^2");
+		assert.equal(convertPlainMathSuperscripts("<mailto:a^2@b.com>"), "<mailto:a^2@b.com>");
+		assert.equal(
+			convertPlainMathSuperscripts('<span title="x^2">a^2</span>'),
+			'<span title="x^2">a²</span>',
+		);
+		assert.equal(convertPlainMathSuperscripts("<b>不是标签</b>"), "<b>不是标签</b>");
+		assert.equal(
+			convertPlainMathSuperscripts("x^2\n[ref]: /docs/x^3\n<mailto:a^4@b.com>"),
+			"x²\n[ref]: /docs/x^3\n<mailto:a^4@b.com>",
+		);
+	});
+});
+
+describe("PlainMathText 纯文本与数学展示", () => {
+	it("keeps Markdown-like prose and literal HTML tags as text without injecting DOM or changing links", async () => {
+		const text = [
+			"2*3*4 与 a*b+c*d、x_1、[链接](https://example.com/a_(b)^2)、<b>不是标签</b>、<span title=\"x^2\">x^2</span>",
+			"[ref]: /docs/x^2",
+		].join("\n");
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text={text} />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		const rendered = root.querySelector("span");
+		assert.ok(rendered, "PlainMathText 应始终渲染 span");
+		assert.equal(root.querySelector("em"), null);
+		assert.equal(root.querySelector("b"), null);
+		assert.equal(root.querySelector("span[title]"), null);
+		assert.equal(root.querySelector("a"), null);
+		assert.equal(root.querySelector("div"), null);
+		assert.equal(root.querySelectorAll(".katex").length, 0);
+		const content = root.textContent ?? "";
+		assert.ok(content.includes("2*3*4 与 a*b+c*d、x_1"), `操作符应按原样显示：${content}`);
+		assert.equal(content.includes("234"), false, "星号不得被 Markdown 当成强调吃掉");
+		assert.ok(content.includes("[链接](https://example.com/a_(b)^2)"));
+		assert.ok(content.includes("<b>不是标签</b>"));
+		assert.ok(content.includes('<span title="x^2">x²</span>'), "标签按文本显示且属性不被改写");
+		assert.ok(content.includes("[ref]: /docs/x^2"));
+		assert.equal(content.includes("a_(b)²"), false, "链接目标不得被上标转换");
+	});
+
+	it("renders code spans and fences literally without KaTeX or block wrappers", async () => {
+		const text = "代码 `x^2` 与\n\n```text\n(3x^2+1)^4\n```";
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text={text} />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		assert.equal(root.querySelector("pre"), null);
+		assert.equal(root.querySelector("div"), null);
+		assert.equal(root.querySelector("a"), null);
+		assert.equal(root.querySelectorAll(".katex").length, 0);
+		const codes = [...root.querySelectorAll("code")];
+		assert.equal(codes.length, 2);
+		assert.equal(codes[0]!.textContent, "x^2");
+		assert.equal(codes[1]!.textContent, "(3x^2+1)^4");
+		assert.equal((root.textContent ?? "").includes("x²"), false, "代码中的 ^ 不得转换");
+	});
+
+	it("renders only parseable delimited math through KaTeX", async () => {
+		const text = String.raw`行内 $x^2$、$$y^2$$、\(z^2\)、\[\begin{aligned}a&=b\end{aligned}\]`;
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text={text} />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		assert.equal(root.querySelectorAll(".katex").length, 4);
+		assert.equal(root.querySelector(".katex-error"), null);
+		assert.ok(root.querySelector(".katex-display"), "display 数学应交给 KaTeX display 模式");
+		const content = root.textContent ?? "";
+		assert.equal(content.includes("$"), false);
+		assert.equal(content.includes("^"), false);
+		assert.equal(content.includes("\\("), false);
+	});
+
+	it("falls back to prose with superscripts when misread currency math cannot parse", async () => {
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text="$5，面积 x^2，另一项 $10" />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		assert.equal(root.querySelector(".katex"), null);
+		assert.equal(root.querySelector(".katex-error"), null);
+		assert.equal(root.textContent, "$5，面积 x²，另一项 $10");
 	});
 });
 
@@ -279,6 +383,70 @@ describe("ReviewPracticeCard 数学渲染", () => {
 		assert.match(explanation.textContent ?? "", /\(3x²\+1\)³/);
 		assert.ok(commands.includes("start") && commands.includes("answer"));
 	});
+
+	it("keeps literal Markdown links, URLs, tags and operators in prompt and radio options", async () => {
+		const question: PracticeQuestion = {
+			...mathQuestion(),
+			id: "q-literal",
+			prompt: '求 $x^2$，注意 2*3*4 与 <b>不是标签</b> 和 <span title="x^2">x^2</span>',
+			options: [
+				"[链接](https://example.com/a_(b)^2)",
+				"https://example.com/a^2",
+				"2*3*4 与 a*b+c*d",
+				"x_1",
+			],
+		};
+		const commands: string[] = [];
+		const fetchMock: typeof fetch = async (input, init) => {
+			assert.equal(requestUrlOf(input), "/api/huoran/learning");
+			const body = parseBody(init);
+			assert.ok(body, "学习命令必须是 JSON");
+			commands.push(String(body.action));
+			if (body.action === "start") return Response.json({ sessionId: "sess-literal" });
+			throw new Error(`未预期学习命令：${String(body.action)}`);
+		};
+		await mount(<ReviewPracticeCard question={question} topicTitle="导数" fetchImpl={fetchMock} />);
+		const prompt = document.querySelector<HTMLElement>('[data-testid="practice-prompt"]');
+		assert.ok(prompt);
+		const promptText = prompt.textContent ?? "";
+		assert.ok(prompt.querySelector(".katex"));
+		assert.ok(promptText.includes("2*3*4"), `题干操作符应原样显示：${promptText}`);
+		assert.equal(promptText.includes("234"), false);
+		assert.ok(promptText.includes("<b>不是标签</b>"));
+		assert.ok(promptText.includes('<span title="x^2">x²</span>'));
+		assert.equal(prompt.querySelector("b"), null);
+		assert.equal(prompt.querySelector("span[title]"), null);
+		assert.equal(prompt.querySelector("em"), null);
+		assert.equal(promptText.includes("$"), false);
+
+		const expectedOptions = [
+			"[链接](https://example.com/a_(b)^2)",
+			"https://example.com/a^2",
+			"2*3*4 与 a*b+c*d",
+			"x_1",
+		];
+		for (const [index, expected] of expectedOptions.entries()) {
+			const button = document.querySelector<HTMLButtonElement>(`[data-testid="practice-option-${index}"]`);
+			assert.ok(button);
+			assert.equal(button.getAttribute("role"), "radio");
+			assert.equal(button.querySelector("a"), null, "选项内不得生成链接");
+			assert.equal(button.querySelector("div"), null, "选项内不得生成块级包装");
+			assert.equal(button.querySelector("button"), null);
+			assert.equal(button.querySelector("em"), null);
+			assert.equal(button.querySelectorAll(".katex").length, 0);
+			assert.ok((button.textContent ?? "").includes(expected), `选项 ${index} 应原样显示：${button.textContent}`);
+		}
+		const option0 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]');
+		const option1 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]');
+		assert.ok(option0 && option1);
+		await click('[data-testid="practice-option-0"]');
+		assert.equal(option0.getAttribute("aria-checked"), "true");
+		assert.equal(option1.getAttribute("aria-checked"), "false");
+		await click('[data-testid="practice-option-1"]');
+		assert.equal(option0.getAttribute("aria-checked"), "false");
+		assert.equal(option1.getAttribute("aria-checked"), "true");
+		assert.deepEqual(commands, ["start"], "点击选项只选择答案，不触发跳转或提交");
+	});
 });
 
 describe("MistakeCard 数学渲染", () => {
@@ -333,6 +501,18 @@ describe("MistakeCard 数学渲染", () => {
 		assert.ok(explanation);
 		assertRenderedMath(explanation, "错题解析");
 		assert.match(explanation.textContent ?? "", /\(3x²\+1\)³/);
+
+		await click('[data-testid="mistake-toggle-history-q-math"]');
+		const history = document.querySelector<HTMLElement>('[data-testid="mistake-history-panel-q-math"]');
+		assert.ok(history);
+		assertRenderedMath(history, "错题复习历史");
+		assert.match(history.textContent ?? "", /\(3x²\+1\)³/);
+		const historyError = [...history.querySelectorAll<HTMLElement>("p")].find((node) =>
+			(node.textContent ?? "").includes("错因："),
+		);
+		assert.ok(historyError, "历史记录应展示错因");
+		assertRenderedMath(historyError, "错题历史错因");
+		assert.match(historyError.textContent ?? "", /\(3x²\+1\)³/);
 	});
 });
 
@@ -387,6 +567,76 @@ describe("ReviewExam 数学渲染", () => {
 		const retake = report.querySelector<HTMLButtonElement>('[data-testid="exam-retake-btn"]');
 		assert.ok(retake);
 		assert.equal(retake.disabled, false);
+	});
+});
+
+describe("ReviewExam 作答与保留草稿数学渲染", () => {
+	it("renders prompt/options in active answering state and preserved draft choice echo after conflict reload", async () => {
+		const question = mathQuestion();
+		const activeExam: LearningExam = {
+			id: "exam-active-math",
+			courseId: "c1",
+			startedAt: 1_700_000_000_000,
+			questionIds: [question.id],
+			answers: [],
+		};
+		const lockedExam: LearningExam = {
+			...activeExam,
+			answers: [{ questionId: question.id, choice: 1, reasoning: "其他窗口已锁定" }],
+		};
+		let gets = 0;
+		const fetchMock: typeof fetch = async (input, init) => {
+			assert.equal(requestUrlOf(input), "/api/huoran/learning");
+			const body = parseBody(init);
+			assert.ok(body, "考试命令必须是 JSON");
+			if (body.action === "exam-get") {
+				gets += 1;
+				return Response.json({ exam: gets === 1 ? activeExam : lockedExam });
+			}
+			if (body.action === "exam-save") {
+				return Response.json({ error: "试卷已在其他窗口更新", code: "exam_changed" }, { status: 409 });
+			}
+			throw new Error(`未预期考试命令：${String(body.action)}`);
+		};
+		await mount(
+			<ReviewExam
+				snapshot={mathSnapshot(question)}
+				initialExamId="exam-active-math"
+				onExamLocationChange={() => undefined}
+				onExitToReview={() => undefined}
+				onSelectCourse={() => undefined}
+				onRedoWrong={() => undefined}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		const prompt = document.querySelector<HTMLElement>('[data-testid="practice-prompt"]');
+		assert.ok(prompt);
+		assertRenderedMath(prompt, "考试作答题干");
+		assert.match(prompt.textContent ?? "", /\(3x²\+1\)⁴/);
+		const option0 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-0"]');
+		const option1 = document.querySelector<HTMLButtonElement>('[data-testid="practice-option-1"]');
+		assert.ok(option0 && option1);
+		assert.equal(option0.getAttribute("role"), "radio");
+		assert.ok(option0.querySelector(".katex"), "考试选项中的 $...$ 应渲染 KaTeX");
+		assert.equal(option0.querySelector("a, div, button"), null);
+		assert.equal(option1.querySelector("a, div, button"), null);
+		assert.match(option1.textContent ?? "", /24x\(3x²\+1\)³/);
+		await click('[data-testid="practice-option-0"]');
+		assert.equal(option0.getAttribute("aria-checked"), "true");
+		assert.equal(option0.disabled, false);
+		await click('[data-testid="practice-submit-btn"]');
+		assert.ok(document.querySelector('[data-testid="exam-conflict-notice"]'));
+
+		await click('[data-testid="exam-conflict-reload-btn"]');
+		const preserved = document.querySelector<HTMLElement>('[data-testid="exam-preserved-draft"]');
+		assert.ok(preserved, "应展示本窗口未提交的原作答");
+		assertRenderedMath(preserved, "考试保留草稿选项回显");
+		assert.match(preserved.textContent ?? "", /24x\(3x2\+1\)3/);
+		assert.equal(document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-locked"), "true");
+		assert.equal(option0.disabled, true);
+		assert.equal(option1.disabled, true);
+		assert.equal(option1.getAttribute("aria-checked"), "true");
+		assert.ok(option0.querySelector("a, div, button") === null);
 	});
 });
 

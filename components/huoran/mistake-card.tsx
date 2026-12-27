@@ -19,7 +19,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { GradedAttempt, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -302,12 +302,12 @@ export function MistakeCard({
 
 			{/* 原题区：未展开前绝不高亮正确答案 */}
 			<div className="mt-4">
-				<div
+				<p
 					data-testid={`mistake-prompt-${question.id}`}
 					className="lh-prose text-base text-[var(--text-primary)]"
 				>
-					<HostMarkdown text={question.prompt} plainMath />
-				</div>
+					<PlainMathText text={question.prompt} />
+				</p>
 				{(question.citation || materialRef) && (
 					<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
 						{question.citation && (
@@ -334,7 +334,7 @@ export function MistakeCard({
 							<span className="mt-0.5 w-4 shrink-0 font-mono text-xs font-semibold text-[var(--text-secondary)]">
 								{formatOptionLetter(idx)}.
 							</span>
-							<InlineHostMarkdown text={optionText} plainMath className="min-w-0 flex-1 leading-relaxed" />
+							<PlainMathText text={optionText} className="min-w-0 flex-1 leading-relaxed" />
 						</li>
 					))}
 				</ul>
@@ -522,7 +522,7 @@ export function MistakeCard({
 					)}
 					<div>
 						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
-						<div className="mt-1 text-[var(--text-primary)]">
+						<p className="mt-1 text-[var(--text-primary)]">
 							{referenceDisputed ? "你的选择：" : "当时的选择："}
 							<span
 								className={cn(
@@ -535,13 +535,13 @@ export function MistakeCard({
 							{myChoiceText && (
 								<>
 									{" · "}
-									<InlineHostMarkdown text={myChoiceText} plainMath />
+									<PlainMathText text={myChoiceText} />
 								</>
 							)}
 							<span className="ml-2 text-xs text-[var(--text-muted)]">
 								（{ASSISTANCE_LABEL[attempt.assistance]}）
 							</span>
-						</div>
+						</p>
 						<p className="mt-1 leading-relaxed text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
 							{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
 						</p>
@@ -550,17 +550,17 @@ export function MistakeCard({
 					{!referenceDisputed && (
 						<div className="border-t border-[var(--border-hairline)] pt-3">
 							<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">可能的原因</h3>
-							<div className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
-								<InlineHostMarkdown text={attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"} plainMath />
-							</div>
+							<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+								<PlainMathText text={attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"} />
+							</p>
 							{errorPattern && (
-								<div
+								<p
 									data-testid={`mistake-error-pattern-${question.id}`}
 									className="mt-1.5 text-xs text-[var(--text-secondary)]"
 								>
 									错因标签：
-									<InlineHostMarkdown text={errorPattern} plainMath className="font-medium text-[var(--text-primary)]" />
-								</div>
+									<PlainMathText text={errorPattern} className="font-medium text-[var(--text-primary)]" />
+								</p>
 							)}
 						</div>
 					)}
@@ -574,7 +574,7 @@ export function MistakeCard({
 						>
 							{referenceDisputed ? "题库解析" : "正确解法"}
 						</h3>
-						<div className="mt-1.5 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
+						<p className="mt-1.5 text-[var(--text-primary)]" data-testid={`mistake-correct-answer-${question.id}`}>
 							{referenceDisputed ? "题库答案：" : "正确答案："}
 							<span
 								className={cn(
@@ -587,13 +587,13 @@ export function MistakeCard({
 							{correctText && (
 								<>
 									{" · "}
-									<InlineHostMarkdown text={correctText} plainMath />
+									<PlainMathText text={correctText} />
 								</>
 							)}
-						</div>
-						<div className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
-							<InlineHostMarkdown text={attempt.explanation} plainMath />
-						</div>
+						</p>
+						<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
+							<PlainMathText text={attempt.explanation} />
+						</p>
 						{referenceDisputed && (
 							<p
 								data-testid={`mistake-disputed-note-${question.id}`}
@@ -668,10 +668,10 @@ export function MistakeCard({
 											{entry.reasoning ? ` · 思路：${entry.reasoning}` : ""}
 										</p>
 										{!entryReference && !entry.correct && entry.error && (
-											<div className="mt-1 text-[var(--semantic-stuck)]">
+											<p className="mt-1 text-[var(--semantic-stuck)]">
 												错因：
-												<InlineHostMarkdown text={entry.error} plainMath />
-											</div>
+												<PlainMathText text={entry.error} />
+											</p>
 										)}
 										{entryReference && (
 											<p className="mt-1 break-words text-[var(--text-secondary)]">
