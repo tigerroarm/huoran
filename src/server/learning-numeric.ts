@@ -27,7 +27,7 @@ const LITERAL_PATTERN = /^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 
 const SYNTAX_MESSAGE = "模型给出的题目数值选项或计算式无法按受限语法核对，请重新生成。";
 const RANGE_MESSAGE = "模型给出的数值结果超出本地可精确核对的范围，请重新生成。";
-const DUPLICATE_MESSAGE = "模型给出的数值选项存在相同或数值近似等价的重复项，请重新生成。";
+const DUPLICATE_MESSAGE = "这道题有数值相同的重复选项，请重新生成。";
 const ANSWER_MESSAGE = "模型给出的数值计算式与正确选项不唯一对应或答案不一致，请重新生成。";
 
 function bitLength(value: bigint): number {
@@ -101,7 +101,8 @@ function evaluatePower(base: Fraction, exponent: Fraction): Fraction {
 	if (power > MAX_POWER_EXPONENT || power < -MAX_POWER_EXPONENT) {
 		throw new NumericConsistencyError(RANGE_MESSAGE);
 	}
-	if (power < 0n && base.n === 0n) {
+	// 0 的零次幂依赖课程约定，不能默认为一道有唯一数值答案的题。
+	if (power <= 0n && base.n === 0n) {
 		throw new NumericConsistencyError(SYNTAX_MESSAGE);
 	}
 	if (power === 0n) return new Fraction(1n, 1n);
