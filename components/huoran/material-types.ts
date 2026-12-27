@@ -831,7 +831,7 @@ function isPositiveAnchorNumber(value: unknown): value is number {
  * 图谱笔记/概念页等 sourceId 绝不能触发 `/api/huoran/materials` 请求。
  */
 export function resolveMaterialSearchLocation(
-	hit: Pick<KbSearchResult, "sourceId" | "lineStart" | "lineEnd" | "page">,
+	hit: Pick<KbSearchResult, "sourceId" | "lineStart" | "lineEnd" | "matchLine" | "page">,
 	materials: readonly MaterialItem[],
 ): MaterialSearchLocation | null {
 	const sourceId = typeof hit.sourceId === "string" ? hit.sourceId.trim() : "";
@@ -842,6 +842,7 @@ export function resolveMaterialSearchLocation(
 	let line = isPositiveAnchorNumber(hit.lineStart) ? hit.lineStart : undefined;
 	if (line !== undefined && hit.lineEnd !== undefined) {
 		if (!isPositiveAnchorNumber(hit.lineEnd) || hit.lineEnd < line) line = undefined;
+		else if (isPositiveAnchorNumber(hit.matchLine) && hit.matchLine >= line && hit.matchLine <= hit.lineEnd) line = hit.matchLine;
 	}
 	if (line === undefined && page === undefined) return null;
 	return {

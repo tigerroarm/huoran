@@ -54,6 +54,8 @@ export interface KbSection {
 	page?: number;
 	lineStart: number;
 	lineEnd: number;
+	/** 去掉标题及首尾空行后，正文在原文中的起始行。 */
+	bodyLineStart?: number;
 	text: string;
 	formulas: string[];
 	wikiLinks: string[];
@@ -73,6 +75,7 @@ export interface KbDocument {
 	page?: number;
 	lineStart?: number;
 	lineEnd?: number;
+	bodyLineStart?: number;
 	wikiSlug?: string;
 	provenanceCount?: number;
 }
@@ -90,6 +93,8 @@ export interface KbSearchResult {
 	page?: number;
 	lineStart?: number;
 	lineEnd?: number;
+	/** 阅读器直接定位的正文行，引用仍保留整个小节的范围。 */
+	matchLine?: number;
 	/** 严格基于真实来源拼装的引用标注，例如：`01-calculus.md § 割线逼近切线 (L42–L68)`。 */
 	citation?: string;
 	/** 围绕命中词密度最高窗口截取的原文摘录。 */
@@ -237,6 +242,24 @@ function normalizeForMatch(text: string): string {
 	return compactCjkSpaces(text.normalize("NFKC").toLowerCase()).replace(/\s+/g, " ").trim();
 }
 
+/** 保留基础等式的运算顺序与幂次，避免单字母被停用词过滤，或将 x² 和 x2 当作同一个量。 */
+function equationTerms(text: string): string[] {
+	if (!text.includes("=") && !text.includes("＝")) return [];
+	const superscripts = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+	const compact = text.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu, digits => "^" + [...digits].map(d => superscripts.indexOf(d)).join(""))
+		.normalize("NFKC").replace(/÷/gu, "/").replace(/×|·/gu, "*").replace(/−/gu, "-")
+		.replace(/\\frac\{([a-zA-Z0-9]+)\}\{([a-zA-Z0-9]+)\}/g, "$1/$2")
+		.replace(/\^\{(\d+)\}/g, "^$1").replace(/[ \t]+/g, " ").replace(/ ?([=+*/^()-]) ?/g, "$1");
+	const terms: string[] = [];
+	for (const [token] of compact.matchAll(/[a-zA-Z0-9_.=+*/^()-]+/g)) {
+		const [left, right, extra] = token.split("=");
+		if (left && right && extra === undefined && token.length <= 160 && /[a-zA-Z]/.test(token)) {
+			terms.push(token.replace(/\.$/, ""));
+		}
+	}
+	return terms;
+}
+
 function extractMathCanonicalTerms(text: string): string[] {
 	const out = new Set<string>();
 	for (const [pattern, replacement] of MATH_ALIASES) {
@@ -326,7 +349,7 @@ function extractAsciiTokens(text: string): string[] {
 export function tokenizeDocument(text: string): string[] {
 	const normalized = compactCjkSpaces(text.normalize("NFKC"));
 	const tokens: string[] = [];
-	const mathTerms = extractMathCanonicalTerms(normalized);
+	const mathTerms = [...equationTerms(text), ...extractMathCanonicalTerms(normalized)];
 	tokens.push(...mathTerms);
 	tokens.push(...extractAsciiTokens(normalized));
 
@@ -354,7 +377,7 @@ export function tokenizeQuery(query: string): TokenizedQuery {
 	const primary = new Set<string>();
 	const fallback = new Set<string>();
 	const phrases = new Set<string>();
-	const mathTerms = new Set<string>(extractMathCanonicalTerms(norm));
+	const mathTerms = new Set<string>([...equationTerms(query), ...extractMathCanonicalTerms(norm)]);
 
 	for (const mt of mathTerms) {
 		if (mt.length >= 2) primary.add(mt);
@@ -617,7 +640,8 @@ export function chunkMarkdownDocument(source: KbRawSource): KbSection[] {
 						page: currentPage,
 						lineStart: lineNo,
 						lineEnd: lineNo,
-						lines: [],
+						// 标题单独保存在 headingPath，保留空行使后续长段切分与源文件行号一一对应。
+						lines: [""],
 					};
 				}
 				continue;
@@ -662,6 +686,7 @@ export function chunkMarkdownDocument(source: KbRawSource): KbSection[] {
 				...(part.page !== undefined ? { page: part.page } : {}),
 				lineStart: part.lineStart,
 				lineEnd: part.lineEnd,
+				bodyLineStart: part.lineStart + part.lines.findIndex(line => line.trim().length > 0),
 				text,
 				formulas: extractFormulas(text),
 				wikiLinks: extractWikiLinks(text),
@@ -772,6 +797,7 @@ export function buildKbDocumentsFromSections(sections: readonly KbSection[]): Kb
 		...(s.page !== undefined ? { page: s.page } : {}),
 		lineStart: s.lineStart,
 		lineEnd: s.lineEnd,
+		bodyLineStart: s.bodyLineStart,
 	}));
 }
 
@@ -821,13 +847,17 @@ export function createKbIndex(input: {
 	let totalLen = 0;
 
 	for (const doc of docs) {
-		const combinedBody = `${doc.headingText}\n${doc.body}`;
+		// 课件常把概念写作“术语：定义”，与 Markdown 标题使用相同的分词和权重。
+		const lead = doc.kind === "资料" ? doc.body.slice(0, 80).trim() : "";
+		const label = /^([^：:\n。！？]{2,32})[：:](?=\s*\S)/u.exec(lead)?.[1];
+		const headings = label && !doc.headingText.includes(label) ? doc.headingText + " " + label : doc.headingText;
+		const combinedBody = `${headings}\n${doc.body}`;
 		const bodyTokens = tokenizeDocument(combinedBody);
 		const bodyTf = termFrequency(bodyTokens);
 		const bodyLen = bodyTokens.length || 1;
 		totalLen += bodyLen;
 
-		const headingSet = new Set(tokenizeDocument(doc.headingText));
+		const headingSet = new Set(tokenizeDocument(headings));
 		const fileSet = new Set(tokenizeDocument(doc.fileText));
 		const formulaSet = new Set(tokenizeDocument(doc.formulaText));
 
@@ -841,7 +871,7 @@ export function createKbIndex(input: {
 			bodyTf,
 			bodyLen,
 			headingSet,
-			headingLower: normalizeForMatch(doc.headingText),
+			headingLower: normalizeForMatch(headings),
 			fileSet,
 			fileLower: normalizeForMatch(doc.fileText),
 			formulaSet,
@@ -872,6 +902,29 @@ function bm25Term(tf: number, idf: number, docLen: number, avgLen: number): numb
 	return (idf * (tf * (BM25_K1 + 1))) / denom;
 }
 
+/** 只定位最终命中的资料，正文没有实词命中时仍使用原来的章节定位。 */
+function matchBodyLine(doc: KbDocument, q: TokenizedQuery, exactTokens: readonly string[]): number | undefined {
+	if (doc.bodyLineStart === undefined || doc.lineStart === undefined || doc.lineEnd === undefined) return;
+	const lines = doc.body.split("\n");
+	let bestScore = 0;
+	let match: number | undefined;
+	for (const [i, line] of lines.entries()) {
+		const lineNo = doc.bodyLineStart + i;
+		if (!line.trim() || lineNo < doc.lineStart || lineNo > doc.lineEnd) continue;
+		const terms = new Set(tokenizeDocument(line));
+		if (exactTokens.length && !exactTokens.some(term => terms.has(term))) continue;
+		const normalized = normalizeForMatch(line);
+		let score = 0;
+		for (const term of q.primary) if (terms.has(term)) score++;
+		for (const phrase of q.phrases) if (normalized.includes(phrase)) score += phrase.length;
+		if (score > bestScore) {
+			bestScore = score;
+			match = lineNo;
+		}
+	}
+	return match;
+}
+
 export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOptions = {}): KbSearchResult[] {
 	const rawQuery = query.trim();
 	if (!rawQuery || index.entries.length === 0) return [];
@@ -882,16 +935,19 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 
 	const q = tokenizeQuery(rawQuery);
 	if (q.primary.length === 0 && q.fallback.length === 0 && q.phrases.length === 0) return [];
+	// 具体编号和等式有明确的检索对象。仅前缀、数字片段或变量相同的资料不能冒充原文。
+	const exactTokens = q.primary.filter(term => term.includes("=") || /^[a-z][a-z0-9]*-\d{2,}(?:-[a-z0-9]+)*$/.test(term));
 
 	const totalDocs = index.entries.length;
 	const rawLower = normalizeForMatch(rawQuery);
 	const sourceFilter = options.sourceId?.trim() || undefined;
-	const scored: KbSearchResult[] = [];
+	const scored: Array<{ hit: KbSearchResult; doc: KbDocument }> = [];
 
 	for (const entry of index.entries) {
 		const { doc } = entry;
 		if (sourceFilter && doc.sourceId !== sourceFilter) continue;
 		if (allowedKinds && !allowedKinds.has(doc.kind)) continue;
+		if (exactTokens.length && !exactTokens.some(term => entry.bodyTf.has(term) || entry.fileSet.has(term))) continue;
 
 		let score = 0;
 		const matched = new Set<string>();
@@ -942,6 +998,11 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		}
 
 		if (score <= 0) continue;
+		// 长问题只有一个在语料中反复出现的二字词时，避免整本书的通用章节名成为引用。
+		if (q.primary.length >= 4 && primaryMatches === 1 && !exactTokens.length) {
+			const [single] = matched;
+			if (single?.length === 2 && (index.df.get(single) ?? 0) >= Math.max(3, totalDocs / 4)) continue;
+		}
 
 		// 短语命中与标题短语加权。
 		let phraseHits = 0;
@@ -959,6 +1020,12 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 				matched.add(phrase);
 				phraseHits++;
 			}
+		}
+
+		// 同名章节中，正文开头直接解释术语的段落优先于仅在文中提及它的段落。
+		if (phraseHits && doc.kind === "资料") {
+			const lead = normalizeForMatch(doc.body.slice(0, 80));
+			if (q.phrases.some(phrase => lead.startsWith(phrase))) score += 2;
 		}
 
 		// 完整查询串精确命中奖励。
@@ -979,7 +1046,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		// 只有零散一个二元组/单字碰撞时视为不相关，返回空而不是给假引用；
 		// 连续主词命中（完整中文术语）或较高覆盖率仍可正常召回。
 		const primaryCoverage = q.primary.length > 0 ? primaryMatches / q.primary.length : 0;
-		const hasSubstantialMatch = phraseHits > 0
+		const hasSubstantialMatch = exactTokens.length > 0 || phraseHits > 0
 			|| primaryCoverage >= 0.5
 			|| maxPrimaryRun >= 2
 			|| (primaryMatches >= 3 && primaryCoverage >= 0.3);
@@ -1018,7 +1085,7 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 					? `在 ${doc.provenanceCount} 次学习里出现过`
 					: "知识图谱命题";
 
-		scored.push({
+		const hit: KbSearchResult = {
 			id: doc.id,
 			title: doc.title,
 			statement: excerpt,
@@ -1035,21 +1102,24 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 			excerpt,
 			...(doc.wikiSlug ? { wikiSlug: doc.wikiSlug } : {}),
 			matchedTerms: [...matched].slice(0, 10),
-		});
+		};
+		scored.push({ hit, doc });
 	}
 
-	scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	scored.sort(({ hit: a }, { hit: b }) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 	const selected: KbSearchResult[] = [];
 	const perSourceCount = new Map<string, number>();
 	const seenTitles = new Set<string>();
 
-	for (const hit of scored) {
+	for (const { hit, doc } of scored) {
 		if (seenTitles.has(hit.id)) continue;
 		if (hit.kind === "资料" && hit.sourceId) {
 			const count = perSourceCount.get(hit.sourceId) ?? 0;
 			if (count >= maxPerSource) continue;
 			perSourceCount.set(hit.sourceId, count + 1);
+			const line = matchBodyLine(doc, q, exactTokens);
+			if (line !== undefined) hit.matchLine = line;
 		}
 		seenTitles.add(hit.id);
 		selected.push(hit);
