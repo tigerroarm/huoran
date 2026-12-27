@@ -958,12 +958,20 @@ export function ReviewWorkspace({
 		) ?? null
 		: null;
 	const focusedTopicMaterialRef = focusedTopic ? readMaterialRef(focusedTopic) : null;
-	// 单题队列按该题实际时长呈现，避免与顶部时间预算（如 10 分钟）并排时看似矛盾。
+	const totalQueueMinutes = queue.reduce(
+		(sum, item) => sum + (Number.isFinite(item.minutes) && item.minutes > 0 ? item.minutes : 0),
+		0,
+	);
+	// 单题队列保持单题标题，多条队列按实际条目合计显示时长，空队列不暗示实际时长。
 	const queueHeading = isRedo
 		? "重做错题"
-		: queue.length === 1
-			? `本轮练习 · 约 ${queue[0]!.minutes} 分钟`
-			: `今日安排 · 约 ${snapshot.minutes} 分钟`;
+		: queue.length === 0
+			? "今日安排"
+			: queue.length === 1
+				? `本轮练习 · 约 ${queue[0]!.minutes} 分钟`
+				: totalQueueMinutes > 0
+					? `今日安排 · 约 ${totalQueueMinutes} 分钟`
+					: "今日安排";
 
 	return (
 		<div className="space-y-3 md:space-y-4">
