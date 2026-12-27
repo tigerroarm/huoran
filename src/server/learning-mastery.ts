@@ -64,26 +64,23 @@ function evidenceDates(
 ): Pick<WeeklyMasteryItem, "independentAt" | "variantAt"> {
 	const mastery = attempts.find(attempt => attempt.attemptRowId === row.attemptRowId);
 	// 旧档缺少可靠判定字段或首次掌握作答不是独立通过时，宁可不返回日期，也不伪造依据。
-	if (!mastery || mastery.correct !== true || mastery.assistance !== "none" || !mastery.questionId) return {};
-	const before = attempts
-		.filter(attempt => attempt.topicId === row.topicId
-			&& (attempt.at < row.firstMasteredAt
-				|| (attempt.at === row.firstMasteredAt && attempt.attemptRowId < row.attemptRowId)))
-		.sort((a, b) => a.at - b.at || a.attemptRowId - b.attemptRowId);
-	let start = 0;
-	for (let index = 0; index < before.length; index++) {
-		if (before[index]!.correct === false) start = index + 1;
-	}
-	let independent: { at: number; questionId: string } | undefined;
+	if (!mastery || mastery.correct !== true || mastery.assistance !== "none" || !mastery.contentId) return {};
+	let independent: WeeklyMasteryAttemptRow | undefined;
 	let variantAt: number | undefined;
-	for (let index = start; index < before.length; index++) {
-		const attempt = before[index]!;
-		if (attempt.correct !== true || attempt.assistance !== "none" || !attempt.questionId) continue;
-		if (independent === undefined) {
-			independent = { at: attempt.at, questionId: attempt.questionId };
+	// 仓库按 at、rowid 返回；同一题换序或换卡片仍然使用判题时的内容摘要。
+	for (const attempt of attempts) {
+		if (attempt === mastery) break;
+		if (attempt.correct !== true) {
+			independent = undefined;
+			variantAt = undefined;
 			continue;
 		}
-		if (variantAt === undefined && attempt.questionId !== independent.questionId
+		if (attempt.assistance !== "none" || !attempt.contentId) continue;
+		if (independent === undefined) {
+			independent = attempt;
+			continue;
+		}
+		if (variantAt === undefined && attempt.contentId !== independent.contentId
 			&& row.firstMasteredAt - attempt.at >= DELAYED_MS) {
 			variantAt = attempt.at;
 		}
@@ -149,8 +146,7 @@ export function learningMasteryGet(request: Request): Response {
 					if (!course || course.archived) throw new LearningError("找不到这门课程。", 404);
 				}
 				const candidates = store.weeklyMasteryCandidates(courseId)
-					.filter(row => Number.isFinite(row.firstMasteredAt) && week.has(dayKeyOf(row.firstMasteredAt)))
-					.sort((a, b) => b.firstMasteredAt - a.firstMasteredAt || b.attemptRowId - a.attemptRowId);
+					.filter(row => Number.isFinite(row.firstMasteredAt) && week.has(dayKeyOf(row.firstMasteredAt)));
 				const total = candidates.length;
 				const page = candidates.slice(offset, offset + limit);
 				const attemptsByTopic = new Map<string, WeeklyMasteryAttemptRow[]>();

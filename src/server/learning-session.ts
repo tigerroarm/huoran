@@ -3,7 +3,10 @@ import scheduler from "../../plugins/flashcards/src/scheduler.cjs";
 import type { GradedAttempt, LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
 import { LearningAccumulator, LEARNING_DELAYED_REVIEW_DAYS } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
+import { replayTopic } from "../store/learning-replay.ts";
 import type { LearningLedger, StoredQuestion, StoredSession } from "../store/learning.ts";
+
+export { replayTopic };
 
 export class LearningError extends Error {
 	constructor(message: string, readonly status = 400, readonly code?: "session_closed" | "exam_changed") { super(message); }
@@ -55,7 +58,7 @@ function openExplicitAssistance(store: LearningLedger, ids: readonly string[], n
 /** 24h 内重做记 repeat；已有提示或看答案的证据不能降级为普通重做。 */
 function recentAssistance(store: LearningLedger, question: StoredQuestion, now: number,
 	history?: readonly GradedAttempt[], keys?: EvidenceKeys): GradedAttempt["assistance"] {
-	const evidenceKeys = keys ?? store.ensureTopicEvidenceKeys(question.topicId).keys;
+	const evidenceKeys = keys ?? store.topicEvidenceKeys(question.topicId);
 	const equivalentIds = new Set(equivalentQuestionIds(question, evidenceKeys));
 	let assistance: GradedAttempt["assistance"] = "none";
 	for (const attempt of history ?? store.attempts(question.topicId)) {
@@ -88,7 +91,7 @@ function sessionExplicitAssistance(session: StoredSession): GradedAttempt["assis
 
 function effectiveSessionAssistance(store: LearningLedger, question: StoredQuestion, session: StoredSession,
 	now: number, history?: readonly GradedAttempt[], keys?: EvidenceKeys): GradedAttempt["assistance"] {
-	const evidenceKeys = keys ?? store.ensureTopicEvidenceKeys(question.topicId).keys;
+	const evidenceKeys = keys ?? store.topicEvidenceKeys(question.topicId);
 	const explicit = strongestAssistance(
 		sessionExplicitAssistance(session),
 		openExplicitAssistance(store, equivalentQuestionIds(question, evidenceKeys), now),
@@ -99,7 +102,7 @@ function effectiveSessionAssistance(store: LearningLedger, question: StoredQuest
 /** 交卷判分前继承同一题仍有效的提示、看答案或近期练过证据，不能借模拟考洗成独立作答。 */
 export function inheritedAssistance(store: LearningLedger, question: StoredQuestion, now: number,
 	history?: readonly GradedAttempt[]): GradedAttempt["assistance"] {
-	const keys = store.ensureTopicEvidenceKeys(question.topicId).keys;
+	const keys = store.topicEvidenceKeys(question.topicId);
 	let assistance = recentAssistance(store, question, now, history, keys);
 	const pending = openExplicitAssistance(store, equivalentQuestionIds(question, keys), now);
 	// 未提交会话中的明确辅助不因超过 24h 失效；未来才产生的会话不能倒灌进过去。
@@ -110,7 +113,7 @@ export function inheritedAssistance(store: LearningLedger, question: StoredQuest
 /** 同一道题跨标签页复用未交卷的作答。刚看过解析再打开题目，不能清掉辅助标记。 */
 export function startPractice(store: LearningLedger, question: StoredQuestion, now: number): StoredSession {
 	assertQuestionActive(question);
-	const { keys } = store.ensureTopicEvidenceKeys(question.topicId);
+	const keys = store.topicEvidenceKeys(question.topicId);
 	const pending = store.openSession(question.id);
 	if (pending && pending.started <= now && now - pending.started < DAY_MS) {
 		const assistance = effectiveSessionAssistance(store, question, pending, now, undefined, keys);
@@ -190,90 +193,40 @@ export function attemptFor(topic: LearningTopic, history: GradedAttempt[], sessi
 	return buildAttempt(topic, session, question, input, at, accumulator.classify(question.id, at));
 }
 
-/** 暂停后没有有效答题记录时，保留讲解进度，去掉答题产生的掌握与排期。 */
-function resetTopicEvidence(store: LearningLedger, topic: LearningTopic): LearningTopic {
-	store.syncMastered(topic.id, new Set());
-	store.clearSchedule(topic.id);
-	const { dueAt: _dueAt, ...retained } = topic;
-	const reset = new LearningAccumulator(retained).snapshot();
-	store.saveTopic(reset);
-	return reset;
-}
-
-/**
- * 按作答时序重建单个知识点的派生状态：迟交插入会改变后续题的类别、证据、掌握标记和 FSRS 排期。
- * 输入已由数据库按 at,rowid 排序；单遍完成分类、评估、有效首掌握和 FSRS，不重复排序或扫前缀。
- * 只重写发生变化的类别与掌握标记；每次作答的选择、答案、时间、辅助强度和解析保持原样。
- */
-export function replayTopic(store: LearningLedger, topicId: string, options: { deferBatch?: string } = {}): LearningTopic {
-	const topic = required(store.topic(topicId), "知识点不存在。");
-	const { keys } = store.ensureTopicEvidenceKeys(topicId);
-	const paused = store.pausedQuestionIds();
-	const stored = store.attempts(topicId).filter(attempt => !paused.has(attempt.questionId));
-	if (stored.length === 0) return resetTopicEvidence(store, topic);
-
-	// 一次交卷的作答作为原子批次：中间先对后错不能留下临时的首次掌握标记。
-	const batches = store.attemptBatches(topicId);
-	const batchOf = (attempt: GradedAttempt) => batches.get(attempt.id) ?? `attempt:${attempt.id}`;
-	const lastByBatch = new Map<string, number>();
-	stored.forEach((attempt, index) => lastByBatch.set(batchOf(attempt), index));
-	const candidates = new Map<string, string>();
-	const mastered = new Set<string>();
-
-	// 初始去掉旧 dueAt，由单遍重放按真实时序重新推进 FSRS。
-	const initial: LearningTopic = { ...topic };
-	delete initial.dueAt;
-	const accumulator = new LearningAccumulator(initial, keys);
-	let schedule = scheduler.createSchedule(stored[0]!.at);
-	let dueAt: number | undefined;
-
-	stored.forEach((original, index) => {
-		const batch = batchOf(original);
-		const wasMastered = accumulator.stage === "mastered";
-		const kind = accumulator.classify(original.questionId, original.at);
-		const attempt = kind === original.kind ? original : { ...original, kind };
-		if (attempt !== original) store.updateAttempt(attempt);
-		const beforeDue = dueAt;
-		accumulator.append(attempt);
-
-		if (accumulator.stage === "mastered" && !wasMastered) candidates.set(batch, attempt.id);
-		if (lastByBatch.get(batch) === index) {
-			const candidate = candidates.get(batch);
-			if (candidate && accumulator.stage === "mastered" && batch !== options.deferBatch) mastered.add(candidate);
-			candidates.delete(batch);
-		}
-
-		if (!attempt.correct || attempt.assistance === "none" || beforeDue === undefined) {
-			const rating = !attempt.correct ? 1 : attempt.assistance === "none" ? 3 : 2;
-			schedule = scheduler.rate(schedule, rating, attempt.at);
-			dueAt = accumulator.stage === "transfer"
-				? (accumulator.transferAt ?? attempt.at) + delayedMs
-				: schedule.due;
-		}
-	});
-
-	store.syncMastered(topicId, mastered);
-	store.saveSchedule(topicId, schedule);
-	const current = accumulator.snapshot();
-	if (dueAt !== undefined) current.dueAt = dueAt;
-	store.saveTopic(current);
-	return current;
-}
-
 /** 必须在同一写事务内完成判题、状态迁移和调度，网络请求在事务外执行。 */
 export function submitPractice(store: LearningLedger, session: StoredSession, question: StoredQuestion,
 	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, now: number): GradedAttempt {
 	assertQuestionActive(question);
 	const topic = required(store.topic(question.topicId), "知识点不存在。");
-	const { keys } = store.ensureTopicEvidenceKeys(topic.id);
 	// 暂停题不再是学习证据：其它题继续作答时不能把暂停记录重新累计进掌握或排期。
 	const paused = store.pausedQuestionIds();
+	const keys = store.topicEvidenceKeys(topic.id);
 	const history = store.attempts(topic.id).filter(attempt => !paused.has(attempt.questionId));
-	// 单遍重放同时校正历史等价题目的类别与首掌握，保留每次原始选择、答案、时间和解析。
-	const attempt = attemptFor(topic, history, session, question, input, now, keys);
-	store.submit(attempt, false);
-	replayTopic(store, topic.id);
-	return store.attempt(attempt.id) ?? attempt;
+	// 允许学生在保存试卷后继续练习。迟交的答案只按当时已有的证据判定。
+	const late = history.length > 0 && history.at(-1)!.at > now;
+	if (late) {
+		const attempt = attemptFor(topic, history, session, question, input, now, keys);
+		store.submit(attempt, false);
+		replayTopic(store, topic.id);
+		return store.attempt(attempt.id) ?? attempt;
+	}
+	const accumulator = new LearningAccumulator(topic, keys);
+	for (const previous of history) accumulator.append(previous);
+	const attempt = buildAttempt(topic, session, question, input, now, accumulator.classify(question.id, now));
+	accumulator.append(attempt);
+	const next = accumulator.snapshot();
+	const justMastered = next.stage === "mastered" && topic.stage !== "mastered";
+	store.submit(attempt, justMastered);
+	const previous = store.schedule(topic.id) ?? scheduler.createSchedule(now);
+	// 看完答案当天再做，只记录本次作答，不让重复点击推远原来的复习日期。
+	if (!attempt.correct || attempt.assistance === "none" || !topic.dueAt) {
+		const rating = !attempt.correct ? 1 : attempt.assistance === "none" ? 3 : 2;
+		const schedule = scheduler.rate(previous, rating, now);
+		store.saveSchedule(topic.id, schedule);
+		next.dueAt = next.stage === "transfer" ? (next.transferAt ?? now) + delayedMs : schedule.due;
+	}
+	store.saveTopic(next);
+	return attempt;
 }
 
 /** 错题本只在服务端确认曾答错后记录查看：展开解法记 solution；历史含答对记 solution，

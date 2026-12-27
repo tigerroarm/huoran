@@ -188,9 +188,11 @@ test("课程题库同内容换卡片不重复晋升，不同课程/知识点同�
 	const [q1, q2] = byTopic.get(topics[0]!.id)!;
 	const q3 = byTopic.get(topics[1]!.id)![0]!;
 	const otherQ = store.questions(otherId)[0]!;
-	assert.notEqual(q1!.evidenceKey, undefined);
+	const keys = store.questionEvidenceKeys(courseId);
+	assert.equal(keys.get(q1!.id)?.length, 64);
+	assert.equal("evidenceKey" in q1!, false);
 	// 同一课程内不同知识点的同内容题不得共享内容键。
-	assert.notEqual(q1!.evidenceKey, q3!.evidenceKey);
+	assert.notEqual(keys.get(q1!.id), keys.get(q3!.id));
 	const answer = (q: StoredQuestion, at: number, choice = q.answer) =>
 		run({ action: "answer", sessionId: run({ action: "start", questionId: q.id }, at).sessionId!, choice }, at).attempt!;
 	assert.equal(answer(q1!, T0).assistance, "none");
@@ -351,7 +353,9 @@ test("等价跨卡片参考答案不同仍不构成新变式，判题与原始�
 	]) }, T0).courseId!;
 	const topic = store.topics(courseId)[0]!;
 	const [q1, q2] = store.questions(courseId).map(q => store.question(q.id)!);
-	assert.equal(q1!.evidenceKey, q2!.evidenceKey, "题干与选项集合相同即同证据，参考答案不参与内容键");
+	const keys = store.questionEvidenceKeys();
+	assert.ok(keys.get(q1!.id));
+	assert.equal(keys.get(q1!.id), keys.get(q2!.id), "题干与选项集合相同即同证据，参考答案不参与内容键");
 	const answer = (q: StoredQuestion, at: number, choice = q.answer) =>
 		run({ action: "answer", sessionId: run({ action: "start", questionId: q.id }, at).sessionId!, choice }, at).attempt!;
 	const firstAttempt = answer(q1!, T0);
@@ -403,11 +407,7 @@ function createLegacyMasteredFixture(dir: string) {
 	const db = new DatabaseSync(file);
 	try {
 		// 模拟旧版本档案：题库没有内容键，历史按不同题号错误算成 practice -> variant -> review -> mastered。
-		const updateQuestion = db.prepare("UPDATE questions SET body=? WHERE id=?");
-		for (const q of questions) {
-			const { evidenceKey: _evidenceKey, ...legacy } = q;
-			updateQuestion.run(JSON.stringify(legacy), q.id);
-		}
+		db.exec("DROP TABLE question_evidence; PRAGMA user_version=6;");
 		const insertSession = db.prepare("INSERT INTO sessions(id,question_id,body,closed) VALUES (?,?,?,1)");
 		const insertAttempt = db.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)");
 		const legacyAttempts: Array<[StoredQuestion, number, string, number]> = [
@@ -437,17 +437,21 @@ function createLegacyMasteredFixture(dir: string) {
 	}
 }
 
-test("旧档无内容键：下一次答题与暂停恢复重放都会修正历史证据且不删原始记录", (t) => {
+test("旧档升级即修正重复题的虚假掌握，答题和暂停恢复保留原始记录", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "huoran-equivalence-legacy-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	// 下一次答题触发重放。
+	// 第一次打开就要校正，不能等到学生再次答题。
 	const fixture = createLegacyMasteredFixture(dir);
 	const store = new LearningLedger(fixture.file);
 	let storeClosed = false;
 	t.after(() => { if (!storeClosed) store.close(); });
 	const run = (command: LocalCommand, at: number) => store.transaction(() => runLocalCommand(store, command, at));
+	assert.equal(store.topic(fixture.topic.id)?.stage, "independent");
+	assert.deepEqual(store.firstMasteries(), []);
+	assert.equal(store.topicEvidenceKeys(fixture.topic.id).size, fixture.questions.length);
+	assert.deepEqual(store.questions(fixture.courseId), fixture.questions);
+	assert.equal(homeLearningSnapshot(store, { now: T0 + 9 * DAY_MS, timeZone: "Asia/Shanghai" }).stats.masteredWeek, 0);
 	const nextSession = run({ action: "start", questionId: fixture.questions[0]!.id }, T0 + 9 * DAY_MS).sessionId!;
-	assert.equal(store.question(fixture.questions[0]!.id)!.evidenceKey !== undefined, true);
 	const nextAttempt = run({ action: "answer", sessionId: nextSession, choice: fixture.questions[0]!.answer }, T0 + 9 * DAY_MS).attempt!;
 	assert.equal(nextAttempt.kind, "practice");
 	const topic = store.topic(fixture.topic.id)!;

@@ -7,13 +7,11 @@ import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, Planni
 import type { PackQuestion } from "../core/course-pack.ts";
 import { emit } from "../core/events.ts";
 import { questionEvidenceKey } from "../core/learning-equivalence.ts";
+import { replayTopic } from "./learning-replay.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 
-export type StoredQuestion = PracticeQuestion & PackQuestion & {
-	/** 服务端按题干与选项集合算出的内容摘要；只保存在题库内部，不随快照或课程包导出。 */
-	evidenceKey?: string;
-};
+export type StoredQuestion = PracticeQuestion & PackQuestion;
 export type StoredSession = {
 	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
 	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
@@ -52,7 +50,7 @@ export interface WeeklyMasteryCandidateRow {
 
 export interface WeeklyMasteryAttemptRow {
 	topicId: string;
-	questionId: string;
+	contentId: string;
 	at: number;
 	attemptRowId: number;
 	correct: boolean | null;
@@ -61,7 +59,7 @@ export interface WeeklyMasteryAttemptRow {
 
 type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
 
-function evidenceDigest(question: Pick<StoredQuestion, "topicId" | "prompt" | "options" | "answer">): string {
+function evidenceDigest(question: Pick<StoredQuestion, "topicId" | "prompt" | "options">): string {
 	// 内容键同时绑定知识点 ID，保证相同题干出现在其它课程/知识点时绝不串用。
 	return createHash("sha256")
 		.update(JSON.stringify([question.topicId, questionEvidenceKey(question)]))
@@ -99,8 +97,8 @@ CREATE INDEX IF NOT EXISTS summary_evidence ON attempts(topic_id, at, question_i
 CREATE INDEX IF NOT EXISTS summary_questions ON questions(topic_id, id);
 `;
 
+const SCHEMA_VERSION = 7;
 const SCHEMA = `
-BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), body TEXT NOT NULL, schedule TEXT);
 CREATE INDEX IF NOT EXISTS topics_course ON topics(course_id);
@@ -119,8 +117,11 @@ CREATE TABLE IF NOT EXISTS planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), b
 CREATE TABLE IF NOT EXISTS question_views(question_id TEXT PRIMARY KEY REFERENCES questions(id), hint_at INTEGER, solution_at INTEGER);
 CREATE INDEX IF NOT EXISTS recent_hint_views ON question_views(hint_at) WHERE hint_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS recent_solution_views ON question_views(solution_at) WHERE solution_at IS NOT NULL;
-PRAGMA user_version=6;
-COMMIT;
+CREATE TABLE IF NOT EXISTS question_evidence(
+  question_id TEXT PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id), digest TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS topic_evidence ON question_evidence(topic_id, digest);
 `;
 
 export function learningFile() {
@@ -139,13 +140,43 @@ export class LearningLedger {
 			this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
 			const version = this.#db.prepare("PRAGMA user_version").get()?.user_version;
 			// 模型侧的只读查询既不能建空库，也不能代替用户首次打开课程时触发迁移。
-			if (readOnly && version !== 6) throw new Error("请先在课程页打开并升级学习档案。");
-			// v1 到 v6 只追加表和索引。已有的作答、排期和未交试卷均原样保留。
-			if (version === 0 || version === 1 || version === 2 || version === 3 || version === 4 || version === 5) this.#db.exec(SCHEMA);
-			else if (version !== 6) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			if (readOnly && version !== SCHEMA_VERSION) throw new Error("请先在课程页打开并升级学习档案。");
+			if (version !== SCHEMA_VERSION) this.#upgrade();
 		} catch (error) {
 			this.#db.close();
 			throw error;
+		}
+	}
+	#upgrade() {
+		this.#db.exec("BEGIN IMMEDIATE");
+		try {
+			// 另一个窗口可能已经完成升级，先在写锁内重新核对版本。
+			const version = Number(this.#db.prepare("PRAGMA user_version").get()?.user_version);
+			if (version > SCHEMA_VERSION) throw new Error("学习档案来自较新的版本，请先升级豁然。");
+			if (!Number.isInteger(version) || version < 0) throw new Error("无法识别学习档案版本。");
+			if (version < SCHEMA_VERSION) {
+				this.#db.exec(SCHEMA);
+				const insert = this.#db.prepare("INSERT OR REPLACE INTO question_evidence(question_id,topic_id,digest) VALUES (?,?,?)");
+				// 只有升级时需要扫描原题。损坏的单题不能挡住其它课程，也不能和别的题共用证据。
+				for (const row of this.#db.prepare("SELECT id,topic_id,body FROM questions").iterate()) {
+					let q: StoredQuestion;
+					try { q = JSON.parse(String(row.body)); } catch { continue; }
+					if (typeof q?.prompt !== "string" || !Array.isArray(q.options) || q.options.some(item => typeof item !== "string")) continue;
+					const topicId = String(row.topic_id);
+					insert.run(String(row.id), topicId, evidenceDigest({ topicId, prompt: q.prompt, options: q.options }));
+				}
+				const duplicates = this.#db.prepare(`SELECT DISTINCT topic_id FROM question_evidence e
+					WHERE EXISTS (SELECT 1 FROM attempts a WHERE a.topic_id=e.topic_id)
+					GROUP BY topic_id,digest HAVING count(*) > 1`).all();
+				for (const { topic_id } of duplicates) replayTopic(this, String(topic_id));
+				this.#db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
+			}
+			this.#db.exec("COMMIT");
+		} catch (error) {
+			this.#db.exec("ROLLBACK");
+			throw error;
+		} finally {
+			this.#changed = false;
 		}
 	}
 	close() { this.#db.close(); }
@@ -354,39 +385,20 @@ export class LearningLedger {
 		return row ? parseStoredQuestion(row.body, row.paused_at) : undefined;
 	}
 	addQuestion(question: StoredQuestion) {
-		const stored = { ...question, evidenceKey: evidenceDigest(question) };
-		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(stored));
+		const digest = evidenceDigest(question);
+		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));
+		this.#db.prepare("INSERT INTO question_evidence(question_id,topic_id,digest) VALUES (?,?,?)").run(question.id, question.topicId, digest);
 		this.#changed = true;
 	}
-	/** 只为缺失或过期摘要的旧题补写内容键，保留题干、选项、答案与所有作答原样。 */
-	ensureTopicEvidenceKeys(topicId: string): { keys: Map<string, string>; changed: boolean } {
-		const rows = this.#db.prepare("SELECT id, body FROM questions WHERE topic_id=? ORDER BY rowid").all(topicId) as Array<{ id: unknown; body: unknown }>;
-		const update = this.#db.prepare("UPDATE questions SET body=? WHERE id=?");
-		const keys = new Map<string, string>();
-		let changed = false;
-		for (const row of rows) {
-			const id = String(row.id);
-			const question = JSON.parse(String(row.body)) as StoredQuestion;
-			const key = evidenceDigest(question);
-			keys.set(id, key);
-			if (question.evidenceKey === key) continue;
-			question.evidenceKey = key;
-			update.run(JSON.stringify(question), id);
-			changed = true;
-		}
-		return { keys, changed };
+	topicEvidenceKeys(topicId: string): Map<string, string> {
+		return new Map(this.#db.prepare("SELECT question_id,digest FROM question_evidence WHERE topic_id=?").all(topicId)
+			.map(row => [String(row.question_id), String(row.digest)]));
 	}
-	/** 首页排课只读取题库中的定长内容摘要，不反序列化题干、选项或答案。 */
+	/** 只读取定长摘要，不打开题干、选项、解答或学生的思路。 */
 	questionEvidenceKeys(courseId?: string): Map<string, string> {
 		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
-		const rows = this.#db.prepare(`SELECT id,
-			CASE WHEN json_valid(body) THEN json_extract(body,'$.evidenceKey') END AS key
-			FROM questions ${scope}`).all(...(courseId === undefined ? [] : [courseId])) as Array<{ id: unknown; key?: unknown }>;
-		const keys = new Map<string, string>();
-		for (const row of rows) {
-			if (typeof row.key === "string" && row.key.length > 0) keys.set(String(row.id), row.key);
-		}
-		return keys;
+		return new Map(this.#db.prepare(`SELECT question_id,digest FROM question_evidence ${scope}`)
+			.all(...(courseId === undefined ? [] : [courseId])).map(row => [String(row.question_id), String(row.digest)]));
 	}
 	openSession(questionId: string) {
 		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];
@@ -526,25 +538,22 @@ export class LearningLedger {
 		for (let offset = 0; offset < topicIds.length; offset += 500) {
 			const ids = topicIds.slice(offset, offset + 500);
 			const placeholders = ids.map(() => "?").join(",");
-			rows.push(...this.#db.prepare(`SELECT a.rowid AS attempt_rowid, a.topic_id, a.question_id, a.at,
-					CASE WHEN json_valid(a.body) THEN json_extract(a.body,'$.correct') END AS correct,
-					CASE WHEN json_valid(a.body) THEN json_extract(a.body,'$.assistance') END AS assistance
-				FROM attempts a
+			rows.push(...this.#db.prepare(`SELECT a.rowid AS attempt_rowid, a.topic_id, e.digest AS content_id, a.at,
+					json_extract(a.body,'$.correct') AS correct, json_extract(a.body,'$.assistance') AS assistance
+				FROM attempts a INDEXED BY summary_evidence
+				LEFT JOIN question_evidence e ON e.question_id=a.question_id AND e.topic_id=a.topic_id
 				WHERE a.topic_id IN (${placeholders}) AND a.at <= ?
 					AND a.question_id NOT IN (SELECT question_id FROM paused_questions)
 				ORDER BY a.topic_id, a.at, a.rowid`).all(...ids, throughAt) as Array<Record<string, unknown>>);
 		}
 		return rows.map(row => ({
 			topicId: String(row.topic_id),
-			questionId: typeof row.question_id === "string" ? row.question_id : String(row.question_id ?? ""),
+			contentId: typeof row.content_id === "string" ? row.content_id : "",
 			at: Number(row.at),
 			attemptRowId: Number(row.attempt_rowid),
 			correct: row.correct === 1 || row.correct === true ? true
 				: row.correct === 0 || row.correct === false ? false : null,
 			assistance: typeof row.assistance === "string" ? row.assistance : null,
-		})).sort((a, b) => {
-			if (a.topicId !== b.topicId) return a.topicId < b.topicId ? -1 : 1;
-			return a.at - b.at || a.attemptRowId - b.attemptRowId;
-		});
+		}));
 	}
 }

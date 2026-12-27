@@ -427,11 +427,11 @@ test("暂停与恢复改变掌握和证据口径，同毫秒按 rowid，旧档�
 	assert.equal(restored.get("paused")!.variantAt, variant);
 });
 
-test("真实作答流程首次稳定掌握后返回对应证据与当前到期", async () => {
+test("真实作答的首次掌握依据跳过换序复现的旧题，保留真正的变式日期与当前到期", async () => {
 	resetLearning();
 	const master = NOW - DAY;
 	const variant = master - 7 * DAY;
-	const independent = variant - DAY - 3_600_000;
+	const independent = variant - 2 * DAY - 3_600_000;
 	const wrongAt = independent - DAY - 3_600_000;
 	const pack = {
 		version: 1,
@@ -439,8 +439,9 @@ test("真实作答流程首次稳定掌握后返回对应证据与当前到期",
 		topics: [{
 			title: "真实主题",
 			questions: [
-				{ prompt: "真实题干一", options: ["甲", "乙"], answer: 0, explanation: "真实解析一" },
+				{ prompt: "真实题干一？", options: ["甲", "乙"], answer: 0, explanation: "真实解析一" },
 				{ prompt: "真实题干二", options: ["甲", "乙"], answer: 1, explanation: "真实解析二" },
+				{ prompt: "真实题干一?", options: ["乙", "甲"], answer: 1, explanation: "换序解析" },
 			],
 		}],
 	};
@@ -450,13 +451,16 @@ test("真实作答流程首次稳定掌握后返回对应证据与当前到期",
 		const run = (command: Parameters<typeof runLocalCommand>[1], at: number) =>
 			store.transaction(() => runLocalCommand(store, command, at));
 		courseId = run({ action: "import", pack }, wrongAt).courseId!;
-		const [q1, q2] = store.questions(courseId);
+		const [q1, q2, copy] = store.questions(courseId);
 		const answer = (question: NonNullable<typeof q1>, at: number, correct: boolean) => {
 			const sessionId = run({ action: "start", questionId: question.id }, at).sessionId!;
 			return run({ action: "answer", sessionId, choice: correct ? question.answer : (question.answer + 1) % question.options.length, reasoning: "私人思路" }, at).attempt!;
 		};
 		answer(q1!, wrongAt, false);
 		assert.equal(answer(q1!, independent, true).assistance, "none");
+		const repeated = answer(copy!, independent + DAY, true);
+		assert.equal(repeated.assistance, "none");
+		assert.equal(repeated.kind, "practice");
 		assert.equal(answer(q2!, variant, true).kind, "variant");
 		assert.equal(answer(q1!, master, true).kind, "review");
 		assert.equal(store.topics(courseId)[0]!.stage, "mastered");
