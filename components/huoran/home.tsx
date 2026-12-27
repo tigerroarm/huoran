@@ -2012,7 +2012,7 @@ function BottomStatsSection({
 								</dd>
 							</dl>
 							<dl className="flex items-baseline gap-1.5">
-								<dt title="间隔至少 7 天的独立复习中答对的题数 / 已作答的题数。">延迟复习答对</dt>
+								<dt title="全部历史中，间隔至少 7 天的独立复习答对次数 / 独立复习总次数。">累计延迟复习答对</dt>
 								<dd data-testid="home-stat-delayed" className="lh-tabular font-mono text-[var(--text-primary)]">
 									{stats ? `${stats.delayedCorrect} / ${stats.delayedTotal}` : "—"}
 								</dd>

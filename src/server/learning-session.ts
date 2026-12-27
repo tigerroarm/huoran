@@ -102,6 +102,22 @@ function sessionExplicitAssistance(session: Pick<StoredSession, "viewed" | "view
 	return session.assistance === "hint" || session.assistance === "solution" ? session.assistance : "none";
 }
 
+/** 未交练习的明确帮助只约束原卡，等价卡仍按最后一次实际查看起算 24 小时。 */
+export function planningAssistance(store: LearningLedger, now: number) {
+	const questionViews = store.planningExposures(now, DAY_MS);
+	const pendingHelpIds = new Set<string>();
+	for (const session of store.openSessionHelp()) {
+		if (session.started > now) continue;
+		const assistance = sessionExplicitAssistance(session);
+		if (assistance === "none") continue;
+		pendingHelpIds.add(session.questionId);
+		// 旧会话可能早于单独的查看记录表。
+		const at = sessionViewTime(session);
+		if (at <= now && now - at < DAY_MS) questionViews.set(session.questionId, { at, assistance });
+	}
+	return { questionViews, pendingHelpIds };
+}
+
 function effectiveSessionAssistance(store: LearningLedger, question: StoredQuestion, session: StoredSession,
 	now: number, history?: readonly GradedAttempt[], context?: AssistanceContext): GradedAttempt["assistance"] {
 	const { equivalentIds, openSessions } = context ?? assistanceContext(store, question);

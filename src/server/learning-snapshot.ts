@@ -1,6 +1,7 @@
 import { isLearningReviewDue } from "../core/learning.ts";
 import { planLearning, planLearningWithFocus } from "../core/learning-strategy.ts";
-import { createDayKeyer, DAY_MS, sevenLocalDayKeys } from "../core/study-stats.ts";
+import { createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
+import { planningAssistance } from "./learning-session.ts";
 import type { HomeLearningSnapshot, LearningMistake, LearningSnapshot, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion, ReviewLearningSnapshot } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
 
@@ -118,7 +119,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		topics: activeTopics,
 		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
 		attempts: attempts.filter(attempt => activeTopicIds.has(attempt.topicId)),
-		questionViews: store.planningExposures(now, DAY_MS),
+		...planningAssistance(store, now),
 		fullyPausedTopicIds: store.fullyPausedTopicIds(options.courseId),
 		questionKeys: store.questionEvidenceKeys(options.courseId),
 		minutes, now, date: options.planningDate ?? date,
