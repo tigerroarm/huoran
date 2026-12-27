@@ -49,6 +49,62 @@ function compactText(value: string | null | undefined): string {
 	return (value ?? "").replace(/\s+/g, " ").trim();
 }
 
+const ENGLISH_STOP_WORDS = new Set([
+	"a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "by", "for", "from",
+	"with", "as", "is", "are", "am", "was", "were", "be", "been", "being", "it", "its",
+	"this", "that", "these", "those", "which", "who", "whom", "whose", "what", "how", "why",
+	"when", "where", "can", "could", "should", "would", "will", "shall", "may", "might", "do",
+	"does", "did", "has", "have", "had", "into", "about", "than", "then", "not", "no", "also",
+	"very", "if", "but", "so", "such", "some", "any", "all", "each", "every", "both", "more",
+	"most", "other", "another", "only", "just", "too", "please", "s", "t", "d", "m", "re",
+	"ve", "ll",
+]);
+
+function normalizeMatchText(value: string): string {
+	return value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** 查询词项：按空白/标点切分，英文去掉疑问/虚词；单词语查询不启用覆盖门槛。 */
+function queryMatchTerms(query: string): string[] {
+	const terms: string[] = [];
+	const seen = new Set<string>();
+	for (const token of normalizeMatchText(query).split(/[\s\p{P}\p{S}]+/u)) {
+		if (!token || ENGLISH_STOP_WORDS.has(token) || !/[\p{L}\p{N}]/u.test(token)) continue;
+		if (seen.has(token)) continue;
+		seen.add(token);
+		terms.push(token);
+	}
+	return terms;
+}
+
+/** URL 可能用百分号编码承载中文/词项，解码失败时退回原文。 */
+function decodeUrlForMatch(url: string): string {
+	try {
+		return decodeURIComponent(url);
+	} catch {
+		return url;
+	}
+}
+
+function textContainsTerm(text: string, term: string): boolean {
+	if (/^[a-z0-9]+$/.test(term)) {
+		return new RegExp(`(?:^|[^a-z0-9])${term}(?:$|[^a-z0-9])`).test(text);
+	}
+	return text.includes(term);
+}
+
+/** 标题、摘要与 URL 合计必须覆盖查询词项的严格多数（2→2、3→2、4→3…）。 */
+function matchesQueryTerms(terms: string[], title: string, description: string, url: string): boolean {
+	if (terms.length < 2) return true;
+	const haystack = normalizeMatchText(`${title} ${description} ${decodeUrlForMatch(url)}`);
+	const required = Math.floor(terms.length / 2) + 1;
+	let covered = 0;
+	for (const term of terms) {
+		if (textContainsTerm(haystack, term)) covered++;
+	}
+	return covered >= required;
+}
+
 function plainTextFromHtml(value: string): string {
 	if (!value) return "";
 	const { document } = parseHTML(`<html><body>${value}</body></html>`);
@@ -341,6 +397,7 @@ export function bingRssProvider(fetchFn: SearchFetch = fetch, options: SearchAda
 					const root = document.documentElement;
 					if (!root || root.tagName.toLowerCase() !== "rss") throw new Error("Bing RSS 搜索响应无效");
 					const limit = normalizeCount(count);
+					const terms = queryMatchTerms(query);
 					const hits: SearchHit[] = [];
 					const seen = new Set<string>();
 					for (const item of Array.from(document.querySelectorAll("item")) as Element[]) {
@@ -348,6 +405,7 @@ export function bingRssProvider(fetchFn: SearchFetch = fetch, options: SearchAda
 						if (!resultUrl || seen.has(resultUrl)) continue;
 						const title = compactText(item.querySelector("title")?.textContent).slice(0, MAX_TITLE_CHARS) || resultUrl;
 						const description = plainTextFromHtml(compactText(item.querySelector("description")?.textContent));
+						if (!matchesQueryTerms(terms, title, description, resultUrl)) continue;
 						seen.add(resultUrl);
 						hits.push({ title, url: resultUrl, snippet: withSourceLabel("Bing RSS", description) });
 						if (hits.length >= limit) break;

@@ -124,20 +124,20 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 			assert.equal(url.origin, "https://www.bing.com");
 			assert.equal(url.pathname, "/search");
 			assert.equal(url.searchParams.get("format"), "rss");
-			assert.equal(url.searchParams.get("q"), "test query");
+			assert.equal(url.searchParams.get("q"), "query");
 			assert.equal(init.method, undefined);
 			assert.match(String((init.headers as Record<string, string>).accept), /rss/);
 			assert.ok(init.signal);
 			return new Response(xml, { status: 200 });
 		});
-		const hits = await provider.search("test query", 5);
+		const hits = await provider.search("query", 5);
 		assert.deepEqual(hits, [
 			{ title: "A & B", url: "https://example.com/a?x=1&y=2", snippet: "来源：Bing RSS · Hello world & more" },
 			{ title: "Second & Title", url: "https://example.org/b", snippet: "来源：Bing RSS · Plain summary" },
 			{ title: "https://example.net/no-title", url: "https://example.net/no-title", snippet: "来源：Bing RSS · no title" },
 		]);
 		assert.equal(calls, 1);
-		assert.equal((await provider.search("test query", 1)).length, 1);
+		assert.equal((await provider.search("query", 1)).length, 1);
 	});
 
 	it("rejects HTTP failures, malformed/non-RSS responses and oversized bodies without echoing bodies", async () => {
@@ -182,6 +182,60 @@ describe("bingRssProvider (Bing RSS 公开搜索)", () => {
 		assert.equal((await provider.search("q", 0)).length, 1);
 		assert.equal((await provider.search("q", 200)).length, 3);
 		assert.equal((await provider.search("q", Number.NaN)).length, 3);
+	});
+
+	it("drops 3-word English results covering only one term and keeps strict-majority matches across title/snippet/url", async () => {
+		const provider = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "Binary number", link: "https://example.com/binary", description: "binary basics" },
+			{ title: "Binary tree", link: "https://example.com/binary-tree", description: "more binary notes" },
+			{ title: "Binary search", link: "https://example.com/a", description: "an algorithm for sorted arrays" },
+			{ title: "Optimization notes", link: "https://example.com/binary-search-algorithm", description: "overview" },
+			{ title: "ＢＩＮＡＲＹ ＳＥＡＲＣＨ", link: "https://example.com/fullwidth", description: "ALGORITHM" },
+			{ title: "Unrelated news", link: "https://example.com/news", description: "company update" },
+		])));
+		const hits = await provider.search("binary search algorithm", 5);
+		assert.deepEqual(hits.map((hit) => hit.url), [
+			"https://example.com/a",
+			"https://example.com/binary-search-algorithm",
+			"https://example.com/fullwidth",
+		]);
+		assert.equal(hits[0]?.snippet, "来源：Bing RSS · an algorithm for sorted arrays");
+		assert.equal((await provider.search("binary search algorithm", 1)).length, 1);
+	});
+
+	it("requires strict majorities for 2-word and 4-word queries", async () => {
+		const twoWords = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "Binary number", link: "https://example.com/binary", description: "basics" },
+			{ title: "Search engine", link: "https://example.com/search", description: "overview" },
+			{ title: "Binary search", link: "https://example.com/both", description: "overview" },
+		])));
+		assert.deepEqual((await twoWords.search("binary search", 5)).map((hit) => hit.url), ["https://example.com/both"]);
+
+		const fourWords = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "Attention mechanism", link: "https://example.com/two", description: "paper" },
+			{ title: "Attention mechanism transformer", link: "https://example.com/three", description: "paper" },
+		])));
+		assert.deepEqual((await fourWords.search("attention mechanism transformer model", 5)).map((hit) => hit.url), ["https://example.com/three"]);
+	});
+
+	it("drops space-separated Chinese off-topic results and keeps relevant ones", async () => {
+		const encodedUrl = `https://example.com/${encodeURIComponent("欧姆定律 电阻")}`;
+		const provider = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "钉钉发布新版本", link: "https://example.com/news", description: "钉钉新闻与办公功能" },
+			{ title: "欧姆定律", link: "https://example.com/ohm", description: "电阻、电流与电压的关系" },
+			{ title: "电学基础", link: encodedUrl, description: "相关条目" },
+		])));
+		const hits = await provider.search("欧姆定律 电阻", 5);
+		assert.deepEqual(hits.map((hit) => hit.title), ["欧姆定律", "电学基础"]);
+		assert.equal(hits[1]?.url, encodedUrl);
+	});
+
+	it("keeps single-term queries compatible with existing stub results", async () => {
+		const provider = bingRssProvider(async () => new Response(bingRssXml([
+			{ title: "Unrelated page", link: "https://example.com/unrelated", description: "nothing in common" },
+			{ title: "Another page", link: "https://example.org/other" },
+		])));
+		assert.equal((await provider.search("query", 5)).length, 2);
 	});
 });
 
@@ -293,6 +347,37 @@ describe("freeSearchProvider (DuckDuckGo 首选 + 无密钥后备链)", () => {
 		assert.deepEqual(calls, ["lite.duckduckgo.com", "www.bing.com", "zh.wikipedia.org"]);
 	});
 
+	it("skips irrelevant Bing RSS rows and continues to Wikipedia instead of returning off-topic pages", async () => {
+		const { fn, calls } = routeFetch({
+			"lite.duckduckgo.com": () => new Response("limited", { status: 429 }),
+			"www.bing.com": () => new Response(bingRssXml([{ title: "Binary number", link: "https://example.com/binary", description: "binary basics" }])),
+			"zh.wikipedia.org": () => new Response(wikiJson([{ title: "二分搜索", snippet: "binary search algorithm" }])),
+		});
+		const hits = await freeSearchProvider(fn, { fallback: true }).search("binary search algorithm", 5);
+		assert.deepEqual(hits, [{
+			title: "二分搜索",
+			url: `https://zh.wikipedia.org/wiki/${encodeURIComponent("二分搜索")}`,
+			snippet: "来源：中文维基百科 · binary search algorithm",
+		}]);
+		assert.deepEqual(calls, ["lite.duckduckgo.com", "www.bing.com", "zh.wikipedia.org"]);
+	});
+
+	it("reports unavailable when Bing only returns irrelevant rows and later sources are empty", async () => {
+		const { fn, calls } = routeFetch({
+			"lite.duckduckgo.com": () => new Response("limited", { status: 429 }),
+			"www.bing.com": () => new Response(bingRssXml([{ title: "Binary number", link: "https://example.com/binary", description: "binary basics" }])),
+			"zh.wikipedia.org": () => new Response(wikiJson([])),
+		});
+		await assert.rejects(freeSearchProvider(fn, { fallback: true }).search("binary search algorithm", 5), (error: Error) => {
+			assert.match(error.message, /DuckDuckGo 搜索暂时不可用（429）/);
+			assert.match(error.message, /Bing RSS 返回空结果/);
+			assert.match(error.message, /中文维基百科返回空结果/);
+			assert.ok(!error.message.includes("Binary number"));
+			return true;
+		});
+		assert.deepEqual(calls, ["lite.duckduckgo.com", "www.bing.com", "zh.wikipedia.org"]);
+	});
+
 	it("returns empty only when every source succeeded with no rows", async () => {
 		const { fn, calls } = routeFetch({
 			"lite.duckduckgo.com": () => new Response("<html><body></body></html>"),
@@ -389,7 +474,7 @@ describe("searchProvider wiring (免费引擎仍以 duckduckgo 身份工作)", (
 		try {
 			const provider = searchProvider();
 			assert.equal(provider?.id, "duckduckgo");
-			const hits = await provider!.search("wired query", 5);
+			const hits = await provider!.search("query", 5);
 			assert.deepEqual(hits, [{ title: "Wired fallback", url: "https://example.org/wired", snippet: "来源：Bing RSS" }]);
 			assert.deepEqual(calls, ["lite.duckduckgo.com", "www.bing.com"]);
 		} finally {
