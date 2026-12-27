@@ -4,8 +4,9 @@ import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from 
 import { PauseIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import type { StudyUiBlock } from "@/src/core";
 import { Button } from "@/components/ui/button";
+import { secantRange } from "@/lib/secant-range";
 import { cn } from "@/lib/utils";
-import { MetricCell, formatNum, prefersReducedMotion, roundToStep } from "./explorer-primitives";
+import { MetricCell, formatNum, prefersReducedMotion } from "./explorer-primitives";
 
 /* ── Secant → Tangent (Derivative / Instantaneous Velocity) ──────────────── */
 
@@ -36,6 +37,54 @@ function mapY(s: number): number {
 
 const DEFAULT_DT_PRESETS = [1.0, 0.5, 0.2, 0.05] as const;
 
+/** 与 secantRange 共用百分之一秒整数刻度，避免浮点误差导致滑块、读数与快照错位。 */
+function toSecantTicks(value: number): number {
+	return Math.round(value * 100);
+}
+
+/** 将任意数值夹紧并对齐到 [min, max] 的真实 step 网格，保证受控滑块与读数一致。 */
+function snapToSecantGrid(value: number, min: number, max: number, step: number): number {
+	const minTicks = toSecantTicks(min);
+	const maxTicks = toSecantTicks(max);
+	const stepTicks = Math.max(1, toSecantTicks(step));
+	const clamped = Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
+	const steps = Math.round((clamped * 100 - minTicks) / stepTicks);
+	const snappedTicks = Math.min(maxTicks, Math.max(minTicks, minTicks + steps * stepTicks));
+	return snappedTicks / 100;
+}
+
+/** 仅认可与当前 [min, max] 和 step 精确对齐的刻度，防止默认快照生成不可达按钮。 */
+function isOnSecantGrid(value: number, min: number, max: number, step: number): boolean {
+	const valueTicks = toSecantTicks(value);
+	if (Math.abs(value * 100 - valueTicks) > 1e-6) return false;
+	const minTicks = toSecantTicks(min);
+	const maxTicks = toSecantTicks(max);
+	const stepTicks = Math.max(1, toSecantTicks(step));
+	return valueTicks >= minTicks && valueTicks <= maxTicks && (valueTicks - minTicks) % stepTicks === 0;
+}
+
+/** 生成降序、去重且全部落在真实滑块网格上的快照；窄区间与细/粗步长均不重复。 */
+function buildSecantPresets(min: number, max: number, step: number): number[] {
+	const dedupeDesc = (values: number[]) => {
+		const seen = new Set<number>();
+		const out: number[] = [];
+		for (const value of values) {
+			const snapped = snapToSecantGrid(value, min, max, step);
+			const ticks = toSecantTicks(snapped);
+			if (seen.has(ticks)) continue;
+			seen.add(ticks);
+			out.push(snapped);
+		}
+		return out.sort((a, b) => b - a);
+	};
+
+	const onGridDefaults = DEFAULT_DT_PRESETS.filter((v) => isOnSecantGrid(v, min, max, step));
+	if (onGridDefaults.length >= 2) {
+		return dedupeDesc([...onGridDefaults, min]);
+	}
+	return dedupeDesc([max, (min + max) / 2, min]);
+}
+
 function PlainCaption({ text }: { text: string }) {
 	return <p className="text-sm leading-6 text-[var(--text-secondary)]">{text}</p>;
 }
@@ -48,23 +97,32 @@ export interface SecantTangentExplorerProps {
 
 export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainCaption }: SecantTangentExplorerProps) {
 	const sliderId = useId();
-	const min = typeof block.min === "number" && Number.isFinite(block.min) ? block.min : 0.05;
-	const max = typeof block.max === "number" && Number.isFinite(block.max) && block.max > min ? block.max : 1.5;
-	const step = typeof block.step === "number" && Number.isFinite(block.step) && block.step > 0 ? block.step : 0.05;
-	const initial = typeof block.initial === "number" && Number.isFinite(block.initial)
-		? roundToStep(block.initial, step, min, max)
-		: roundToStep(0.6, step, min, max);
-	const paramLabel = block.paramLabel ?? "拖动 Δt → 0.05";
+	// 统一用 secantRange 收敛历史或越界参数到 [0.05, 1.50] 且对齐两位网格。
+	const { min, max, step, initial } = secantRange(block);
+	const minText = formatNum(min);
+	const paramLabel = block.paramLabel?.trim() || `拖动 Δt → ${minText}`;
 
 	const [dt, setDt] = useState<number>(initial);
 	const [playing, setPlaying] = useState(false);
 	const rafRef = useRef<number | null>(null);
 	const lastTsRef = useRef<number | null>(null);
+	// 动画游标与已提交网格值均由 ref 追踪，避免依赖 React setState updater 副作用判定终止。
+	const dtRef = useRef<number>(initial);
+	const animDtRef = useRef<number>(initial);
+
+	const commitDt = (next: number) => {
+		const snapped = snapToSecantGrid(next, min, max, step);
+		dtRef.current = snapped;
+		animDtRef.current = snapped;
+		setDt(snapped);
+	};
 
 	useEffect(() => {
+		dtRef.current = initial;
+		animDtRef.current = initial;
 		setDt(initial);
 		setPlaying(false);
-	}, [initial]);
+	}, [min, max, step, initial]);
 
 	useEffect(() => {
 		if (!playing) {
@@ -74,39 +132,54 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 			return;
 		}
 		if (prefersReducedMotion()) {
+			dtRef.current = min;
+			animDtRef.current = min;
 			setDt(min);
 			setPlaying(false);
 			return;
 		}
+		// 每次启动/恢复都从当前已提交的真实网格刻度出发，保证严格模式重跑与暂停恢复一致。
+		const startDt = dtRef.current <= min + 1e-6 ? max : dtRef.current;
+		animDtRef.current = startDt;
+		if (startDt !== dtRef.current) {
+			dtRef.current = startDt;
+			setDt(startDt);
+		}
+		let cancelled = false;
+		const speed = (max - min) * 0.34;
 		const tick = (ts: number) => {
+			if (cancelled) return;
 			if (lastTsRef.current === null) lastTsRef.current = ts;
-			const elapsed = Math.min(0.06, (ts - lastTsRef.current) / 1000);
+			const elapsed = Math.min(0.06, Math.max(0, (ts - lastTsRef.current) / 1000));
 			lastTsRef.current = ts;
-			const speed = (max - min) * 0.34;
-			let finished = false;
-			setDt((prev) => {
-				const next = prev - speed * elapsed;
-				if (next <= min + 0.0005) {
-					finished = true;
-					return min;
-				}
-				return Number(next.toFixed(3));
-			});
-			if (finished) {
+			const nextContinuous = animDtRef.current - speed * elapsed;
+			const nextGrid = snapToSecantGrid(nextContinuous, min, max, step);
+			animDtRef.current = Math.max(min, nextContinuous);
+
+			// 仅提交真实网格值，使滑块、读数格与示范课小车回调始终一致；落到 min 即刻收尾。
+			if (nextContinuous <= min + 1e-6 || nextGrid <= min + 1e-6) {
+				dtRef.current = min;
+				animDtRef.current = min;
+				setDt(min);
 				setPlaying(false);
 				rafRef.current = null;
 				lastTsRef.current = null;
 				return;
 			}
+			if (nextGrid !== dtRef.current) {
+				dtRef.current = nextGrid;
+				setDt(nextGrid);
+			}
 			rafRef.current = requestAnimationFrame(tick);
 		};
 		rafRef.current = requestAnimationFrame(tick);
 		return () => {
+			cancelled = true;
 			if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
 			rafRef.current = null;
 			lastTsRef.current = null;
 		};
-	}, [playing, min, max]);
+	}, [playing, min, max, step]);
 
 	const curvePath = useMemo(() => {
 		const pts: string[] = [];
@@ -118,11 +191,12 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 		return pts.join(" ");
 	}, []);
 
-	const t1 = T0 + dt;
+	const activeDt = snapToSecantGrid(dt, min, max, step);
+	const t1 = T0 + activeDt;
 	const s0 = displacement(T0);
 	const s1 = displacement(t1);
 	const ds = s1 - s0;
-	const secantSlope = ds / dt;
+	const secantSlope = ds / activeDt;
 	const tangentSlope = derivative(T0);
 	const error = Math.abs(secantSlope - tangentSlope);
 	const converged = error <= 0.1 + 1e-6;
@@ -144,18 +218,15 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 	};
 
 	const tangentSeg = buildLineSegment(tangentSlope, 0.72, 1.55);
-	const secantSeg = buildLineSegment(secantSlope, 0.55, Math.min(1.65, dt + 0.58));
+	const secantSeg = buildLineSegment(secantSlope, 0.55, Math.min(1.65, activeDt + 0.58));
 
-	const presetValues = useMemo(() => {
-		const filtered = DEFAULT_DT_PRESETS.filter((v) => v >= min - 1e-6 && v <= max + 1e-6);
-		return filtered.length > 0 ? filtered : [max, roundToStep((min + max) / 2, step, min, max), min];
-	}, [min, max, step]);
+	const presetValues = useMemo(() => buildSecantPresets(min, max, step), [min, max, step]);
 
 	const yTicks = [0, 2, 4, 6];
 	const xTicks = [0, 0.5, 1.0, 1.5, 2.0, 2.5];
-	const showTriangle = dt >= 0.14;
-	const showDtLabel = dt > 0.3;
-	const showDsLabel = dt >= 0.24;
+	const showTriangle = activeDt >= 0.14;
+	const showDtLabel = activeDt > 0.3;
+	const showDsLabel = activeDt >= 0.24;
 	const flipDsLeft = t1 >= 2.15;
 	const displayCaption = useMemo(() => {
 		if (!block.caption) return null;
@@ -194,7 +265,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 					viewBox={`0 0 ${SVG_W} ${SVG_H}`}
 					className="block h-auto w-full select-none"
 					role="img"
-					aria-label={`割线逼近切线交互图解：当前 Δt 为 ${formatNum(dt)}，割线斜率为 ${formatNum(secantSlope)}，切线斜率为 ${formatNum(tangentSlope)}`}
+					aria-label={`割线逼近切线交互图解：当前 Δt 为 ${formatNum(activeDt)}，割线斜率为 ${formatNum(secantSlope)}，切线斜率为 ${formatNum(tangentSlope)}`}
 				>
 					<defs>
 						<clipPath id={`${sliderId}-clip`}>
@@ -229,7 +300,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 
 					<g clipPath={`url(#${sliderId}-clip)`}>
 						<line x1={px} y1={py} x2={px} y2={PAD.top + PLOT_H} stroke="var(--accent-primary)" strokeOpacity="0.32" strokeWidth="1" strokeDasharray="3 3" />
-						{dt > 0.08 && (
+						{activeDt > 0.08 && (
 							<line x1={qx} y1={qy} x2={qx} y2={PAD.top + PLOT_H} stroke="var(--semantic-stuck)" strokeOpacity="0.35" strokeWidth="1" strokeDasharray="3 3" />
 						)}
 						{showTriangle && (
@@ -248,7 +319,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 							y2={secantSeg.y2}
 							stroke={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"}
 							strokeWidth={converged ? "2.3" : "2"}
-							strokeDasharray={dt > 0.16 ? "6 4" : undefined}
+							strokeDasharray={activeDt > 0.16 ? "6 4" : undefined}
 							strokeLinecap="round"
 						/>
 						<circle cx={qx} cy={qy} r="6" fill={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"} stroke="var(--bg-canvas)" strokeWidth="2" />
@@ -258,7 +329,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 					{(showDtLabel || showDsLabel) && (
 						<g fontFamily="var(--font-jetbrains), ui-monospace, monospace" fontSize="11.5" className="lh-tabular" style={{ paintOrder: "stroke" }} stroke="var(--bg-canvas)" strokeWidth="5" strokeLinejoin="round">
 							{showDtLabel && (
-								<text x={(px + qx) / 2} y={py + 18} textAnchor="middle" fill="var(--text-secondary)">Δt = {formatNum(dt)}</text>
+								<text x={(px + qx) / 2} y={py + 18} textAnchor="middle" fill="var(--text-secondary)">Δt = {formatNum(activeDt)}</text>
 							)}
 							{showDsLabel && (
 								<text
@@ -274,7 +345,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 					)}
 
 					<g fontFamily="var(--font-jetbrains), ui-monospace, monospace" fontSize="12" fontWeight="600" className="lh-tabular" style={{ paintOrder: "stroke" }} stroke="var(--bg-canvas)" strokeWidth="5" strokeLinejoin="round">
-						<text x={dt > 0.3 ? px - 10 : px + 10} y={dt > 0.3 ? py - 14 : py + 20} textAnchor={dt > 0.3 ? "end" : "start"} fill="var(--accent-primary)">
+						<text x={activeDt > 0.3 ? px - 10 : px + 10} y={activeDt > 0.3 ? py - 14 : py + 20} textAnchor={activeDt > 0.3 ? "end" : "start"} fill="var(--accent-primary)">
 							P(1, 1)
 						</text>
 						<text x={qx - 10} y={Math.max(PAD.top + 14, qy - 16)} textAnchor="end" fill={converged ? "var(--semantic-mastered)" : "var(--semantic-stuck)"}>
@@ -296,11 +367,11 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 						min={min}
 						max={max}
 						step={step}
-						value={dt}
-						aria-label={`调整时间间隔 Δt，当前 ${formatNum(dt)}`}
+						value={activeDt}
+						aria-label={`调整时间间隔 Δt，当前 ${formatNum(activeDt)}`}
 						onChange={(e) => {
 							setPlaying(false);
-							setDt(roundToStep(Number(e.target.value), step, min, max));
+							commitDt(Number(e.target.value));
 						}}
 						className="lh-slider min-w-36 flex-1"
 					/>
@@ -308,7 +379,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 						data-testid="explorer-dt-value"
 						className="min-w-22 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-center font-mono text-xs font-medium text-[var(--text-primary)] lh-tabular"
 					>
-						Δt = {formatNum(dt)}
+						Δt = {formatNum(activeDt)}
 					</span>
 					<div className="flex items-center gap-1.5">
 						<Button
@@ -320,10 +391,16 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 									setPlaying(false);
 									return;
 								}
-								if (dt <= min + 0.005) setDt(max);
+								// 减少动态效果时直接落到确定终态 min，避免先跳到 max 再回落。
+								if (prefersReducedMotion()) {
+									commitDt(min);
+									setPlaying(false);
+									return;
+								}
+								if (dtRef.current <= min + 1e-6) commitDt(max);
 								setPlaying(true);
 							}}
-							aria-label={playing ? "暂停逼近动画" : "播放 Δt 趋近 0.05 动画"}
+							aria-label={playing ? "暂停逼近动画" : `播放 Δt 趋近 ${minText} 动画`}
 							className="min-h-11 text-xs hover:bg-[var(--bg-hover)] sm:min-h-0"
 						>
 							{playing ? <PauseIcon className="size-3.5" aria-hidden="true" /> : <PlayIcon className="size-3.5" aria-hidden="true" />}
@@ -335,7 +412,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 							size="icon-sm"
 							onClick={() => {
 								setPlaying(false);
-								setDt(initial);
+								commitDt(initial);
 							}}
 							aria-label="重置 Δt"
 							title="重置"
@@ -349,7 +426,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 				<div className="flex flex-wrap items-center gap-2">
 					<span className="mr-1 text-xs font-medium text-[var(--text-muted)]">快照</span>
 					{presetValues.map((preset) => {
-						const active = Math.abs(dt - preset) < 0.005;
+						const active = toSecantTicks(activeDt) === toSecantTicks(preset);
 						return (
 							<Button
 								key={preset}
@@ -358,7 +435,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 								size="sm"
 								onClick={() => {
 									setPlaying(false);
-									setDt(roundToStep(preset, step, min, max));
+									commitDt(preset);
 								}}
 								aria-pressed={active}
 								className={cn(
@@ -376,7 +453,7 @@ export function SecantTangentExplorer({ block, captionRenderer: Caption = PlainC
 			</div>
 
 			<div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--border-hairline)] sm:grid-cols-4">
-				<MetricCell label="时间间隔 Δt" value={`${formatNum(dt)} s`} />
+				<MetricCell label="时间间隔 Δt" value={`${formatNum(activeDt)} s`} />
 				<MetricCell
 					label="割线斜率 Δs/Δt"
 					value={formatNum(secantSlope)}
