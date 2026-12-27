@@ -2,6 +2,7 @@
  * 学习计划的纯算法层：证据评估、日计划与 AI 教学提示。
  * 不读写存储、不依赖当前时间；同一输入必须得到同一输出。
  */
+import { questionEvidenceKey } from "./learning-equivalence.ts";
 import {
 	LEARNING_STAGE_LABEL,
 	isLearningReviewDue,
@@ -61,6 +62,7 @@ export function markTopicUnderstood(topic: LearningTopic, at: number): LearningT
  */
 export class LearningAccumulator {
 	readonly #topic: LearningTopic;
+	readonly #questionKeys: ReadonlyMap<string, string> | undefined;
 	#stage: LearningStage = "new";
 	#independentCorrect = 0;
 	#masteredAt: number | undefined;
@@ -76,11 +78,17 @@ export class LearningAccumulator {
 	// 只统计“最近一次失误之后”的独立通过，之前的迁移证据不能沿用。
 	readonly #independentQuestions = new Set<string>();
 
-	constructor(topic: LearningTopic) {
+	constructor(topic: LearningTopic, questionKeys?: ReadonlyMap<string, string>) {
+		this.#questionKeys = questionKeys;
 		// 旧档里只有「开始理解且尚未作答」的时间可确定来自学生主动标记。
 		const understoodAt = topic.understoodAt ?? (topic.stage === "exploring" && topic.attempts === 0 ? topic.lastAt : undefined);
 		this.#topic = understoodAt === undefined ? topic : markTopicUnderstood(topic, understoodAt);
 		if (understoodAt !== undefined) this.#stage = "exploring";
+	}
+
+	/** 同一知识点内等价题目共享内容键；未提供映射时保持旧版按题号区分。 */
+	#questionKey(questionId: string): string {
+		return this.#questionKeys?.get(questionId) ?? questionId;
 	}
 
 	get stage(): LearningStage {
@@ -96,7 +104,7 @@ export class LearningAccumulator {
 		if (this.#lastIndependentAt === undefined) return "practice";
 		if (this.#stage === "transfer" && at - (this.#transferAt ?? this.#lastIndependentAt) >= DELAYED_REVIEW_MS) return "review";
 		if (this.#stage === "mastered" && at - this.#lastIndependentAt >= DELAYED_REVIEW_MS) return "review";
-		return this.#independentQuestions.size > 0 && !this.#independentQuestions.has(questionId) ? "variant" : "practice";
+		return this.#independentQuestions.size > 0 && !this.#independentQuestions.has(this.#questionKey(questionId)) ? "variant" : "practice";
 	}
 
 	/** 累积一条事件；类别语义完全信任调用方传入的 attempt.kind。 */
@@ -127,8 +135,9 @@ export class LearningAccumulator {
 		this.#lastIndependentAt = attempt.at;
 		this.#openErrors.delete(attempt.questionId);
 		const distinctBefore = this.#independentQuestions.size;
-		const isNewQuestion = !this.#independentQuestions.has(attempt.questionId);
-		this.#independentQuestions.add(attempt.questionId);
+		const questionKey = this.#questionKey(attempt.questionId);
+		const isNewQuestion = !this.#independentQuestions.has(questionKey);
+		this.#independentQuestions.add(questionKey);
 		// 变式必须在至少一次独立通过之后出现，才算迁移证据。
 		if (attempt.kind === "variant" && distinctBefore >= 1 && isNewQuestion) this.#transferAt ??= attempt.at;
 		const delayedReview = attempt.kind === "review"
@@ -210,9 +219,9 @@ export class LearningAccumulator {
  * 按真实时序从单个知识点的全部历史重算证据状态。
  * dueAt 由外部的间隔复习算法维护，这里原样保留，只重算掌握证据。
  */
-export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[]): LearningTopic {
+export function assessLearning(topic: LearningTopic, attempts: GradedAttempt[], questionKeys?: ReadonlyMap<string, string>): LearningTopic {
 	const ordered = chronologically(attempts.filter((attempt) => attempt.topicId === topic.id));
-	const accumulator = new LearningAccumulator(topic);
+	const accumulator = new LearningAccumulator(topic, questionKeys);
 	for (const attempt of ordered) accumulator.append(attempt);
 	return accumulator.snapshot();
 }
@@ -253,21 +262,23 @@ function openErrorQuestionIds(attempts: PlanningAttempt[]): string[] {
 
 function pickQuestion(
 	questions: PlanningQuestion[],
-	seen: Set<string>,
+	seenKeys: Set<string>,
 	used: Set<string>,
 	preferredIds: string[],
+	contentKeyOf: (question: PlanningQuestion) => string,
+	rawKeyOf: (questionId: string) => string,
 	avoidIds?: Set<string>,
 ): PlanningQuestion | undefined {
 	if (questions.length === 0) return undefined;
-	// 订正错题时优先回到原错题，其余情况尽量匹配没见过的题。
+	// 订正错题时优先回到原错题，其余情况尽量匹配没见过的内容。
 	for (const id of preferredIds) {
 		const match = questions.find((question) => question.id === id && !used.has(question.id));
 		if (match) return match;
 	}
-	const unseen = questions.find((question) => !seen.has(question.id) && !used.has(question.id));
+	const unseen = questions.find((question) => !seenKeys.has(contentKeyOf(question)) && !used.has(question.id));
 	if (unseen) return unseen;
 	if (avoidIds) {
-		const different = questions.find((question) => !used.has(question.id) && !avoidIds.has(question.id));
+		const different = questions.find((question) => !used.has(question.id) && !avoidIds.has(rawKeyOf(question.id)));
 		if (different) return different;
 	}
 	return questions.find((question) => !used.has(question.id));
@@ -306,8 +317,10 @@ function planReason(
 	topic: LearningTopic,
 	sprint: boolean,
 	selected: SelectedQuestion,
-	recentQuestionIds: Set<string>,
+	recentKeys: Set<string>,
+	rawKeyOf: (questionId: string) => string,
 ): string {
+	const contentKey = (questionId: string) => `${topic.id}\u0000${rawKeyOf(questionId)}`;
 	const suffix = sprint ? "（考试冲刺）" : "";
 	const { question, recent, onlyQuestion, selectedAlreadyIndependent, otherQuestionsRecent,
 		onlySameQuestion, openErrors } = selected;
@@ -327,7 +340,7 @@ function planReason(
 				return `有 ${count} 道未解决的错题，但当前没有可用题目，先回顾原题解析并补充题目${suffix}`;
 			}
 			if (!openErrors.includes(question.id)) {
-				if (openErrors.some((id) => recentQuestionIds.has(id))) {
+				if (openErrors.some((id) => recentKeys.has(contentKey(id)))) {
 					return `先加练同一知识点。原题间隔 24 小时后再独立订正${suffix}`;
 				}
 				if (recent?.correct) {
@@ -402,6 +415,8 @@ export interface PlanLearningInput {
 	questionViews?: ReadonlyMap<string, { at: number }>;
 	/** 所有题都被学生暂停的知识点不占预算，仍保留其前置关系。 */
 	fullyPausedTopicIds?: ReadonlySet<string>;
+	/** 题库按题目内容算出的证据键；同一知识点内等价卡片共享，首页只读轻量摘要。 */
+	questionKeys?: ReadonlyMap<string, string>;
 	minutes: number;
 	now: number;
 	date: string;
@@ -451,36 +466,62 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		if (list) list.push(question);
 		else questionsByTopic.set(question.topicId, [question]);
 	}
+	const localQuestionKeys = new Map<string, string>();
+	for (const question of input.questions) {
+		if (typeof question.evidenceKey === "string" && question.evidenceKey.length > 0) {
+			localQuestionKeys.set(question.id, question.evidenceKey);
+		} else if (typeof question.prompt === "string" && Array.isArray(question.options) && typeof question.answer === "number") {
+			localQuestionKeys.set(question.id, questionEvidenceKey({
+				prompt: question.prompt,
+				options: question.options,
+				answer: question.answer,
+			}));
+		}
+	}
+	const rawKeyOf = (questionId: string): string =>
+		input.questionKeys?.get(questionId) ?? localQuestionKeys.get(questionId) ?? questionId;
+	// 内容键按知识点隔离：相同题干出现在另一门课/知识点时不能互相认作同一道题。
+	const questionContentKeyById = new Map<string, string>();
+	for (const question of input.questions) {
+		if (!questionContentKeyById.has(question.id)) {
+			questionContentKeyById.set(question.id, `${question.topicId}\u0000${rawKeyOf(question.id)}`);
+		}
+	}
+	const contentKeyOf = (question: PlanningQuestion): string =>
+		questionContentKeyById.get(question.id) ?? `${question.topicId}\u0000${rawKeyOf(question.id)}`;
 	// 单遍汇总题目最近一次作答与知识点历史，避免为每个候选重复扫描全部历史。
 	const seenQuestions = new Set<string>();
 	const attemptsByTopic = new Map<string, PlanningAttempt[]>();
-	const latestByQuestion = new Map<string, QuestionActivity>();
+	const latestByKey = new Map<string, QuestionActivity>();
 	for (const attempt of input.attempts) {
-		seenQuestions.add(attempt.questionId);
+		const key = `${attempt.topicId}\u0000${rawKeyOf(attempt.questionId)}`;
+		seenQuestions.add(key);
 		const topicAttempts = attemptsByTopic.get(attempt.topicId);
 		if (topicAttempts) topicAttempts.push(attempt);
 		else attemptsByTopic.set(attempt.topicId, [attempt]);
-		const previous = latestByQuestion.get(attempt.questionId);
+		const previous = latestByKey.get(key);
 		if (!previous || attempt.at >= previous.at) {
-			latestByQuestion.set(attempt.questionId, {
+			latestByKey.set(key, {
 				at: attempt.at,
 				correct: attempt.correct,
 			});
 		}
 	}
-	const recentQuestionIds = new Set<string>();
-	const recentByQuestion = new Map<string, QuestionActivity>();
+	const recentQuestionKeys = new Set<string>();
+	const recentByQuestionKey = new Map<string, QuestionActivity>();
 	const viewed = new Set<string>();
 	for (const [id, view] of input.questionViews ?? []) {
 		if (view.at <= input.now && input.now - view.at < DAY_MS) {
-			viewed.add(id);
-			recentQuestionIds.add(id);
+			const key = questionContentKeyById.get(id);
+			if (!key) continue;
+			viewed.add(key);
+			recentQuestionKeys.add(key);
 		}
 	}
-	for (const [questionId, activity] of latestByQuestion) {
+	for (const [questionKey, activity] of latestByKey) {
 		if (input.now - activity.at < DAY_MS) {
-			recentQuestionIds.add(questionId);
-			recentByQuestion.set(questionId, activity);
+			recentQuestionKeys.add(questionKey);
+			recentByQuestionKey.set(questionKey, activity);
 		}
 	}
 	const openErrorsByTopic = new Map<string, string[]>();
@@ -498,7 +539,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 		const ids = new Set<string>();
 		for (const attempt of chronologically(attemptsByTopic.get(topicId) ?? [])) {
 			if (!attempt.correct) ids.clear();
-			else if (attempt.assistance === "none") ids.add(attempt.questionId);
+			else if (attempt.assistance === "none") ids.add(rawKeyOf(attempt.questionId));
 		}
 		independentByTopic.set(topicId, ids);
 		return ids;
@@ -579,25 +620,30 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 	const selectQuestion = (candidate: PlanCandidate): SelectedQuestion => {
 		const topicQuestions = questionsByTopic.get(candidate.topic.id) ?? [];
 		const openErrors = candidate.topic.activeErrors > 0 ? openErrorsFor(candidate.topic.id) : [];
-		const available = topicQuestions.filter((q) => !recentQuestionIds.has(q.id));
+		const available = topicQuestions.filter((q) => !recentQuestionKeys.has(contentKeyOf(q)));
 		const pool = available.length ? available : topicQuestions;
 		const independent = independentQuestionsFor(candidate.topic.id);
 		const avoidIds = candidate.kind === "variant" ? independent : undefined;
-		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, avoidIds);
+		const question = pickQuestion(pool, seenQuestions, usedQuestions, openErrors, contentKeyOf, rawKeyOf, avoidIds);
 		// 变式判定看完整题库与独立证据，不能被过滤 24 小时内已练题的 pool 误导。
-		const onlyQuestion = question !== undefined && !topicQuestions.some((q) => q.id !== question.id);
-		const selectedAlreadyIndependent = question !== undefined && independent.has(question.id);
-		const otherQuestionsRecent = question !== undefined
-			&& topicQuestions.some((q) => q.id !== question.id && recentQuestionIds.has(q.id));
+		const onlyQuestion = question !== undefined && topicQuestions.every((q) => q.id === question.id);
+		const selectedKey = question ? contentKeyOf(question) : undefined;
+		const selectedRawKey = question ? rawKeyOf(question.id) : undefined;
+		const selectedAlreadyIndependent = selectedRawKey !== undefined && independent.has(selectedRawKey);
+		const otherQuestionsRecent = question !== undefined && topicQuestions.some((q) =>
+			rawKeyOf(q.id) !== selectedRawKey && recentQuestionKeys.has(contentKeyOf(q)));
+		const onlySameQuestion = question !== undefined && (
+			topicQuestions.every((q) => rawKeyOf(q.id) === selectedRawKey) || selectedAlreadyIndependent
+		);
 		return {
 			...(question ? { question } : {}),
-			...(question && recentByQuestion.has(question.id) ? { recent: recentByQuestion.get(question.id) } : {}),
-			viewed: question !== undefined && viewed.has(question.id),
+			...(selectedKey !== undefined && recentByQuestionKey.has(selectedKey)
+				? { recent: recentByQuestionKey.get(selectedKey) } : {}),
+			viewed: selectedKey !== undefined && viewed.has(selectedKey),
 			onlyQuestion,
 			selectedAlreadyIndependent,
 			otherQuestionsRecent,
-			onlySameQuestion: question !== undefined
-				&& (onlyQuestion || selectedAlreadyIndependent),
+			onlySameQuestion,
 			openErrors,
 		};
 	};
@@ -624,7 +670,7 @@ export function planLearning(input: PlanLearningInput, policy?: LearningPolicy):
 				topicId: candidate.topic.id,
 				title: candidate.topic.title,
 				kind,
-				reason: planReason(kind, candidate.topic, candidate.sprint, selected, recentQuestionIds),
+				reason: planReason(kind, candidate.topic, candidate.sprint, selected, recentQuestionKeys, rawKeyOf),
 				minutes,
 			};
 			// 题库没有对应题目时允许不带 questionId，计划仍可执行。

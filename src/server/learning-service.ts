@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { LearningCommand, LearningResult, LearningTopic, MaterialReference } from "../core/learning.ts";
+import { normalizeLearningPrompt } from "../core/learning-equivalence.ts";
 import { learningGuidance, markTopicUnderstood } from "../core/learning-strategy.ts";
 import { DAY_MS } from "../core/study-stats.ts";
 import { LearningLedger, learningFile } from "../store/learning.ts";
@@ -143,15 +144,6 @@ function uncorrectedErrorPattern(store: LearningLedger, question: StoredQuestion
 	return pattern;
 }
 
-/** 仅折叠等价空白与全半角，保留换行和词间空格，避免混同代码缩进或数学相邻符号。 */
-function questionPromptKey(prompt: string): string {
-	return prompt
-		.normalize("NFKC")
-		.replace(/\r\n?|\u2028|\u2029/g, "\n")
-		.replace(/[^\S\n]+/g, " ")
-		.trim();
-}
-
 export async function runLearningCommand(input: LearningCommand, signal: AbortSignal): Promise<LearningResult> {
 	if (input.action !== "generate") return withLedger(store => runLocalCommand(store, input, Date.now()), true);
 	// 网络与最终入库前都持锁；不在 SQLite 事务中等待异步，所有退出路径统一释放。
@@ -194,8 +186,8 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 				}
 			}
 			if (currentCourse.sourceId) assertGeneratedMaterialCurrent(currentCourse.sourceId, question.materialRef);
-			const promptKey = questionPromptKey(question.prompt);
-			const existing = store.questions(currentCourse.id).find(q => questionPromptKey(q.prompt) === promptKey);
+			const promptKey = normalizeLearningPrompt(question.prompt);
+			const existing = store.questions(currentCourse.id).find(q => normalizeLearningPrompt(q.prompt) === promptKey);
 			if (existing) throw new LearningError("模型重复了已有题目，请换一道。", 409);
 			return { questionId: addPracticeQuestion(store, currentTopic.id, question, "generated").id };
 		}, true);

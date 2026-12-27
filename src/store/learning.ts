@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -5,10 +6,14 @@ import { PATHS } from "../../config.ts";
 import type { GradedAttempt, LearningCourse, LearningExam, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion } from "../core/learning.ts";
 import type { PackQuestion } from "../core/course-pack.ts";
 import { emit } from "../core/events.ts";
+import { questionEvidenceKey } from "../core/learning-equivalence.ts";
 import { parseLearningPolicy } from "../core/learning-policy.ts";
 import type { LearningPolicy } from "../core/learning-strategy.ts";
 
-export type StoredQuestion = PracticeQuestion & PackQuestion;
+export type StoredQuestion = PracticeQuestion & PackQuestion & {
+	/** 服务端按题干与选项集合算出的内容摘要；只保存在题库内部，不随快照或课程包导出。 */
+	evidenceKey?: string;
+};
 export type StoredSession = {
 	id: string; questionId: string; assistance: GradedAttempt["assistance"]; started: number;
 	/** 同一次交卷的 attempt 共用批次号，用于按最终交卷结果判定首次掌握。 */
@@ -33,6 +38,13 @@ export type Schedule = ReturnType<typeof import("../../plugins/flashcards/src/sc
 export type QuestionViewEvidence = { assistance: "hint" | "solution"; at: number };
 
 type QuestionViewRow = { hint_at?: unknown; solution_at?: unknown };
+
+function evidenceDigest(question: Pick<StoredQuestion, "topicId" | "prompt" | "options" | "answer">): string {
+	// 内容键同时绑定知识点 ID，保证相同题干出现在其它课程/知识点时绝不串用。
+	return createHash("sha256")
+		.update(JSON.stringify([question.topicId, questionEvidenceKey(question)]))
+		.digest("hex");
+}
 
 /** 暂停状态单独存表；题目正文保持原样，只在读取投影时附加服务端时间戳。 */
 function parseStoredQuestion(body: unknown, pausedAt: unknown): StoredQuestion {
@@ -194,6 +206,23 @@ export class LearningLedger {
 			.get(questionId) as QuestionViewRow | undefined;
 		return activeQuestionView(row, now, windowMs);
 	}
+	/** 同一知识点内多张等价卡片共用查看证据：合并窗口内最强记录，solution 始终强于 hint。 */
+	recentEquivalentQuestionView(questionIds: readonly string[], now: number, windowMs: number): QuestionViewEvidence | undefined {
+		if (questionIds.length === 0) return undefined;
+		const placeholders = questionIds.map(() => "?").join(",");
+		const rows = this.#db.prepare(`SELECT hint_at, solution_at FROM question_views
+			WHERE question_id IN (${placeholders})
+				AND ((hint_at > ? AND hint_at <= ?) OR (solution_at > ? AND solution_at <= ?))`)
+			.all(...questionIds, now - windowMs, now, now - windowMs, now) as QuestionViewRow[];
+		let best: QuestionViewEvidence | undefined;
+		for (const row of rows) {
+			const view = activeQuestionView(row, now, windowMs);
+			if (!view) continue;
+			if (!best || (view.assistance === "solution" && best.assistance !== "solution")
+				|| (view.assistance === best.assistance && view.at > best.at)) best = view;
+		}
+		return best;
+	}
 	/** 只读排课投影：过滤未来与过期记录，每题仅返回窗口内最强的一条查看证据。 */
 	recentQuestionViews(now: number, windowMs: number): Map<string, QuestionViewEvidence> {
 		const rows = this.#db.prepare(`SELECT question_id, hint_at, solution_at FROM question_views
@@ -221,12 +250,15 @@ export class LearningLedger {
 	 * 限定窗口内最近一次已交卷且确实作答（报告会揭示答案）的提交时间。
 	 * 直接在 SQL 内检查已存 answers，不反序列化整卷；提交晚于 now 的记录不参与过去时点判断。
 	 */
-	latestExamRevealAt(courseId: string, questionId: string, now: number, windowMs: number): number | undefined {
+	latestExamRevealAt(courseId: string, questionId: string | readonly string[], now: number, windowMs: number): number | undefined {
+		const questionIds = typeof questionId === "string" ? [questionId] : questionId;
+		if (questionIds.length === 0) return undefined;
+		const placeholders = questionIds.map(() => "?").join(",");
 		const row = this.#db.prepare(`SELECT max(e.submitted_at) AS at FROM exams e
 			WHERE e.course_id=? AND e.submitted_at IS NOT NULL AND e.submitted_at <= ? AND e.submitted_at > ?
 				AND EXISTS (SELECT 1 FROM json_each(e.body,'$.answers') a
-					WHERE json_extract(a.value,'$.questionId') = ?)`)
-			.get(courseId, now, now - windowMs, questionId) as { at?: number | null } | undefined;
+					WHERE json_extract(a.value,'$.questionId') IN (${placeholders}))`)
+			.get(courseId, now, now - windowMs, ...questionIds) as { at?: number | null } | undefined;
 		return typeof row?.at === "number" ? row.at : undefined;
 	}
 	/** 只读已交卷摘要；在 SQL 内聚合计数，不把题干、作答、思路或尝试明细读入或返回。 */
@@ -300,8 +332,39 @@ export class LearningLedger {
 		return row ? parseStoredQuestion(row.body, row.paused_at) : undefined;
 	}
 	addQuestion(question: StoredQuestion) {
-		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(question));
+		const stored = { ...question, evidenceKey: evidenceDigest(question) };
+		this.#db.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, question.topicId, JSON.stringify(stored));
 		this.#changed = true;
+	}
+	/** 只为缺失或过期摘要的旧题补写内容键，保留题干、选项、答案与所有作答原样。 */
+	ensureTopicEvidenceKeys(topicId: string): { keys: Map<string, string>; changed: boolean } {
+		const rows = this.#db.prepare("SELECT id, body FROM questions WHERE topic_id=? ORDER BY rowid").all(topicId) as Array<{ id: unknown; body: unknown }>;
+		const update = this.#db.prepare("UPDATE questions SET body=? WHERE id=?");
+		const keys = new Map<string, string>();
+		let changed = false;
+		for (const row of rows) {
+			const id = String(row.id);
+			const question = JSON.parse(String(row.body)) as StoredQuestion;
+			const key = evidenceDigest(question);
+			keys.set(id, key);
+			if (question.evidenceKey === key) continue;
+			question.evidenceKey = key;
+			update.run(JSON.stringify(question), id);
+			changed = true;
+		}
+		return { keys, changed };
+	}
+	/** 首页排课只读取题库中的定长内容摘要，不反序列化题干、选项或答案。 */
+	questionEvidenceKeys(courseId?: string): Map<string, string> {
+		const scope = courseId === undefined ? "" : "WHERE topic_id IN (SELECT id FROM topics WHERE course_id=?)";
+		const rows = this.#db.prepare(`SELECT id,
+			CASE WHEN json_valid(body) THEN json_extract(body,'$.evidenceKey') END AS key
+			FROM questions ${scope}`).all(...(courseId === undefined ? [] : [courseId])) as Array<{ id: unknown; key?: unknown }>;
+		const keys = new Map<string, string>();
+		for (const row of rows) {
+			if (typeof row.key === "string" && row.key.length > 0) keys.set(String(row.id), row.key);
+		}
+		return keys;
 	}
 	openSession(questionId: string) {
 		return this.#read<StoredSession>("SELECT body FROM sessions WHERE question_id=? AND closed=0", questionId)[0];

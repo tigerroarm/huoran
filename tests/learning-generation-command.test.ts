@@ -322,19 +322,27 @@ test("只有 generated 题时默认固定引用最早一题，避免连续漂移
 	assert.equal(storedCourse(courseId).questions.length, 3);
 });
 
-test("重复题判定规范化 NFKC 与等价空白，但不混同语义不同的数学和程序内容", async () => {
+test("重复题判定规范换行、全半角标点与横向空白，但保留缩进、指数、大小写和数量语义", async () => {
 	generateSettings();
 	const codePrompt = "阅读程序，判断输出：\nif x:\n    y = 1\nz = 2";
-	const mathPrompt = "比较 2 3 与 23 是否相同。";
+	const mathPrompt = "比较 x² 与 x2，且求 2 3 + 23（保留大小写 A）。";
 	const courseId = await importCourse("重复判定课程", [
 		{ title: "重复判定知识点", prompts: [codePrompt, mathPrompt] },
 	]);
 	const topic = storedCourse(courseId).topics[0]!;
 	const responses = [
-		`\r\n${codePrompt.replace(/\n/g, "\r\n").replace(/    /g, "\t")}  \r\n`,
-		"阅读程序，判断输出：\nif x:\n    y = 1\n    z = 2",
-		"比较 23 与 23 是否相同。",
-		"　比较　2 3　与　23　是否相同。\t",
+		// 正例：CRLF、首尾空白、全角括号/逗号/句号、行内横向空白均可规范化后判重。
+		`\r\n阅读程序,判断输出:\nif x:\n    y = 1\nz = 2  \r\n`,
+		// 反例：代码缩进宽度不同，不能折叠成同一题。
+		"阅读程序，判断输出：\nif x:\n  y = 1\nz = 2",
+		// 反例：x² 与 x2 不能因 NFKC 被混淆。
+		"比较 x2 与 x2，且求 2 3 + 23（保留大小写 A）。",
+		// 反例：大小写不同保留语义差异。
+		"比较 x² 与 x2，且求 2 3 + 23（保留大小写 a）。".replace("。", "."),
+		// 反例：数量间空白不能折叠（2 3 与 23 不同）。
+		"比较 x² 与 x2，且求 23 + 23（保留大小写 A）。",
+		// 正例：全角空格和制表符属于横向空白，可规范为同一题后拒绝。
+		"　比较　x²　与　x2，且求　2 3　+　23（保留大小写 A）。\t",
 	];
 	let calls = 0;
 	globalThis.fetch = async (input, init) => {
@@ -350,17 +358,23 @@ test("重复题判定规范化 NFKC 与等价空白，但不混同语义不同�
 	);
 	const differentCode = await run({ action: "generate", topicId: topic.id });
 	assert.ok(differentCode.questionId);
-	const differentMath = await run({ action: "generate", topicId: topic.id });
-	assert.ok(differentMath.questionId);
+	const differentExponent = await run({ action: "generate", topicId: topic.id });
+	assert.ok(differentExponent.questionId);
+	const differentCase = await run({ action: "generate", topicId: topic.id });
+	assert.ok(differentCase.questionId);
+	const differentQuantity = await run({ action: "generate", topicId: topic.id });
+	assert.ok(differentQuantity.questionId);
 	await assert.rejects(
 		run({ action: "generate", topicId: topic.id }),
 		(error: unknown) => error instanceof LearningError && error.status === 409 && /重复/.test(error.message),
 	);
-	assert.equal(calls, 4);
+	assert.ok(calls === 6, "第六个请求应命中重复校验");
 	const stored = storedCourse(courseId).questions;
-	assert.equal(stored.length, 4);
+	assert.equal(stored.length, 6);
 	assert.ok(stored.some((question) => question.id === differentCode.questionId));
-	assert.ok(stored.some((question) => question.id === differentMath.questionId));
+	assert.ok(stored.some((question) => question.id === differentExponent.questionId));
+	assert.ok(stored.some((question) => question.id === differentCase.questionId));
+	assert.ok(stored.some((question) => question.id === differentQuantity.questionId));
 });
 
 test("异步等待期间课程归档或知识点/课程失效时禁止写入并释放锁", async () => {
