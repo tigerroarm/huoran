@@ -1061,7 +1061,8 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 		if (doc.kind === "资料") score *= 1.25;
 		else if (doc.kind === "维基") score *= 0.8;
 
-		const excerpt = doc.kind === "资料" ? extractBestExcerpt(doc.body, rawQuery, 240) : doc.body.slice(0, 260);
+		// 确定排名和每份资料的上限后再截取正文，避免为整本书的所有候选计算摘录。
+		const excerpt = doc.kind === "资料" ? "" : doc.body.slice(0, 260);
 		const fileName = doc.filePath ? baseName(doc.filePath) : doc.title;
 		const citation = doc.kind === "资料"
 			? formatCitation({
@@ -1120,6 +1121,14 @@ export function searchKbIndex(index: KbIndex, query: string, options: KbSearchOp
 			perSourceCount.set(hit.sourceId, count + 1);
 			const line = matchBodyLine(doc, q, exactTokens);
 			if (line !== undefined) hit.matchLine = line;
+		}
+		if (hit.kind === "资料") {
+			const offset = hit.matchLine !== undefined && doc.bodyLineStart !== undefined
+				? hit.matchLine - doc.bodyLineStart : 0;
+			// 长章节从命中行开始，避免手机上的三行预览被前文挤满。
+			const body = offset > 0 && doc.body.length > 240 ? doc.body.split("\n").slice(offset).join("\n") : doc.body;
+			hit.excerpt = extractBestExcerpt(body, rawQuery, 240);
+			hit.statement = hit.excerpt;
 		}
 		seenTitles.add(hit.id);
 		selected.push(hit);

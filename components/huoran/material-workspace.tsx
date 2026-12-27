@@ -121,6 +121,7 @@ export function MaterialWorkspace({
 	const starterRef = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const cameraInputRef = useRef<HTMLInputElement>(null);
+	const searchInputRef = useRef<HTMLInputElement>(null);
 	const detailReqRef = useRef(0);
 	const listReqRef = useRef(0);
 	const searchReqRef = useRef(0);
@@ -181,6 +182,9 @@ export function MaterialWorkspace({
 	const [uploadError, setUploadError] = useState<string | null>(null);
 
 	const [searchQuery, setSearchQuery] = useState(initialLocation?.q ?? "");
+	const [searchCurrent, setSearchCurrent] = useState(false);
+	const searchSourceRef = useRef<string | null>(null);
+	const currentSearchId = activeMaterial && activeMaterial.needsReview !== true ? activeMaterial.id : null;
 	const [searchLoading, setSearchLoading] = useState(false);
 	const [searchError, setSearchError] = useState<string | null>(null);
 	const [searchHits, setSearchHits] = useState<KbSearchResult[]>([]);
@@ -447,21 +451,31 @@ export function MaterialWorkspace({
 		[loadMaterialDetail],
 	);
 
-	const runKnowledgeSearch = useCallback(async (rawQuery: string) => {
-		const q = rawQuery.trim();
-		const reqId = ++searchReqRef.current;
-		if (!q) {
-			setSearchHits([]);
-			setSearchError(null);
-			setHasSearched(false);
-			setSearchLoading(false);
-			return;
-		}
-		setSearchLoading(true);
+	const clearSearchResults = useCallback(() => {
+		searchReqRef.current += 1;
+		searchSourceRef.current = null;
+		setSearchLoading(false);
+		setSearchHits([]);
+		setHasSearched(false);
 		setSearchError(null);
+	}, []);
+
+	// 单份检索以已打开的资料为准。切换或删除时作废旧请求，不自动放宽检索范围。
+	useEffect(() => {
+		if (searchSourceRef.current && searchSourceRef.current !== currentSearchId) clearSearchResults();
+	}, [currentSearchId, clearSearchResults]);
+
+	const runKnowledgeSearch = useCallback(async (rawQuery: string, sourceId: string | null = null) => {
+		const q = rawQuery.trim();
+		clearSearchResults();
+		if (!q) return;
+		const reqId = ++searchReqRef.current;
+		searchSourceRef.current = sourceId;
+		setSearchLoading(true);
 		setHasSearched(true);
 		try {
-			const response = await fetch(`/api/huoran/knowledge?q=${encodeURIComponent(q)}`);
+			const filter = sourceId ? `&kind=${encodeURIComponent("资料")}&sourceId=${encodeURIComponent(sourceId)}` : "";
+			const response = await fetch(`/api/huoran/knowledge?q=${encodeURIComponent(q)}${filter}`);
 			const data = (await response.json().catch(() => ({}))) as Partial<KnowledgeSearchResponse> & { error?: string };
 			if (reqId !== searchReqRef.current) return;
 			if (!response.ok || !Array.isArray(data.results)) {
@@ -470,7 +484,7 @@ export function MaterialWorkspace({
 				setSearchLoading(false);
 				return;
 			}
-			setSearchHits(data.results);
+			setSearchHits(sourceId ? data.results.filter(hit => hit.sourceId === sourceId && hit.kind === "资料") : data.results);
 			setSearchLoading(false);
 		} catch {
 			if (reqId !== searchReqRef.current) return;
@@ -478,7 +492,7 @@ export function MaterialWorkspace({
 			setSearchError("网络异常，搜索没能完成。");
 			setSearchLoading(false);
 		}
-	}, []);
+	}, [clearSearchResults]);
 
 	// 首次挂载：拉取列表；若 URL 带定位参数，同时加载指定资料并执行初始检索。
 	const initializedRef = useRef(false);
@@ -646,6 +660,7 @@ export function MaterialWorkspace({
 					continue;
 				}
 				const uploaded = withMaterialKindHint(data.material, file.name);
+				clearSearchResults();
 				successCount += 1;
 				lastUploaded = { material: uploaded, text: typeof data.text === "string" ? data.text : undefined };
 				setMaterials((prev) => [uploaded, ...prev.filter((item) => item.id !== uploaded.id)]);
@@ -726,6 +741,7 @@ export function MaterialWorkspace({
 				return;
 			}
 			const remaining = materialsRef.current.filter((item) => item.id !== targetId);
+			clearSearchResults();
 			materialsRef.current = remaining;
 			setMaterials(remaining);
 			// 删除请求期间用户若已切到别份资料或取消挂起加载，不覆盖新的选择。
@@ -774,6 +790,7 @@ export function MaterialWorkspace({
 	// 核对确认成功后只更新对应资料；若用户已切换到别份资料，只刷新清单，绝不覆盖当前正文。
 	const handleMaterialUpdated = useCallback(
 		(updatedMaterial: MaterialItem, updatedText: string) => {
+			clearSearchResults();
 			const active = activeMaterialRef.current;
 			const kindHint = materialsRef.current.find((item) => item.id === updatedMaterial.id)?.kind
 				?? (active?.id === updatedMaterial.id ? active.kind : undefined);
@@ -792,7 +809,7 @@ export function MaterialWorkspace({
 			setFailedLoad(null);
 			setChatError(null);
 		},
-		[cancelPendingDetail, commitActiveMaterial],
+		[cancelPendingDetail, commitActiveMaterial, clearSearchResults],
 	);
 
 	// 复用现有聊天入口（SessionStarter -> POST /api/chats + stashOpeningPrompt -> /chat/<id>）
@@ -1091,7 +1108,7 @@ export function MaterialWorkspace({
 								)}
 							>
 								<SearchIcon className="size-4" />
-								全库检索
+								{searchCurrent ? "当前资料检索" : "全库检索"}
 							</button>
 						</div>
 
@@ -1187,7 +1204,8 @@ export function MaterialWorkspace({
 									className="flex items-center gap-1.5"
 									onSubmit={(event) => {
 										event.preventDefault();
-										void runKnowledgeSearch(searchQuery);
+										if (searchCurrent && (!currentSearchId || detailLoading)) return;
+										void runKnowledgeSearch(searchQuery, searchCurrent ? currentSearchId : null);
 									}}
 								>
 									<div className="relative min-w-0 flex-1">
@@ -1195,23 +1213,25 @@ export function MaterialWorkspace({
 										<input
 											type="search"
 											aria-label="搜索概念、术语或公式"
+											ref={searchInputRef}
 											data-testid="material-search-input"
 											value={searchQuery}
-											onChange={(event) => setSearchQuery(event.target.value)}
+											onChange={(event) => {
+												clearSearchResults();
+												setSearchQuery(event.target.value);
+											}}
 											placeholder="搜索概念、术语或公式…"
-											className="h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-10 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-9 sm:pr-7"
+											className="h-11 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-10 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] sm:h-9 sm:pr-7 [&::-webkit-search-cancel-button]:hidden"
 										/>
 										{searchQuery && (
 											<button
 												type="button"
 												aria-label="清空搜索词"
+												title="清空搜索词"
 												onClick={() => {
-													searchReqRef.current += 1;
-													setSearchLoading(false);
+													clearSearchResults();
 													setSearchQuery("");
-													setSearchHits([]);
-													setHasSearched(false);
-													setSearchError(null);
+													searchInputRef.current?.focus();
 												}}
 												className="absolute right-0 top-1/2 inline-flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] sm:right-1.5 sm:size-6"
 											>
@@ -1224,12 +1244,33 @@ export function MaterialWorkspace({
 										variant="default"
 										size="sm"
 										data-testid="material-search-submit"
-										disabled={searchLoading || !searchQuery.trim()}
+										disabled={searchLoading || !searchQuery.trim() || (searchCurrent && (!currentSearchId || detailLoading))}
 										className="min-h-11 shrink-0 sm:min-h-9"
 									>
 										{searchLoading ? <Loader2Icon className="size-4 animate-spin" /> : "检索"}
 									</Button>
 								</form>
+
+								{(currentSearchId || searchCurrent) && (
+									<label className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)] sm:min-h-8">
+										<input
+											type="checkbox"
+											data-testid="material-search-current"
+											checked={searchCurrent}
+											disabled={!searchCurrent && (detailLoading || !currentSearchId)}
+											className="size-3.5 shrink-0 accent-primary"
+											onChange={event => {
+												const checked = event.target.checked;
+												setSearchCurrent(checked);
+												if (hasSearched) void runKnowledgeSearch(searchQuery, checked ? currentSearchId : null);
+											}}
+										/>
+										<span className="shrink-0">只搜当前资料</span>
+										<span className="min-w-0 truncate text-[var(--text-muted)]" title={activeMaterial?.title}>
+											{detailLoading ? "正在打开…" : currentSearchId ? activeMaterial?.title : activeMaterial?.needsReview ? "待校对" : "未选择"}
+										</span>
+									</label>
+								)}
 
 								{searchError && (
 									<p role="alert" data-testid="material-search-error" className="text-xs text-[var(--semantic-stuck)]">
@@ -1239,7 +1280,7 @@ export function MaterialWorkspace({
 
 								{!searchLoading && hasSearched && searchHits.length === 0 && !searchError && (
 									<p data-testid="material-search-empty" className="py-6 text-center text-xs text-[var(--text-muted)]">
-										没有找到与“{searchQuery.trim()}”相关的内容，换个关键词试试。
+										{searchCurrent ? "当前资料中" : ""}没有找到与“{searchQuery.trim()}”相关的内容，换个关键词试试。
 									</p>
 								)}
 
@@ -1257,7 +1298,7 @@ export function MaterialWorkspace({
 												selection: snippet
 													? {
 															text: snippet,
-															...(target?.line !== undefined ? { lineStart: target.line } : {}),
+															...(target?.line !== undefined ? { lineStart: hit.lineStart } : {}),
 															...(target?.line !== undefined
 																&& typeof hit.lineEnd === "number"
 																&& Number.isSafeInteger(hit.lineEnd)
