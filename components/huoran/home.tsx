@@ -80,6 +80,13 @@ import {
 	classifyHomeFiles,
 	readUploadedHomeMaterial,
 } from "./home-material-import";
+import {
+	WEEKLY_MASTERY_CRITERIA_TEXT,
+	WEEKLY_MASTERY_PANEL_ID,
+	WEEKLY_MASTERY_ZERO_HELP_ID,
+	WeeklyMasteryExplorer,
+	WeeklyMasteryToggle,
+} from "./weekly-mastery-explorer";
 import { useHomeComposerDraft } from "./home-composer-draft";
 import { buildMaterialUrl, SUPPORTED_MATERIAL_LABELS } from "./material-types";
 import {
@@ -1841,6 +1848,20 @@ function BottomStatsSection({
 	const error = learning.status === "error" || (scope === "exam" && Boolean(scopeError));
 	const errorText = scope === "exam" && scopeError ? scopeError : "暂时无法读取学习统计。";
 
+	// 考试态核对明细必须携带当前唯一考试课程；普通态绝不传 courseId。
+	const hasMasteryCount = stats !== null && stats.masteredWeek > 0;
+	const activeExamCourse = scope === "exam" && hasMasteryCount && learning.status === "ready"
+		? selectActiveExam(learning.snapshot)?.course ?? null
+		: null;
+	const masteryCourseId = scope === "exam" ? activeExamCourse?.id ?? null : null;
+	const masteryCourseTitle = scope === "exam" ? activeExamCourse?.title ?? null : null;
+	const showMasteryExplorer = hasMasteryCount && (scope !== "exam" || masteryCourseId !== null);
+	const [masteryOpen, setMasteryOpen] = useState(false);
+
+	useEffect(() => {
+		if (!showMasteryExplorer) setMasteryOpen(false);
+	}, [showMasteryExplorer]);
+
 	const metrics = [
 		{
 			key: "corrected",
@@ -1853,7 +1874,7 @@ function BottomStatsSection({
 			key: "masteredWeek",
 			label: "7 天新增掌握",
 			value: stats ? stats.masteredWeek : "—",
-			hint: "近 7 个自然日内首次达到稳定掌握的知识点数。",
+			hint: `近 7 个自然日内首次达到稳定掌握的知识点数：${WEEKLY_MASTERY_CRITERIA_TEXT}`,
 			testId: "home-stat-mastered-week",
 		},
 		{
@@ -1904,19 +1925,38 @@ function BottomStatsSection({
 					</div>
 					<div className="sm:col-span-7">
 						<dl className="grid grid-cols-2 gap-x-4 gap-y-4">
-							{metrics.map((metric) => (
-								<div key={metric.key}>
-									<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
-										{metric.label}
-									</dt>
-									<dd
-										data-testid={metric.testId}
-										className="lh-tabular mt-1 font-mono text-xl font-semibold text-[var(--text-primary)]"
-									>
-										{metric.value}
-									</dd>
-								</div>
-							))}
+							{metrics.map((metric) => {
+								const isMasteredWeek = metric.key === "masteredWeek";
+								const zeroMasteryHelp = isMasteredWeek && stats !== null && stats.masteredWeek === 0;
+								return (
+									<div key={metric.key}>
+										<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
+											{metric.label}
+										</dt>
+										<div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+											<dd
+												data-testid={metric.testId}
+												aria-describedby={zeroMasteryHelp ? WEEKLY_MASTERY_ZERO_HELP_ID : undefined}
+												className="lh-tabular font-mono text-xl font-semibold text-[var(--text-primary)]"
+											>
+												{metric.value}
+											</dd>
+											{isMasteredWeek && showMasteryExplorer && (
+												<WeeklyMasteryToggle
+													open={masteryOpen}
+													onToggle={() => setMasteryOpen((value) => !value)}
+													controlsId={WEEKLY_MASTERY_PANEL_ID}
+												/>
+											)}
+										</div>
+										{zeroMasteryHelp && (
+											<span id={WEEKLY_MASTERY_ZERO_HELP_ID} className="sr-only">
+												7 天新增掌握为 0：{WEEKLY_MASTERY_CRITERIA_TEXT}
+											</span>
+										)}
+									</div>
+								);
+							})}
 						</dl>
 
 						<dl className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
@@ -1935,6 +1975,17 @@ function BottomStatsSection({
 						</dl>
 					</div>
 				</div>
+
+				{showMasteryExplorer && (
+					<WeeklyMasteryExplorer
+						open={masteryOpen}
+						panelId={WEEKLY_MASTERY_PANEL_ID}
+						scope={scope}
+						courseId={masteryCourseId}
+						courseTitle={masteryCourseTitle}
+						refreshKey={learning.status === "ready" ? learning.snapshot : null}
+					/>
+				)}
 
 				<p
 					id="home-stats-scope-note"

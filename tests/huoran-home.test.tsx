@@ -15,6 +15,7 @@ import {
 	deriveHomeStats,
 	deriveHomeView,
 	describeModelEntry,
+	detectLocalTimeZone,
 	detectNativeSpeechRecognition,
 	detectSpeechSupport,
 	examSimulationHref,
@@ -32,8 +33,17 @@ import {
 	type HomeLearningSnapshot,
 } from "../components/huoran/home-state.ts";
 import { DEMO_LESSON_TITLE } from "../components/huoran/demo-lesson-data.ts";
+import {
+	WEEKLY_MASTERY_API_PATH,
+	buildWeeklyMasteryUrl,
+	describeWeeklyMasteryState,
+	fetchWeeklyMasteryPage,
+	formatWeeklyMasteryTimestamp,
+	parseWeeklyMasteryReport,
+	weeklyMasteryReportMatchesCourse,
+} from "../components/huoran/weekly-mastery-explorer.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
-import { ServerEventsProvider } from "../components/server-events.tsx";
+import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import { AppearanceProvider } from "../components/settings/appearance.tsx";
 import { SidebarProvider } from "../components/sidebar.tsx";
 import {
@@ -268,6 +278,8 @@ interface MountOptions {
 	viewportWidth?: number;
 	catalog?: ModelCatalogResponse;
 	learningResponse?: (url: string) => Promise<Response>;
+	masteryResponse?: (url: string, init?: RequestInit) => Promise<Response> | Response;
+	source?: NotifySource;
 	dashboardResponse?: (url: string) => Promise<Response>;
 	chatCreationResponse?: (url: string, init: RequestInit | undefined, body: unknown) => Promise<Response> | Response;
 	materialUploadResponse?: (file: File | null, init: RequestInit | undefined) => Promise<Response> | Response;
@@ -311,7 +323,7 @@ async function withMountedHome(
 		pushedUrls: string[];
 		chatCreationBodies: unknown[];
 		materialUploads: File[];
-		flush: () => Promise<void>;
+		flush: (delayMs?: number) => Promise<void>;
 		speech: FakeSpeechRecognition[];
 	}) => Promise<void>,
 ) {
@@ -410,6 +422,10 @@ async function withMountedHome(
 			if (url.startsWith("/api/stt/token?probe=1")) {
 				return Response.json({ available: Boolean(options.sttProbeAvailable) });
 			}
+			if (url.startsWith("/api/huoran/learning/mastery")) {
+				if (options.masteryResponse) return options.masteryResponse(url, init);
+				return new Response("Not Found", { status: 404 });
+			}
 			if (url.startsWith("/api/huoran/learning")) {
 				if (options.learningResponse) return options.learningResponse(url);
 				return Response.json(makeSnapshot());
@@ -468,9 +484,9 @@ async function withMountedHome(
 		async prefetch() {},
 	};
 
-	const flush = async () => {
+	const flush = async (delayMs = 15) => {
 		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 15));
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
 		});
 	};
 
@@ -479,7 +495,7 @@ async function withMountedHome(
 			root.render(
 				<AppRouterContext.Provider value={router}>
 					<PathnameContext.Provider value="/">
-						<ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
+						<ServerEventsProvider connect={() => options.source ?? ({ close() {}, onOpen() {}, onEvent() {} })}>
 							<AppearanceProvider initialAppearance={undefined} initialTheme={DEFAULT_THEME}>
 								<SidebarProvider>
 									<InteractionLayersProvider>
@@ -2851,6 +2867,673 @@ describe("HuoranHome three-state UI", () => {
 				assert.ok(fetchedUrls.some((u) => u.startsWith("/api/huoran/dashboard?timeZone=")));
 				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "returning");
 				assert.match(document.body.textContent ?? "", /林同学/);
+			},
+		);
+	});
+});
+
+interface TestMasteryItem {
+	topicId: string;
+	topicTitle: string;
+	courseId: string;
+	courseTitle: string;
+	archived: boolean;
+	stage: string;
+	activeErrors: number;
+	firstMasteredAt: number;
+	independentAt?: number;
+	variantAt?: number;
+	dueAt?: number;
+}
+
+interface TestMasteryReport {
+	date: string;
+	from: string;
+	total: number;
+	nextOffset: number | null;
+	items: TestMasteryItem[];
+}
+
+function makeMasteryItem(overrides: Record<string, unknown> = {}): TestMasteryItem {
+	return {
+		topicId: "topic_1",
+		topicTitle: "条件概率",
+		courseId: "c1",
+		courseTitle: "高等数学",
+		archived: false,
+		stage: "mastered",
+		activeErrors: 0,
+		firstMasteredAt: Date.parse("2026-12-30T03:00:00.000Z"),
+		...overrides,
+	} as TestMasteryItem;
+}
+
+function makeMasteryReport(overrides: Record<string, unknown> = {}): TestMasteryReport {
+	return {
+		date: "2027-01-05",
+		from: "2026-12-30",
+		total: 1,
+		nextOffset: null,
+		items: [makeMasteryItem()],
+		...overrides,
+	} as TestMasteryReport;
+}
+
+function makeReturningMasterySnapshot(masteredWeek: number) {
+	return makeHomeSnapshot({
+		date: "2027-01-05",
+		courses: [{ id: "c1", title: "高等数学", goal: "", minutes: 30, createdAt: 1 }],
+		stats: {
+			masteredToday: 1,
+			masteredWeek,
+			correctedToday: 0,
+			due: 0,
+			openErrors: 0,
+			delayedCorrect: 0,
+			delayedTotal: 0,
+		},
+		openErrorsByCourse: { c1: 0 },
+	});
+}
+
+function createControlledSource(): NotifySource & {
+	push(name: string, payload: unknown): void;
+	open(): void;
+} {
+	const events = new Map<string, Set<(data: string) => void>>();
+	const opens = new Set<() => void>();
+	return {
+		close() {},
+		onOpen(cb) { opens.add(cb); },
+		onEvent(name, cb) {
+			const set = events.get(name) ?? new Set();
+			events.set(name, set);
+			set.add(cb);
+		},
+		push(name, payload) {
+			for (const cb of events.get(name) ?? []) cb(JSON.stringify(payload));
+		},
+		open() {
+			for (const cb of opens) cb();
+		},
+	};
+}
+
+describe("weekly mastery explorer contracts and UI", () => {
+	it("builds scoped endpoint URLs and strictly validates the shared report contract", () => {
+		const ordinary = buildWeeklyMasteryUrl({ timeZone: "Asia/Shanghai", offset: 0, limit: 10 });
+		assert.equal(ordinary, `${WEEKLY_MASTERY_API_PATH}?timeZone=Asia%2FShanghai&offset=0&limit=10`);
+		const scoped = buildWeeklyMasteryUrl({ timeZone: "UTC", courseId: "math/exam 1", offset: 20 });
+		assert.equal(scoped, `${WEEKLY_MASTERY_API_PATH}?timeZone=UTC&courseId=math%2Fexam+1&offset=20&limit=10`);
+
+		const valid = parseWeeklyMasteryReport(makeMasteryReport({
+			items: [
+				makeMasteryItem(),
+				makeMasteryItem({ topicId: "topic_missing", archived: true, stage: "guided", activeErrors: 2 }),
+			],
+		}));
+		assert.ok(valid);
+		assert.equal(valid.items[1]?.independentAt, undefined);
+		assert.equal(valid.items[1]?.variantAt, undefined);
+		assert.equal(valid.items[1]?.dueAt, undefined);
+
+		assert.equal(parseWeeklyMasteryReport(null), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({ date: "2026-02-31" })), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({ total: -1 })), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({ nextOffset: "10" })), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({
+			items: [makeMasteryItem({ stage: "not-a-stage" })],
+		})), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({
+			items: [makeMasteryItem({ independentAt: "2026-12-20" })],
+		})), null);
+		assert.equal(parseWeeklyMasteryReport(makeMasteryReport({ items: [makeMasteryItem({ archived: "no" })] })), null);
+
+		const report = valid;
+		assert.equal(weeklyMasteryReportMatchesCourse(report, "c1"), true);
+		assert.equal(weeklyMasteryReportMatchesCourse(report, null), true);
+		assert.equal(weeklyMasteryReportMatchesCourse(report, "other"), false);
+
+		assert.equal(describeWeeklyMasteryState({ stage: "mastered", activeErrors: 0 }).label, "仍掌握");
+		assert.equal(describeWeeklyMasteryState({ stage: "mastered", activeErrors: 1 }).label, "需要订正");
+		assert.equal(describeWeeklyMasteryState({ stage: "transfer", activeErrors: 0 }).label, "尚未稳定掌握");
+		assert.equal(
+			formatWeeklyMasteryTimestamp(Date.parse("2027-01-05T08:09:00.000Z"), "UTC"),
+			"2027-01-05 08:09",
+		);
+	});
+
+	it("classifies request timeout and external cancellation without fabricating a report", async () => {
+		const pendingFetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+			init?.signal?.addEventListener("abort", () => {
+				reject(new DOMException("aborted", "AbortError"));
+			});
+		})) as typeof fetch;
+		const timedOut = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: pendingFetch,
+			timeoutMs: 15,
+		});
+		assert.equal(timedOut.ok, false);
+		if (!timedOut.ok) assert.equal(timedOut.kind, "timeout");
+
+		const controller = new AbortController();
+		const abortedPromise = fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: pendingFetch,
+			timeoutMs: 500,
+			signal: controller.signal,
+		});
+		controller.abort();
+		const aborted = await abortedPromise;
+		assert.equal(aborted.ok, false);
+		if (!aborted.ok) assert.equal(aborted.kind, "aborted");
+
+		const invalid = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => Response.json({ date: "2027-01-05" })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.equal(invalid.ok, false);
+		if (!invalid.ok) assert.equal(invalid.kind, "invalid");
+	});
+
+	it("zero mastery keeps a space-free explanation and never requests by default", async () => {
+		const masteryRequests: string[] = [];
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(0)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					return Response.json(makeMasteryReport());
+				},
+			},
+			async ({ document, fetchedUrls }) => {
+				assert.equal(document.querySelector("[data-testid=\"home-stat-mastered-week\"]")?.textContent?.trim(), "0");
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-toggle\"]"), null);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+				assert.equal(masteryRequests.length, 0);
+				assert.equal(fetchedUrls.some((url) => url.startsWith("/api/huoran/learning/mastery")), false);
+				const label = [...document.querySelectorAll("[data-testid=\"home-stats-section\"] dt")]
+					.find((node) => node.textContent?.trim() === "7 天新增掌握");
+				assert.match(label?.getAttribute("title") ?? "", /独立答对/);
+				assert.match(label?.getAttribute("title") ?? "", /变式/);
+				assert.match(label?.getAttribute("title") ?? "", /至少 7 天/);
+				const help = document.getElementById("weekly-mastery-zero-help");
+				assert.ok(help);
+				assert.match(help.textContent ?? "", /7 天新增掌握为 0/);
+				assert.match(help.textContent ?? "", /独立答对/);
+				assert.ok(help.className.includes("sr-only"));
+				assert.equal(
+					document.querySelector("[data-testid=\"home-stat-mastered-week\"]")?.getAttribute("aria-describedby"),
+					"weekly-mastery-zero-help",
+				);
+			},
+		);
+	});
+
+	it("expands only on demand, shows evidence/status/archive, and paginates using nextOffset without courseId", async () => {
+		const masteryRequests: string[] = [];
+		const timeZone = detectLocalTimeZone();
+		const masteredItem = makeMasteryItem({
+			topicId: "topic_mastered",
+			topicTitle: "条件概率",
+			courseId: "c1",
+			courseTitle: "高等数学",
+			stage: "mastered",
+			activeErrors: 0,
+			firstMasteredAt: Date.parse("2026-12-30T03:00:00.000Z"),
+			independentAt: Date.parse("2026-12-18T01:00:00.000Z"),
+			variantAt: Date.parse("2026-12-20T02:00:00.000Z"),
+			dueAt: Date.parse("2027-01-12T04:00:00.000Z"),
+		});
+		const fixItem = makeMasteryItem({
+			topicId: "topic_fix",
+			topicTitle: "泰勒展开",
+			courseId: "c2",
+			courseTitle: "线性代数",
+			archived: true,
+			stage: "guided",
+			activeErrors: 2,
+			firstMasteredAt: Date.parse("2026-12-31T05:00:00.000Z"),
+		});
+		const pageOneItems = [
+			masteredItem,
+			fixItem,
+			...Array.from({ length: 8 }, (_, index) => makeMasteryItem({
+				topicId: `topic_fill_${index}`,
+				topicTitle: `填充知识点 ${index + 1}`,
+				stage: "independent",
+				activeErrors: 1,
+			})),
+		];
+		const pageTwoItems = [
+			makeMasteryItem({ topicId: "topic_second", topicTitle: "假设检验", stage: "mastered" }),
+			makeMasteryItem({ topicId: "topic_third", topicTitle: "回归分析", stage: "mastered" }),
+		];
+
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					const offset = new URL(url, "http://localhost").searchParams.get("offset");
+					if (offset === "10") {
+						return Response.json(makeMasteryReport({
+							total: 12,
+							nextOffset: null,
+							items: pageTwoItems,
+						}));
+					}
+					return Response.json(makeMasteryReport({
+						total: 12,
+						nextOffset: 10,
+						items: pageOneItems,
+					}));
+				},
+			},
+			async ({ document, fetchedUrls, flush }) => {
+				assert.equal(document.querySelector("[data-testid=\"home-stat-mastered-week\"]")?.textContent?.trim(), "2");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-toggle\"]"));
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+				assert.equal(masteryRequests.length, 0, "expanding must be user initiated");
+				assert.equal(fetchedUrls.some((url) => url.startsWith("/api/huoran/learning/mastery")), false);
+
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(toggle.getAttribute("aria-expanded"), "true");
+				assert.equal(toggle.getAttribute("aria-controls"), "weekly-mastery-panel");
+				assert.equal(masteryRequests.length, 1);
+				const firstParams = new URL(masteryRequests[0]!, "http://localhost").searchParams;
+				assert.equal(firstParams.get("timeZone"), timeZone);
+				assert.equal(firstParams.has("courseId"), false);
+				assert.equal(firstParams.get("offset"), "0");
+				assert.equal(firstParams.get("limit"), "10");
+
+				const panel = document.querySelector("[data-testid=\"weekly-mastery-panel\"]");
+				assert.ok(panel);
+				assert.match(panel.textContent ?? "", /2026-12-30 至 2027-01-05/);
+				assert.match(panel.textContent ?? "", /全部课程/);
+				assert.match(panel.textContent ?? "", /共 12 个知识点，已显示 10 个/);
+				const masteredNode = document.querySelector("[data-testid=\"weekly-mastery-item-topic_mastered\"]");
+				assert.ok(masteredNode);
+				assert.match(masteredNode.textContent ?? "", /高等数学/);
+				assert.match(masteredNode.textContent ?? "", /仍掌握/);
+				assert.match(masteredNode.textContent ?? "", /独立答对：/);
+				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.independentAt!, timeZone)));
+				assert.match(masteredNode.textContent ?? "", /变式通过：/);
+				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.variantAt!, timeZone)));
+				assert.match(masteredNode.textContent ?? "", /至少 7 天后延迟复习首次通过：/);
+				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.firstMasteredAt, timeZone)));
+				assert.match(masteredNode.textContent ?? "", /下次复习：/);
+				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.dueAt!, timeZone)));
+
+				const fixNode = document.querySelector("[data-testid=\"weekly-mastery-item-topic_fix\"]");
+				assert.ok(fixNode);
+				assert.match(fixNode.textContent ?? "", /线性代数/);
+				assert.match(fixNode.textContent ?? "", /需要订正/);
+				assert.match(fixNode.textContent ?? "", /2 道待订正/);
+				assert.match(fixNode.textContent ?? "", /当前阶段：引导下完成/);
+				assert.match(fixNode.textContent ?? "", /已归档/);
+				assert.equal((fixNode.textContent ?? "").match(/未记录/g)?.length, 3, "missing optional evidence stays honest");
+				assert.equal(panel.querySelector("input, [role=\"checkbox\"], [role=\"radio\"]"), null);
+				assert.doesNotMatch(panel.textContent ?? "", /正确答案|选项/);
+
+				const next = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				assert.ok(next);
+				await act(async () => { next.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 2);
+				const nextParams = new URL(masteryRequests[1]!, "http://localhost").searchParams;
+				assert.equal(nextParams.has("courseId"), false);
+				assert.equal(nextParams.get("offset"), "10");
+				assert.equal(nextParams.get("limit"), "10");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_second\"]"));
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_mastered\"]"));
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-next\"]"), null);
+				assert.match(panel.textContent ?? "", /共 12 个知识点/);
+
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+				assert.equal(toggle.getAttribute("aria-expanded"), "false");
+			},
+		);
+	});
+
+	it("shows request errors with retry and an honest empty state", async () => {
+		const masteryRequests: string[] = [];
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					if (masteryRequests.length === 1) return new Response("Internal Error", { status: 500 });
+					return Response.json(makeMasteryReport({ total: 0, nextOffset: null, items: [] }));
+				},
+			},
+			async ({ document, flush }) => {
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				const error = document.querySelector("[data-testid=\"weekly-mastery-error\"]");
+				assert.ok(error);
+				assert.match(error.textContent ?? "", /500/);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-item-topic_1\"]"), null);
+
+				const retry = document.querySelector("[data-testid=\"weekly-mastery-retry\"]") as HTMLButtonElement;
+				assert.ok(retry);
+				await act(async () => { retry.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 2);
+				assert.equal(new URL(masteryRequests[1]!, "http://localhost").searchParams.get("offset"), "0");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-empty\"]"));
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-empty\"]")?.textContent ?? "",
+					/这 7 天内没有首次达到稳定掌握的知识点/,
+				);
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-panel\"]")?.textContent ?? "",
+					/独立答对/,
+				);
+			},
+		);
+	});
+
+	it("collapse aborts and discards late pages; reopening starts from offset 0 fresh", async () => {
+		const masteryRequests: string[] = [];
+		let resolveMore!: (response: Response) => void;
+		const pendingMore = new Promise<Response>((resolve) => {
+			resolveMore = resolve;
+		});
+		let initialCalls = 0;
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					const offset = new URL(url, "http://localhost").searchParams.get("offset");
+					if (offset === "10") return pendingMore;
+					initialCalls += 1;
+					if (initialCalls === 1) {
+						return Response.json(makeMasteryReport({
+							total: 2,
+							nextOffset: 10,
+							items: [makeMasteryItem({ topicId: "topic_first", topicTitle: "首次掌握" })],
+						}));
+					}
+					return Response.json(makeMasteryReport({
+						total: 1,
+						nextOffset: null,
+						items: [makeMasteryItem({ topicId: "topic_fresh", topicTitle: "重新读取" })],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_first\"]"));
+
+				const next = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				await act(async () => { next.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-next\"]")?.hasAttribute("disabled"));
+
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+
+				await act(async () => {
+					resolveMore(Response.json(makeMasteryReport({
+						total: 2,
+						nextOffset: null,
+						items: [makeMasteryItem({ topicId: "topic_stale", topicTitle: "过期页" })],
+					})));
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				});
+				await flush();
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-panel\"]"), null);
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-item-topic_stale"]'), null);
+
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 3, "reopen reloads page 0");
+				assert.equal(new URL(masteryRequests[2]!, "http://localhost").searchParams.get("offset"), "0");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_fresh\"]"));
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-item-topic_stale"]'), null);
+			},
+		);
+	});
+
+	it("exam scope carries the unique active courseId and rejects wrong-course payloads", async () => {
+		const masteryRequests: string[] = [];
+		const examCourse = { id: "math-exam", title: "高等数学期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const scopedSnapshot = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [examCourse],
+			topics: [{ id: "t1", courseId: "math-exam", title: "分部积分", stage: "mastered", attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: { masteredToday: 1, masteredWeek: 2, correctedToday: 0, due: 1, openErrors: 0, delayedCorrect: 0, delayedTotal: 0 },
+			openErrorsByCourse: { "math-exam": 0 },
+		});
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(scopedSnapshot),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					return Response.json(makeMasteryReport({
+						items: [makeMasteryItem({ topicId: "wrong_topic", topicTitle: "串课知识点", courseId: "other-course" })],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 1);
+				const params = new URL(masteryRequests[0]!, "http://localhost").searchParams;
+				assert.deepEqual(params.getAll("courseId"), ["math-exam"]);
+				const error = document.querySelector("[data-testid=\"weekly-mastery-error\"]");
+				assert.ok(error);
+				assert.match(error.textContent ?? "", /不属于当前考试课程/);
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-item-wrong_topic"]'), null);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-list\"]"), null);
+			},
+		);
+	});
+
+	it("exam course switch, stale responses and reconnect all refresh against the newest snapshot", async () => {
+		const source = createControlledSource();
+		const masteryRequests: string[] = [];
+		const mathCourse = { id: "math-exam", title: "高等数学期末", goal: "", examDate: "2027-01-05", minutes: 30, createdAt: 1 };
+		const physicsCourse = { id: "physics-exam", title: "物理期末", goal: "", examDate: "2027-01-08", minutes: 30, createdAt: 2 };
+		const mathSnapshot = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse],
+			topics: [{ id: "t1", courseId: "math-exam", title: "分部积分", stage: "mastered", attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: { masteredToday: 1, masteredWeek: 2, correctedToday: 0, due: 0, openErrors: 0, delayedCorrect: 0, delayedTotal: 0 },
+			openErrorsByCourse: { "math-exam": 0 },
+		});
+		const globalMathSnapshot = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [mathCourse, physicsCourse],
+			topics: [{ id: "t1", courseId: "math-exam", title: "分部积分", stage: "mastered", attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: { masteredToday: 1, masteredWeek: 2, correctedToday: 0, due: 0, openErrors: 0, delayedCorrect: 0, delayedTotal: 0 },
+			openErrorsByCourse: { "math-exam": 0 },
+		});
+		const physicsSnapshot = makeHomeSnapshot({
+			date: "2026-12-27",
+			courses: [physicsCourse],
+			topics: [{ id: "p1", courseId: "physics-exam", title: "动量守恒", stage: "mastered", attempts: 3, independentCorrect: 3, activeErrors: 0, reason: "", prerequisites: [] }],
+			stats: { masteredToday: 1, masteredWeek: 3, correctedToday: 0, due: 0, openErrors: 0, delayedCorrect: 0, delayedTotal: 0 },
+			openErrorsByCourse: { "physics-exam": 0 },
+		});
+		const physicsNextDaySnapshot = makeHomeSnapshot({
+			...physicsSnapshot,
+			date: "2026-12-28",
+		});
+		let phase: "math" | "physics" | "physics-next" = "math";
+		let resolveMath!: (response: Response) => void;
+		const pendingMath = new Promise<Response>((resolve) => {
+			resolveMath = resolve;
+		});
+
+		await withMountedHome(
+			{
+				dashboard: emptyDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				source,
+				learningResponse: async (url) => {
+					const courseId = new URL(url, "http://localhost").searchParams.get("courseId");
+					if (phase === "math") {
+						return Response.json(courseId === "math-exam" ? mathSnapshot : globalMathSnapshot);
+					}
+					return Response.json(phase === "physics" ? physicsSnapshot : physicsNextDaySnapshot);
+				},
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					const params = new URL(url, "http://localhost").searchParams;
+					const courseId = params.get("courseId");
+					if (courseId === "math-exam") return pendingMath;
+					if (phase === "physics-next") {
+						return Response.json(makeMasteryReport({
+							date: "2026-12-28",
+							from: "2026-12-22",
+							items: [makeMasteryItem({
+								topicId: "physics_next",
+								topicTitle: "牛顿第二定律",
+								courseId: "physics-exam",
+								courseTitle: "物理期末",
+							})],
+						}));
+					}
+					return Response.json(makeMasteryReport({
+						items: [makeMasteryItem({
+							topicId: "physics_topic",
+							topicTitle: "动量守恒",
+							courseId: "physics-exam",
+							courseTitle: "物理期末",
+						})],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				await flush();
+				await flush();
+				assert.equal(document.querySelector("main")?.getAttribute("data-home-mode"), "exam");
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 1);
+				assert.equal(new URL(masteryRequests[0]!, "http://localhost").searchParams.get("courseId"), "math-exam");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-loading\"]"));
+
+				// 考试课程切换到物理：新请求走唯一新 courseId，旧课程迟到响应被丢弃。
+				phase = "physics";
+				await act(async () => { source.push("learning-changed", {}); });
+				await flush(120);
+				await flush();
+				assert.equal(masteryRequests.length, 2);
+				assert.deepEqual(
+					new URL(masteryRequests[1]!, "http://localhost").searchParams.getAll("courseId"),
+					["physics-exam"],
+				);
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-physics_topic\"]"));
+
+				await act(async () => {
+					resolveMath(Response.json(makeMasteryReport({
+						items: [makeMasteryItem({ topicId: "stale_math", topicTitle: "旧课程", courseId: "math-exam", courseTitle: "高等数学期末" })],
+					})));
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				});
+				await flush();
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-item-stale_math"]'), null);
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-physics_topic\"]"));
+
+				// 重连触发父页面刷新并跨本地日：新快照带来新日期，明细重新读取并替换旧列表。
+				phase = "physics-next";
+				await act(async () => { source.open(); });
+				await flush(40);
+				await flush();
+				assert.equal(masteryRequests.length, 3);
+				assert.deepEqual(
+					new URL(masteryRequests[2]!, "http://localhost").searchParams.getAll("courseId"),
+					["physics-exam"],
+				);
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-physics_next\"]"));
+				assert.equal(document.querySelector('[data-testid="weekly-mastery-item-physics_topic"]'), null);
+				assert.match(
+					document.querySelector("[data-testid=\"weekly-mastery-panel\"]")?.textContent ?? "",
+					/2026-12-22 至 2026-12-28/,
+				);
+			},
+		);
+	});
+
+	it("load-more failure keeps current page intact and retries the same nextOffset", async () => {
+		const masteryRequests: string[] = [];
+		let pageTwoCalls = 0;
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					masteryRequests.push(url);
+					const offset = new URL(url, "http://localhost").searchParams.get("offset");
+					if (offset === "10") {
+						pageTwoCalls += 1;
+						if (pageTwoCalls === 1) return new Response("Upstream Timeout", { status: 503 });
+						return Response.json(makeMasteryReport({
+							total: 2,
+							nextOffset: null,
+							items: [makeMasteryItem({ topicId: "topic_page_two", topicTitle: "第二页" })],
+						}));
+					}
+					return Response.json(makeMasteryReport({
+						total: 2,
+						nextOffset: 10,
+						items: [makeMasteryItem({ topicId: "topic_page_one", topicTitle: "第一页" })],
+					}));
+				},
+			},
+			async ({ document, flush }) => {
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				const next = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				await act(async () => { next.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_one\"]"));
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-more-error\"]"));
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_two\"]"), null);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-next\"]"), null);
+
+				const retry = document.querySelector("[data-testid=\"weekly-mastery-more-retry\"]") as HTMLButtonElement;
+				await act(async () => { retry.click(); });
+				await flush();
+				assert.equal(masteryRequests.length, 3);
+				assert.equal(new URL(masteryRequests[2]!, "http://localhost").searchParams.get("offset"), "10");
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_one\"]"));
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_two\"]"));
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-more-error\"]"), null);
 			},
 		);
 	});
