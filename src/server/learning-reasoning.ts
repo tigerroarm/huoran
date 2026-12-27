@@ -3,16 +3,13 @@
  * strong 文字模型一次，按严格 schema 落库到作答 body 的可选 reasoningReview。
  * 网络调用不占 SQLite 事务；结果按最新作答合并，命中已记录结果时不依赖密钥。
  */
-import { randomUUID } from "node:crypto";
-import { normalizeContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
-import { piEngineForSpec } from "../agent/models.ts";
 import type { ReasoningReview } from "../core/learning.ts";
 import { learningFile } from "../store/learning.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 import { withLedger } from "./learning-service.ts";
 import { LearningError } from "./learning-session.ts";
-import { trackLessonUsage } from "./lesson-usage.ts";
+import { lessonModelMessage, requestLessonText } from "./lesson-model.ts";
 import { isPublicDemo } from "./public-demo.ts";
 import { effectiveSettings } from "./stores.ts";
 
@@ -150,35 +147,16 @@ async function requestReview(snapshot: ReviewSnapshot, signal: AbortSignal): Pro
 	if (!strong) throw new LearningError("请先在设置中连接一个文字模型，再检查思路。你的作答已保存。", 503);
 	const data = modelPayload(snapshot);
 	const deadline = AbortSignal.any([signal, AbortSignal.timeout(REVIEW_LIMITS.modelTimeoutMs)]);
-	let response = "";
+	let response: string;
 	try {
-		const engine = piEngineForSpec(strong, false);
-		const usage = trackLessonUsage("reasoning_review", engine.model);
-		try {
-			const stream = engine.streamFn(
-				engine.model,
-				normalizeContext({
-					systemPrompt: reasoningInstruction,
-					messages: [{ role: "user", content: data, timestamp: Date.now() }],
-				}),
-				{ sessionId: "reasoning_review_" + randomUUID(), signal: deadline, maxTokens: 4096 },
-			);
-			for await (const part of stream) {
-				usage.observe(part);
-				if (part.type === "error") throw new Error("review failed");
-				if (part.type === "text_delta") {
-					response += part.delta;
-					if (response.length > REVIEW_LIMITS.maxModelResponseChars) throw new Error("response too large");
-				}
-			}
-			deadline.throwIfAborted();
-		} finally {
-			usage.finish();
-		}
-	} catch {
+		response = await requestLessonText({
+			spec: strong, operation: "reasoning_review", system: reasoningInstruction, data,
+			signal: deadline, timeoutMs: REVIEW_LIMITS.modelTimeoutMs, maxChars: REVIEW_LIMITS.maxModelResponseChars,
+		});
+	} catch (error) {
 		if (signal.aborted) throw cancelledReview();
 		if (deadline.aborted) throw new LearningError("批阅思路超时，请稍后重试。", 502);
-		throw new LearningError("模型未能批阅思路，请检查连接和额度后重试。", 502);
+		throw new LearningError("你的作答已保存，思路尚未批阅。" + lessonModelMessage(error), 502);
 	}
 	return parseReview(response);
 }

@@ -899,7 +899,7 @@ export async function handleChatInput(
 			onError: (error) => {
 				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
 				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
-				console.error(`[chat ${chatId}] turn error:`, error);
+				if (engine.chatError) return engine.chatError(error);
 				return "An error occurred.";
 			},
 			onSettleError: settlementErrorText,

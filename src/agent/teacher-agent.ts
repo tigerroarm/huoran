@@ -283,30 +283,36 @@ function normalizeEmptyLengthResponse(message: AssistantMessage, model: Model<Ap
  * silently. Partial visible text and truncated tool calls pass through
  * untouched (pi-agent-core handles truncated tool calls via error results).
  */
-function guardEmptyLengthStream(streamFn: StreamFunction): StreamFunction {
+function guardEmptyLengthStream({ streamFn, chatError }: PiEngine): StreamFunction {
 	return (model, context, options) => {
-		const source = streamFn(model, context, options);
 		const output = createAssistantMessageEventStream();
+		// 在发送和保存前处理模型错误，保留已生成的正文、用量与原有停止原因。
+		const safeMessage = (message: AssistantMessage) => message.stopReason === "error" && chatError
+			? { ...message, errorMessage: chatError(message.errorMessage) }
+			: message;
 		void (async () => {
 			let terminal = false;
 			try {
+				const source = streamFn(model, context, options);
 				for await (const event of source) {
 					if (event.type === "done") {
 						terminal = true;
-						const normalized = normalizeEmptyLengthResponse(event.message, model);
+						const normalized = normalizeEmptyLengthResponse(safeMessage(event.message), model);
 						output.push(
 							normalized === event.message
 								? event
 								: { type: "error", reason: "error", error: normalized },
 						);
+					} else if (event.type === "error") {
+						terminal = true;
+						output.push({ ...event, error: safeMessage(event.error) });
 					} else {
-						if (event.type === "error") terminal = true;
 						output.push(event);
 					}
 				}
 				if (!terminal) {
 					const final = await source.result();
-					output.end(normalizeEmptyLengthResponse(final, model));
+					output.end(normalizeEmptyLengthResponse(safeMessage(final), model));
 					return;
 				}
 			} catch (err) {
@@ -330,7 +336,9 @@ function guardEmptyLengthStream(streamFn: StreamFunction): StreamFunction {
 								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 							},
 							stopReason: reason,
-							errorMessage: err instanceof Error ? err.message : String(err),
+							errorMessage: chatError
+								? reason === "aborted" ? "已停止生成。" : chatError(err)
+								: err instanceof Error ? err.message : String(err),
 							timestamp: Date.now(),
 						},
 					});
@@ -403,7 +411,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			tools: contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: guardEmptyLengthStream(engine.streamFn),
+		streamFn: guardEmptyLengthStream(engine),
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.

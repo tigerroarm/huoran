@@ -14,9 +14,8 @@
  *   伪装成全文覆盖。
  */
 
-import { normalizeContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
-import { piEngineForSpec, type ResolvedModelSpec } from "../agent/models.ts";
+import type { ResolvedModelSpec } from "../agent/models.ts";
 import { MAX_COURSE_TOPICS } from "../core/course-pack.ts";
 import { tokenizeQuery } from "../core/kb-search.ts";
 import { extractMaterialSections, type LearningMaterialSection } from "./learning-material-parse.ts";
@@ -24,7 +23,7 @@ import type { LearningMaterial } from "./learning-materials.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
 import { effectiveSettings } from "./stores.ts";
 import { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
-import { trackLessonUsage } from "./lesson-usage.ts";
+import { lessonModelMessage, requestLessonText } from "./lesson-model.ts";
 
 export type MaterialOutlineMode = "local" | "model";
 
@@ -100,35 +99,10 @@ function defaultDependencies(): MaterialOutlineDependencies {
 				? { provider: strong.provider, id: strong.id, ...(strong.thinkingLevel ? { thinkingLevel: strong.thinkingLevel } : {}) }
 				: null;
 		},
-		completeStrong: async (spec, systemPrompt, userPayload, signal) => {
-			const engine = piEngineForSpec(spec, false);
-			const usage = trackLessonUsage("material_outline", engine.model);
-			try {
-				const stream = engine.streamFn(
-					engine.model,
-					normalizeContext({
-						systemPrompt,
-						messages: [{ role: "user", content: userPayload, timestamp: Date.now() }],
-					}),
-					{ sessionId: `material_outline_${crypto.randomUUID()}`, signal, maxTokens: 4096 },
-				);
-				let text = "";
-				for await (const event of stream) {
-					usage.observe(event);
-					if (event.type === "text_delta") {
-						text += event.delta;
-						if (text.length > MATERIAL_OUTLINE_LIMITS.maxModelOutputChars) {
-							throw new MaterialOutlineError("模型返回内容过大，请重新生成。", 502);
-						}
-					} else if (event.type === "error") {
-						throw new MaterialOutlineError("模型未能生成课程大纲，请检查连接和额度后重试。", 502);
-					}
-				}
-				return text;
-			} finally {
-				usage.finish();
-			}
-		},
+		completeStrong: (spec, system, data, signal) => requestLessonText({
+			spec, system, data, signal, operation: "material_outline",
+			timeoutMs: MATERIAL_OUTLINE_LIMITS.modelTimeoutMs, maxChars: MATERIAL_OUTLINE_LIMITS.maxModelOutputChars,
+		}),
 	};
 }
 
@@ -1076,7 +1050,7 @@ export async function generateMaterialOutline(
 	} catch (error) {
 		throwIfAborted(signal, timeoutController.signal);
 		if (error instanceof MaterialOutlineError) throw error;
-		throw new MaterialOutlineError("模型未能生成课程大纲，请检查连接和额度后重试。", 502);
+		throw new MaterialOutlineError("课程大纲生成失败。" + lessonModelMessage(error) + "也可先在本机整理大纲。", 502);
 	} finally {
 		clearTimeout(timeout);
 	}

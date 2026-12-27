@@ -1,6 +1,4 @@
 import { createHash, randomInt } from "node:crypto";
-import { normalizeContext } from "@earendil-works/pi-ai";
-import { piEngineForSpec } from "../agent/models.ts";
 import { parseQuestion, type PackQuestion } from "../core/course-pack.ts";
 import { createKbIndex, formatCitation, searchKbIndex } from "../core/kb-search.ts";
 import type { LearningCourse, LearningTopic, MaterialReference } from "../core/learning.ts";
@@ -14,7 +12,7 @@ import { extractMaterialSections } from "./learning-material-parse.ts";
 import { NumericConsistencyError, verifyNumericConsistency } from "./learning-numeric.ts";
 import { LearningError } from "./learning-session.ts";
 import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
-import { trackLessonUsage } from "./lesson-usage.ts";
+import { lessonModelMessage, requestLessonText } from "./lesson-model.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const instruction = [
@@ -339,27 +337,18 @@ export async function generatePracticeQuestion(
 	const recentErrorPattern = errorPattern?.trim();
 	const data = JSON.stringify({ course: course.title, goal: course.goal, topic: topic.title, original,
 		excerpt: source?.excerpt, ...(recentErrorPattern ? { errorPattern: recentErrorPattern } : {}) });
-	const deadline = AbortSignal.any([signal, AbortSignal.timeout(80_000)]);
-	let response = "";
+	const timeoutMs = 80_000;
+	const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+	let response: string;
 	try {
-		const engine = piEngineForSpec(strong, false);
-		const usage = trackLessonUsage("practice_question", engine.model);
-		try {
-			const stream = engine.streamFn(engine.model,
-				normalizeContext({ systemPrompt: instruction, messages: [{ role: "user", content: data, timestamp: Date.now() }] }),
-				{ sessionId: "practice_" + crypto.randomUUID(), signal: deadline, maxTokens: 4096 });
-			for await (const part of stream) {
-				usage.observe(part);
-				if (part.type === "error") throw new Error("generation failed");
-				if (part.type === "text_delta") response += part.delta;
-				if (response.length > 32_000) throw new Error("generation too large");
-			}
-			deadline.throwIfAborted();
-		} finally {
-			usage.finish();
-		}
-	} catch {
-		throw new LearningError(deadline.aborted ? "出题已中止，可以重新生成。" : "模型未能出题，请检查连接和额度后重试。", 502);
+		response = await requestLessonText({
+			spec: strong, operation: "practice_question", system: instruction, data,
+			signal: deadline, timeoutMs, maxChars: 32_000,
+		});
+	} catch (error) {
+		if (signal.aborted) throw new LearningError("出题已中止，可以重新生成。", 502);
+		if (deadline.aborted) throw new LearningError("出题超时，请稍后重试。", 502);
+		throw new LearningError("出题未完成。" + lessonModelMessage(error), 502);
 	}
 	// 异步等待期间材料可能被删除、重新校对或从磁盘改写，必须拒绝旧摘录入库。
 	if (course.sourceId) {
