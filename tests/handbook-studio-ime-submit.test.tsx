@@ -19,6 +19,7 @@ async function withMountedStudio(
 		requests: { url: string; method?: string; body: unknown }[];
 		pushed: string[];
 	}) => Promise<void>,
+	createResponse?: () => Response,
 ) {
 	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });
@@ -46,7 +47,7 @@ async function withMountedStudio(
 					method: init.method,
 					body: JSON.parse(String(init.body)) as unknown,
 				});
-				return Response.json({ handbook: { id: `hb_ime_${requests.length}` } });
+				return createResponse?.() ?? Response.json({ handbook: { id: `hb_ime_${requests.length}` } });
 			}
 			return new Response(null, { status: 404 });
 		},
@@ -134,6 +135,15 @@ async function enterKey(win: TestWindow, target: Element, extra: Record<string, 
 
 const TOPIC = "想学daoshu导数的几何意义";
 
+async function clickCreate(document: Document) {
+	const button = [...document.querySelectorAll("button")].find((item) => /生成目录/.test(item.textContent ?? ""));
+	assert.ok(button);
+	await act(async () => {
+		button.click();
+	});
+}
+
+
 describe("讲义创建的输入法 Enter 守卫", () => {
 	it("IME 组词与确认候选时 Ctrl+Enter 不建讲义且不阻止默认，退出组词后正常创建", async () => {
 		await withMountedStudio(async ({ document, window, flush, requests, pushed }) => {
@@ -185,4 +195,21 @@ describe("讲义创建的输入法 Enter 守卫", () => {
 			assert.deepEqual(pushed, ["/handbooks/hb_ime_1"]);
 		});
 	});
+	it("创建目录返回清晰失败时显示错误、保留输入且不跳转", async () => {
+		await withMountedStudio(async ({ document, window, flush, pushed }) => {
+			const input = document.querySelector<HTMLTextAreaElement>("textarea");
+			assert.ok(input);
+			await setTextarea(window, input, TOPIC);
+			await clickCreate(document);
+			await flush();
+			const text = document.body.textContent ?? "";
+			assert.match(text, /还没有配置可用的文字模型/);
+			assert.equal(input.value, TOPIC, "失败后保留主题输入");
+			assert.deepEqual(pushed, [], "失败不得跳转到不存在的讲义");
+		}, () => Response.json(
+			{ error: "还没有配置可用的文字模型，请先在设置中连接模型后重试。", failure: { code: "model_unconfigured" } },
+			{ status: 503 },
+		));
+	});
+
 });

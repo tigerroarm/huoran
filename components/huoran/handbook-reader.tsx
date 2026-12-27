@@ -147,12 +147,31 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 	const [error, setError] = useState<string | null>(null);
 	const [activeChapter, setActiveChapter] = useState(0);
 	const running = useRef(false);
+	const abortRef = useRef<AbortController | null>(null);
 
 	const total = record.outline.length;
 	const done = record.chapters.length;
 	const ready = done >= total;
 	const progressPct = total > 0 ? Math.round((done / total) * 100) : 0;
 	const skeletonCount = record.chapters.filter((chapter) => chapter.generatedBy === "template").length;
+	const failureMessage = error
+		?? record.failure?.message
+		?? record.error
+		?? (record.status === "failed" ? "讲义生成没有完成，已完成的章节仍可阅读，请重试。" : null);
+	// 生成中/自动续写中隐藏旧失败，重试开始后进度与按钮状态立即回到写作态。
+	const displayError = working || autoContinue ? null : failureMessage;
+	const failedCurrentChapter = !ready && !working && !autoContinue && Boolean(displayError);
+	const statusText = autoContinue
+		? "每章完成后保存"
+		: working
+			? "本章完成后暂停"
+			: record.failure?.code === "cancelled"
+				? "已取消本次生成，已完成章节仍可阅读"
+				: record.status === "failed" || displayError
+					? "上次未完成，已完成章节仍可阅读"
+					: done === 0
+						? "目录已就绪，开始后逐章生成"
+						: "已暂停，已完成章节仍可阅读";
 
 	const rankedMemory = useMemo(
 		() => rankMemoryEntries(memory?.entries ?? [], `${record.topic} ${record.title}`),
@@ -170,8 +189,13 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		running.current = true;
 		setWorking(true);
 		setError(null);
+		const controller = new AbortController();
+		abortRef.current = controller;
 		try {
-			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, { method: "POST" });
+			const response = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
+				method: "POST",
+				signal: controller.signal,
+			});
 			const data = await response.json() as { handbook?: HandbookRecord; added?: boolean; pending?: boolean; error?: string };
 			if (!response.ok || !data.handbook) {
 				setAutoContinue(false);
@@ -181,7 +205,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 			if (data.handbook.status === "failed") {
 				setAutoContinue(false);
 				setRecord(data.handbook);
-				setError(data.handbook.error || "这一章没写出来。可以再试一次。");
+				setError(data.handbook.failure?.message ?? data.handbook.error ?? "这一章没写出来。可以再试一次。");
 				return;
 			}
 			if (data.pending) {
@@ -192,12 +216,34 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 			}
 			setRecord(data.handbook);
 		} catch {
+			if (controller.signal.aborted) {
+				const failure = {
+					code: "cancelled" as const,
+					stage: "chapter" as const,
+					message: "已取消本次生成，已完成的章节仍然保留。",
+					retryable: true,
+					at: new Date().toISOString(),
+				};
+				setAutoContinue(false);
+				setError(failure.message);
+				setRecord((previous) => previous.status === "ready"
+					? previous
+					: { ...previous, status: "failed", failure, error: failure.message });
+				return;
+			}
 			setAutoContinue(false);
 			setError("网络断了，写到一半的内容还在。");
 		} finally {
+			if (abortRef.current === controller) abortRef.current = null;
 			running.current = false;
 			setWorking(false);
 		}
+	};
+
+	const cancelGeneration = () => {
+		setAutoContinue(false);
+		const controller = abortRef.current;
+		if (controller) controller.abort();
 	};
 
 	useEffect(() => {
@@ -232,28 +278,48 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		running.current = true;
 		setWorking(true);
 		setAutoContinue(false);
+		setError(null);
+		const controller = new AbortController();
+		abortRef.current = controller;
 		try {
 			const rewritten = await fetch(`/api/huoran/handbooks/${record.id}/chapters`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({ index }),
+				signal: controller.signal,
 			});
 			if (!rewritten.ok) {
-				setError("没能从这一章重写。已经写好的内容还在。");
+				const failureBody = await rewritten.json().catch(() => null) as { error?: string } | null;
+				setError(failureBody?.error ?? "没能从这一章重写。已经写好的内容还在。");
 				return;
 			}
-			const response = await fetch(`/api/huoran/handbooks/${record.id}`);
+			const response = await fetch(`/api/huoran/handbooks/${record.id}`, { signal: controller.signal });
+			if (!response.ok) {
+				setError("重写已经开始，但没能重新读到这本讲义。");
+				return;
+			}
 			const data = await response.json() as { handbook?: HandbookRecord };
 			if (data.handbook) {
-				setError(null);
 				setRecord(data.handbook);
+				if (data.handbook.status === "failed" || data.handbook.failure) {
+					setAutoContinue(false);
+					setError(data.handbook.failure?.message ?? data.handbook.error ?? "没能从这一章重写。已经写好的内容还在。");
+					return;
+				}
+				setError(null);
 				setAutoContinue(true);
 			} else {
 				setError("重写已经开始，但没能重新读到这本讲义。");
 			}
 		} catch {
+			if (controller.signal.aborted) {
+				setAutoContinue(false);
+				setError("已取消本次生成，已完成的章节仍然保留。");
+				return;
+			}
 			setError("网络断了，已保存的内容还在。");
 		} finally {
+			if (abortRef.current === controller) abortRef.current = null;
 			running.current = false;
 			setWorking(false);
 		}
@@ -315,8 +381,14 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 								{autoContinue ? <PauseIcon /> : <PlayIcon />}
 								{autoContinue ? "暂停写作" : done === 0 ? "开始写作" : "继续写作"}
 							</Button>
+							{(working || autoContinue) && (
+								<Button type="button" variant="outline" size="sm" onClick={cancelGeneration}>
+									<XCircleIcon />
+									取消生成
+								</Button>
+							)}
 							<span role="status" className="text-xs text-[var(--text-secondary)]">
-								{!autoContinue && working ? "本章完成后暂停" : autoContinue ? "每章完成后保存" : done === 0 ? "目录已就绪，开始后逐章生成" : "已暂停，已完成章节仍可阅读"}
+								{statusText}
 							</span>
 						</div>
 					)}
@@ -325,6 +397,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						{record.outline.map((item, index) => {
 							const written = index < done;
 							const generatingThis = index === done && working;
+							const failedThis = !written && index === done && record.status === "failed" && !working;
 							const isActive = activeChapter === index && written;
 							const label = (
 								<>
@@ -350,7 +423,9 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 													? "var(--semantic-mastered)"
 													: generatingThis
 														? "var(--accent-primary)"
-														: "var(--border-strong)",
+														: failedThis
+															? "var(--semantic-stuck)"
+															: "var(--border-strong)",
 										}}
 									/>
 								</>
@@ -429,12 +504,18 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 
 					</header>
 
-					{(error || record.error) && (
+					{displayError && (
 						<div
 							role="alert"
+							data-testid="handbook-failure"
 							className="mt-6 rounded-[10px] border border-[var(--semantic-stuck)]/40 bg-[var(--semantic-stuck-bg)] px-4 py-3 text-[13.5px] text-[var(--text-primary)]"
 						>
-							<p className="text-[var(--semantic-stuck)]">{error || record.error}</p>
+							<p className="text-[var(--semantic-stuck)]">{displayError}</p>
+							{!ready && (
+								<p className="mt-1 text-sm text-[var(--text-secondary)]">
+									第 {done + 1} 章《{record.outline[done]?.title ?? ""}》尚未完成，已完成 {done} / {total} 章仍可阅读。
+								</p>
+							)}
 							{!ready && (
 								<button
 									type="button"
@@ -444,7 +525,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									}}
 									className="mt-2 text-[13px] font-medium text-[var(--accent-primary)] underline underline-offset-4"
 								>
-									再试一次
+									重试本章
 								</button>
 							)}
 						</div>
@@ -534,15 +615,25 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						{!ready && (
 							<section data-print-hidden="true" className="rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-6 py-8">
 								<div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
-									{working || autoContinue ? <Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" /> : <PauseIcon className="size-4 text-[var(--text-muted)]" />}
+									{working || autoContinue
+										? <Loader2Icon className="size-4 animate-spin text-[var(--accent-primary)]" />
+										: failedCurrentChapter
+											? <AlertCircleIcon className="size-4 text-[var(--semantic-stuck)]" />
+											: <PauseIcon className="size-4 text-[var(--text-muted)]" />}
 									{working
 										? `正在撰写第 ${done + 1} 章：${record.outline[done]?.title ?? ""}`
-										: autoContinue ? "准备撰写下一章…" : "尚未生成的章节"}
+										: autoContinue
+											? "准备撰写下一章…"
+											: failedCurrentChapter
+												? `第 ${done + 1} 章尚未完成：${record.outline[done]?.title ?? ""}`
+												: "尚未生成的章节"}
 								</div>
 								<p className="mt-2 text-[13px] text-[var(--text-secondary)]">
 									{working || autoContinue
-										? "每写完一章会自动保存。暂停会在当前章写完后生效。"
-										: "已完成的章节会保留；点击上方写作按钮才会继续生成。"}
+										? "每写完一章会自动保存。暂停会在当前章写完后生效；取消生成会立即中止当前请求。"
+										: failedCurrentChapter
+											? "已完成的章节会保留；点击“重试本章”或“继续写作”会从这一章继续。"
+											: "已完成的章节会保留；点击上方写作按钮才会继续生成。"}
 								</p>
 								{(working || autoContinue) && <div className="mt-5 space-y-2.5">
 									<div className="h-2.5 w-3/4 rounded bg-[var(--border-hairline)]" />

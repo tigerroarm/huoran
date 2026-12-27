@@ -47,6 +47,27 @@ export interface HandbookChapter {
 
 export type HandbookStatus = "outline" | "writing" | "ready" | "failed";
 
+export type HandbookFailureCode =
+	| "model_unconfigured"
+	| "cancelled"
+	| "timeout"
+	| "auth"
+	| "quota"
+	| "rate_limit"
+	| "network"
+	| "stream_error"
+	| "too_large"
+	| "invalid_output"
+	| "provider_error";
+
+export interface HandbookFailure {
+	code: HandbookFailureCode;
+	stage: "outline" | "chapter";
+	message: string;
+	retryable: boolean;
+	at: string;
+}
+
 export interface HandbookRecord {
 	version: typeof HANDBOOK_VERSION;
 	id: string;
@@ -59,7 +80,9 @@ export interface HandbookRecord {
 	createdAt: string;
 	updatedAt: string;
 	model?: string;
+	/** 兼容旧数据与导出；新失败以 failure 为准，内容为安全的用户可读消息。 */
 	error?: string;
+	failure?: HandbookFailure;
 }
 
 export interface HandbookSummary {
