@@ -656,9 +656,9 @@ export function ReviewPracticeCard({
 					{courseTitle && (
 						<span className="text-xs text-[var(--text-muted)]">· {courseTitle}</span>
 					)}
-					{stageLabel && !examMode && (
+					{stageLabel && !examMode && !locked && (
 						<span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-xs text-[var(--text-secondary)]">
-							{stageLabel}
+							此前阶段 · {stageLabel}
 						</span>
 					)}
 				</div>
@@ -675,7 +675,7 @@ export function ReviewPracticeCard({
 				</div>
 			</div>
 
-			{reason && (
+			{reason && (!locked || examMode) && (
 				<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
 					{reason}
 				</p>
