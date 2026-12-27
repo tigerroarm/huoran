@@ -300,6 +300,20 @@ describe("demo-lab data, math/physics consistency, and URL contract", () => {
 		assert.equal(10 / 0.4, 25);
 		assert.equal(Number((6 / 25).toFixed(2)), 0.24);
 
+		// 两道电路题错误选项 D 严禁把 U×I 直接写成 Ω：必须用 W 表示电功率并说明功率与电阻区别。
+		const ohmsOptionD1 = ohmsQuestions[0].options.find((o) => o.id === "d")!;
+		const ohmsOptionD2 = ohmsQuestions[1].options.find((o) => o.id === "d")!;
+		assert.match(ohmsOptionD1.feedback, /U₁\s*×\s*I₁\s*=\s*9\s*V\s*×\s*0\.60\s*A\s*=\s*5\.4\s*W/);
+		assert.match(ohmsOptionD1.feedback, /电功率/);
+		assert.match(ohmsOptionD1.feedback, /不是电阻/);
+		assert.doesNotMatch(ohmsOptionD1.feedback, /R\s*=\s*U[₁1]?\s*[×x*]\s*I[₁1]?/, "不得把 U×I 写成电阻公式");
+		assert.doesNotMatch(ohmsOptionD1.feedback, /5\.4\s*Ω/);
+		assert.match(ohmsOptionD2.feedback, /U₁\s*×\s*I₁\s*=\s*10\s*V\s*×\s*0\.40\s*A\s*=\s*4\.0\s*W/);
+		assert.match(ohmsOptionD2.feedback, /电功率/);
+		assert.match(ohmsOptionD2.feedback, /不是电阻/);
+		assert.doesNotMatch(ohmsOptionD2.feedback, /R\s*=\s*U[₁1]?\s*[×x*]\s*I[₁1]?/, "不得把 U×I 写成电阻公式");
+		assert.doesNotMatch(ohmsOptionD2.feedback, /4\.0\s*Ω/);
+
 		// 二分查找数值核对：与组件内置数组完全不同，并由真实 buildBinarySearchSteps 校验每一步边界。
 		const arr1 = [4, 9, 15, 22, 31, 40, 52];
 		const arr2 = [3, 11, 18, 25, 34, 47];
@@ -329,9 +343,11 @@ describe("demo-lab data, math/physics consistency, and URL contract", () => {
 		assert.match(bsLesson.title, /闭区间/);
 		assert.match(bsLesson.title, /未命中/);
 		assert.match(bsLesson.title, /至少.*一半/);
+		assert.match(bsLesson.lead, /找到返回下标/);
+		assert.match(bsLesson.lead, /未找到返回\s*-1/);
 		assert.match(bsLesson.lead, /56.*可命中/);
 		assert.match(bsLesson.lead, /30.*不存在/);
-		assert.doesNotMatch(bsLesson.lead, /Math\.floor|arr\[3\]|第\s*1\s*步/);
+		assert.doesNotMatch(bsLesson.lead, /Math\.floor|arr\[3\]|第\s*1\s*步|换例检验/);
 
 		const bsQuestions = bsLesson.questions;
 		assert.equal(bsQuestions.length, 2);
@@ -340,9 +356,16 @@ describe("demo-lab data, math/physics consistency, and URL contract", () => {
 			assert.match(q.stem, /下标从 0/);
 			assert.match(q.stem, /闭区间/);
 			assert.match(q.stem, /向下取整/);
+			assert.match(q.stem, /找到返回下标/, "二分题干必须自包含找到返回下标的上下文");
+			assert.match(q.stem, /未找到返回\s*-1/, "二分题干必须自包含未找到返回 -1 的上下文");
 			assert.doesNotMatch(q.stem, /Math\.floor/, "换例题干使用简明教材表述而非 JS API 写法");
 			assert.ok(q.options.some((o) => o.id === q.correctOptionId));
 			assert.equal(q.options.length, 4);
+		}
+
+		// 短课数据面向学生口语，不得混入内部技术文档术语，也不在导语重复题区标题。
+		for (const lesson of Object.values(DEMO_LAB_LESSONS)) {
+			assert.doesNotMatch(lesson.lead, /换例检验|本地变式|自有课程专练|自己试一道/);
 		}
 	});
 
@@ -436,16 +459,21 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 			assert.equal(backLink.getAttribute("href"), "/demo");
 			assert.match(backLink.className, /min-h-11/);
 
-			// 直接复用 OhmsLawExplorer。
+			// 直接复用 OhmsLawExplorer，题区使用学生口语且不含技术文档术语。
 			assert.ok(env.host.querySelector('[data-testid="explorer-widget"][data-preset="ohms-law"]'));
-			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz"]')?.getAttribute("data-question-id"), "ohms-variant-1");
+			const quizSection = env.host.querySelector('[data-testid="demo-lab-quiz"]')!;
+			assert.equal(quizSection.getAttribute("data-question-id"), "ohms-variant-1");
+			assert.match(quizSection.querySelector("h2")?.textContent ?? "", /^自己试一道$/);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-variant"]')?.textContent, "第 1 题");
+			assert.doesNotMatch(env.host.textContent ?? "", /换例检验|本地变式|自有课程专练|12\s*道独立新题/);
+			assert.equal((env.host.textContent ?? "").match(/自己试一道/g)?.length, 1, "题区标题只出现一次，导语不重复提示");
 
 			// 未选前提交按钮禁用且绝不提前显示反馈或答案。
 			const submitBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-submit"]')!;
 			assert.equal(submitBtn.disabled, true);
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]'), null);
 
-			// 故意选错项 B 并提交，验证给出针对 B 错因的反馈并锁定选项。
+			// 故意选错项 B 并提交，验证给出针对 B 错因的反馈、锁定选项，且完整解法放在默认收起的原生 details 中。
 			await env.click("demo-lab-quiz-option-b");
 			assert.equal(env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-submit"]')?.disabled, false);
 			await env.click("demo-lab-quiz-submit");
@@ -456,9 +484,29 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 			assert.match(feedback.textContent ?? "", /25 Ω/);
 			assert.equal(env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-option-a"]')?.disabled, true);
 
-			// 点击「换一组数字重试」切换到第二道不同数字题，不提前显示答案。
+			// 公开模式答错时：完整解法采用原生 <details>/<summary>，默认收起，可点击/键盘展开。
+			const details = feedback.querySelector<HTMLDetailsElement>('[data-testid="demo-lab-quiz-explanation"]');
+			assert.ok(details, "答错时必须提供原生 details 渐进展开完整解法");
+			assert.equal(details.tagName.toLowerCase(), "details");
+			assert.equal(details.hasAttribute("open"), false, "完整解法默认必须收起");
+			const summaryEl = details.querySelector<HTMLElement>('[data-testid="demo-lab-quiz-explanation-toggle"]');
+			assert.ok(summaryEl);
+			assert.equal(summaryEl.tagName.toLowerCase(), "summary");
+			assert.match(summaryEl.className, /min-h-11/);
+			assert.match(summaryEl.textContent ?? "", /查看完整解法/);
+			assert.match(
+				details.querySelector('[data-testid="demo-lab-quiz-explanation-body"]')?.textContent ?? "",
+				/15 V \/ 15 Ω = 1\.00 A/,
+			);
+			// 展开 details 后可阅读完整解法，且再点「再试一题」切到下一题后重新恢复收起。
+			details.setAttribute("open", "");
+			assert.equal(details.hasAttribute("open"), true);
+
+			// 点击「再试一题」切换到第二道不同数字题，不提前显示答案。
+			assert.match(env.host.querySelector('[data-testid="demo-lab-quiz-retry"]')?.textContent ?? "", /再试一题/);
 			await env.click("demo-lab-quiz-retry");
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz"]')?.getAttribute("data-question-id"), "ohms-retry-1");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-variant"]')?.textContent, "再试一题");
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]'), null);
 			assert.equal(env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-submit"]')?.disabled, true);
 
@@ -470,6 +518,7 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 			assert.equal(env.host.querySelector('[data-testid="demo-lab"]')?.getAttribute("data-lesson"), "binary-search");
 			assert.ok(env.host.querySelector('[data-testid="explorer-widget"][data-preset="binary-search"]'));
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz"]')?.getAttribute("data-question-id"), "bs-variant-1");
+			assert.match(env.host.querySelector('[data-testid="demo-lab-quiz-stem"]')?.textContent ?? "", /找到返回下标.*未找到返回\s*-1/);
 			assert.equal(
 				env.host.querySelector('[data-testid="demo-lab-quiz-option-b"]')?.getAttribute("aria-checked"),
 				"false",
@@ -479,13 +528,14 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 			const bsSection = env.host.querySelector('[data-testid="demo-lab-lesson-binary-search"]');
 			assert.equal(env.focusCalls[env.focusCalls.length - 1], bsSection, "切课后应把焦点交给新短课内容容器");
 
-			// 二分查找选对 B 并提交，验证正确反馈与底部切回另一课按钮。
+			// 二分查找选对 B 并提交，验证正确反馈与底部切回另一课按钮；反例：答对时不重复渲染折叠完整解法。
 			await env.click("demo-lab-quiz-option-b");
 			await env.click("demo-lab-quiz-submit");
 			const bsFeedback = env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')!;
 			assert.equal(bsFeedback.getAttribute("data-result"), "correct");
 			assert.match(bsFeedback.textContent ?? "", /判断正确/);
 			assert.match(bsFeedback.textContent ?? "", /\[0, 2\]/);
+			assert.equal(bsFeedback.querySelector('[data-testid="demo-lab-quiz-explanation"]'), null);
 			assert.match(env.host.querySelector('[data-testid="demo-lab-switch-other"]')?.textContent ?? "", /切换到欧姆定律/);
 
 			// 模拟浏览器后退（popstate 回到 ?lesson=ohms-law），验证恢复欧姆定律且保留原未提交选中项、不串二分结果。
@@ -533,13 +583,14 @@ describe("DemoLab interactive UI, URL history, focus, and answer isolation", () 
 		assert.doesNotMatch(publicText, /学习记录保存在本机/);
 		assert.match(publicText, /56（可命中）/);
 
-		// 反例对照：私人模式无 PublicDemoShell 包裹时，DemoLab 保留自身的不存档告知与返回首页入口。
+		// 反例对照：私人模式无 PublicDemoShell 包裹时，DemoLab 保留自身的试玩不计成绩告知与返回首页入口，不重复渲染技术文案。
 		const privateHtml = renderToStaticMarkup(
 			<DemoLab initialLesson="ohms-law" showHeader homeHref="/" />,
 		);
 		assert.match(privateHtml, /data-testid="demo-lab-private-notice"/);
-		assert.match(privateHtml, /本页练习不存档，不计入个人掌握/);
+		assert.match(privateHtml, /试玩不计成绩，不存档/);
 		assert.match(privateHtml, /data-testid="demo-lab-home-link"/);
+		assert.doesNotMatch(privateHtml, /换例检验|本地变式|自有课程专练/);
 	});
 });
 
@@ -629,6 +680,13 @@ describe("DemoLesson entry link and bundle isolation guard", () => {
 		const bsSource = fs.readFileSync(path.join(ROOT, "components/artifacts/binary-search-explorer.tsx"), "utf8");
 		assert.doesNotMatch(bsSource, /^\s*import\s+.*from\s+["']@\/components\/host-markdown["']/m);
 		assert.match(bsSource, /dynamic\(\s*\(\)\s*=>\s*import\(["']@\/components\/host-markdown["']\)/);
+
+		// 验证 continue-calculus 对齐后端 LearningBuiltinPack（仅 type import），且不保留多余重复类型；DemoLab 不在渲染体直接写 ref。
+		const continueSource = fs.readFileSync(path.join(ROOT, "components/huoran/continue-calculus.ts"), "utf8");
+		assert.match(continueSource, /import\s+type\s+\{[^}]*LearningBuiltinPack[^}]*\}\s+from\s+["']@\/src\/core["']/);
+		assert.doesNotMatch(continueSource, /\btype\s+BuiltinContinuePack\b|\btype\s+ContinueBuiltinCourse/);
+		const demoLabSource = fs.readFileSync(path.join(ROOT, "components/huoran/demo-lab.tsx"), "utf8");
+		assert.doesNotMatch(demoLabSource, /^\tactiveLessonRef\.current\s*=\s*activeLesson;/m, "严禁在渲染阶段直接写 ref");
 	});
 });
 
@@ -763,19 +821,30 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 				/>,
 			);
 
-			// 提交前：明确提示试玩答案不计入个人记录，不展示继续练习按钮，零请求。
-			assert.match(env.host.querySelector('[data-testid="demo-lab-private-notice"]')?.textContent ?? "", /本页练习不存档，不计入个人掌握/);
+			// 提交前：顶部只提示一次试玩不计成绩，下方说明提交后可进入初始 12 题课程并记入错题和复习，不展示继续练习按钮，零请求。
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-private-notice"]')?.textContent, "试玩不计成绩，不存档");
 			const preHint = env.host.querySelector('[data-testid="demo-lab-continue-hint"]');
 			assert.ok(preHint);
-			assert.match(preHint.textContent ?? "", /试玩答案不计入个人记录/);
 			assert.match(preHint.textContent ?? "", /欧姆定律/);
+			assert.match(preHint.textContent ?? "", /初始题库 12 题/);
+			assert.match(preHint.textContent ?? "", /错题和复习/);
+			assert.doesNotMatch(preHint.textContent ?? "", /试玩不计成绩|不计入个人记录|12\s*道独立新题|自有课程专练/);
+			assert.equal((env.host.textContent ?? "").match(/试玩不计成绩/g)?.length, 1, "提交前同屏试玩不计成绩只出现一次");
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null);
 			assert.equal(requests.length, 0);
 
-			// 错答提交一次换例检验：即刻解锁「继续练习「欧姆定律」」主按钮，且未点击前零 POST。
-			await env.click("demo-lab-quiz-option-b");
+			// 错答选项 D 提交：验证私人模式同样展示 W 功率辨析与默认收起的原生 details 完整解法，并解锁唯一主按钮，未点击前零 POST。
+			await env.click("demo-lab-quiz-option-d");
 			await env.click("demo-lab-quiz-submit");
-			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')?.getAttribute("data-result"), "incorrect");
+			const privateWrongFeedback = env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')!;
+			assert.equal(privateWrongFeedback.getAttribute("data-result"), "incorrect");
+			assert.match(privateWrongFeedback.textContent ?? "", /5\.4\s*W/);
+			assert.match(privateWrongFeedback.textContent ?? "", /电功率/);
+			assert.doesNotMatch(privateWrongFeedback.textContent ?? "", /5\.4\s*Ω/);
+			const privateDetails = privateWrongFeedback.querySelector<HTMLDetailsElement>('[data-testid="demo-lab-quiz-explanation"]');
+			assert.ok(privateDetails);
+			assert.equal(privateDetails.hasAttribute("open"), false, "私人模式答错后完整解法同样默认收起");
+
 			const ohmsContinueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]');
 			assert.ok(ohmsContinueBtn);
 			assert.equal(ohmsContinueBtn.getAttribute("type"), "button");
@@ -784,11 +853,13 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 			assert.match(ohmsContinueBtn.className, /min-h-11/);
 			const ohmsNote = env.host.querySelector('[data-testid="demo-lab-continue-note"]');
 			assert.ok(ohmsNote);
-			assert.match(ohmsNote.textContent ?? "", /试玩答案不计入个人记录/);
-			assert.match(ohmsNote.textContent ?? "", /12 道独立新题/);
+			assert.match(ohmsNote.textContent ?? "", /错题和复习/);
+			assert.match(ohmsNote.textContent ?? "", /初始题库 12 题/);
+			assert.doesNotMatch(ohmsNote.textContent ?? "", /试玩不计成绩|不计入个人记录|12\s*道独立新题|自有课程专练/);
+			assert.equal((env.host.textContent ?? "").match(/试玩不计成绩/g)?.length, 1, "同屏试玩不计成绩提示只出现一次");
 			assert.equal(requests.length, 0, "未点击继续练习前绝不能提前 POST");
 
-			// 换一组数字重试：仍保留继续练习入口，但降级为 outline 不与「提交答案」竞争主操作。
+			// 点击「再试一题」：仍保留继续练习入口，但降级为 outline 不与「提交答案」竞争主操作。
 			await env.click("demo-lab-quiz-retry");
 			const submitVariant2 = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-quiz-submit"]')!;
 			const retryContinueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
@@ -876,7 +947,7 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 			assert.ok(archivedBox);
 			assert.match(archivedBox.textContent ?? "", /欧姆定律.*已归档/);
 			assert.match(archivedBox.textContent ?? "", /不会自动恢复/);
-			assert.match(archivedBox.textContent ?? "", /试玩答案/);
+			assert.doesNotMatch(archivedBox.textContent ?? "", /自有.*已归档|试玩答案/);
 			assert.match(archivedBox.className, /flex-col/);
 			assert.match(archivedBox.className, /sm:flex-row/);
 
@@ -884,18 +955,38 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 			assert.ok(detailLink);
 			assert.equal(detailLink.getAttribute("href"), "/courses?id=ohms%2Farch-9");
 			assert.equal(detailLink.getAttribute("data-variant"), "default");
+			assert.match(detailLink.textContent ?? "", /去课程详情恢复/);
 			assert.match(detailLink.className, /min-h-11/);
 
-			// 归档态将「去课程详情查看」升为唯一主按钮，原继续练习按钮降为 outline 且仍可点击。
-			const continueBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')!;
-			assert.equal(continueBtn.getAttribute("data-variant"), "outline");
-			assert.equal(continueBtn.disabled, false);
+			// 已归档时必须移除无效的「继续练习」按钮与重复说明，只保留「去课程详情恢复」作为唯一课程行动。
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]'), null, "已归档态不得残留无效的继续练习按钮");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-note"]'), null, "已归档态不得重复渲染常规继续说明");
+			assert.doesNotMatch(env.host.querySelector('[data-testid="demo-lab-quiz"]')?.textContent ?? "", /继续练习「/, "已归档态不得残留继续练习文案");
 			assert.equal(
 				env.host.querySelectorAll('[data-testid="demo-lab-quiz"] [data-variant="default"]').length,
 				1,
 			);
 
-			// 切换到另一课后归档提示立即消失，绝不串到二分查找。
+			// 反例：已归档时点击「再试一题」，归档提示清空且第 2 题选错 D 仍展示 4.0 W 功率辨析与默认收起的完整解法。
+			await env.click("demo-lab-quiz-retry");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-archived"]'), null);
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue"]')?.getAttribute("data-variant"), "outline");
+			await env.click("demo-lab-quiz-option-d");
+			await env.click("demo-lab-quiz-submit");
+			const retryWrongFeedback = env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')!;
+			assert.match(retryWrongFeedback.textContent ?? "", /4\.0\s*W/);
+			assert.doesNotMatch(retryWrongFeedback.textContent ?? "", /4\.0\s*Ω/);
+			assert.equal(
+				retryWrongFeedback.querySelector('[data-testid="demo-lab-quiz-explanation"]')?.hasAttribute("open"),
+				false,
+			);
+
+			// 再次触发归档后切到另一课：归档提示立即消失，绝不串到二分查找。
+			await act(async () => {
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
+				await flushMicrotasks();
+			});
+			assert.ok(env.host.querySelector('[data-testid="demo-lab-continue-archived"]'));
 			await env.click("demo-lab-tab-binary-search");
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-archived"]'), null);
 			assert.equal(env.storageWrites(), 0);
@@ -931,7 +1022,7 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 			await env.click("demo-lab-quiz-option-a"); // 错答提交同样支持继续练习与失败重试
 			await env.click("demo-lab-quiz-submit");
 
-			// 1. 网络失败
+			// 1. 网络失败：失败态只保留错误框内唯一重试按钮（复用 demo-lab-continue testid），无上方重复按钮、无重复说明。
 			await act(async () => {
 				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
 				await flushMicrotasks();
@@ -942,31 +1033,46 @@ describe("continueBuiltinCourse shared helper and DemoLab private continue-cours
 			assert.match(errorBox.textContent ?? "", /网络连接失败.*二分查找/);
 			assert.match(errorBox.className, /flex-col/);
 			assert.match(errorBox.className, /sm:flex-row/);
-			const retryBtn = env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')!;
+			const retryButtons = env.host.querySelectorAll<HTMLButtonElement>('[data-testid="demo-lab-continue"]');
+			assert.equal(retryButtons.length, 1, "失败态全页只允许一个重试/继续按钮");
+			const retryBtn = retryButtons[0]!;
+			assert.ok(errorBox.contains(retryBtn), "唯一 demo-lab-continue 重试按钮必须位于错误反馈区");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-retry"]'), null, "不得同时存在第二套重试按钮");
+			assert.equal(env.host.querySelector('[data-testid="demo-lab-continue-note"]'), null, "失败态不得重复渲染常规继续说明");
 			assert.equal(retryBtn.getAttribute("type"), "button");
+			assert.equal(retryBtn.getAttribute("data-variant"), "default");
+			assert.match(retryBtn.textContent ?? "", /重试/);
 			assert.match(retryBtn.className, /min-h-11/);
+			assert.equal(
+				env.host.querySelectorAll('[data-testid="demo-lab-quiz"] [data-variant="default"]').length,
+				1,
+			);
 			assert.equal(navigated.length, 0);
 			assert.equal(env.host.querySelector('[data-testid="demo-lab-quiz-feedback"]')?.getAttribute("data-result"), "incorrect");
 
-			// 2. 服务端 503
+			// 2. 服务端 503（同时验证同一 tick 连点失败区重试按钮只发一次请求）
 			await act(async () => {
+				retryBtn.click();
 				retryBtn.click();
 				await flushMicrotasks();
 			});
+			assert.equal(attempt, 2, "失败区重试按钮同一 tick 连点不得发出重复 POST");
 			assert.match(env.host.querySelector('[data-testid="demo-lab-continue-error"]')?.textContent ?? "", /本地课程库正忙/);
+			assert.equal(env.host.querySelectorAll('[data-testid="demo-lab-continue"]').length, 1);
 			assert.equal(navigated.length, 0);
 
 			// 3. 残缺 200 回包
 			await act(async () => {
-				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')?.click();
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
 				await flushMicrotasks();
 			});
 			assert.match(env.host.querySelector('[data-testid="demo-lab-continue-error"]')?.textContent ?? "", /二分查找.*不完整/);
+			assert.equal(env.host.querySelectorAll('[data-testid="demo-lab-continue"]').length, 1);
 			assert.equal(navigated.length, 0);
 
 			// 4. 重试成功 -> 跳转并清空错误提示
 			await act(async () => {
-				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue-retry"]')?.click();
+				env.host.querySelector<HTMLButtonElement>('[data-testid="demo-lab-continue"]')?.click();
 				await flushMicrotasks();
 			});
 			assert.deepEqual(navigated, ["/review?course=bs-recovered"]);
