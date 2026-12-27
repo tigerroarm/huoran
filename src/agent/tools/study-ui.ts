@@ -27,7 +27,8 @@ const barItemSchema = Type.Object({
 	])),
 });
 
-const attentionExample = "本实验把固定的四个分数同乘 √d_k，除回 √d_k 后权重不随维度变化。改变 d_k 时只观察未缩放侧的变化。换一组输入则权重可能改变。";
+const attentionExample = "本实验把固定的四个分数同乘 √d_k，除回 √d_k 后权重不随维度变化。这是人为构造。对随机输入，稳定方差不能保证分数分布或权重不变。";
+const secantLimit = "本例 Δt≠0 时差商 Δs/Δt=2+Δt。Δt→0 时，差商的极限是导数 2，斜率误差 |Δt| 的极限是 0。";
 
 const blockSchema = Type.Object({
 	type: Type.Optional(Type.String({
@@ -146,7 +147,8 @@ const EXPLORER_OPERATIONS: Record<StudyUiExplorerPreset, readonly string[]> = {
 const EXPLORER_CONSTRAINTS: Record<StudyUiExplorerPreset, readonly string[]> = {
 	"secant-tangent": [
 		"s(t)=t²，t₀=1，切线斜率 v(1)=2",
-		"割线斜率 Δs/Δt=(s(1+Δt)−s(1))/Δt；Δt→0 时趋近切线斜率 2",
+		"割线斜率 Δs/Δt=(s(1+Δt)−s(1))/Δt。" + secantLimit,
+		"滑块只演示从右侧逼近。导数要求左右差商趋近同一有限值。学生想先试时，仅回答他问的概念，等他描述观察再揭示变化趋势和数值",
 	],
 	"flux-induction": [
 		"Φ(t)=cos(ωt)，感应电动势 E(t)=−dΦ/dt=ω sin(ωt)，ω=1 或 2",
@@ -156,7 +158,8 @@ const EXPLORER_CONSTRAINTS: Record<StudyUiExplorerPreset, readonly string[]> = {
 	"attention-weights": [
 		"注意力权重为 softmax(Q·Kᵀ/√d_k)；不缩放时为 softmax(Q·Kᵀ)",
 		attentionExample,
-		"一般情况下需先说明假设。只有在这里假定各分量独立、零均值、单位方差，才可据此推出点积方差为 d_k。不能用最大权重断定梯度消失",
+		"若 q、k 的所有分量相互独立、零均值、单位方差，则点积方差为 d_k，缩放后方差为 1。相同方差不推出相同分布，也不保证每次的权重相同。不能用最大权重断定梯度消失",
+		"反例：所有分量独立且等概率取 ±1。缩放点积在 d_k=1 时只取 ±1，在 d_k=2 时可取 −√2、0、√2，方差同为 1，分布却不同",
 		"d_k 范围 1..512；使用固定的 4 个 token 示例分数",
 	],
 	"quadratic-parabola": [
@@ -239,7 +242,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"  • 数值大小、权重占比、前后对比 → 用 `bars`（横向比例条）\n" +
 		"- 一般写 2 到 8 个 blocks。学生只想试一下时可只用一个 explorer。一次调用完成一份讲解，正文不重复卡片，不能猜测学生屏幕上的状态。\n" +
 		"explorer 预设真实能力（构造参数以此为准，不能虚构操作）：\n" +
-		"- secant-tangent：拖动 Δt（min/max/step/initial/paramLabel 生效），播放/暂停逼近、快照与重置；s(t)=t²，t₀=1，0.05≤Δt≤1.50 秒。\n" +
+		"- secant-tangent：拖动 Δt（min/max/step/initial/paramLabel 生效），播放/暂停逼近、快照与重置；s(t)=t²，t₀=1，0.05≤Δt≤1.50 秒。" + secantLimit + "学生要求先试时别提前揭示观察结果。\n" +
 		"- flux-induction：拖动时间 t（initial 生效），切换 ω 为 1 或 2、播放或暂停；Φ=cos(ωt)，E=−dΦ/dt。\n" +
 		"- attention-weights：拖动 d_k（仅 initial 生效，1..512），点常见维度、切换是否除以 √d_k。" + attentionExample + "\n" +
 		"- quadratic-parabola：调 a/h/k 滑块与重置；initial 为初始 a（显式 0 保留），默认 a=1、h=0.5、k=-1.5，a=0 时是常数 y=k。\n" +
