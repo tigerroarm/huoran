@@ -33,41 +33,20 @@ function sha256FromDigest(digest: unknown): string | undefined {
 }
 
 /** 只读固定 GitHub API URL：不带 token、不转发调用方请求头、禁重定向并限定总超时。 */
-async function requestGitHubJson(
-	fetcher: typeof fetch,
-	url: string,
-	timeoutMs: number,
-): Promise<GitHubJsonResponse> {
-	const controller = new AbortController();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => {
-			controller.abort();
-			reject(new Error("GitHub API request timed out"));
-		}, timeoutMs);
+async function requestGitHubJson(fetcher: typeof fetch, url: string, signal: AbortSignal): Promise<GitHubJsonResponse> {
+	const response = await fetcher(url, {
+		method: "GET",
+		cache: "no-store",
+		credentials: "omit",
+		redirect: "error",
+		headers: { Accept: "application/vnd.github+json" },
+		signal,
 	});
-	const request = (async (): Promise<GitHubJsonResponse> => {
-		const response = await fetcher(url, {
-			method: "GET",
-			cache: "no-store",
-			credentials: "omit",
-			redirect: "error",
-			headers: { Accept: "application/vnd.github+json" },
-			signal: controller.signal,
-		});
-		if (response.status !== 200) {
-			if (response.body) await response.body.cancel().catch(() => undefined);
-			return { status: response.status };
-		}
-		return { status: 200, body: await response.json() };
-	})();
-	try {
-		// 超时同时通过 Promise.race 兜底：即使 fetch 实现忽略 AbortSignal，
-		// 公开下载页也不能被外网请求永久阻塞。
-		return await Promise.race([request, timeout]);
-	} finally {
-		if (timer !== undefined) clearTimeout(timer);
+	if (response.status !== 200) {
+		if (response.body) await response.body.cancel().catch(() => undefined);
+		return { status: response.status };
 	}
+	return { status: 200, body: await response.json() };
 }
 
 /** 只有公开 releases 清单为空或全部是预发布时，404 才能确认尚未发版。 */
@@ -94,7 +73,7 @@ function validateAssets(
 		if (typeof name !== "string" || name === "" || seen.has(name) || !expectedNames.has(name)) return undefined;
 		seen.add(name);
 		if (state !== "uploaded") return undefined;
-		if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) return undefined;
+		if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
 		const url = officialAssetUrl(tagName, name);
 		// 必须与固定官方地址逐字一致，拒绝其他域名、仓库、tag、路径或查询串。
 		if (downloadUrl !== url) return undefined;
@@ -147,18 +126,30 @@ async function loadPublicDesktopRelease(
 	timeoutMs: number,
 ): Promise<DesktopRelease> {
 	if (typeof fetcher !== "function") return { status: "unavailable" };
-	try {
-		const latest = await requestGitHubJson(fetcher, LATEST_RELEASE_URL, timeoutMs);
-		if (latest.status === 404) {
-			const list = await requestGitHubJson(fetcher, RELEASES_LIST_URL, timeoutMs);
-			if (list.status !== 200) return { status: "unavailable" };
-			return classifyReleaseList(list.body);
+	// 首次查询与 404 后的确认共用一个截止时间，避免网络不佳时等待两个超时周期。
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<DesktopRelease>(resolve => {
+		timer = setTimeout(() => {
+			controller.abort();
+			resolve({ status: "unavailable" });
+		}, timeoutMs);
+	});
+	const read = async (): Promise<DesktopRelease> => {
+		const latest = await requestGitHubJson(fetcher, LATEST_RELEASE_URL, controller.signal);
+		if (latest.status === 404 && !controller.signal.aborted) {
+			const list = await requestGitHubJson(fetcher, RELEASES_LIST_URL, controller.signal);
+			return list.status === 200 ? classifyReleaseList(list.body) : { status: "unavailable" };
 		}
-		if (latest.status !== 200) return { status: "unavailable" };
-		return classifyLatestRelease(latest.body);
+		return latest.status === 200 ? classifyLatestRelease(latest.body) : { status: "unavailable" };
+	};
+	try {
+		return await Promise.race([read(), timeout]);
 	} catch {
-		// 网络错误、超时、重定向与非法 JSON 都只能报不可用，绝不能误报未发布。
+		// 网络错误、限流或非法 JSON 都不能当作「尚未发布」。
 		return { status: "unavailable" };
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
 	}
 }
 

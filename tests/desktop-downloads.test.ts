@@ -191,6 +191,19 @@ test("non-stable or non-formal releases are incomplete, not unpublished", async 
 	}
 });
 
+test("a 404 and the confirmation request share the same deadline", async () => {
+	const signals: Array<AbortSignal | undefined | null> = [];
+	const reader = readerWith(async (_url, init) => {
+		signals.push(init?.signal);
+		if (signals.length === 1) return new Response(null, { status: 404 });
+		return new Promise<Response>(() => {});
+	}, { timeoutMs: 25 });
+	assert.deepEqual(await reader.getPublicDesktopRelease(), { status: "unavailable" });
+	assert.equal(signals.length, 2);
+	assert.equal(signals[0], signals[1]);
+	assert.equal(signals[0]?.aborted, true);
+});
+
 test("request timeout returns unavailable even if fetch ignores AbortSignal", async () => {
 	let signal: AbortSignal | undefined;
 	const fetcher: typeof fetch = async (_input, init) => {
