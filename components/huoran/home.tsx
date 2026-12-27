@@ -1343,12 +1343,13 @@ export function HuoranHome({
 												className="-mx-2 flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150 hover:bg-[var(--bg-hover)]"
 											>
 												<div className="min-w-0 flex-1">
-													<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">
-														{item.title}
-													</p>
+													<div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+														<p className="truncate font-ui text-sm font-medium text-[var(--text-primary)]">{item.title}</p>
+														<TaskCourseName learning={learning} topicId={item.id} />
+													</div>
 													<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">
 														{LEARNING_STAGE_LABEL[item.stage]}
-														{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : item.reason ? ` · ${item.reason}` : " · 已到期"}
+														{item.activeErrors > 0 ? ` · ${item.activeErrors} 道待纠错` : " · 到期复习"}
 													</p>
 												</div>
 												<ArrowRightIcon className="size-4 shrink-0 text-[var(--text-muted)]" />
@@ -1696,6 +1697,15 @@ function PlanCard({
 	);
 }
 
+/** 跨课程计划中的同名知识点只靠标题无法区分，单门课程不重复标注。 */
+function TaskCourseName({ learning, topicId }: { learning: LearningFetchState; topicId: string }) {
+	if (learning.status !== "ready" || learning.snapshot.courses.length < 2) return null;
+	const { topics, courses } = learning.snapshot;
+	const courseId = topics.find(topic => topic.id === topicId)?.courseId;
+	const title = courses.find(course => course.id === courseId)?.title;
+	return title ? <span title={title} className="min-w-0 truncate font-ui text-xs text-[var(--text-muted)]">{title}</span> : null;
+}
+
 function PlanTaskList({
 	learning,
 	tasks,
@@ -1745,10 +1755,11 @@ function PlanTaskList({
 			{/* 首个任务：标题、原因、估时与唯一主按钮；其余任务只作为后续列表，同一知识点不重复 */}
 			<div data-testid="home-plan-next" className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 				<div className="min-w-0 flex-1">
-					<p className="font-ui text-xs text-[var(--text-muted)]">
-						下一项 · {STUDY_TASK_KIND_LABEL[next.kind]}
-					</p>
-					<p className="mt-1 font-ui text-xl font-semibold text-[var(--text-primary)] text-balance">
+					<div className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-ui text-xs text-[var(--text-muted)]">
+						<span>下一项 · {STUDY_TASK_KIND_LABEL[next.kind]}</span>
+						<TaskCourseName learning={learning} topicId={next.topicId} />
+					</div>
+					<p className="mt-1 font-ui text-xl font-semibold break-words text-[var(--text-primary)] text-balance">
 						{next.title}
 					</p>
 					{next.reason && (
@@ -1779,6 +1790,7 @@ function PlanTaskList({
 									<span className="rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 font-ui text-xs text-[var(--text-secondary)]">
 										{STUDY_TASK_KIND_LABEL[task.kind]}
 									</span>
+									<TaskCourseName learning={learning} topicId={task.topicId} />
 								</div>
 								{task.reason && (
 									<p className="mt-0.5 truncate font-ui text-xs text-[var(--text-muted)]">

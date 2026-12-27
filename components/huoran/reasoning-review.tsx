@@ -122,6 +122,8 @@ export interface ReasoningReviewProps {
 	className?: string;
 	/** 批阅成功（含已有快照）时回传判定，供外层对分歧项改用中性展示。 */
 	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
+	/** 只在本次请求成功时回写完整评语，重显已有快照时不触发。 */
+	onReviewed?: (attemptId: string, review: ReasoningReviewResult) => void;
 	/** 外层同一题上下文已展示 reference 判定和说明时传 true，避免重复。 */
 	hideReferenceSummary?: boolean;
 }
@@ -136,6 +138,7 @@ export function ReasoningReview({
 	fetchImpl,
 	className,
 	onJudgment,
+	onReviewed,
 	hideReferenceSummary = false,
 }: ReasoningReviewProps) {
 	const attemptId = typeof attempt.id === "string" ? attempt.id : "";
@@ -150,6 +153,7 @@ export function ReasoningReview({
 			fetchImpl={fetchImpl}
 			className={className}
 			onJudgment={onJudgment}
+			onReviewed={onReviewed}
 			hideReferenceSummary={hideReferenceSummary}
 		/>
 	);
@@ -163,13 +167,15 @@ function ReasoningReviewBody({
 	fetchImpl,
 	className,
 	onJudgment,
+	onReviewed,
 	hideReferenceSummary,
 }: {
 	attemptId: string;
 	rawReview: unknown;
 	fetchImpl?: typeof fetch;
 	className?: string;
-	onJudgment?: (attemptId: string, judgment: ReasoningReviewJudgment) => void;
+	onJudgment?: ReasoningReviewProps["onJudgment"];
+	onReviewed?: ReasoningReviewProps["onReviewed"];
 	hideReferenceSummary: boolean;
 }) {
 	const propReview = useMemo(() => parseReasoningReview(rawReview), [rawReview]);
@@ -251,6 +257,7 @@ function ReasoningReviewBody({
 			setResult(data.review);
 			setPhase("done");
 			onJudgmentRef.current?.(attemptId, data.review.judgment);
+			onReviewed?.(attemptId, data.review);
 		} catch (error) {
 			if (seq !== seqRef.current) return;
 			inFlightRef.current = false;
