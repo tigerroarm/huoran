@@ -609,14 +609,34 @@ describe("attention-variance experiment pure math and guess feedback", () => {
 		const feedbacks = ATTENTION_VARIANCE_GUESS_OPTIONS.map((option) => getAttentionVarianceGuessFeedback(option.id));
 		assert.equal(new Set(feedbacks.map((item) => `${item.title}|${item.detail}`)).size, 3);
 		for (const item of feedbacks) {
-			assert.match(`${item.title}${item.detail}`, /抵消/);
+			const text = `${item.title} ${item.detail}`;
+			assert.match(text, /抵消/);
 			assert.match(item.detail, /概率/);
-			assert.match(`${item.title}${item.detail}`, /2\/4 = 1\/2/);
+			assert.match(text, /2\/4 = 1\/2/);
+			assert.match(item.detail, /均值同为 0、方差同为 1/);
+			assert.match(item.detail, /但取值不同：1 维取 ±1，2 维取 −√2、0、√2/);
 			assert.match(item.detail, /相同方差不代表相同分布/);
+			assert.doesNotMatch(text, /2 维还取/);
+			assert.ok(text.length <= 150, `反馈应简短易懂，当前 ${text.length} 字`);
 		}
-		assert.equal(getAttentionVarianceGuessFeedback(ATTENTION_VARIANCE_ANSWER).tone, "mastered");
-		assert.equal(getAttentionVarianceGuessFeedback("zero").tone, "stuck");
-		assert.equal(getAttentionVarianceGuessFeedback("quarter").tone, "stuck");
+
+		const zero = getAttentionVarianceGuessFeedback("zero");
+		assert.equal(zero.tone, "stuck");
+		assert.match(zero.title, /两个乘积可以抵消/);
+		assert.match(zero.detail, /单个乘积不会为 0/);
+		assert.match(zero.detail, /相加为 0/);
+		assert.doesNotMatch(`${zero.title}${zero.detail}`, /不是不可能|并非不可能/);
+
+		const quarter = getAttentionVarianceGuessFeedback("quarter");
+		assert.equal(quarter.tone, "stuck");
+		assert.match(quarter.title, /少算了一种顺序/);
+		assert.match(quarter.detail, /两种相反顺序/);
+		assert.match(quarter.detail, /不是 1\/4/);
+
+		const half = getAttentionVarianceGuessFeedback(ATTENTION_VARIANCE_ANSWER);
+		assert.equal(half.tone, "mastered");
+		assert.match(half.title, /两种顺序都会抵消/);
+		assert.match(half.detail, /顺序相反/);
 	});
 });
 
@@ -644,7 +664,31 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			const panel = mounted.host.querySelector<HTMLElement>('[data-testid="attention-variance-panel"]');
 			assert.ok(panel);
 			assert.equal(expandedToggle.getAttribute("aria-controls"), panel.id);
-			assert.match(mounted.text("attention-variance-guess-prompt"), /二维时恰好为 0 的概率？/);
+			assert.equal(
+				mounted.text("attention-variance-guess-prompt"),
+				"先猜：二维时 S₂ 恰好为 0 的概率？",
+			);
+			const intro = mounted.text("attention-variance-intro");
+			assert.match(intro, /此实验独立于上方四词元注意力图/);
+			assert.match(intro, /研究随机向量 q、k 和随机变量 Sd/);
+			assert.match(intro, /q、k 的所有分量相互独立，等概率取 ±1/);
+			assert.match(intro, /q·k 是各分量乘积之和/);
+			assert.match(intro, /再除以 √d，得到缩放后的点积 Sd/);
+			assert.doesNotMatch(intro, /q_i|k_i|S_d|把和.*等同/);
+			const formula = panel.querySelector<HTMLElement>('[data-testid="attention-variance-formula"]');
+			assert.ok(formula, "missing variance formula block");
+			const formulaLines = [...formula.children] as HTMLElement[];
+			assert.equal(formulaLines.length, 2);
+			for (const line of formulaLines) {
+				assert.ok(
+					line.className.split(/\s+/).includes("whitespace-nowrap"),
+					"公式应独立短行且不得在斜杠处换行",
+				);
+			}
+			assert.equal(formulaLines[0]!.textContent?.replace(/\s+/g, " ").trim(), "q·k = Σ qi ki");
+			assert.equal(formulaLines[1]!.textContent?.replace(/\s+/g, " ").trim(), "Sd = (q·k) / √d");
+			assert.equal(formula.querySelectorAll("sub").length, 3, "公式应使用下标而非下划线");
+			assert.doesNotMatch(formula.textContent ?? "", /_/);
 			assert.equal(mounted.button("attention-variance-option-zero").textContent?.trim(), "0");
 			assert.equal(mounted.button("attention-variance-option-quarter").textContent?.trim(), "1/4");
 			assert.equal(mounted.button("attention-variance-option-half").textContent?.trim(), "1/2");
@@ -661,7 +705,11 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			// 1 维概率质量：±1 各 1/2，均值 0、方差 1；所有比例条高度与分数可读。
 			assert.equal(mounted.button("attention-variance-dim-1").getAttribute("aria-pressed"), "true");
 			assert.equal(mounted.button("attention-variance-dim-2").getAttribute("aria-pressed"), "false");
-			assert.equal(mounted.text("attention-variance-chart-meta"), "d = 1 · 2 个等可能结果");
+			assert.equal(
+				mounted.text("attention-variance-chart-meta"),
+				"d = 1 · 2 种等可能的乘积符号组合，只有 2 种可能的和",
+			);
+			assert.doesNotMatch(mounted.text("attention-variance-chart-meta"), /个等可能结果/);
 			assert.equal(mounted.text("attention-variance-mean"), "0");
 			assert.equal(mounted.text("attention-variance-variance"), "1");
 			let bars = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid^="attention-variance-bar-"]')];
@@ -676,7 +724,10 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			// 主动切到 2 维观察：−√2、0、√2 对应 1/4、1/2、1/4，未提交仍不标记答案（允许操作观察）。
 			await mounted.click("attention-variance-dim-2");
 			assert.equal(mounted.button("attention-variance-dim-2").getAttribute("aria-pressed"), "true");
-			assert.equal(mounted.text("attention-variance-chart-meta"), "d = 2 · 4 个等可能结果");
+			assert.equal(
+				mounted.text("attention-variance-chart-meta"),
+				"d = 2 · 4 种等可能的乘积符号组合，只有 3 种可能的和",
+			);
 			assert.equal(mounted.text("attention-variance-mean"), "0");
 			assert.equal(mounted.text("attention-variance-variance"), "1");
 			bars = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid^="attention-variance-bar-"]')];
@@ -706,9 +757,13 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			await mounted.click("attention-variance-submit");
 			const feedbackZero = mounted.text("attention-variance-feedback");
 			assert.match(feedbackZero, /不是 0/);
-			assert.match(feedbackZero, /抵消/);
+			assert.match(feedbackZero, /两个乘积可以抵消/);
+			assert.match(feedbackZero, /单个乘积不会为 0/);
 			assert.match(feedbackZero, /2\/4 = 1\/2/);
+			assert.match(feedbackZero, /均值同为 0、方差同为 1/);
+			assert.match(feedbackZero, /但取值不同/);
 			assert.match(feedbackZero, /相同方差不代表相同分布/);
+			assert.doesNotMatch(feedbackZero, /不是不可能|并非不可能|2 维还取/);
 			assert.match(mounted.button("attention-variance-option-half").className, /semantic-mastered/);
 			assert.match(mounted.button("attention-variance-option-zero").className, /semantic-stuck/);
 			assert.equal(mounted.button("attention-variance-option-quarter").disabled, true);
@@ -723,15 +778,21 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			await mounted.click("attention-variance-submit");
 			const feedbackQuarter = mounted.text("attention-variance-feedback");
 			assert.match(feedbackQuarter, /不是 1\/4/);
+			assert.match(feedbackQuarter, /少算了一种顺序/);
+			assert.match(feedbackQuarter, /两种相反顺序/);
 			assert.match(feedbackQuarter, /抵消/);
 			assert.match(feedbackQuarter, /相同方差不代表相同分布/);
+			assert.doesNotMatch(feedbackQuarter, /2 维还取/);
 
 			await mounted.click("attention-variance-reset");
 			await mounted.click("attention-variance-option-half");
 			await mounted.click("attention-variance-submit");
 			const feedbackHalf = mounted.text("attention-variance-feedback");
 			assert.match(feedbackHalf, /答对了/);
+			assert.match(feedbackHalf, /两种顺序都会抵消/);
+			assert.match(feedbackHalf, /顺序相反/);
 			assert.match(feedbackHalf, /1\/2/);
+			assert.match(feedbackHalf, /但取值不同/);
 			assert.match(feedbackHalf, /相同方差不代表相同分布/);
 			assert.match(mounted.button("attention-variance-option-half").className, /semantic-mastered/);
 			assert.equal(new Set([feedbackZero, feedbackQuarter, feedbackHalf]).size, 3);
@@ -744,6 +805,9 @@ describe("attention-variance experiment interaction, accessibility, and 320px la
 			const dimensions = mounted.host.querySelector('[data-testid="attention-variance-dimensions"]');
 			assert.ok(dimensions);
 			assert.match(dimensions.className, /\bgrid-cols-2\b/);
+			const chartMeta = mounted.host.querySelector('[data-testid="attention-variance-chart-meta"]');
+			assert.ok(chartMeta);
+			assert.ok(chartMeta.className.split(/\s+/).includes("min-w-0"), "图表元信息应可收缩换行避免窄屏溢出");
 			assert.equal(mounted.fetchCalls(), 0);
 
 			// 再次点击收起，恢复默认不抢主内容状态。

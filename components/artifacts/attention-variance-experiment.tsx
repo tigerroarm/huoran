@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { MetricCell } from "@/components/artifacts/explorer-primitives";
 import { cn } from "@/lib/utils";
 
-// 移动端保持 44px 触控高度，桌面端收敛为 36px。
+// 窄屏保持 44px 触控目标。
 const TOUCH = "min-h-11 sm:min-h-9";
 
 export const ATTENTION_VARIANCE_DIMENSIONS = [1, 2] as const;
@@ -42,7 +42,7 @@ export interface AttentionVarianceGuessFeedback {
 	detail: string;
 }
 
-/** 由 q_i、k_i 独立等概率取 ±1 直接枚举 q·k = Σ q_i k_i 的等可能结果，避免手写分布漂移。 */
+// 直接枚举 2^d 种等可能的乘积符号组合，避免手写分布漂移。
 export function computeAttentionVarianceDistribution(dimension: AttentionVarianceDimension): AttentionVarianceDistribution {
 	const dim: AttentionVarianceDimension = dimension === 2 ? 2 : 1;
 	const sampleCount = 2 ** dim;
@@ -107,28 +107,27 @@ function formatMetric(value: number): string {
 }
 
 const SAME_VARIANCE_CONCLUSION =
-	"1 维和 2 维的均值同为 0、方差同为 1，但 1 维只取 ±1，2 维还取 −√2、0、√2：相同方差不代表相同分布。";
+	"1 维和 2 维的均值同为 0、方差同为 1，但取值不同：1 维取 ±1，2 维取 −√2、0、√2。相同方差不代表相同分布。";
 
-/** 三项选择各自给出不同反馈，但都显式点出抵消、概率与相同方差不代表相同分布。 */
 export function getAttentionVarianceGuessFeedback(choice: AttentionVarianceGuessId): AttentionVarianceGuessFeedback {
 	if (choice === "half") {
 		return {
 			tone: "mastered",
-			title: "答对了：恰好两对结果抵消。",
-			detail: `四个等可能的乘积对中，(+1, −1) 与 (−1, +1) 两对都抵消，概率 P(S₂ = 0) = 2/4 = 1/2。${SAME_VARIANCE_CONCLUSION}`,
+			title: "答对了：两种顺序都会抵消。",
+			detail: `(+1, −1) 与 (−1, +1) 顺序相反，都会让和为 0，所以概率 P(S₂ = 0) = 2/4 = 1/2。${SAME_VARIANCE_CONCLUSION}`,
 		};
 	}
 	if (choice === "zero") {
 		return {
 			tone: "stuck",
-			title: "不对：抵消会发生，但不是不可能。",
-			detail: `四个等可能的乘积对中，(+1, −1) 与 (−1, +1) 两对都抵消，概率 P(S₂ = 0) = 2/4 = 1/2，不是 0。${SAME_VARIANCE_CONCLUSION}`,
+			title: "不对：两个乘积可以抵消。",
+			detail: `单个乘积不会为 0；但 (+1, −1) 与 (−1, +1) 相加为 0，所以概率 P(S₂ = 0) = 2/4 = 1/2，不是 0。${SAME_VARIANCE_CONCLUSION}`,
 		};
 	}
 	return {
 		tone: "stuck",
-		title: "不对：抵消有两对，不是一对。",
-		detail: `四个等可能的乘积对中，(+1, −1) 与 (−1, +1) 两对都抵消，概率 P(S₂ = 0) = 2/4 = 1/2，不是 1/4。${SAME_VARIANCE_CONCLUSION}`,
+		title: "不对：少算了一种顺序。",
+		detail: `(+1, −1) 与 (−1, +1) 是两种相反顺序，都会抵消，所以概率 P(S₂ = 0) = 2/4 = 1/2，不是 1/4。${SAME_VARIANCE_CONCLUSION}`,
 	};
 }
 
@@ -144,10 +143,10 @@ function plotSummary(distribution: AttentionVarianceDistribution): string {
 	return `d = ${distribution.dimension} 时 S_d 的概率质量：${values}；均值 ${formatMetric(distribution.mean)}，方差 ${formatMetric(distribution.variance)}。`;
 }
 
-/**
- * 附在 attention-weights 预设末尾的独立小实验：
- * 用 q_i、k_i 独立等概率取 ±1 的构造对比 1 维/2 维分布，先猜后验，不写学习记录、不联网。
- */
+function chartMetaLabel(distribution: AttentionVarianceDistribution): string {
+	return `d = ${distribution.dimension} · ${distribution.sampleCount} 种等可能的乘积符号组合，只有 ${distribution.outcomes.length} 种可能的和`;
+}
+
 export function AttentionVarianceExperiment() {
 	const panelId = useId();
 	const [open, setOpen] = useState(false);
@@ -199,17 +198,28 @@ export function AttentionVarianceExperiment() {
 					data-testid="attention-variance-panel"
 					className="space-y-3 border-t border-[var(--border-hairline)] p-3.5"
 				>
-					<p className="text-xs leading-5 text-[var(--text-secondary)]">
-						令 q_i、k_i 相互独立且等概率取 ±1，则每个分量乘积 q_i k_i 也独立等概率取 ±1，点积 q·k 是它们的和：
-						<span className="font-mono text-[var(--text-primary)] lh-tabular"> S_d = (q·k) / √d</span>。
-					</p>
+					<div className="space-y-2">
+						<p
+							data-testid="attention-variance-intro"
+							className="text-xs leading-5 text-[var(--text-secondary)]"
+						>
+							此实验独立于上方四词元注意力图：下面研究随机向量 q、k 和随机变量 S<sub>d</sub>。q、k 的所有分量相互独立，等概率取 ±1。q·k 是各分量乘积之和；再除以 √d，得到缩放后的点积 S<sub>d</sub>：
+						</p>
+						<div
+							data-testid="attention-variance-formula"
+							className="space-y-1 font-mono text-xs leading-5 text-[var(--text-primary)] lh-tabular"
+						>
+							<div className="whitespace-nowrap">q·k = Σ q<sub>i</sub> k<sub>i</sub></div>
+							<div className="whitespace-nowrap">S<sub>d</sub> = (q·k) / √d</div>
+						</div>
+					</div>
 
 					<div className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3">
 						<p
 							data-testid="attention-variance-guess-prompt"
 							className="text-sm font-medium leading-6 text-[var(--text-primary)]"
 						>
-							先猜：二维时恰好为 0 的概率？
+							先猜：二维时 S₂ 恰好为 0 的概率？
 						</p>
 						<div
 							role="group"
@@ -305,14 +315,16 @@ export function AttentionVarianceExperiment() {
 						</div>
 					</div>
 
-					<div className="@container space-y-2.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3">
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-xs font-medium text-[var(--text-secondary)]">概率质量 P(S_d = x)</span>
+					<div className="@container space-y-3">
+						<div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+							<span className="text-xs font-medium text-[var(--text-secondary)]">
+								概率质量 P(S<sub>d</sub> = x)
+							</span>
 							<span
 								data-testid="attention-variance-chart-meta"
-								className="font-mono text-xs text-[var(--text-muted)] lh-tabular"
+								className="min-w-0 break-words font-mono text-xs leading-5 text-[var(--text-muted)] lh-tabular"
 							>
-								d = {distribution.dimension} · {distribution.sampleCount} 个等可能结果
+								{chartMetaLabel(distribution)}
 							</span>
 						</div>
 
