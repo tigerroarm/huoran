@@ -39,14 +39,16 @@ function withStore(t: { after(fn: () => void): void }) {
 	return { store, run };
 }
 
-test("内容键规范换行、全半角中文标点与横向空白，选项顺序无关但保留数学/代码/数量/大小写与判分差异", () => {
+test("内容键规范换行、全半角中英文标点与横向空白，选项顺序与参考答案无关但保留数学/代码/数量/大小写与标点语义", () => {
 	const base = question("计算 2×3=？", ["5", "6"], 1);
 	const normalized = question("  计算　2×3＝？  ", ["6", "5"], 0);
 	assert.equal(normalizeLearningText("计算， 2×3=？\r\n"), "计算, 2×3=?");
 	assert.equal(questionEvidenceKey(base), questionEvidenceKey(normalized));
 	assert.equal(questionEvidenceKey(base), questionEvidenceKey(question("计算 2×3=？", ["5", "6"], 1)));
-	// 同题干但正确选项不同属于歧义题，不合并证据。
-	assert.notEqual(questionEvidenceKey(base), questionEvidenceKey(question("计算 2×3=？", ["5", "6"], 0)));
+	// 题干和选项集合相同即同一证据；参考答案不同不产生新题，也不应算变式。
+	assert.equal(questionEvidenceKey(base), questionEvidenceKey(question("计算 2×3=？", ["5", "6"], 0)));
+	assert.equal(questionEvidenceKey(base), questionEvidenceKey(question("计算 2×3=？", ["6", "5"], 1)));
+	assert.notEqual(questionEvidenceKey(base), questionEvidenceKey(question("计算 2×3=？", ["5", "7"], 1)), "选项集合不同不能算同证据");
 	for (const different of [
 		base.prompt.replace("2×3", "2x3"),
 		base.prompt.replace("2×3", "2×3.0"),
@@ -60,12 +62,29 @@ test("内容键规范换行、全半角中文标点与横向空白，选项顺�
 	const code = "判断输出：\nif x:\n    y = 1\nz = 2";
 	assert.equal(questionEvidenceKey(question(code, ["1", "2"], 0)),
 		questionEvidenceKey(question("判断输出:\r\nif x:\r\n    y = 1\r\nz = 2  ", ["1", "2"], 0)));
+	// tab 缩进与 4 空格等义，但 0、2、4 空格之间的缩进差异必须保留。
+	assert.equal(questionEvidenceKey(question(code, ["1", "2"], 0)),
+		questionEvidenceKey(question("判断输出：\nif x:\n\ty = 1\nz = 2", ["1", "2"], 0)), "行首 tab 与 4 空格等义");
 	assert.notEqual(questionEvidenceKey(question(code, ["1", "2"], 0)),
-		questionEvidenceKey(question("判断输出：\nif x:\n  y = 1\nz = 2", ["1", "2"], 0)), "代码缩进不能折叠");
+		questionEvidenceKey(question("判断输出：\nif x:\n    y = 1\n    z = 2", ["1", "2"], 0)), "代码缩进 0 与 4 不能折叠");
+	assert.notEqual(questionEvidenceKey(question(code, ["1", "2"], 0)),
+		questionEvidenceKey(question("判断输出：\nif x:\n  y = 1\nz = 2", ["1", "2"], 0)), "代码缩进 2 与 4 不能折叠");
 	assert.notEqual(questionEvidenceKey(question("求 x² 的值", ["a", "b"], 0)),
 		questionEvidenceKey(question("求 x2 的值", ["a", "b"], 0)), "不能用 NFKC 混淆 x² 和 x2");
 	assert.notEqual(questionEvidenceKey(question("求 x² 的值", ["a", "b"], 0)),
 		questionEvidenceKey(question("求 x^2 的值", ["a", "b"], 0)));
+	// 标点语义不能擅自改写：破折号不是减号，书名号不是尖括号，弯引号不是直引号。
+	assert.equal(normalizeLearningText("甲——乙《丙》“丁”〈戊〉"), "甲——乙《丙》“丁”〈戊〉");
+	for (const [source, ascii, message] of [
+		["甲——乙", "甲-乙", "中文破折号不能识别为数学运算符"],
+		["《甲》", "<甲>", "书名号不能当作大于小于"],
+		["〈甲〉", "<甲>", "单书名号不能当作大于小于"],
+		["“甲”", "\"甲\"", "弯引号不能改成直引号"],
+		["‘甲’", "'甲'", "单弯引号不能改成直引号"],
+	] as const) {
+		assert.notEqual(questionEvidenceKey(question(source, ["对", "错"], 0)),
+			questionEvidenceKey(question(ascii, ["对", "错"], 0)), message);
+	}
 });
 
 test("内嵌对话同 topicTitle 不同卡片同内容：只重复原题不晋升变式或掌握，保留原题与判分", (t) => {
@@ -321,6 +340,45 @@ test("推荐安排不把同内容换卡片当作变式，有不同内容题时�
 	assert.equal(expandedTask.kind, "variant");
 	assert.equal(expandedTask.questionId, added.id);
 	assert.equal(JSON.stringify(expanded).includes("evidenceKey"), false);
+});
+
+test("等价跨卡片参考答案不同仍不构成新变式，判题与原始选项各用各的", (t) => {
+	const { store, run } = withStore(t);
+	const first = question("计算 2×3=？", ["4", "5", "6"], 2);
+	const second = question("计算　2×3＝？", ["6", "5", "4"], 1);
+	const courseId = run({ action: "import", pack: pack("异答案课程", [
+		{ title: "异答案知识点", prompts: [first, second] },
+	]) }, T0).courseId!;
+	const topic = store.topics(courseId)[0]!;
+	const [q1, q2] = store.questions(courseId).map(q => store.question(q.id)!);
+	assert.equal(q1!.evidenceKey, q2!.evidenceKey, "题干与选项集合相同即同证据，参考答案不参与内容键");
+	const answer = (q: StoredQuestion, at: number, choice = q.answer) =>
+		run({ action: "answer", sessionId: run({ action: "start", questionId: q.id }, at).sessionId!, choice }, at).attempt!;
+	const firstAttempt = answer(q1!, T0);
+	assert.equal(firstAttempt.kind, "practice");
+	assert.equal(firstAttempt.answer, 2);
+	assert.equal(firstAttempt.correct, true);
+	const secondAttempt = answer(q2!, T0 + 1);
+	assert.equal(secondAttempt.assistance, "repeat");
+	assert.equal(secondAttempt.kind, "practice", "参考答案不同的等价卡片不能成为新变式");
+	assert.equal(secondAttempt.answer, 1, "判题使用第二张卡自己的参考答案");
+	assert.equal(secondAttempt.correct, true);
+	assert.deepEqual(store.question(q1!.id)!.options, ["4", "5", "6"]);
+	assert.deepEqual(store.question(q2!.id)!.options, ["6", "5", "4"], "保留原题选项顺序");
+	assert.equal(store.topic(topic.id)!.stage, "independent");
+	assert.equal(store.topic(topic.id)!.transferAt, undefined);
+	// 超过 24h 后等价卡片仍只是同一内容证据，不因答案不同成为变式。
+	const laterAttempt = answer(q2!, T0 + 2 * DAY_MS);
+	assert.equal(laterAttempt.assistance, "none");
+	assert.equal(laterAttempt.kind, "practice");
+	assert.equal(store.topic(topic.id)!.stage, "independent");
+	assert.equal(store.topic(topic.id)!.transferAt, undefined);
+	// 用第二张卡的答案作答第一张卡必须按第一张卡自己的答案判错。
+	const wrongAttempt = answer(q1!, T0 + 2 * DAY_MS + 1, q2!.answer);
+	assert.equal(wrongAttempt.questionId, q1!.id);
+	assert.equal(wrongAttempt.choice, 1);
+	assert.equal(wrongAttempt.answer, 2);
+	assert.equal(wrongAttempt.correct, false);
 });
 
 function createLegacyMasteredFixture(dir: string) {
