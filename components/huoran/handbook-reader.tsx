@@ -24,7 +24,7 @@ import {
 	TargetIcon,
 	XCircleIcon,
 } from "lucide-react";
-import { HostMarkdown } from "@/components/host-markdown";
+import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import {
 	MISTAKES_ENTRY_HREF,
@@ -340,7 +340,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									>
 										{String(index + 1).padStart(2, "0")}
 									</span>
-									<span className="min-w-0 flex-1 leading-[1.45]">{item.title}</span>
+									<InlineHostMarkdown text={item.title} className="min-w-0 flex-1 leading-[1.45]" />
 									<span
 										className="mt-1.5 size-1.5 shrink-0 rounded-full"
 										style={{
@@ -413,9 +413,13 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 							<span aria-hidden="true">/</span>
 							<span>{record.topic}</span>
 						</div>
-						<h1 className="font-title mt-3.5 text-[30px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] md:text-[38px]">
-							{record.title}
-						</h1>
+						<div
+							role="heading"
+							aria-level={1}
+							className="font-title mt-3.5 text-[30px] font-semibold leading-[1.2] tracking-[-0.02em] text-[var(--text-primary)] md:text-[38px]"
+						>
+							<InlineHostMarkdown text={record.title} />
+						</div>
 						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13.5px] text-[var(--text-secondary)]">
 							{record.audience && <span>适用读者：{record.audience}</span>}
 							<span className="lh-tabular font-mono text-[13.5px] text-[var(--text-muted)]">
@@ -460,13 +464,17 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										<p className="lh-tabular font-mono text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 											第 {String(chapter.index + 1).padStart(2, "0")} 章
 										</p>
-										<h2 className="font-title mt-2 text-[24px] font-semibold leading-[1.3] tracking-[-0.02em] text-[var(--text-primary)] md:text-[28px]">
-											{chapter.title}
-										</h2>
+										<div
+											role="heading"
+											aria-level={2}
+											className="font-title mt-2 text-[24px] font-semibold leading-[1.3] tracking-[-0.02em] text-[var(--text-primary)] md:text-[28px]"
+										>
+											<InlineHostMarkdown text={chapter.title} />
+										</div>
 										{chapter.goal && (
-											<p className="mt-2.5 border-l-2 border-[var(--accent-primary)] pl-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
-												本章目标：{chapter.goal}
-											</p>
+											<div className="mt-2.5 border-l-2 border-[var(--accent-primary)] pl-3 text-[15px] leading-[1.7] text-[var(--text-secondary)]">
+												本章目标：<InlineHostMarkdown text={chapter.goal} />
+											</div>
 										)}
 									</div>
 								</div>
@@ -880,9 +888,9 @@ function HandbookQuizBlock({
 				) : null}
 			</div>
 
-			<p className="mt-2.5 text-lg font-medium text-[var(--text-primary)]">
-				{block.question ?? block.title}
-			</p>
+			<div className="mt-2.5 text-lg font-medium text-[var(--text-primary)]">
+				<InlineHostMarkdown text={block.question ?? block.title ?? ""} />
+			</div>
 
 			{hasOptions && (
 				<div className="mt-4 space-y-2" role="group" aria-label="检查题选项">
@@ -927,7 +935,7 @@ function HandbookQuizBlock({
 								>
 									{formatOptionLabel(index, option.label)}
 								</span>
-								<span className="min-w-0 flex-1 leading-6">{option.text}</span>
+								<InlineHostMarkdown text={option.text} className="min-w-0 flex-1 leading-6" />
 								{optionIsRight && (
 									<CheckCircle2Icon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
 								)}
@@ -1119,10 +1127,10 @@ function HandbookQuizBlock({
 						{hasAnyReference ? (
 							<>
 								{resolvedAnswerText && (
-									<p>
+									<div>
 										<strong className="font-semibold">参考答案：</strong>
-										<span className="lh-tabular font-mono">{resolvedAnswerText}</span>
-									</p>
+										<InlineHostMarkdown text={resolvedAnswerText} className="lh-tabular font-mono" />
+									</div>
 								)}
 								{resolvedExplanation && (
 									<div className="lh-prose mt-1 text-[var(--text-primary)]">
@@ -1191,7 +1199,9 @@ function Block({
 					{tone.label}
 				</div>
 				{block.title && (
-					<p className="mt-1.5 text-[15px] font-semibold text-[var(--text-primary)]">{block.title}</p>
+					<div className="mt-1.5 text-[15px] font-semibold text-[var(--text-primary)]">
+						<InlineHostMarkdown text={block.title} />
+					</div>
 				)}
 				{block.body && (
 					<div className="lh-prose mt-1 text-[15.5px] leading-[1.78] text-[var(--text-primary)]">
@@ -1215,9 +1225,13 @@ function Block({
 		return (
 			<div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
 				<div className="flex items-center justify-between gap-3">
-					<h3 className="text-[13px] font-semibold tracking-[0.02em] text-[var(--text-secondary)]">
-						{block.title || "记忆卡片"}
-					</h3>
+					<div
+						role="heading"
+						aria-level={3}
+						className="text-[13px] font-semibold tracking-[0.02em] text-[var(--text-secondary)]"
+					>
+						<InlineHostMarkdown text={block.title || "记忆卡片"} />
+					</div>
 					<span className="lh-tabular font-mono text-[13.5px] text-[var(--text-muted)]">
 						{safeIndex + 1} / {cards.length}
 					</span>
@@ -1236,9 +1250,9 @@ function Block({
 						<span>{cardFlipped ? "背面 · 答案" : "正面 · 提示"}</span>
 						<span>点击翻面</span>
 					</div>
-					<p className="mt-3 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
-						{cardFlipped ? current.back : current.front}
-					</p>
+					<div className="mt-3 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
+						<InlineHostMarkdown text={cardFlipped ? current.back : current.front} />
+					</div>
 				</button>
 
 				{cards.length > 1 && (
@@ -1295,18 +1309,18 @@ function Block({
 			<figure className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
 				{block.title && (
 					<figcaption className="text-[15px] font-semibold text-[var(--text-primary)]">
-						{block.title}
+						<InlineHostMarkdown text={block.title} />
 					</figcaption>
 				)}
 				<ol className="mt-4 flex flex-wrap items-center gap-2">
 					{items.map((item, index) => (
 						<li key={`${item}-${index}`} className="flex items-center gap-2">
-							<span className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)]">
+							<div className="inline-flex items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] font-medium text-[var(--text-primary)]">
 								<span className="lh-tabular font-mono text-[13px] text-[var(--text-muted)]">
 									{String(index + 1).padStart(2, "0")}
 								</span>
-								<span>{item}</span>
-							</span>
+								<InlineHostMarkdown text={item} />
+							</div>
 							{index < items.length - 1 && (
 								<ArrowRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
 							)}
@@ -1325,9 +1339,13 @@ function Block({
 	return (
 		<section>
 			{block.title && (
-				<h3 className="font-title text-[20px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]">
-					{block.title}
-				</h3>
+				<div
+					role="heading"
+					aria-level={3}
+					className="font-title text-[20px] font-semibold leading-[1.35] tracking-[-0.02em] text-[var(--text-primary)]"
+				>
+					<InlineHostMarkdown text={block.title} />
+				</div>
 			)}
 			{block.body && (
 				<div className="lh-prose mt-2.5 text-[16.5px] leading-[1.82] text-[var(--text-primary)]">
@@ -1339,7 +1357,7 @@ function Block({
 					{block.items.map((item, index) => (
 						<li key={`${item}-${index}`} className="flex gap-2.5 text-[15.5px] leading-[1.78] text-[var(--text-primary)]">
 							<span className="mt-[12px] size-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]" />
-							<span>{item}</span>
+							<InlineHostMarkdown text={item} className="min-w-0" />
 						</li>
 					))}
 				</ul>
