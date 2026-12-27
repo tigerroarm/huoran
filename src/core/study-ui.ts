@@ -236,7 +236,7 @@ function explorerDefaults(preset: StudyUiExplorerPreset): { min: number; max: nu
 		case "attention-weights":
 			return { min: 1, max: 512, step: 1, initial: 64 };
 		case "quadratic-parabola":
-			return { min: -3, max: 3, step: 0.25, initial: 1 };
+			return { min: -2.5, max: 2.5, step: 0.1, initial: 1 };
 		case "binary-search":
 			return { min: 0, max: 7, step: 1, initial: 0 };
 		default:
@@ -271,12 +271,12 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 		const defaults = explorerDefaults(preset);
 		const title = text(item.title, MAX_TITLE);
 		const caption = text(item.caption ?? item.body ?? item.note, 600);
-		if (preset === "ohms-law") {
-			const rawInitial = finiteNumber(item.initial);
-			// 欧姆定律演示固定为电压滑块 0..12 V、1 V 步进；忽略模型给的范围和标签，防止与前端约定及公式口径冲突。
-			const initial = rawInitial === undefined
-				? defaults.initial
-				: Math.min(defaults.max, Math.max(defaults.min, Math.round(rawInitial)));
+		if (preset === "ohms-law" || preset === "quadratic-parabola") {
+			// 这两个实验的主滑块由组件固定。先限幅再按整数刻度取最近值，避免方程与滑块各显示一个数。
+			const rawInitial = finiteNumber(item.initial) ?? defaults.initial;
+			const bounded = Math.min(defaults.max, Math.max(defaults.min, rawInitial));
+			const scale = 1 / defaults.step;
+			const initial = Math.round(bounded * scale) / scale || 0;
 			return {
 				type: "explorer",
 				title,

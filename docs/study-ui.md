@@ -69,7 +69,7 @@
 | `secant-tangent` | 缩短时间间隔，比较割线和切线的斜率 |
 | `flux-induction` | 改变磁通量，观察感应电动势 |
 | `attention-weights` | 改变向量维度，比较归一化后的注意力权重 |
-| `quadratic-parabola` | 调整二次函数，观察顶点和根 |
+| `quadratic-parabola` | 调整 f(x) = a(x − h)² + k。初值指定系数 a，范围为 −2.5 到 2.5，步长为 0.1。a = 0 时得到常数函数，此时只有 k = 0 才有根，所有实数都满足方程 |
 | `binary-search` | 选择目标值，逐步观察左右边界、中点和对应伪代码 |
 | `ohms-law` | 调节电源电压，更换定值电阻，比较电流和伏安曲线的斜率 |
 

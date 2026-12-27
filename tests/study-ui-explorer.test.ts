@@ -101,6 +101,20 @@ describe("study_ui explorer block", () => {
 		assert.equal(spec.blocks[5]?.preset, "quadratic-parabola");
 	});
 
+	it("matches the fixed parabola coefficient controls, including the constant-function boundary", () => {
+		for (const [initial, expected] of [
+			[undefined, 1], [Number.NaN, 1], [0, 0], [-0.05, 0], [0.05, 0.1], [-0.15, -0.1],
+			[1.25, 1.3], [-2.9, -2.5], [Number.MAX_VALUE, 2.5],
+		] as const) {
+			const spec = normalizeStudyUi({
+				blocks: [{ type: "explorer", preset: "quadratic-parabola", min: 7, max: 9, step: 0.25, initial }],
+			});
+			const block = spec.blocks[0]!;
+			assert.deepEqual([block.min, block.max, block.step, block.initial], [-2.5, 2.5, 0.1, expected]);
+			assert.deepEqual(normalizeStudyUi(spec).blocks, spec.blocks);
+		}
+	});
+
 	it("enables binary-search only from the exact structured preset value", () => {
 		assert.ok(STUDY_UI_EXPLORER_PRESETS.includes("binary-search"));
 		const spec = normalizeStudyUi({
