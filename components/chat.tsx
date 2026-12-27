@@ -74,7 +74,7 @@ import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
 import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/components/session-overlay";
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
-import { ArrowRightIcon, BookmarkCheckIcon, BookmarkPlusIcon, DumbbellIcon, MessageCircleQuestionIcon, SparklesIcon, WaypointsIcon } from "lucide-react";
+import { AlertCircleIcon, ArrowRightIcon, BookmarkCheckIcon, BookmarkPlusIcon, DumbbellIcon, MessageCircleQuestionIcon, SparklesIcon, WaypointsIcon } from "lucide-react";
 import type { PlanBlockData } from "@/src/core";
 import { QuestionDock } from "@/components/question-dock";
 import { PluginQuestionDock } from "./plugin-question-dock";
@@ -2217,10 +2217,23 @@ export function Chat({
 							)}
 							{openingError && <p role="alert" className="text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
 							{error && (
-								<div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm">
-									<span>出了点问题：{error.message}</span>
+								<div
+									role="alert"
+									className="flex min-w-0 flex-col gap-2 rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+								>
+									<div className="flex min-w-0 flex-1 items-start gap-2">
+										<AlertCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+										<span className="min-w-0 flex-1 wrap-anywhere">出了点问题：{error.message}</span>
+									</div>
 									{retryable && (
-										<Button variant="outline" size="xs" data-testid="retry-failed-turn" onClick={retryFailedTurn}>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											data-testid="retry-failed-turn"
+											onClick={retryFailedTurn}
+											className="min-h-11 min-w-11 shrink-0 self-end px-3 sm:self-center md:min-h-0 md:min-w-0 md:px-2"
+										>
 											重试
 										</Button>
 									)}
