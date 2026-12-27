@@ -666,13 +666,16 @@ export function DemoLesson({
 				{state.currentStep === "explore" && (
 					<section data-testid="demo-stage-explore" aria-labelledby="demo-explore-heading" className="space-y-3">
 						<div className="space-y-1.5">
-							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 先预测再拖动观察</p>
+							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 拖动观察平均速度与割线</p>
 							<h2 id="demo-explore-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
-								把 Δt 从 1.00 s 拖向 0.05 s，平均速度会接近哪里？
+								{selectedPrediction
+									? "对照刚才的预测，拖动滑块或点「逼近」验证"
+									: "拖动滑块或点「逼近」观察平均速度与割线变化"}
 							</h2>
 							<p data-testid="demo-explore-prompt" className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
-								<span className="font-medium text-[var(--text-primary)]">先猜一猜：</span>
-								Δt 缩到 0.05 s 时，平均速度会接近哪个有限值？先预测，再拖动滑块或点「逼近」，最后回答。
+								{selectedPrediction
+									? "把 Δt 从 1.00 s 拖向 0.05 s，或点「逼近」自动收敛；边拖边看你刚才的预测是否被支持。"
+									: "把 Δt 从 1.00 s 拖向 0.05 s，或点「逼近」自动收敛；注意平均速度的数值和割线的变化。"}
 							</p>
 						</div>
 
