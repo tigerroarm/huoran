@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
+	ArrowRightIcon,
 	BookOpenIcon,
 	CheckCircle2Icon,
 	ClockIcon,
@@ -51,6 +52,7 @@ import { buildExamReviewUrl, buildReviewUrl, replaceReviewUrl } from "./review-e
 import { formatLocalCalendarDate } from "./home-state";
 import { readMaterialRef } from "./material-types";
 import { ReviewPausedNotice } from "./review-paused-notice";
+import { parseReasoningReview, REASONING_REVIEW_JUDGMENT_LABEL } from "./reasoning-review";
 import { ReviewPracticeCard } from "./review-practice-card";
 import { ReviewTopicReading } from "./review-topic-reading";
 import { useLearningLiveRefresh, type LearningLiveRefreshController } from "./use-learning-live-refresh";
@@ -128,7 +130,15 @@ export function ReviewWorkspace({
 
 	// 按 item.key 记录本轮复习已提交的结果（锁定不再修改）
 	const [recordsByKey, setRecordsByKey] = useState<Record<string, CompletedRecord>>({});
-	const [roundFinished, setRoundFinished] = useState<boolean>(false);
+	const [showSummary, setShowSummary] = useState(false);
+	const workPanel = useRef<HTMLElement>(null);
+	const focusWorkPanel = useRef(false);
+	useEffect(() => {
+		if (!focusWorkPanel.current) return;
+		focusWorkPanel.current = false;
+		workPanel.current?.focus({ preventScroll: true });
+		workPanel.current?.scrollIntoView?.({ block: "start" });
+	}, [showSummary, activeIndex]);
 
 	const [generating, setGenerating] = useState<boolean>(false);
 	const [generateError, setGenerateError] = useState<{ message: string; settings?: boolean } | null>(null);
@@ -191,7 +201,7 @@ export function ReviewWorkspace({
 		setRound(value);
 		setRecordsByKey({});
 		setActiveIndex(0);
-		setRoundFinished(false);
+		setShowSummary(false);
 		setGenerateError(null);
 		return value;
 	};
@@ -431,7 +441,7 @@ export function ReviewWorkspace({
 		});
 	}, [snapshot, focusedQuestionId, focusedTopicId, courseId]);
 	const showPausedNotice =
-		!roundFinished
+		!showSummary
 		&& queue.length === 0
 		&& pausedInScope.length > 0;
 	const pausedNoticeCourseId = snapshot
@@ -446,7 +456,8 @@ export function ReviewWorkspace({
 		[queue, recordsByKey],
 	);
 
-	const summary = useMemo(() => summarizeCompletedRecords(completedRecords), [completedRecords]);
+	// 可以先交最后一题。回看或补答时跳过后面已锁定的题，漏答的题从小结继续。
+	const nextIndex = queue.findIndex((item, index) => index > safeIndex && !recordsByKey[item.key]);
 	// 小结里的原始成绩保持不变；重做入口只统计当前快照中仍存在的可用错题。
 	const redoableWrongCount = useMemo(
 		() => (snapshot ? buildRedoQueue(completedRecords, snapshot).length : 0),
@@ -670,17 +681,16 @@ export function ReviewWorkspace({
 		setRecordsByKey(recordsRef.current);
 	};
 
-	const handleContinue = () => {
+	const openRoundItem = (index: number) => {
 		if (generatingRef.current) return;
 		setGenerateError(null);
 		touchedRef.current = true;
 		activitySeqRef.current += 1;
-		if (safeIndex < queue.length - 1) {
-			setActiveIndex(safeIndex + 1);
-		} else {
-			setRoundFinished(true);
-		}
+		focusWorkPanel.current = index !== safeIndex || showSummary;
+		if (index >= 0) setActiveIndex(index);
+		setShowSummary(index < 0);
 	};
+	const handleContinue = () => openRoundItem(nextIndex);
 
 	/**
 	 * 无题时生成新题，或针对某题生成变式题：
@@ -909,7 +919,7 @@ export function ReviewWorkspace({
 	// 真空态：尚无任何课程与题目，明确引导前往 /courses 或 /demo。
 	// 当前轮含真实题目或已有作答记录时保留现场：后台快照变空或换题不能清掉反馈与小结。
 	const hasFrozenWork =
-		completedRecords.length > 0 || roundFinished || queue.some((item) => Boolean(item.question));
+		completedRecords.length > 0 || showSummary || queue.some((item) => Boolean(item.question));
 	// 考试已载入过内容时，后台快照即使暂时为空也不能卸载正在作答的试卷。
 	const preserveExamContent = mode === "exam" && hasExamContentRef.current;
 	if (snapshot && isTrulyEmptySnapshot(snapshot) && !hasFrozenWork && !preserveExamContent) {
@@ -977,7 +987,7 @@ export function ReviewWorkspace({
 			)}
 		</div>
 	);
-	const generatingFromAnswer = currentItem?.question && recordsByKey[currentItem.key] && !roundFinished;
+	const generatingFromAnswer = currentItem?.question && recordsByKey[currentItem.key] && !showSummary;
 	const currentCourseTopics = snapshot.topics.filter(
 		(topic) => !courseId || topic.courseId === courseId,
 	);
@@ -1208,11 +1218,13 @@ export function ReviewWorkspace({
 			{/* 主体双栏：专注作答 + 队列栏；直达暂停题时只保留主区提示 */}
 			<div className={cn("grid gap-6", !hidePausedQueueAside && "lg:grid-cols-[260px_minmax(0,1fr)]")}>
 				{/* 主区：专注作答或结果小结 */}
-				<section className={cn("min-w-0", !hidePausedQueueAside && "lg:col-start-2 lg:row-start-1")}>
-					{roundFinished ? (
-						/* 本轮常规复习完成小结 */
+				<section ref={workPanel} tabIndex={-1} className={cn("min-w-0 scroll-mt-4", !hidePausedQueueAside && "lg:col-start-2 lg:row-start-1")}>
+					{showSummary ? (
 						<RoundSummaryPanel
-							summary={summary}
+							queue={queue}
+							records={completedRecords}
+							questions={snapshot.questions}
+							onOpen={openRoundItem}
 							redoableWrongCount={redoableWrongCount}
 							isRedo={isRedo}
 							onRedoWrong={handleStartRedoWrong}
@@ -1232,7 +1244,7 @@ export function ReviewWorkspace({
 								taskLabel={TASK_KIND_LABEL[currentItem.kind]}
 								reason={currentItem.reason}
 								lockedAttempt={recordsByKey[currentItem.key]?.attempt}
-								hasNext={safeIndex < queue.length - 1}
+								hasNext={nextIndex >= 0}
 								onAnswered={(attempt) => handleAnswered(currentRoundId, currentItem, attempt)}
 								onReviewed={(attemptId, review) => handleReviewed(currentRoundId, currentItem.key, attemptId, review)}
 								onContinue={handleContinue}
@@ -1281,7 +1293,7 @@ export function ReviewWorkspace({
 										)}
 										生成一道练习题
 									</Button>
-									{safeIndex < queue.length - 1 && (
+									{(nextIndex >= 0 || completedRecords.length > 0) && (
 										<Button
 											type="button"
 											variant="outline"
@@ -1289,7 +1301,7 @@ export function ReviewWorkspace({
 											onClick={handleContinue}
 											disabled={generating}
 										>
-											先跳过看下一项
+											{nextIndex >= 0 ? "先跳过看下一项" : "查看本轮小结"}
 										</Button>
 									)}
 								</div>
@@ -1381,7 +1393,8 @@ export function ReviewWorkspace({
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">
 								{queue.map((item, idx) => {
 									const record = recordsByKey[item.key];
-									const isCurrent = !roundFinished && idx === safeIndex;
+									const isCurrent = !showSummary && idx === safeIndex;
+									const check = pendingReview(record?.attempt);
 									return (
 										<li key={item.key}>
 											<button
@@ -1389,12 +1402,7 @@ export function ReviewWorkspace({
 												data-testid={`queue-item-${idx}`}
 												aria-current={isCurrent ? "step" : undefined}
 												disabled={generating}
-												onClick={() => {
-													if (generatingRef.current) return;
-													setGenerateError(null);
-													setActiveIndex(idx);
-													setRoundFinished(false);
-												}}
+												onClick={() => openRoundItem(idx)}
 												className={cn(
 													"flex min-h-11 w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
 													isCurrent
@@ -1410,7 +1418,9 @@ export function ReviewWorkspace({
 														<span className="min-w-0 break-words text-sm font-medium text-[var(--text-primary)]">
 															{item.topicTitle}
 														</span>
-														{record ? (
+														{check ? (
+															<AlertCircleIcon className="size-3.5 shrink-0 text-[var(--semantic-stuck)]" aria-label={check} />
+														) : record ? (
 															record.attempt.correct ? (
 																<CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--semantic-mastered)]" aria-label="已答对" />
 															) : (
@@ -1437,37 +1447,113 @@ export function ReviewWorkspace({
 	);
 }
 
+function pendingReview(attempt?: GradedAttempt) {
+	const review = parseReasoningReview(attempt?.reasoningReview);
+	if (!review || review.judgment === "sound") return null;
+	if (review.judgment === "concept" && attempt?.correct) return "选项正确，思路还需核对";
+	return REASONING_REVIEW_JUDGMENT_LABEL[review.judgment];
+}
+
 function RoundSummaryPanel({
-	summary,
+	queue,
+	records,
+	questions,
+	onOpen,
 	redoableWrongCount,
 	isRedo,
 	onRedoWrong,
 	onRefreshPlan,
 }: {
-	summary: ReturnType<typeof summarizeCompletedRecords>;
+	queue: ReviewQueueItem[];
+	records: CompletedRecord[];
+	questions: readonly PracticeQuestion[];
+	onOpen: (index: number) => void;
 	redoableWrongCount: number;
 	isRedo: boolean;
 	onRedoWrong: () => void;
 	onRefreshPlan: () => void;
 }) {
+	const summary = summarizeCompletedRecords(records);
+	const byKey = new Map(records.map(record => [record.itemKey, record.attempt]));
+	const latest = new Map(questions.map(question => [question.id, question]));
+	const checks: { index: number; title: string; label: string }[] = [];
+	const correct = { none: 0, hint: 0, solution: 0, repeat: 0 };
+	const pending: number[] = [];
+	let paused = 0;
+	let missing = 0;
+	let unavailable = 0;
+	queue.forEach((item, index) => {
+		const attempt = byKey.get(item.key);
+		if (attempt) {
+			if (attempt.correct) correct[attempt.assistance]++;
+			const label = pendingReview(attempt);
+			if (label) checks.push({ index, title: item.topicTitle, label });
+		} else if (!item.question) missing++;
+		else if (!latest.has(item.question.id)) unavailable++;
+		else if (isQuestionPaused(latest.get(item.question.id))) paused++;
+		else pending.push(index);
+	});
+	const remaining = [
+		pending.length && `${pending.length} 题未提交`,
+		missing && `${missing} 个知识点暂无题目`,
+		paused && `${paused} 题已暂停`,
+		unavailable && `${unavailable} 题暂不可用`,
+	].filter(Boolean).join("，");
+	const breakdown = [
+		correct.none && `无帮助选对 ${correct.none} 题`,
+		correct.hint && `用提示或查原文后答对 ${correct.hint} 题`,
+		correct.solution && `看解法后答对 ${correct.solution} 题`,
+		correct.repeat && `24 小时内重做后答对 ${correct.repeat} 题`,
+	].filter(Boolean);
+	const disputed = records.some(record => record.attempt.reasoningReview?.judgment === "reference");
 	return (
 		<section
 			data-testid="review-round-summary"
 			className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6"
 		>
 			<h2 className="font-ui text-xl font-semibold text-[var(--text-primary)]">
-				{isRedo ? "本轮错题重做完成" : "本轮复习完成"}
+				{remaining ? "本轮小结" : isRedo ? "本轮错题重做完成" : "本轮复习完成"}
 			</h2>
-			<p className="mt-2 text-sm text-[var(--text-secondary)]">
+			{remaining && <p className="mt-2 text-sm font-medium text-[var(--text-primary)]">{remaining}。</p>}
+			<p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
 				共提交 <span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.total}</span> 题，答对{" "}
-				<span className="lh-tabular font-mono font-semibold text-[var(--semantic-mastered)]">{summary.correctCount}</span> 题，正确率{" "}
+				<span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.correctCount}</span> 题，{remaining && "已提交题目"}正确率{" "}
 				<span className="lh-tabular font-mono font-semibold text-[var(--text-primary)]">{summary.accuracy}%</span>。
 			</p>
+			{breakdown.length > 0 && (
+				<ul className="lh-tabular mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--text-secondary)]">
+					{breakdown.map(label => <li key={label}>{label}</li>)}
+				</ul>
+			)}
+			{disputed && <p className="mt-2 text-sm text-[var(--text-secondary)]">成绩暂按题库记录，请对照原题或教材。</p>}
+			{checks.length > 0 && (
+				<ul className="mt-4 divide-y divide-[var(--border-hairline)] border-y border-[var(--border-hairline)]">
+					{checks.map(({ index, title, label }) => (
+						<li key={index}>
+							<button type="button" data-testid={`summary-check-${index}`} onClick={() => onOpen(index)}
+								className="flex min-h-11 w-full items-center gap-2 py-2.5 text-left text-sm hover:bg-[var(--bg-hover)]">
+								<span className="min-w-0 flex-1 break-words">
+									<span className="font-medium text-[var(--text-primary)]">第 {index + 1} 题 · {title}</span>
+									<span className="mt-0.5 block text-[var(--text-secondary)]">{label}</span>
+								</span>
+								<span className="shrink-0 text-[var(--text-primary)]">回看</span>
+								<ArrowRightIcon className="size-4 shrink-0" aria-hidden="true" />
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
 
 			<div className="mt-5 flex flex-wrap items-center gap-3">
+				{pending.length > 0 && (
+					<Button type="button" data-testid="summary-resume-btn" className="min-h-11 sm:min-h-9" onClick={() => onOpen(pending[0]!)}>
+						继续未答题 <ArrowRightIcon className="size-4" />
+					</Button>
+				)}
 				{redoableWrongCount > 0 && (
 					<Button
 						type="button"
+						variant={pending.length > 0 || disputed ? "outline" : "default"}
 						data-testid="summary-redo-wrong-btn"
 						className="min-h-11 sm:min-h-9"
 						onClick={onRedoWrong}
@@ -1477,7 +1563,7 @@ function RoundSummaryPanel({
 				)}
 				<Button
 					type="button"
-					variant={redoableWrongCount > 0 ? "outline" : "default"}
+					variant={pending.length > 0 || redoableWrongCount > 0 || checks.length > 0 ? "outline" : "default"}
 					className="min-h-11 sm:min-h-9"
 					onClick={onRefreshPlan}
 				>
