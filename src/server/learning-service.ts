@@ -30,6 +30,7 @@ export function learningOverview() {
 				return {
 					topics: store.topics(),
 					archivedCourses: new Set(courses.filter(course => course.archivedAt !== undefined).map(course => course.id)),
+					inactiveCourses: courses.filter(course => course.archivedAt !== undefined).map(({ id, title }) => ({ id, title })),
 					courses: courses
 						.filter(course => course.archivedAt === undefined)
 						.map(({ id, title }): LearningCourseSummary => ({ id, title })),
@@ -41,6 +42,7 @@ export function learningOverview() {
 	return {
 		topics: [] as LearningTopic[],
 		archivedCourses: new Set<string>(),
+		inactiveCourses: [] as LearningCourseSummary[],
 		courses: [] as LearningCourseSummary[],
 		times: [] as number[],
 	};

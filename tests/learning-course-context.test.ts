@@ -267,10 +267,12 @@ describe("学习对话按课程区分证据与记忆", () => {
 		seedLearning(
 			[
 				{ id: "course_archived", title: "高中数学", archivedAt: BASE + 1000 },
+				{ id: "course_previous", title: "旧数学", archivedAt: BASE + 2000 },
 				{ id: "course_active", title: "高中数学" },
 			],
 			[
 				topic("topic_old", "course_archived", "函数", "mastered", "归档旧证据"),
+				topic("topic_previous", "course_previous", "函数", "mastered", "私有历史证据"),
 				topic("topic_new", "course_active", "函数", "guided", "在学新证据"),
 			],
 		);
@@ -290,11 +292,14 @@ describe("学习对话按课程区分证据与记忆", () => {
 		assert.match(activePrompt, /在学新课记忆/);
 		assert.doesNotMatch(activePrompt, /归档旧证据|归档旧课记忆|course_archived/);
 
-		// 问题只提到已归档课程时，只按当前可见知识点回答，不能带出归档证据。
+		// 明确指向已归档课程时，其他课程的同名知识点也不能用来作答。
 		const archivedOnlyPrompt = learningMemoryPrompt("我在旧数学课里，函数学得怎么样？");
-		assert.match(archivedOnlyPrompt, /高中数学 · 函数/);
-		assert.match(archivedOnlyPrompt, /在学新证据/);
+		assert.match(archivedOnlyPrompt, /当前在学课程/);
+		assert.doesNotMatch(archivedOnlyPrompt, /高中数学|在学新证据|在学新课记忆|私有历史证据/);
 		assert.doesNotMatch(archivedOnlyPrompt, /归档旧证据|归档旧课记忆|旧数学/);
+		const mixed = learningMemoryPrompt("对比旧数学和高中数学，函数学得如何？");
+		assert.match(mixed, /高中数学 · 函数/);
+		assert.doesNotMatch(mixed, /私有历史证据|归档旧课记忆/);
 	});
 
 	it("课程名与标题按不可信数据处理，换行和提示注入不能伪造证据结论", () => {
@@ -345,6 +350,9 @@ describe("学习对话按课程区分证据与记忆", () => {
 		const py = { id: "py", title: "Python 编程" };
 		assert.deepEqual(resolveCourseMentions("我在ｐｙｔｈｏｎ编程课", [py]).courses, [py]);
 		assert.deepEqual(resolveCourseMentions("Pythonic 写法", [{ id: "p", title: "Python" }]).courses, []);
+		const english = { id: "p", title: "Python" };
+		assert.deepEqual(resolveCourseMentions("How are my Python functions?", [english]).courses, [english]);
+		assert.deepEqual(resolveCourseMentions("noPythonYet", [english]).courses, []);
 		assert.deepEqual(resolveCourseMentions("C语言函数", [{ id: "c", title: "C" }]).courses, []);
 		assert.deepEqual(resolveCourseMentions("在数学里学函数", [{ id: "c", title: "C" }]).courses, []);
 

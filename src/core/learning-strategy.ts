@@ -776,7 +776,7 @@ export interface LearningGuidanceSelection {
 	/** 仅用于提示词展示的课程名；内部 ID 不进入模型提示。 */
 	courseTitles: Map<string, string>;
 	/** 存在无法区分的同名课程/知识点时要求向学生确认，不能任选一条。 */
-	clarification?: { kind: "course" | "topic"; label: string; count?: number };
+	clarification?: { kind: "course" | "topic" | "inactive"; label: string; count?: number };
 }
 
 /** 提示词里的课程名、标题、证据和记忆都只当单行不可信数据，去掉控制字符与换行。 */
@@ -785,9 +785,10 @@ export function sanitizeLearningPromptText(value: string, max = 120): string {
 	return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
 }
 
-/** 课程名匹配按 NFKC、大小写和空白标准化；忽略所有空白以容纳中英文混排差异。 */
+/** 中文混排可省略空格，英文单词之间则保留分隔，避免把 “my Python” 拼成 “mypython”。 */
 function normalizeCourseMatchText(value: string): string {
-	return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+	return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ")
+		.replace(/(?<![a-z0-9]) | (?![a-z0-9])/gu, "");
 }
 
 function isAsciiWordChar(char: string | undefined): boolean {
@@ -868,11 +869,21 @@ export function selectLearningGuidance(
 	topics: readonly LearningTopic[],
 	query: string,
 	courses: readonly LearningCourseSummary[] = [],
+	inactiveCourses: readonly LearningCourseSummary[] = [],
 ): LearningGuidanceSelection {
 	const courseTitles = new Map<string, string>();
 	for (const course of courses) courseTitles.set(course.id, sanitizeLearningPromptText(course.title));
 	const hasCatalog = courses.length > 0;
-	const mentions = resolveCourseMentions(query, courses);
+	// 归档课参与名称消歧，但不能成为证据来源，且同名时始终保留在学课。
+	const names = new Set(courses.map(course => normalizeCourseMatchText(course.title)));
+	const hidden = new Map(inactiveCourses.map(course => [normalizeCourseMatchText(course.title), course]));
+	const catalog = [...courses, ...[...hidden].filter(([name]) => !names.has(name)).map(([, course]) => course)];
+	const mentions = resolveCourseMentions(query, catalog);
+	const active = mentions.courses.filter(course => courseTitles.has(course.id));
+	if (mentions.courses.length && !active.length && !mentions.ambiguousTitles.length) {
+		return { courses: [], topics: [], courseTitles, clarification: { kind: "inactive", label: "" } };
+	}
+	mentions.courses = active;
 	if (mentions.ambiguousTitles.length > 0) {
 		return {
 			courses: [],
@@ -975,10 +986,16 @@ export function learningGuidance(
 	courses: readonly LearningCourseSummary[] = [],
 ): string {
 	const selection = selectLearningGuidance(topics, query, courses);
+	return formatLearningGuidance(selection, query);
+}
+
+export function formatLearningGuidance(selection: LearningGuidanceSelection, query: string): string {
 	const lines: string[] = ["当前学习证据（只来自已记录作答）："];
 	if (selection.clarification) {
 		const { kind, label, count } = selection.clarification;
-		if (kind === "course") {
+		if (kind === "inactive") {
+			lines.push("- 提到的课程不在当前在学课程中。不要用其他课的同名知识点推测进度。请学生先确认课程。");
+		} else if (kind === "course") {
 			lines.push(`- 无法区分课程“${label}”：当前有多门同名在学课程或课程信息不可区分，请先向学生确认具体是哪一门，确认前不要猜测或混合不同课程的学习证据。`);
 		} else {
 			lines.push(`- 当前有 ${count ?? "多"} 门可见课程都包含知识点“${label}”，同名记录过多，请先向学生确认要查看哪一门课程，确认前不要混合不同课程的学习证据。`);
