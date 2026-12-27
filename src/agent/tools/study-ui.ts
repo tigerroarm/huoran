@@ -109,27 +109,27 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"- 生活类比或核心洞见用 `callout`（tone: \"analogy\" | \"warning\" | \"success\" | \"info\"）。\n" +
 		"- 中文像老师当面讲，短句，具体；公式用 $...$ 或 $$...$$；不要输出 HTML、React 或脚本。\n\n" +
 		"参数结构（必须遵守，避免校验失败）：\n" +
-		"- `blocks` 直接传对象数组（每个元素是 JSON 对象），`actions` 以及 `items`、`options`、`cards`、`bars`、`rows` 等所有嵌套数组、对象也都直接传数组/对象；不要把数组或对象用 `JSON.stringify` 包成 JSON 字符串，也不要双重字符串化。字符串里的引号、换行和反斜杠按正常 JSON 规则转义。\n" +
-		"- 最小合法输入（`blocks` 与嵌套数据都是原生 JSON 数组/对象）：\n" +
+		"- `blocks` 直接传对象数组。actions、bars 等嵌套数组、对象保持原结构，别包成 JSON 字符串，避免双重字符串化。\n" +
+		"- 简短示例：\n" +
 		"```json\n" +
 		JSON.stringify({
-			title: "为什么会有四季",
-			summary: "地轴倾斜让同一纬度在不同季节获得的太阳辐射不同。",
+			title: "五本书里，小说占多少？",
+			summary: "五本书中有三本小说，两本科普书。小说占 3 ÷ 5 = 60%。",
 			blocks: [
-				{ type: "explain", body: "地轴倾斜造成太阳高度角和昼长的季节变化。" },
-				{ type: "bars", title: "示意占比", unit: "%", bars: [{ label: "甲", value: 60 }, { label: "乙", value: 40 }] },
+				{ type: "explain", body: "用小说的本数除以总本数，3 ÷ 5 = 0.6，也就是 60%。" },
+				{ type: "bars", title: "每类书占全部书的百分比", unit: "%", bars: [{ label: "小说", value: 60, max: 100 }, { label: "科普书", value: 40, max: 100 }] },
 			],
-			actions: [{ label: "举个例子", prompt: "用本地气候再解释一次。" }],
-		}, null, 2) +
+			actions: [{ label: "换个数量", prompt: "再放进一本小说，占比会怎样变？先给我一个提示。" }],
+		}) +
 		"\n```\n\n" +
 		"示例 1（交互图解 + 公式 + 对比）：\n" +
 		"```json\n" +
 		JSON.stringify({
 			title: "为什么导数表示瞬时速度",
 			subtitle: "拖动 Δt，亲眼看割线逼近切线",
-			summary: "平均速度是位移差除以时间差；把时间差缩到趋近 0，割线斜率就收敛成瞬时速度。",
+			summary: "固定时刻 t，让非零时间间隔趋近 0。如果平均速度趋近同一个有限值，这个极限就是 t 时刻的瞬时速度。",
 			blocks: [
-				{ type: "explorer", title: "拖动滑块看逼近", preset: "secant-tangent", caption: "把 Δt 往 0.05 拖，看割线和蓝色切线几乎重合。" },
+				{ type: "explorer", title: "拖动滑块看逼近", preset: "secant-tangent", caption: "把 Δt 调小一次，比较割线和切线的斜率。" },
 				{ type: "formula", title: "定义式", formula: "v(t)=\\lim_{\\Delta t\\to 0}\\frac{s(t+\\Delta t)-s(t)}{\\Delta t}=s'(t)", note: "极限给出的就是那一瞬间的斜率。" },
 				{ type: "compare", leftTitle: "平均速度", leftItems: ["对应一段时间 Δt", "几何上是割线斜率"], rightTitle: "瞬时速度", rightItems: ["对应一个时刻 t₀", "几何上是切线斜率"] },
 			],
@@ -146,7 +146,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 			subtitle: "打分 → 缩放 → 归一化 → 加权求和",
 			blocks: [
 				{ type: "diagram", title: "计算流程", diagram: "graph LR\n  Q[\"Query 找什么\"] --> S[\"点积打分 Q·Kᵀ\"]\n  K[\"Key 有什么\"] --> S\n  S --> N[\"除以 √d_k 再 Softmax\"]\n  N --> O[\"按权重汇总 Value\"]" },
-				{ type: "bars", title: "缩放前后的权重示例", unit: "%", bars: [{ label: "当前词（主语）", value: 46, max: 100, tone: "accent" }, { label: "动词", value: 32, max: 100, tone: "mastered" }, { label: "其余词", value: 22, max: 100, tone: "muted" }] },
+				{ type: "bars", title: "一个查询向量经过缩放和 Softmax 后的示例权重", unit: "%", bars: [{ label: "当前词（主语）", value: 46, max: 100, tone: "accent" }, { label: "动词", value: 32, max: 100, tone: "mastered" }, { label: "其余词", value: 22, max: 100, tone: "muted" }] },
 				{ type: "callout", tone: "analogy", title: "生活类比", body: "像在图书馆找书：Query 是你手里的主题词，Key 是每本书的索引标签，Value 是书里的正文。" },
 			],
 		}, null, 2) +
