@@ -172,20 +172,20 @@ describe("公开下载页四状态与诚实下载约束", () => {
 		const cases = [
 			{
 				status: "unpublished" as const,
-				expectStatus: /尚未发布/,
-				platformStatus: "尚未发布",
+				statusSentence: "桌面版尚未发布公开安装包。",
+				expectStatus: /桌面版尚未发布公开安装包。/,
 				reject: /暂时无法检查|检查失败|不完整/,
 			},
 			{
 				status: "unavailable" as const,
-				expectStatus: /暂时无法检查桌面版发布状态/,
-				platformStatus: "暂时无法确认",
+				statusSentence: "暂时无法检查桌面版发布状态，请稍后再试。",
+				expectStatus: /暂时无法检查桌面版发布状态，请稍后再试。/,
 				reject: /尚未发布|不完整/,
 			},
 			{
 				status: "incomplete" as const,
-				expectStatus: /桌面版安装包不完整/,
-				platformStatus: "安装包不完整",
+				statusSentence: "桌面版安装包不完整，暂时不能下载。",
+				expectStatus: /桌面版安装包不完整，暂时不能下载。/,
 				reject: /尚未发布|暂时无法检查/,
 			},
 		];
@@ -196,29 +196,46 @@ describe("公开下载页四状态与诚实下载约束", () => {
 			const root = doc.querySelector("[data-testid='desktop-downloads-page']");
 			assert.ok(root, `${entry.status} 应渲染下载页根节点`);
 			assert.equal(root.getAttribute("data-release-status"), entry.status);
+			assert.equal(doc.querySelector("h1")?.textContent?.trim(), "下载豁然");
 			assert.match(html, entry.expectStatus);
 			assert.doesNotMatch(html, entry.reject);
+			assert.doesNotMatch(html, /暂无可下载文件/);
+			assert.doesNotMatch(html, /4 个平台|共 4 个平台/);
 			assert.equal(doc.querySelectorAll("a[download]").length, 0, `${entry.status} 不得出现下载链接`);
 			assert.equal(doc.querySelectorAll("button").length, 0, `${entry.status} 不得出现假下载按钮`);
 			assert.doesNotMatch(html, /releases\/download/);
 
-			// 四个平台的真实系统与安装包类型始终诚实列出，但只显示状态文字。
+			// 标题下正文只说明一次当前状态，不在每个平台行重复同一条灰状态。
+			const header = doc.querySelector("header");
+			assert.ok(header, `${entry.status} 应渲染标题区域`);
+			assert.match(header.textContent ?? "", entry.expectStatus);
+			assert.equal(html.split(entry.statusSentence).length - 1, 1, `${entry.status} 状态说明只应出现一次`);
+			assert.doesNotMatch(html, /查看豁然桌面版支持的系统与安装包/);
+			assert.doesNotMatch(header.textContent ?? "", /[：；]/);
+			const statusSection = doc.querySelector("[data-testid='desktop-downloads-status']");
+			assert.ok(statusSection, `${entry.status} 应渲染状态操作区域`);
+			assert.equal(statusSection.getAttribute("data-release-status"), entry.status);
+			assert.doesNotMatch(statusSection.textContent ?? "", /[：；]/);
+
+			// 简明列出系统、架构和真实扩展名，不显示普通人不需要的打包术语。
 			const platformList = doc.querySelector("[data-testid='desktop-platform-list']")!;
 			const platformText = platformList.textContent ?? "";
 			for (const expected of [
 				"macOS Apple Silicon",
-				"DMG",
+				"M 系列 · .dmg",
 				"Windows 10/11 x64",
+				".exe 安装包",
 				"Linux AppImage",
+				"x86_64 · .AppImage",
 				"Linux Debian",
-				".deb",
+				"amd64 · .deb",
 			]) {
-				assert.ok(platformText.includes(expected), `${entry.status} 缺少平台说明 ${expected}`);
+				assert.ok(platformText.includes(expected), `${entry.status} 缺少系统与格式说明 ${expected}`);
 			}
-			assert.equal(doc.querySelectorAll("[data-testid^='platform-status-']").length, 4);
-			for (const statusEl of Array.from(doc.querySelectorAll("[data-testid^='platform-status-']"))) {
-				assert.equal(statusEl.textContent?.trim(), entry.platformStatus);
-			}
+			assert.equal(doc.querySelectorAll("[data-testid='desktop-platform-list'] [data-platform]").length, 4);
+			assert.equal(doc.querySelectorAll("[data-testid^='platform-status-']").length, 0);
+			assert.doesNotMatch(platformText, /尚未发布|暂时无法|不完整|暂无可下载文件/);
+			assert.doesNotMatch(html, /NSIS/);
 
 			// 未发布/失败/不完整时，继续网页版示范课与个人版自托管说明是最明显的可执行项。
 			const continueLink = doc.querySelector("[data-testid='downloads-continue-demo']");
@@ -231,6 +248,7 @@ describe("公开下载页四状态与诚实下载约束", () => {
 			assert.equal(selfHostLink.getAttribute("target"), "_blank");
 			assert.equal(selfHostLink.getAttribute("rel"), "noopener noreferrer");
 			assert.match(selfHostLink.textContent ?? "", /个人版自托管说明/);
+			assert.doesNotMatch(html, /自托管说明会打开部署文档/);
 		}
 	});
 
@@ -242,18 +260,23 @@ describe("公开下载页四状态与诚实下载约束", () => {
 		assert.equal(root.getAttribute("data-version"), "1.2.3");
 		assert.match(html, /下载豁然/);
 		assert.equal(doc.querySelector("[data-testid='desktop-release-version']")?.textContent?.trim(), "v1.2.3");
-		assert.match(html, /共 4 个平台/);
+		assert.match(html, /3 个系统 · 4 个安装包/);
+		assert.doesNotMatch(html, /4 个平台|共 4 个平台/);
 
 		const platformText = doc.querySelector("[data-testid='desktop-platform-list']")?.textContent ?? "";
 		for (const expected of [
 			"macOS Apple Silicon",
-			"DMG",
+			"M 系列 · .dmg",
 			"Windows 10/11 x64",
+			".exe 安装包",
 			"Linux AppImage",
+			"x86_64 · .AppImage",
 			"Linux Debian",
+			"amd64 · .deb",
 		]) {
-			assert.ok(platformText.includes(expected), `缺少平台 ${expected}`);
+			assert.ok(platformText.includes(expected), `缺少系统与格式说明 ${expected}`);
 		}
+		assert.doesNotMatch(html, /NSIS/);
 
 		for (const key of ["mac", "windows", "appImage", "deb"] as const) {
 			const asset = AVAILABLE_RELEASE.downloads[key];

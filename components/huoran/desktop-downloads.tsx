@@ -25,25 +25,25 @@ const PLATFORMS: readonly PlatformDefinition[] = [
 	{
 		key: "mac",
 		name: "macOS Apple Silicon",
-		detail: "DMG 安装包 · Apple Silicon（M 系列）",
+		detail: "M 系列 · .dmg",
 		downloadLabel: "下载 DMG",
 	},
 	{
 		key: "windows",
 		name: "Windows 10/11 x64",
-		detail: "NSIS 安装程序（.exe）",
+		detail: ".exe 安装包",
 		downloadLabel: "下载 Windows 版",
 	},
 	{
 		key: "appImage",
 		name: "Linux AppImage",
-		detail: "AppImage（x86_64）",
+		detail: "x86_64 · .AppImage",
 		downloadLabel: "下载 AppImage",
 	},
 	{
 		key: "deb",
 		name: "Linux Debian",
-		detail: "Debian 安装包（.deb，amd64）",
+		detail: "amd64 · .deb",
 		downloadLabel: "下载 .deb",
 	},
 ];
@@ -52,37 +52,26 @@ type NonAvailableRelease = Exclude<DesktopRelease, { status: "available" }>;
 type NonAvailableStatus = NonAvailableRelease["status"];
 
 function getNonAvailablePresentation(status: NonAvailableStatus): {
-	title: string;
-	description: string;
-	platformStatus: string;
+	statusSentence: string;
 	icon: typeof InfoIcon;
 	iconClassName: string;
 } {
 	switch (status) {
 		case "unpublished":
 			return {
-				title: "桌面版尚未发布",
-				description:
-					"豁然桌面版还没有公开发布的安装包。你可以继续网页版示范课；想在自己的电脑上运行完整版，也可以按自托管说明部署个人版。",
-				platformStatus: "尚未发布",
+				statusSentence: "桌面版尚未发布公开安装包。",
 				icon: InfoIcon,
 				iconClassName: "text-[var(--text-muted)]",
 			};
 		case "unavailable":
 			return {
-				title: "暂时无法检查桌面版发布状态",
-				description:
-					"发布状态检查失败，暂时无法确认下载信息。请稍后重新打开本页，或先继续网页版示范课；想在本机运行完整版，也可以按自托管说明部署个人版。",
-				platformStatus: "暂时无法确认",
+				statusSentence: "暂时无法检查桌面版发布状态，请稍后再试。",
 				icon: AlertCircleIcon,
 				iconClassName: "text-[var(--lh-error)]",
 			};
 		case "incomplete":
 			return {
-				title: "桌面版安装包不完整",
-				description:
-					"已检测到的桌面版发布文件不完整，暂时不能提供下载。请先继续网页版示范课，或按自托管说明部署个人版。",
-				platformStatus: "安装包不完整",
+				statusSentence: "桌面版安装包不完整，暂时不能下载。",
 				icon: AlertTriangleIcon,
 				iconClassName: "text-[var(--semantic-stuck)]",
 			};
@@ -231,56 +220,41 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 						</span>
 						。选择适合你电脑的安装包下载。
 					</p>
-				) : (
-					<p className="mt-3 max-w-xl text-base text-[var(--text-secondary)]">
-						查看豁然桌面版支持的系统与安装包。
+				) : presentation ? (
+					<p className="mt-3 flex max-w-xl items-start gap-2.5 text-base leading-relaxed text-[var(--text-secondary)]">
+						<presentation.icon
+							className={`mt-1 size-4 shrink-0 ${presentation.iconClassName}`}
+							aria-hidden="true"
+						/>
+						<span>{presentation.statusSentence}</span>
 					</p>
-				)}
+				) : null}
 			</header>
 
 			{!isAvailable && presentation && (
 				<section
 					data-testid="desktop-downloads-status"
 					data-release-status={release.status}
-					className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 sm:p-6"
+					className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap"
 				>
-					<div className="flex items-start gap-3">
-						<presentation.icon
-							className={`mt-0.5 size-5 shrink-0 ${presentation.iconClassName}`}
-							aria-hidden="true"
-						/>
-						<div className="min-w-0">
-							<h2 className="font-title text-xl font-semibold text-[var(--text-primary)]">
-								{presentation.title}
-							</h2>
-							<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
-								{presentation.description}
-							</p>
-						</div>
-					</div>
-					<div className="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-						<Button asChild className="min-h-11 sm:min-h-10">
-							<a href="/demo" data-testid="downloads-continue-demo">
-								<ArrowLeftIcon className="size-4" aria-hidden="true" />
-								继续网页版示范课
-							</a>
-						</Button>
-						<Button asChild variant="outline" className="min-h-11 sm:min-h-10">
-							<a
-								href={PUBLIC_DEMO_SELF_HOST_URL}
-								target="_blank"
-								rel="noopener noreferrer"
-								data-testid="downloads-self-host-link"
-							>
-								<ServerIcon className="size-4" aria-hidden="true" />
-								个人版自托管说明
-								<ExternalLinkIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-							</a>
-						</Button>
-					</div>
-					<p className="mt-3 text-xs leading-relaxed text-[var(--text-muted)]">
-						自托管说明会打开部署文档，可在自己的电脑或服务器上运行个人版。
-					</p>
+					<Button asChild className="min-h-11 sm:min-h-10">
+						<a href="/demo" data-testid="downloads-continue-demo">
+							<ArrowLeftIcon className="size-4" aria-hidden="true" />
+							继续网页版示范课
+						</a>
+					</Button>
+					<Button asChild variant="outline" className="min-h-11 sm:min-h-10">
+						<a
+							href={PUBLIC_DEMO_SELF_HOST_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="downloads-self-host-link"
+						>
+							<ServerIcon className="size-4" aria-hidden="true" />
+							个人版自托管说明
+							<ExternalLinkIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+						</a>
+					</Button>
 				</section>
 			)}
 
@@ -290,11 +264,11 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 						id="desktop-platforms-heading"
 						className="font-title text-xl font-semibold text-[var(--text-primary)]"
 					>
-						{isAvailable ? "安装包" : "支持平台"}
+						{isAvailable ? "安装包" : "支持的系统与格式"}
 					</h2>
-					<p className="text-xs text-[var(--text-muted)]">
-						{isAvailable ? "共 4 个平台" : "暂无可下载文件"}
-					</p>
+					{isAvailable ? (
+						<p className="text-xs text-[var(--text-muted)]">3 个系统 · 4 个安装包</p>
+					) : null}
 				</div>
 				<ul className="divide-y divide-[var(--border-hairline)]" data-testid="desktop-platform-list">
 					{PLATFORMS.map((platform) => {
@@ -317,12 +291,6 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 									<p className="text-sm font-medium text-[var(--text-primary)]">{platform.name}</p>
 									<p className="mt-0.5 text-xs text-[var(--text-muted)]">{platform.detail}</p>
 								</div>
-								<p
-									className="shrink-0 text-xs font-medium text-[var(--text-secondary)]"
-									data-testid={`platform-status-${platform.key}`}
-								>
-									{presentation?.platformStatus}
-								</p>
 							</li>
 						);
 					})}
