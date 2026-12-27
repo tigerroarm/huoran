@@ -156,14 +156,41 @@ export function weeklyMasteryReportMatchesCourse(
 	return report.items.every((item) => item.courseId === courseId);
 }
 
+export type WeeklyMasteryConflictCode = "upgrade_ledger" | "upgrade_app";
+
+/** 仅信任服务端声明的 409 升级码；未知 code 与任意服务端文案一律不进入界面。 */
+const CONFLICT_ERROR_MESSAGES: Record<WeeklyMasteryConflictCode, string> = {
+	upgrade_ledger: "学习档案需要先升级，请先打开课程页完成升级后再查看。",
+	upgrade_app: "当前豁然版本过旧，请先升级豁然后再查看。",
+};
+
+const NON_RETRYABLE_HTTP_MESSAGES: Partial<Record<number, string>> = {
+	400: "暂时无法读取掌握明细，请检查时间和当前课程。",
+	403: "当前环境不可查看个人掌握明细。",
+	404: "这门课程已归档或不可用，暂时无法查看掌握明细。",
+};
+
+function parseTrustedConflictCode(raw: unknown): WeeklyMasteryConflictCode | undefined {
+	if (!isRecord(raw) || typeof raw.code !== "string") return undefined;
+	const code = raw.code.trim();
+	return Object.prototype.hasOwnProperty.call(CONFLICT_ERROR_MESSAGES, code)
+		? (code as WeeklyMasteryConflictCode)
+		: undefined;
+}
+
 export type WeeklyMasteryFetchResult =
 	| { ok: true; report: WeeklyMasteryReport }
 	| {
 			ok: false;
 			kind: "aborted" | "timeout" | "network" | "http" | "invalid";
 			status?: number;
-			message?: string;
+			code?: WeeklyMasteryConflictCode;
 	  };
+
+export interface WeeklyMasteryErrorNotice {
+	message: string;
+	retryable: boolean;
+}
 
 function isAbortLike(error: unknown): boolean {
 	if (!error || typeof error !== "object") return false;
@@ -171,7 +198,7 @@ function isAbortLike(error: unknown): boolean {
 	return name === "AbortError" || name === "TimeoutError";
 }
 
-/** 单次读取明细：显式超时与外部取消分离，坏 JSON/坏契约不进入界面状态。 */
+/** 单次读取明细：显式超时与外部取消分离，坏 JSON/坏契约不进入界面状态；仅在 409 下读取受信升级码。 */
 export async function fetchWeeklyMasteryPage(
 	url: string,
 	options: {
@@ -199,16 +226,19 @@ export async function fetchWeeklyMasteryPage(
 		if (signal?.aborted) return { ok: false, kind: "aborted" };
 		if (timedOut) return { ok: false, kind: "timeout" };
 		if (!response.ok) {
-			let message: string | undefined;
-			try {
-				const body: unknown = await response.json();
-				if (isRecord(body) && typeof body.error === "string" && body.error.trim()) {
-					message = body.error.trim();
+			let code: WeeklyMasteryConflictCode | undefined;
+			if (response.status === 409) {
+				try {
+					code = parseTrustedConflictCode(await response.json());
+				} catch {
+					/* 非 JSON 错误体按无受信码处理，绝不透传服务端原文。 */
 				}
-			} catch {
-				/* 非 JSON 错误体回退到统一中文提示。 */
+				if (signal?.aborted) return { ok: false, kind: "aborted" };
+				if (timedOut) return { ok: false, kind: "timeout" };
 			}
-			return { ok: false, kind: "http", status: response.status, message };
+			return code
+				? { ok: false, kind: "http", status: response.status, code }
+				: { ok: false, kind: "http", status: response.status };
 		}
 		let raw: unknown;
 		try {
@@ -232,18 +262,40 @@ export async function fetchWeeklyMasteryPage(
 	}
 }
 
+/**
+ * 统一映射周掌握明细请求错误：
+ * - 400/403/404/409 及其他非超时 4xx 不可重试，不显示无效重试按钮；
+ * - 仅超时、5xx、网络故障与异常响应允许重试；
+ * - 全部文案均为受控口语，绝不展示状态码、任意服务端字符串或堆栈。
+ */
+export function classifyWeeklyMasteryRequestError(
+	result: Exclude<WeeklyMasteryFetchResult, { ok: true }>,
+): WeeklyMasteryErrorNotice {
+	if (result.kind === "timeout") return { message: "读取掌握明细超时，请重试。", retryable: true };
+	if (result.kind === "network") return { message: "暂时无法连接，请检查网络后重试。", retryable: true };
+	if (result.kind === "invalid") return { message: "暂时无法读取掌握明细，请重试。", retryable: true };
+	if (result.kind !== "http") return { message: "暂时无法读取掌握明细，请重试。", retryable: true };
+	const { status, code } = result;
+	if (status === 409) {
+		return {
+			message: code ? CONFLICT_ERROR_MESSAGES[code] : "学习档案状态已变化，暂时无法查看掌握明细。",
+			retryable: false,
+		};
+	}
+	if (status !== undefined && NON_RETRYABLE_HTTP_MESSAGES[status]) {
+		return { message: NON_RETRYABLE_HTTP_MESSAGES[status]!, retryable: false };
+	}
+	if (status === 408) return { message: "读取掌握明细超时，请重试。", retryable: true };
+	if (status !== undefined && status >= 400 && status < 500) {
+		return { message: "暂时无法查看掌握明细。", retryable: false };
+	}
+	return { message: "暂时无法读取掌握明细，请稍后重试。", retryable: true };
+}
+
 export function describeWeeklyMasteryRequestError(
 	result: Exclude<WeeklyMasteryFetchResult, { ok: true }>,
 ): string {
-	if (result.kind === "timeout") return "读取掌握明细超时，请重试。";
-	if (result.kind === "network") return "暂时无法读取掌握明细，请检查连接后重试。";
-	if (result.kind === "invalid") return "掌握明细数据格式异常，请重试。";
-	if (result.kind === "http") {
-		return result.status
-			? `暂时无法读取掌握明细（服务器返回 ${result.status}），请重试。`
-			: "暂时无法读取掌握明细，请重试。";
-	}
-	return "暂时无法读取掌握明细，请重试。";
+	return classifyWeeklyMasteryRequestError(result).message;
 }
 
 export interface WeeklyMasteryCurrentState {
@@ -292,9 +344,19 @@ export function formatWeeklyMasteryTimestamp(ms: number, timeZone?: string | nul
 	return `${year}-${month}-${day} ${hour}:${minute}`;
 }
 
-/** 7 天新增掌握的计入条件：0 值时可在原地展开，不请求明细接口。 */
+/** 下次复习文案：有日期显示具体时间；有待订正错题时明确提示先订正，避免误以为系统漏记。 */
+export function describeWeeklyMasteryNextReview(
+	item: Pick<WeeklyMasteryItem, "dueAt" | "activeErrors">,
+	timeZone?: string | null,
+): { text: string; tone: "normal" | "stuck" | "muted" } {
+	if (item.dueAt !== undefined) return { text: formatWeeklyMasteryTimestamp(item.dueAt, timeZone), tone: "normal" };
+	if (item.activeErrors > 0) return { text: "先订正错题", tone: "stuck" };
+	return { text: "暂未安排", tone: "muted" };
+}
+
+/** 7 天新增掌握的计算条件：供顶部与 0 值说明复用，老档可能缺失部分细节，不写“缺失的证据不计入”。 */
 export const WEEKLY_MASTERY_CRITERIA_TEXT =
-	"先独立答对，再通过变式，并在至少 7 天后延迟复习首次通过；缺失的证据不计入。";
+	"先独立答对，再通过变式题，间隔至少 7 天后首次通过复习才计入。";
 
 interface ExplorerState {
 	status: "loading" | "ready" | "error";
@@ -302,9 +364,9 @@ interface ExplorerState {
 	items: WeeklyMasteryItem[];
 	currentOffset: number;
 	timeZone: string | null;
-	error: string | null;
+	error: WeeklyMasteryErrorNotice | null;
 	loadingMore: boolean;
-	moreError: string | null;
+	moreError: WeeklyMasteryErrorNotice | null;
 }
 
 function initialLoadingState(timeZone: string | null = null): ExplorerState {
@@ -320,19 +382,19 @@ function initialLoadingState(timeZone: string | null = null): ExplorerState {
 	};
 }
 
-function errorState(timeZone: string | null, error: string): ExplorerState {
+function errorState(timeZone: string | null, error: WeeklyMasteryErrorNotice): ExplorerState {
 	return { ...initialLoadingState(timeZone), status: "error", error };
 }
 
 function WeeklyMasteryErrorRow({
 	testId,
-	message,
+	error,
 	retryTestId,
 	retryDisabled = false,
 	onRetry,
 }: {
 	testId: string;
-	message: string;
+	error: WeeklyMasteryErrorNotice;
 	retryTestId: string;
 	retryDisabled?: boolean;
 	onRetry: () => void;
@@ -340,20 +402,22 @@ function WeeklyMasteryErrorRow({
 	return (
 		<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
 			<p role="alert" data-testid={testId} className="min-w-0 font-ui text-xs text-[var(--semantic-stuck)]">
-				{message}
+				{error.message}
 			</p>
-			<Button
-				type="button"
-				variant="outline"
-				size="sm"
-				data-testid={retryTestId}
-				disabled={retryDisabled}
-				onClick={onRetry}
-				className="min-h-11 sm:min-h-8"
-			>
-				<RefreshCwIcon className="size-3.5" aria-hidden="true" />
-				重试
-			</Button>
+			{error.retryable && (
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					data-testid={retryTestId}
+					disabled={retryDisabled}
+					onClick={onRetry}
+					className="min-h-11 sm:min-h-8"
+				>
+					<RefreshCwIcon className="size-3.5" aria-hidden="true" />
+					重试
+				</Button>
+			)}
 		</div>
 	);
 }
@@ -504,7 +568,7 @@ export function WeeklyMasteryExplorer({
 			moreAbortRef.current?.abort();
 			initialAbortRef.current = null;
 			moreAbortRef.current = null;
-			setState(errorState(null, "正在确认当前考试课程，暂时无法读取掌握明细。"));
+			setState(errorState(null, { message: "正在确认当前考试课程，请稍候。", retryable: false }));
 			return;
 		}
 
@@ -535,11 +599,14 @@ export function WeeklyMasteryExplorer({
 			}
 			if (!result.ok) {
 				if (result.kind === "aborted") return;
-				setState(errorState(timeZone, describeWeeklyMasteryRequestError(result)));
+				setState(errorState(timeZone, classifyWeeklyMasteryRequestError(result)));
 				return;
 			}
 			if (!weeklyMasteryReportMatchesCourse(result.report, requestCourseId)) {
-				setState(errorState(timeZone, "返回的掌握明细不属于当前考试课程，已拒绝显示，请重试。"));
+				setState(errorState(timeZone, {
+					message: "当前读到的明细不属于当前考试课程，请重试。",
+					retryable: true,
+				}));
 				return;
 			}
 			setState({
@@ -608,7 +675,7 @@ export function WeeklyMasteryExplorer({
 					? {
 							...previous,
 							loadingMore: false,
-							moreError: describeWeeklyMasteryRequestError(result),
+							moreError: classifyWeeklyMasteryRequestError(result),
 						}
 					: previous
 			));
@@ -620,7 +687,10 @@ export function WeeklyMasteryExplorer({
 					? {
 							...previous,
 							loadingMore: false,
-							moreError: "返回的掌握明细不属于当前考试课程，已保留当前内容。",
+							moreError: {
+								message: "新读到的明细不属于当前考试课程，已保留当前内容。",
+								retryable: true,
+							},
 						}
 					: previous
 			));
@@ -685,8 +755,8 @@ export function WeeklyMasteryExplorer({
 					7 天新增掌握明细
 				</h3>
 				{report && (
-					<p className="font-ui text-xs text-[var(--text-muted)]">
-						统计区间：{report.from} 至 {report.date}
+					<p className="lh-tabular font-ui text-xs text-[var(--text-muted)]">
+						统计时间：{report.from} 至 {report.date}
 					</p>
 				)}
 			</div>
@@ -705,7 +775,7 @@ export function WeeklyMasteryExplorer({
 			{state.status === "error" && state.error && (
 				<WeeklyMasteryErrorRow
 					testId="weekly-mastery-error"
-					message={state.error}
+					error={state.error}
 					retryTestId="weekly-mastery-retry"
 					onRetry={() => setRetryNonce((value) => value + 1)}
 				/>
@@ -720,7 +790,7 @@ export function WeeklyMasteryExplorer({
 							: ""}
 					</p>
 					<p className="mt-1 font-ui text-xs text-[var(--text-muted)]">
-						计入条件：{WEEKLY_MASTERY_CRITERIA_TEXT}
+						{WEEKLY_MASTERY_CRITERIA_TEXT}
 					</p>
 
 					{state.items.length === 0 ? (
@@ -731,7 +801,7 @@ export function WeeklyMasteryExplorer({
 						>
 							{report.total === 0
 								? "这 7 天内没有首次达到稳定掌握的知识点。"
-								: "本页没有可展示的知识点记录。"}
+								: "当前没有更多可显示的知识点。"}
 						</p>
 					) : (
 						<ul
@@ -752,7 +822,7 @@ export function WeeklyMasteryExplorer({
 					{state.moreError && (
 						<WeeklyMasteryErrorRow
 							testId="weekly-mastery-more-error"
-							message={state.moreError}
+							error={state.moreError}
 							retryTestId="weekly-mastery-more-retry"
 							retryDisabled={state.loadingMore}
 							onRetry={() => void loadMore()}
@@ -786,6 +856,12 @@ export function WeeklyMasteryExplorer({
 	);
 }
 
+const MILESTONE_TONE_CLASS = {
+	normal: "text-[var(--text-secondary)]",
+	stuck: "text-[var(--semantic-stuck)]",
+	muted: "text-[var(--text-muted)]",
+} as const;
+
 function WeeklyMasteryItemRow({
 	item,
 	timeZone,
@@ -799,38 +875,32 @@ function WeeklyMasteryItemRow({
 		: current.key === "needs-correction"
 			? "text-[var(--semantic-stuck)]"
 			: "text-[var(--text-secondary)]";
-	const independentText = item.independentAt !== undefined
-		? formatWeeklyMasteryTimestamp(item.independentAt, timeZone)
-		: "未记录";
-	const variantText = item.variantAt !== undefined
-		? formatWeeklyMasteryTimestamp(item.variantAt, timeZone)
-		: "未记录";
-	const masteredText = formatWeeklyMasteryTimestamp(item.firstMasteredAt, timeZone);
-	const dueText = item.dueAt !== undefined
-		? formatWeeklyMasteryTimestamp(item.dueAt, timeZone)
-		: "未记录";
-	const evidence = [
-		{ label: "独立答对：", value: independentText, missing: item.independentAt === undefined },
-		{ label: "变式通过：", value: variantText, missing: item.variantAt === undefined },
-		{ label: "至少 7 天后延迟复习首次通过：", value: masteredText, missing: false },
-		{ label: "下次复习：", value: dueText, missing: item.dueAt === undefined },
-	] as const;
+	const nextReview = describeWeeklyMasteryNextReview(item, timeZone);
+	const optionalTime = (ms: number | undefined) => (
+		ms !== undefined
+			? { value: formatWeeklyMasteryTimestamp(ms, timeZone), tone: "normal" as const }
+			: { value: "未记录", tone: "muted" as const }
+	);
+	// 顶部已说明间隔至少 7 天的条件，行内标签统一精简，避免 320px 下重复折行拥挤。
+	const milestones = [
+		{ label: "独立答对：", ...optionalTime(item.independentAt) },
+		{ label: "变式通过：", ...optionalTime(item.variantAt) },
+		{ label: "首次通过复习：", value: formatWeeklyMasteryTimestamp(item.firstMasteredAt, timeZone), tone: "normal" as const },
+		{ label: "下次复习：", value: nextReview.text, tone: nextReview.tone },
+	];
 
 	return (
-		<li
-			data-testid={`weekly-mastery-item-${item.topicId}`}
-			className="min-w-0 py-3"
-		>
+		<li data-testid={`weekly-mastery-item-${item.topicId}`} className="min-w-0 py-3">
 			<div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
 				<div className="min-w-0 flex-1">
 					<h4 className="min-w-0 break-words font-ui text-sm font-medium text-[var(--text-primary)]">
 						{item.topicTitle}
 					</h4>
-					<p className="mt-0.5 break-words font-ui text-xs text-[var(--text-muted)]">
-						{item.courseTitle}
+					<p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 break-words font-ui text-xs text-[var(--text-muted)]">
+						<span className="min-w-0 break-words">{item.courseTitle}</span>
 						{item.archived && (
-							<span className="ml-2 rounded-sm bg-[var(--bg-hover)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-								已归档
+							<span className="shrink-0 rounded-sm border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+								课程已归档
 							</span>
 						)}
 					</p>
@@ -840,27 +910,25 @@ function WeeklyMasteryItemRow({
 				</span>
 			</div>
 
-			<p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-ui text-xs">
-				{item.activeErrors > 0 && (
-					<span className="text-[var(--semantic-stuck)]">
-						{item.activeErrors} 道待订正
-					</span>
-				)}
-				{item.activeErrors > 0 && item.stage !== "mastered" && (
-					<span className="text-[var(--text-muted)]">·</span>
-				)}
-				{item.stage !== "mastered" && (
-					<span className="text-[var(--text-muted)]">
-						当前阶段：{LEARNING_STAGE_LABEL[item.stage]}
-					</span>
-				)}
-			</p>
+			{(item.activeErrors > 0 || item.stage !== "mastered") && (
+				<p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-ui text-xs">
+					{item.activeErrors > 0 && (
+						<span className="text-[var(--semantic-stuck)]">{item.activeErrors} 道待订正</span>
+					)}
+					{item.activeErrors > 0 && item.stage !== "mastered" && (
+						<span className="text-[var(--text-muted)]">·</span>
+					)}
+					{item.stage !== "mastered" && (
+						<span className="text-[var(--text-muted)]">当前阶段：{LEARNING_STAGE_LABEL[item.stage]}</span>
+					)}
+				</p>
+			)}
 
 			<div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 font-ui text-xs sm:grid-cols-2">
-				{evidence.map((entry) => (
+				{milestones.map((entry) => (
 					<dl key={entry.label} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
 						<dt className="shrink-0 text-[var(--text-muted)]">{entry.label}</dt>
-						<dd className={cn("min-w-0 break-words", entry.missing ? "text-[var(--text-muted)]" : "text-[var(--text-secondary)]")}>
+						<dd className={cn("lh-tabular min-w-0 break-words", MILESTONE_TONE_CLASS[entry.tone])}>
 							{entry.value}
 						</dd>
 					</dl>

@@ -35,7 +35,11 @@ import {
 import { DEMO_LESSON_TITLE } from "../components/huoran/demo-lesson-data.ts";
 import {
 	WEEKLY_MASTERY_API_PATH,
+	WEEKLY_MASTERY_CRITERIA_TEXT,
 	buildWeeklyMasteryUrl,
+	classifyWeeklyMasteryRequestError,
+	describeWeeklyMasteryNextReview,
+	describeWeeklyMasteryRequestError,
 	describeWeeklyMasteryState,
 	fetchWeeklyMasteryPage,
 	formatWeeklyMasteryTimestamp,
@@ -3104,9 +3108,22 @@ describe("weekly mastery explorer contracts and UI", () => {
 			formatWeeklyMasteryTimestamp(Date.parse("2027-01-05T08:09:00.000Z"), "UTC"),
 			"2027-01-05 08:09",
 		);
+		assert.deepEqual(
+			describeWeeklyMasteryNextReview({ dueAt: Date.parse("2027-01-05T08:09:00.000Z"), activeErrors: 1 }, "UTC"),
+			{ text: "2027-01-05 08:09", tone: "normal" },
+		);
+		assert.deepEqual(
+			describeWeeklyMasteryNextReview({ dueAt: undefined, activeErrors: 2 }, "UTC"),
+			{ text: "先订正错题", tone: "stuck" },
+		);
+		assert.deepEqual(
+			describeWeeklyMasteryNextReview({ dueAt: undefined, activeErrors: 0 }, "UTC"),
+			{ text: "暂未安排", tone: "muted" },
+		);
+		assert.doesNotMatch(WEEKLY_MASTERY_CRITERIA_TEXT, /缺失的证据不计入|[;；]/);
 	});
 
-	it("classifies request timeout and external cancellation without fabricating a report", async () => {
+	it("classifies request errors, trusts only known 409 codes, and never leaks status codes or raw server text", async () => {
 		const pendingFetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
 			init?.signal?.addEventListener("abort", () => {
 				reject(new DOMException("aborted", "AbortError"));
@@ -3137,11 +3154,36 @@ describe("weekly mastery explorer contracts and UI", () => {
 		assert.equal(invalid.ok, false);
 		if (!invalid.ok) assert.equal(invalid.kind, "invalid");
 
+		// 404 不透传任意服务端文本，且即使携带 409 受信码也绝不误判为 409 升级提示。
 		const httpError = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
-			fetchImpl: (async () => Response.json({ error: "找不到这门课程。" }, { status: 404 })) as unknown as typeof fetch,
+			fetchImpl: (async () => Response.json({ code: "upgrade_ledger", error: "Error: archived at /srv/db" }, { status: 404 })) as unknown as typeof fetch,
 			timeoutMs: 100,
 		});
-		assert.deepEqual(httpError, { ok: false, kind: "http", status: 404, message: "找不到这门课程。" });
+		assert.deepEqual(httpError, { ok: false, kind: "http", status: 404 });
+
+		const upgradeLedger = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => Response.json({ code: "upgrade_ledger", error: "SQLITE_SCHEMA v6" }, { status: 409 })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.deepEqual(upgradeLedger, { ok: false, kind: "http", status: 409, code: "upgrade_ledger" });
+
+		const upgradeApp = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => Response.json({ code: "upgrade_app", error: "schema too new" }, { status: 409 })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.deepEqual(upgradeApp, { ok: false, kind: "http", status: 409, code: "upgrade_app" });
+
+		const unknownConflict = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => Response.json({ code: "arbitrary_code", error: "Error stack trace" }, { status: 409 })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.deepEqual(unknownConflict, { ok: false, kind: "http", status: 409 });
+
+		const nonJsonConflict = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
+			fetchImpl: (async () => new Response("<html>409</html>", { status: 409 })) as unknown as typeof fetch,
+			timeoutMs: 100,
+		});
+		assert.deepEqual(nonJsonConflict, { ok: false, kind: "http", status: 409 });
 
 		const malformed = await fetchWeeklyMasteryPage("/api/huoran/learning/mastery", {
 			fetchImpl: (async () => new Response("{bad", { headers: { "content-type": "application/json" } })) as unknown as typeof fetch,
@@ -3163,6 +3205,29 @@ describe("weekly mastery explorer contracts and UI", () => {
 		});
 		assert.equal(network.ok, false);
 		if (!network.ok) assert.equal(network.kind, "network");
+
+		const cases = [
+			{ input: { ok: false as const, kind: "http" as const, status: 400 }, retryable: false, match: /检查时间和当前课程/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 403 }, retryable: false, match: /当前环境不可查看个人/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 404 }, retryable: false, match: /课程已归档或不可用/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 409, code: "upgrade_ledger" as const }, retryable: false, match: /打开课程页.*升级/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 409, code: "upgrade_app" as const }, retryable: false, match: /升级豁然/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 409 }, retryable: false, match: /暂时无法查看/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 422 }, retryable: false, match: /暂时无法查看/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 408 }, retryable: true, match: /超时/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 500 }, retryable: true, match: /稍后重试/ },
+			{ input: { ok: false as const, kind: "http" as const, status: 503 }, retryable: true, match: /稍后重试/ },
+			{ input: { ok: false as const, kind: "timeout" as const }, retryable: true, match: /超时/ },
+			{ input: { ok: false as const, kind: "network" as const }, retryable: true, match: /网络后重试/ },
+			{ input: { ok: false as const, kind: "invalid" as const }, retryable: true, match: /重试/ },
+		];
+		for (const item of cases) {
+			const notice = classifyWeeklyMasteryRequestError(item.input);
+			assert.equal(notice.retryable, item.retryable);
+			assert.equal(describeWeeklyMasteryRequestError(item.input), notice.message);
+			assert.match(notice.message, item.match);
+			assert.doesNotMatch(notice.message, /\b[45]\d{2}\b|[;；]|upgrade_ledger|upgrade_app/i);
+		}
 	});
 
 	it("zero mastery offers a 44px keyboard-expandable explanation and never requests by default", async () => {
@@ -3194,6 +3259,8 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.ok(help);
 				assert.match(help.textContent ?? "", /7 天新增掌握为 0/);
 				assert.match(help.textContent ?? "", /独立答对/);
+				assert.match(help.textContent ?? "", /首次通过复习/);
+				assert.doesNotMatch(help.textContent ?? "", /缺失的证据不计入|[;；]/);
 				assert.equal(help.className.includes("sr-only"), false);
 				assert.equal(help.hasAttribute("hidden"), true);
 
@@ -3254,10 +3321,21 @@ describe("weekly mastery explorer contracts and UI", () => {
 			activeErrors: 2,
 			firstMasteredAt: Date.parse("2026-12-31T05:00:00.000Z"),
 		});
+		const unscheduledItem = makeMasteryItem({
+			topicId: "topic_unscheduled",
+			topicTitle: "矩阵秩的性质",
+			courseId: "c2",
+			courseTitle: "线性代数",
+			archived: false,
+			stage: "transfer",
+			activeErrors: 0,
+			firstMasteredAt: Date.parse("2026-12-31T06:00:00.000Z"),
+		});
 		const pageOneItems = [
 			masteredItem,
 			fixItem,
-			...Array.from({ length: 8 }, (_, index) => makeMasteryItem({
+			unscheduledItem,
+			...Array.from({ length: 7 }, (_, index) => makeMasteryItem({
 				topicId: `topic_fill_${index}`,
 				topicTitle: `填充知识点 ${index + 1}`,
 				stage: "independent",
@@ -3323,6 +3401,8 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.match(panel.textContent ?? "", /2026-12-30 至 2027-01-05/);
 				assert.match(panel.textContent ?? "", /全部课程/);
 				assert.match(panel.textContent ?? "", /共 12 个知识点，已显示 10 个/);
+				assert.match(panel.textContent ?? "", /至少 7 天/);
+				assert.doesNotMatch(panel.textContent ?? "", /缺失的证据不计入|[;；]/);
 				const masteredNode = document.querySelector("[data-testid=\"weekly-mastery-item-topic_mastered\"]");
 				assert.ok(masteredNode);
 				assert.match(masteredNode.textContent ?? "", /高等数学/);
@@ -3331,10 +3411,12 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.independentAt!, timeZone)));
 				assert.match(masteredNode.textContent ?? "", /变式通过：/);
 				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.variantAt!, timeZone)));
-				assert.match(masteredNode.textContent ?? "", /至少 7 天后延迟复习首次通过：/);
+				assert.match(masteredNode.textContent ?? "", /首次通过复习：/);
+				assert.doesNotMatch(masteredNode.textContent ?? "", /至少 7 天后延迟复习首次通过/);
 				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.firstMasteredAt, timeZone)));
 				assert.match(masteredNode.textContent ?? "", /下次复习：/);
 				assert.match(masteredNode.textContent ?? "", new RegExp(formatWeeklyMasteryTimestamp(masteredItem.dueAt!, timeZone)));
+				assert.doesNotMatch(masteredNode.textContent ?? "", /先订正错题/);
 
 				const fixNode = document.querySelector("[data-testid=\"weekly-mastery-item-topic_fix\"]");
 				assert.ok(fixNode);
@@ -3342,8 +3424,14 @@ describe("weekly mastery explorer contracts and UI", () => {
 				assert.match(fixNode.textContent ?? "", /需要订正/);
 				assert.match(fixNode.textContent ?? "", /2 道待订正/);
 				assert.match(fixNode.textContent ?? "", /当前阶段：引导下完成/);
-				assert.match(fixNode.textContent ?? "", /已归档/);
-				assert.equal((fixNode.textContent ?? "").match(/未记录/g)?.length, 3, "missing optional evidence stays honest");
+				assert.match(fixNode.textContent ?? "", /课程已归档/);
+				assert.match(fixNode.textContent ?? "", /下次复习：\s*先订正错题/);
+				assert.equal((fixNode.textContent ?? "").match(/未记录/g)?.length, 2, "missing independent/variant dates stay honest while dueAt guides correction");
+
+				const unscheduledNode = document.querySelector("[data-testid=\"weekly-mastery-item-topic_unscheduled\"]");
+				assert.ok(unscheduledNode);
+				assert.match(unscheduledNode.textContent ?? "", /下次复习：\s*暂未安排/);
+				assert.doesNotMatch(unscheduledNode.textContent ?? "", /先订正错题|课程已归档/);
 				assert.equal(panel.querySelector("input, [role=\"checkbox\"], [role=\"radio\"]"), null);
 				assert.doesNotMatch(panel.textContent ?? "", /正确答案|选项/);
 
@@ -3389,11 +3477,13 @@ describe("weekly mastery explorer contracts and UI", () => {
 				await flush();
 				const error = document.querySelector("[data-testid=\"weekly-mastery-error\"]");
 				assert.ok(error);
-				assert.match(error.textContent ?? "", /500/);
+				assert.match(error.textContent ?? "", /暂时无法读取掌握明细，请稍后重试/);
+				assert.doesNotMatch(error.textContent ?? "", /500|Internal Error|服务器返回/);
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-item-topic_1\"]"), null);
 
 				const retry = document.querySelector("[data-testid=\"weekly-mastery-retry\"]") as HTMLButtonElement;
 				assert.ok(retry);
+				assert.ok((retry.className ?? "").includes("min-h-11"), "retry button keeps 44px touch target on mobile");
 				await act(async () => { retry.click(); });
 				await flush();
 				assert.equal(masteryRequests.length, 2);
@@ -3686,7 +3776,9 @@ describe("weekly mastery explorer contracts and UI", () => {
 				await act(async () => { next.click(); });
 				await flush();
 				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_one\"]"));
-				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-more-error\"]"));
+				const moreError = document.querySelector("[data-testid=\"weekly-mastery-more-error\"]");
+				assert.ok(moreError);
+				assert.doesNotMatch(moreError.textContent ?? "", /503|Upstream Timeout|服务器返回/);
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-item-topic_page_two\"]"), null);
 				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-next\"]"), null);
 
@@ -3758,6 +3850,153 @@ describe("weekly mastery explorer contracts and UI", () => {
 					document.querySelector("[data-testid=\"weekly-mastery-panel\"]")?.textContent ?? "",
 					/2026-12-31 至 2027-01-06/,
 				);
+			},
+		);
+	});
+
+	it("shows non-retryable guidance without retry button or raw server details for 400, 403, 404, and 409", async () => {
+		const scenarios: Array<{
+			name: string;
+			response: () => Response;
+			expected: RegExp;
+			forbidden: RegExp;
+		}> = [
+			{
+				name: "400 invalid params",
+				response: () => Response.json({ error: "Invalid tz stack at /app/src/server.ts:42" }, { status: 400 }),
+				expected: /检查时间和当前课程/,
+				forbidden: /400|Invalid tz|stack|server\.ts|重试/,
+			},
+			{
+				name: "403 forbidden environment",
+				response: () => Response.json({ error: "Demo mode blocked by policy" }, { status: 403 }),
+				expected: /当前环境不可查看个人掌握明细/,
+				forbidden: /403|Demo mode|policy|重试/,
+			},
+			{
+				name: "404 archived course",
+				response: () => Response.json({ error: "Course row c1 missing in sqlite" }, { status: 404 }),
+				expected: /这门课程已归档或不可用/,
+				forbidden: /404|sqlite|Course row|重试/,
+			},
+			{
+				name: "409 upgrade_ledger",
+				response: () => Response.json({ code: "upgrade_ledger", error: "ledger schema v6 needs migration" }, { status: 409 }),
+				expected: /先打开课程页完成升级/,
+				forbidden: /409|upgrade_ledger|schema|migration|重试/,
+			},
+			{
+				name: "409 upgrade_app",
+				response: () => Response.json({ code: "upgrade_app", error: "ledger schema v9 unsupported" }, { status: 409 }),
+				expected: /先升级豁然/,
+				forbidden: /409|upgrade_app|schema|unsupported|重试/,
+			},
+			{
+				name: "409 unknown code",
+				response: () => Response.json({ code: "raw_internal_code", error: "TypeError: boom\n  at db.ts:9" }, { status: 409 }),
+				expected: /学习档案状态已变化，暂时无法查看掌握明细/,
+				forbidden: /409|raw_internal_code|TypeError|db\.ts|重试/,
+			},
+		];
+
+		for (const scenario of scenarios) {
+			await withMountedHome(
+				{
+					dashboard: activeDashboard(),
+					catalog: readyCatalog(),
+					initialConfigured: true,
+					learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+					masteryResponse: () => scenario.response(),
+				},
+				async ({ document, flush }) => {
+					const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+					await act(async () => { toggle.click(); });
+					await flush();
+					const error = document.querySelector("[data-testid=\"weekly-mastery-error\"]");
+					assert.ok(error, `${scenario.name} should show alert message`);
+					assert.match(error.textContent ?? "", scenario.expected);
+					assert.doesNotMatch(error.textContent ?? "", scenario.forbidden);
+					assert.equal(
+						document.querySelector("[data-testid=\"weekly-mastery-retry\"]"),
+						null,
+						`${scenario.name} must not render an ineffective retry button`,
+					);
+				},
+			);
+		}
+	});
+
+	it("keeps retry on network/timeout errors and hides retry on non-retryable load-more errors", async () => {
+		let initialCalls = 0;
+		let pageTwoCalls = 0;
+		await withMountedHome(
+			{
+				dashboard: activeDashboard(),
+				catalog: readyCatalog(),
+				initialConfigured: true,
+				learningResponse: async () => Response.json(makeReturningMasterySnapshot(2)),
+				masteryResponse: (url) => {
+					const offset = new URL(url, "http://localhost").searchParams.get("offset");
+					if (offset === "0") {
+						initialCalls += 1;
+						if (initialCalls === 1) return Promise.reject(new TypeError("offline"));
+						return Response.json(makeMasteryReport({
+							total: 3,
+							nextOffset: 10,
+							items: [makeMasteryItem({ topicId: "topic_p1", topicTitle: "第一页知识点" })],
+						}));
+					}
+					pageTwoCalls += 1;
+					if (pageTwoCalls === 1) return Promise.reject(new DOMException("timeout", "TimeoutError"));
+					if (pageTwoCalls === 2) {
+						return Response.json(makeMasteryReport({
+							total: 3,
+							nextOffset: 20,
+							items: [makeMasteryItem({ topicId: "topic_p2", topicTitle: "第二页知识点" })],
+						}));
+					}
+					return Response.json({ code: "upgrade_ledger", error: "raw sqlite stack" }, { status: 409 });
+				},
+			},
+			async ({ document, flush }) => {
+				const toggle = document.querySelector("[data-testid=\"weekly-mastery-toggle\"]") as HTMLButtonElement;
+				await act(async () => { toggle.click(); });
+				await flush();
+				const netError = document.querySelector("[data-testid=\"weekly-mastery-error\"]");
+				assert.ok(netError);
+				assert.match(netError.textContent ?? "", /检查网络后重试/);
+				assert.doesNotMatch(netError.textContent ?? "", /offline|TypeError/);
+				const retryInitial = document.querySelector("[data-testid=\"weekly-mastery-retry\"]") as HTMLButtonElement;
+				assert.ok(retryInitial);
+				await act(async () => { retryInitial.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_p1\"]"));
+
+				// 翻页超时保留重试并可成功加载第二页。
+				const next = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				await act(async () => { next.click(); });
+				await flush();
+				const timeoutError = document.querySelector("[data-testid=\"weekly-mastery-more-error\"]");
+				assert.ok(timeoutError);
+				assert.match(timeoutError.textContent ?? "", /超时/);
+				const retryMore = document.querySelector("[data-testid=\"weekly-mastery-more-retry\"]") as HTMLButtonElement;
+				assert.ok(retryMore);
+				await act(async () => { retryMore.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_p2\"]"));
+
+				// 翻页遇到 409 upgrade_ledger：保留已有条目，给出升级提示，不给无效重试按钮。
+				const nextAgain = document.querySelector("[data-testid=\"weekly-mastery-next\"]") as HTMLButtonElement;
+				await act(async () => { nextAgain.click(); });
+				await flush();
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_p1\"]"));
+				assert.ok(document.querySelector("[data-testid=\"weekly-mastery-item-topic_p2\"]"));
+				const conflictMore = document.querySelector("[data-testid=\"weekly-mastery-more-error\"]");
+				assert.ok(conflictMore);
+				assert.match(conflictMore.textContent ?? "", /先打开课程页完成升级/);
+				assert.doesNotMatch(conflictMore.textContent ?? "", /409|upgrade_ledger|sqlite/);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-more-retry\"]"), null);
+				assert.equal(document.querySelector("[data-testid=\"weekly-mastery-next\"]"), null);
 			},
 		);
 	});
