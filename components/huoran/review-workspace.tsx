@@ -1272,6 +1272,7 @@ export function ReviewWorkspace({
 									<ReviewTopicReading
 										key={`${currentRoundId}:${currentItem.key}:${focusedTopicMaterialRef.id}:${focusedTopicMaterialRef.revision}:${focusedTopicMaterialRef.line}:${focusedTopicMaterialRef.page ?? ""}`}
 										topicId={focusedTopic.id}
+											topicTitle={focusedTopic.title}
 										materialRef={focusedTopicMaterialRef}
 										generating={generating}
 										fetchImpl={fetchImpl}

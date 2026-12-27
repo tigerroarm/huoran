@@ -1,10 +1,11 @@
 import { createHash, randomInt } from "node:crypto";
 import { parseQuestion, type PackQuestion } from "../core/course-pack.ts";
-import { createKbIndex, formatCitation, searchKbIndex } from "../core/kb-search.ts";
+import { createKbIndex, formatCitation, materialLineExcerpt, searchKbIndex } from "../core/kb-search.ts";
 import type { LearningCourse, LearningTopic, MaterialReference } from "../core/learning.ts";
 import {
 	isMaterialAnchorLine,
 	isMaterialPageMarker,
+	materialHitLine,
 	materialLinePages,
 	splitMaterialLines,
 } from "./learning-courses.ts";
@@ -186,7 +187,7 @@ function lacksUsableBody(lines: readonly string[], start: number, end: number, h
 	return true;
 }
 
-function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference): QuestionSource {
+function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference, title: string): QuestionSource {
 	const { material, lines, pages, revision } = prepared;
 	const start = ref.line;
 	const headingLines = headingLinesFor(prepared);
@@ -204,7 +205,7 @@ function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference): Que
 		const separator = parts.length > 0 ? 1 : 0;
 		const room = MAX_SOURCE_EXCERPT_CHARS - used - separator;
 		if (room <= 0) break;
-		const piece = raw.length <= room ? raw : raw.slice(0, room);
+		const piece = room < 4 ? raw.slice(0, room) : materialLineExcerpt(raw, title, room);
 		parts.push((separator ? "\n" : "") + piece);
 		used += separator + piece.length;
 		if (piece.trim()) lastContentLine = lineNo;
@@ -239,19 +240,20 @@ function bm25Source(prepared: PreparedMaterial, topic: LearningTopic): QuestionS
 	const index = createKbIndex({ sources: [{ sourceId: material.id, filePath: material.title, text }] });
 	const hit = searchKbIndex(index, topic.title, { limit: 1, sourceId: material.id })[0];
 	if (!hit?.lineStart || !hit.lineEnd) throw new LearningError(NO_MATCH, 422);
-	const start = hit.lineStart;
+	const start = materialHitLine(hit, topic.title, lines);
+	if (!start) throw new LearningError(EMPTY_EXCERPT, 422);
 	const end = hit.lineEnd;
 	if (!Number.isSafeInteger(start) || start < 1 || start > lines.length || !Number.isSafeInteger(end) || end < start) {
 		throw new LearningError(NO_MATCH, 422);
 	}
-	const excerpt = lines.slice(start - 1, end).join("\n").slice(0, MAX_SOURCE_EXCERPT_CHARS);
+	const excerpt = materialLineExcerpt(lines.slice(start - 1, end).join("\n"), topic.title, MAX_SOURCE_EXCERPT_CHARS);
 	if (!excerpt.trim() || lacksUsableBody(lines, start, end, headingLinesFor(prepared))) {
 		throw new LearningError(EMPTY_EXCERPT, 422);
 	}
 	const page = pages[start - 1];
 	const source: QuestionSource = {
 		excerpt,
-		citation: hit.citation ?? material.title + " 第" + start + "行",
+		citation: formatCitation({ fileName: material.title, page, headingPath: hit.headingPath, lineStart: start, lineEnd: end }),
 		materialRef: {
 			id: material.id,
 			line: start,
@@ -284,7 +286,7 @@ function locateQuestionSource(prepared: PreparedMaterial, topic: LearningTopic):
 	if (prepared.material.needsReview) throw new LearningError(MATERIAL_REVIEW, 409);
 	const ref = topic.materialRef;
 	if (ref && validMaterialReference(ref, prepared.material.id, prepared.revision, prepared.lines, prepared.pages)) {
-		return anchoredSource(prepared, ref);
+		return anchoredSource(prepared, ref, topic.title);
 	}
 	// 没有有效/未过期定位时只在同一本书内回退 BM25，不混用旧定位。
 	return bm25Source(prepared, topic);

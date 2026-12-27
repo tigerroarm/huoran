@@ -117,7 +117,21 @@ export interface MaterialLocationParams {
 	line?: number;
 	page?: number;
 	revision?: string;
+	focus?: MaterialLineFocus;
 	q?: string;
+}
+
+export interface MaterialLineFocus {
+	start: number;
+	end: number;
+}
+
+/** 只传行内 UTF-16 区间，不把课件内容、问题或知识点写进 URL。 */
+export function materialLineFocus(line: string, topic: string): MaterialLineFocus | undefined {
+	const needle = topic.trim();
+	if (line.length <= 160 || !needle || needle.length > 160) return;
+	const start = line.indexOf(needle);
+	if (start >= 0) return { start, end: start + needle.length };
 }
 
 /** 本机 Tesseract OCR 支持的板书图片格式。 */
@@ -756,6 +770,7 @@ export function parseMaterialLocationParams(raw: {
 	line?: string | string[] | null;
 	page?: string | string[] | null;
 	revision?: string | string[] | null;
+	focus?: string | string[] | null;
 	q?: string | string[] | null;
 }): MaterialLocationParams {
 	const pick = (v: string | string[] | null | undefined): string | undefined => {
@@ -770,11 +785,17 @@ export function parseMaterialLocationParams(raw: {
 		return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
 	};
 	const revision = pick(raw.revision);
+	const range = pick(raw.focus)?.split("-");
+	const start = range?.[0] === "0" ? 0 : parsePositiveInt(range?.[0]);
+	const end = parsePositiveInt(range?.[1]);
+	const focus = revision && range?.length === 2 && start !== undefined && end && end > start && end - start <= 160
+		? { start, end } : undefined;
 	return {
 		id: pick(raw.id),
 		line: parsePositiveInt(pick(raw.line)),
 		page: parsePositiveInt(pick(raw.page)),
 		...(revision ? { revision } : {}),
+		...(focus ? { focus } : {}),
 		q: pick(raw.q),
 	};
 }
@@ -801,8 +822,9 @@ export function buildMaterialUrl(params: {
 }
 
 /** 结构化原文引用的唯一链接构造入口（含校对 revision）。 */
-export function buildMaterialRefUrl(materialRef: MaterialReference): string {
-	return buildMaterialUrl(materialRef);
+export function buildMaterialRefUrl(materialRef: MaterialReference, focus?: MaterialLineFocus): string {
+	const url = buildMaterialUrl(materialRef);
+	return focus ? url + "&focus=" + focus.start + "-" + focus.end : url;
 }
 
 export function buildOriginalDownloadUrl(materialId: string): string {

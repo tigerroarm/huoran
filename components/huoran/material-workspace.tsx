@@ -1450,6 +1450,8 @@ export function MaterialWorkspace({
 								loading={detailLoading}
 								error={null}
 								highlightedLine={highlightedLine}
+								lineFocus={initialLocation?.id === currentMaterial.id && initialLocation.line === highlightedLine
+									&& initialLocation.revision === resolveMaterialRevision(currentMaterial) ? initialLocation.focus : undefined}
 								selection={selection}
 								chatBusy={chatBusy}
 								chatError={chatError}

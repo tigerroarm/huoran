@@ -714,6 +714,20 @@ export function chunkMarkdownDocument(source: KbRawSource): KbSection[] {
 
 // ─── 智能多词窗口摘录 ────────────────────────────────────────────────────────
 
+/** 教材阅读、查原文和出题共享的单行摘录。按原始字符截取，不改写公式和缩进。 */
+export function materialLineExcerpt(raw: string, title: string, limit = 160): string {
+	if (raw.length <= limit) return raw;
+	const needle = title.trim();
+	const hit = needle ? raw.indexOf(needle) : -1;
+	const width = Math.max(1, limit - 2);
+	let start = Math.min(Math.max(0, hit - Math.floor(width / 3)), raw.length - width);
+	let end = start + width;
+	// 使用 UTF-16 索引与原文位置对齐，切片边缘不截断代理对。
+	if (start > 0 && /[\uDC00-\uDFFF]/.test(raw[start]!)) start++;
+	if (end < raw.length && /[\uD800-\uDBFF]/.test(raw[end - 1]!)) end--;
+	return (start ? "…" : "") + raw.slice(start, end) + (end < raw.length ? "…" : "");
+}
+
 /** 围绕命中词覆盖率与密度最高的段落/窗口截取原文，绝不机械退回文档开头。 */
 export function extractBestExcerpt(text: string, query: string, maxChars = 220): string {
 	const clean = normalizeKangxiRadicals(text.replace(/\r\n/g, "\n")).trim();
