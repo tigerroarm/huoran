@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -109,6 +109,7 @@ export interface ReviewPracticeCardProps {
 	onGenerateVariant?: (question: PracticeQuestion, selfCheckAttemptId?: string) => Promise<void> | void;
 	/** 正在生成变式题时禁用重复触发。 */
 	generatingVariant?: boolean;
+	variantNotice?: ReactNode;
 	/** 允许测试注入自定义 fetch，默认使用全局 fetch。 */
 	fetchImpl?: typeof fetch;
 	/** 嵌入已有卡片（如错题本条目）时去掉自身边框与内边距，避免卡片套卡片。 */
@@ -142,6 +143,7 @@ export function ReviewPracticeCard({
 	onContinue,
 	onGenerateVariant,
 	generatingVariant = false,
+	variantNotice,
 	fetchImpl,
 	embedded = false,
 	paused = question.pausedAt !== undefined,
@@ -1283,6 +1285,7 @@ export function ReviewPracticeCard({
 						</div>
 					)}
 
+					{variantNotice}
 					{/* 手机上主操作排在最上、占满一行；桌面端左侧次要动作、右侧继续。 */}
 					<div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
 						<div className="flex flex-wrap items-center gap-2">

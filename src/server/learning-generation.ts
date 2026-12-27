@@ -12,7 +12,7 @@ import { extractMaterialSections } from "./learning-material-parse.ts";
 import { NumericConsistencyError, verifyNumericConsistency } from "./learning-numeric.ts";
 import { LearningError } from "./learning-session.ts";
 import { materialRevision, readLearningMaterial, type LearningMaterial } from "./learning-materials.ts";
-import { lessonModelMessage, requestLessonText } from "./lesson-model.ts";
+import { LessonModelError, lessonModelMessage, requestLessonText } from "./lesson-model.ts";
 import { effectiveSettings } from "./stores.ts";
 
 const instruction = [
@@ -355,7 +355,8 @@ export async function generatePracticeQuestion(
 	} catch (error) {
 		if (signal.aborted) throw new LearningError("出题已中止，可以重新生成。", 502);
 		if (deadline.aborted) throw new LearningError("出题超时，请稍后重试。", 502);
-		throw new LearningError("出题未完成。" + lessonModelMessage(error), 502);
+		const code = error instanceof LessonModelError && error.code === "auth" ? "auth" : undefined;
+		throw new LearningError("出题未完成。" + lessonModelMessage(error), 502, code);
 	}
 	// 异步等待期间材料可能被删除、重新校对或从磁盘改写，必须拒绝旧摘录入库。
 	if (course.sourceId) {
