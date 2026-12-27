@@ -242,6 +242,37 @@ test("旧档同卡未提交显式查看不失效，旧会话跨卡继承仍以�
 	assert.equal(aAttempt.assistance, "solution");
 });
 
+test("等价卡片的临时解答不能覆盖这张卡自己的提示，跨窗口重开后仍按查看时刻恢复", t => {
+	const { store, run } = setup(t);
+	const courseId = run({ action: "import", pack: coursePack("多窗口", [{
+		title: "乘法", prompts: [variantA, variantB],
+	}]) }).courseId!;
+	const [a, b] = questions(store, courseId);
+	const sid = run({ action: "start", questionId: a!.id }).sessionId!;
+	run({ action: "hint", sessionId: sid });
+	const other = run({ action: "start", questionId: b!.id }, T0 + HOUR_MS).sessionId!;
+	run({ action: "solution", sessionId: other }, T0 + HOUR_MS);
+	assert.equal(run({ action: "start", questionId: a!.id }, T0 + 2 * HOUR_MS).sessionId, sid);
+	assert.equal(store.session(sid)?.assistance, "solution");
+	const expired = T0 + HOUR_MS + DAY_MS;
+	const retry = run({ action: "start", questionId: a!.id }, expired).sessionId!;
+	assert.equal(run({ action: "answer", sessionId: retry, choice: a!.answer }, expired).attempt?.assistance, "hint");
+});
+
+test("先看解答后隔天再看提示，其他等价题只继承当天的提示", t => {
+	const { store, run } = setup(t);
+	const courseId = run({ action: "import", pack: coursePack("两次帮助", [{
+		title: "乘法", prompts: [variantA, variantB],
+	}]) }).courseId!;
+	const [a, b] = questions(store, courseId);
+	const sid = run({ action: "start", questionId: a!.id }).sessionId!;
+	run({ action: "solution", sessionId: sid });
+	run({ action: "hint", sessionId: sid }, T0 + DAY_MS);
+	assert.equal(store.session(sid)?.assistance, "solution");
+	const other = run({ action: "start", questionId: b!.id }, T0 + DAY_MS + 1).sessionId!;
+	assert.equal(store.session(other)?.assistance, "hint");
+});
+
 test("模拟考锁题按查看时间 24h 内继承解答，满 24h 后独立", t => {
 	const { store, run } = setup(t);
 	const withinCourse = run({ action: "import", pack: coursePack("考内继承", [{

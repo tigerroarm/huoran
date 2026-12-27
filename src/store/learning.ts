@@ -18,6 +18,8 @@ export type StoredSession = {
 	batch?: string;
 	/** 本次未交卷会话内主动查看过提示或解答；推导/继承值必须为 false，缺省的旧会话按保守保留处理。 */
 	viewed?: boolean;
+	/** 会话本身使用的帮助，与短期内从等价题继承的 assistance 分开。 */
+	viewedKind?: "hint" | "solution";
 	/** 学生最近一次明确查看提示、解答或原文的时间；跨卡/考试只按此时间继承 24h，旧档缺省回退 started。 */
 	viewedAt?: number;
 };
@@ -245,7 +247,7 @@ export class LearningLedger {
 		return this.#db.prepare("SELECT 1 FROM attempts INDEXED BY topic_history WHERE topic_id=? AND question_id=? LIMIT 1")
 			.get(topicId, questionId) !== undefined;
 	}
-	/** 独立记录错题本/考试报告的查看证据；不创建会话、作答、排期或触发学习变化通知。 */
+	/** 记录提示、解答、原文和已交卷报告的查看时间，不创建作答、排期或触发学习变化通知。 */
 	recordQuestionView(questionId: string, kind: "hint" | "solution", at: number) {
 		const column = kind === "solution" ? "solution_at" : "hint_at";
 		// 同一题分别保留两种强度的最近时间；写入 hint 永不覆盖已有的 solution_at。

@@ -98,8 +98,9 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 }
 
 /** 仅本会话学生主动看过的提示或解答长期保留；推导/继承值（viewed=false）必须按当刻证据重判。 */
-function sessionExplicitAssistance(session: StoredSession): GradedAttempt["assistance"] {
+function sessionExplicitAssistance(session: StoredSession): "none" | "hint" | "solution" {
 	if (session.viewed === false) return "none";
+	if (session.viewedKind) return session.viewedKind;
 	return session.assistance === "hint" || session.assistance === "solution" ? session.assistance : "none";
 }
 
@@ -131,7 +132,9 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 	if (pending && pending.started <= now && now - pending.started < DAY_MS) {
 		const assistance = effectiveSessionAssistance(store, question, pending, now, undefined, keys);
 		if (assistance === pending.assistance) return pending;
-		const updated = { ...pending, assistance };
+		// 兼容旧档：在更新临时强度前保存这张卡自己的帮助，避免跨窗口重开时混淆两者。
+		const own = sessionExplicitAssistance(pending);
+		const updated = { ...pending, assistance, viewed: own !== "none", ...(own !== "none" && { viewedKind: own }) };
 		store.saveSession(updated);
 		return updated;
 	}
@@ -151,21 +154,27 @@ export function startPractice(store: LearningLedger, question: StoredQuestion, n
 	const session: StoredSession = {
 		id: randomUUID(), questionId: question.id, started: now, assistance,
 		viewed: ownExplicit !== "none",
+		...(ownExplicit !== "none" && { viewedKind: ownExplicit }),
 		...(viewedAt !== undefined ? { viewedAt } : {}),
 	};
 	store.saveSession(session);
 	return session;
 }
 
-export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
-	assertQuestionActive(question);
-	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");
+function trackHelp(store: LearningLedger, session: StoredSession, action: "hint" | "solution", now: number) {
 	// 只有本会话本人明确看过的解答才长期保留；继承的解答不能把点提示误写成永久解答。
 	const ownSolution = sessionExplicitAssistance(session) === "solution";
 	const assistance = action === "solution" || ownSolution ? "solution" : "hint";
 	// 重新点提示不续期已展示过的解答查看时间；真正查看解答或提示时按当前时刻记录。
 	const viewedAt = action === "hint" && ownSolution ? Math.min(sessionViewTime(session), now) : now;
-	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedAt });
+	store.recordQuestionView(session.questionId, action, now);
+	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedKind: assistance, viewedAt });
+}
+
+export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
+	assertQuestionActive(question);
+	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");
+	trackHelp(store, session, action, now);
 	return action === "hint" ? { hint: question.hint } : { solution: { answer: question.answer, explanation: question.explanation } };
 }
 
@@ -174,10 +183,7 @@ export function recordReference(store: LearningLedger, session: StoredSession,
 	materialRef: MaterialReference, now: number): LearningResult {
 	const question = store.question(session.questionId);
 	if (question) assertQuestionActive(question);
-	const explicit = sessionExplicitAssistance(session);
-	const assistance = strongestAssistance(explicit, "hint");
-	const viewedAt = explicit === "solution" ? Math.min(sessionViewTime(session), now) : now;
-	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedAt });
+	trackHelp(store, session, "hint", now);
 	return { materialRef: { ...materialRef } };
 }
 
