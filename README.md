@@ -16,6 +16,8 @@ Huoran is an open-source learning harness for AI-native education. It combines a
 
 还可以[动手搭配电压和电阻](https://huoran.vercel.app/demo/lab?lesson=ohms-law)，观察电流怎样变化，或[用二分查找找一个不存在的数](https://huoran.vercel.app/demo/lab?lesson=binary-search)。两节短课都可以换一道题再试，练习结果只在当前页面保留。
 
+公开示范课页脚还可以把这三节课保存到当前浏览器，之后没有网络也能打开和练习。具体做法见[上手指南](docs/getting-started.md)。
+
 在个人版里，三节示范课都可以接着练。导数、欧姆定律和二分查找各有 12 道新题，离线也能批改、记录错题和安排复习。
 
 ### 桌面客户端
