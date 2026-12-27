@@ -21,11 +21,13 @@ import { Button } from "@/components/ui/button";
 import { PlainMathText } from "@/components/plain-math-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Textarea } from "@/components/ui/textarea";
-import type { GradedAttempt, PracticeQuestion } from "@/src/core";
+import { materialLineExcerpt, type GradedAttempt, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
 import {
 	buildMaterialRefUrl,
+	materialLineFocus,
+	type MaterialLineFocus,
 	isMaterialRevisionTrusted,
 	parseMaterialDocument,
 	readMaterialRef,
@@ -62,16 +64,9 @@ function formatMaterialLocation(reference: MaterialReference): string {
 		: `第 ${reference.line} 行`;
 }
 
-const REFERENCE_EXCERPT_LINE_LIMIT = 160;
-
-function truncateExcerptLine(content: string): { text: string; truncated: boolean } {
-	const chars = Array.from(content);
-	if (chars.length <= REFERENCE_EXCERPT_LINE_LIMIT) return { text: content, truncated: false };
-	return { text: `${chars.slice(0, REFERENCE_EXCERPT_LINE_LIMIT).join("")}…`, truncated: true };
-}
-
 interface ReferenceExcerpt {
 	title: string;
+	focus?: MaterialLineFocus;
 	lines: Array<{ lineNo: number; content: string }>;
 	truncated: boolean;
 }
@@ -538,16 +533,22 @@ export function ReviewPracticeCard({
 				return;
 			}
 			const targetLine = reference.line;
-			const startLine = Math.max(1, targetLine - 2);
-			const endLine = Math.min(parsed.totalLines, targetLine + 2);
+			const sectionLines = new Set(material.sections?.map(section => section.line));
+			let startLine = targetLine;
+			let endLine = targetLine;
+			// 只展示同页、同节的相邻两行，不把分页标记及下一节内容混进解题提示。
+			while (startLine > Math.max(1, targetLine - 2) && !sectionLines.has(startLine) && !parsed.pageBreakAtLine.has(startLine - 1)) startLine--;
+			while (endLine < Math.min(parsed.totalLines, targetLine + 2) && !sectionLines.has(endLine + 1) && !parsed.pageBreakAtLine.has(endLine + 1)) endLine++;
 			const lines: ReferenceExcerpt["lines"] = [];
 			let truncated = false;
 			for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
-				const display = truncateExcerptLine(parsed.lines[lineNo - 1] ?? "");
-				if (display.truncated) truncated = true;
-				lines.push({ lineNo, content: display.text });
+				const raw = parsed.lines[lineNo - 1] ?? "";
+				const content = materialLineExcerpt(raw, topicTitle);
+				if (content !== raw) truncated = true;
+				lines.push({ lineNo, content });
 			}
-			setReferenceExcerpt({ title: material.title, lines, truncated });
+			const focus = materialLineFocus(parsed.lines[targetLine - 1] ?? "", topicTitle);
+			setReferenceExcerpt({ title: material.title, lines, truncated, focus });
 		} catch {
 			if (seq !== referenceSeqRef.current) return;
 			setReferenceExcerptError("读取原文片段失败，可打开完整原文查看。");
@@ -825,7 +826,7 @@ export function ReviewPracticeCard({
 							</span>
 						</button>
 						<Link
-							href={buildMaterialRefUrl(materialRef)}
+							href={buildMaterialRefUrl(materialRef, referenceExcerpt?.focus)}
 							data-testid={`practice-reference-full-link-${question.id}`}
 							className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--accent-primary)] underline underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8"
 						>

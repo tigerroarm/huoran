@@ -27,6 +27,7 @@ export default async function MaterialsPage({
 		line?: string | string[];
 		page?: string | string[];
 		revision?: string | string[];
+		focus?: string | string[];
 		q?: string | string[];
 	}>;
 }) {

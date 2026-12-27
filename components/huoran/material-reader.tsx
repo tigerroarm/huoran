@@ -46,6 +46,7 @@ import {
 	withResolvedMaterialRevision,
 	type MaterialDetailResponse,
 	type MaterialItem,
+	type MaterialLineFocus,
 	type MaterialSection,
 	type MaterialTextSelection,
 } from "./material-types";
@@ -75,6 +76,7 @@ export function MaterialReader({
 	loading,
 	error,
 	highlightedLine,
+	lineFocus,
 	selection,
 	chatBusy,
 	chatError,
@@ -91,6 +93,7 @@ export function MaterialReader({
 	loading: boolean;
 	error: string | null;
 	highlightedLine: number | null;
+	lineFocus?: MaterialLineFocus;
 	selection: MaterialTextSelection | null;
 	chatBusy: boolean;
 	chatError: string | null;
@@ -407,10 +410,25 @@ export function MaterialReader({
 	useEffect(() => {
 		if (!highlightedLine || loading || !contentRef.current) return;
 		const target = contentRef.current.querySelector<HTMLElement>(`[data-line="${highlightedLine}"]`);
-		if (target && typeof target.scrollIntoView === "function") {
-			target.scrollIntoView({ block: "center", behavior: "auto" });
-		}
-	}, [highlightedLine, loading, lineWindow.startLine, lineWindow.endLine]);
+		if (!target) return;
+		const mark = target.querySelector<HTMLElement>("[data-line-focus]");
+		const align = () => (mark ?? target).scrollIntoView?.({ block: "center", inline: "nearest", behavior: "auto" });
+		align();
+		if (!mark || typeof ResizeObserver === "undefined") return;
+
+		// 初次加载时侧栏展开和字体替换会让同一长行重新换行。只跟随开场排版，不抢用户的滚动。
+		const observer = new ResizeObserver(align);
+		const interactions = ["wheel", "keydown", "pointerdown", "touchstart"];
+		const stop = () => {
+			observer.disconnect();
+			window.clearTimeout(expiry);
+			for (const event of interactions) window.removeEventListener(event, stop, true);
+		};
+		const expiry = window.setTimeout(stop, 1000);
+		for (const event of interactions) window.addEventListener(event, stop, { capture: true, passive: true });
+		observer.observe(target);
+		return stop;
+	}, [highlightedLine, lineFocus, loading, lineWindow.startLine, lineWindow.endLine]);
 
 	// 捕获用户在阅读容器内实际划选的原文文本，同时解析所在行号、页码与章节。
 	const captureDomSelection = useCallback(() => {
@@ -1106,6 +1124,9 @@ export function MaterialReader({
 						>
 							{visibleLines.map(({ lineNo, content, pageBreak }) => {
 								const isHighlighted = highlightedLine === lineNo;
+								const focus = isHighlighted && lineFocus && lineFocus.end <= content.length
+									&& !/[\uDC00-\uDFFF]/.test(content[lineFocus.start] ?? "")
+									&& !/[\uDC00-\uDFFF]/.test(content[lineFocus.end] ?? "") ? lineFocus : undefined;
 								const isSelectedLine = selection?.lineStart === lineNo && selection?.lineEnd === lineNo;
 								if (pageBreak !== undefined) {
 									return (
@@ -1183,7 +1204,9 @@ export function MaterialReader({
 										</button>
 
 										<div className="min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words text-[var(--text-primary)]">
-											{content.length > 0 ? content : "\u00A0"}
+											{focus ? (
+												<>{content.slice(0, focus.start)}<mark data-line-focus className="bg-primary text-primary-foreground">{content.slice(focus.start, focus.end)}</mark>{content.slice(focus.end)}</>
+											) : content || "\u00A0"}
 										</div>
 
 										<div className="flex shrink-0 items-center gap-1">

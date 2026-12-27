@@ -11,19 +11,21 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { sendLearningCommand } from "./review-api";
+import { materialLineExcerpt } from "@/src/core";
 import {
 	buildMaterialRefUrl,
 	findSectionForLine,
 	isMaterialRevisionTrusted,
+	materialLineFocus,
 	parseMaterialDocument,
 	withResolvedMaterialRevision,
 	type MaterialDetailResponse,
+	type MaterialLineFocus,
 	type MaterialReference,
 	type MaterialSection,
 	type ParsedMaterialDocument,
 } from "./material-types";
 
-const EXCERPT_LINE_LIMIT = 160;
 const EXCERPT_MAX_LINES = 3;
 /** 标题行与首段之间允许跳过的排版空行上限，避免跨大段空白抓到无关内容。 */
 const HEADING_LEAD_BLANK_LIMIT = 3;
@@ -35,6 +37,7 @@ interface ExcerptLine {
 
 interface Excerpt {
 	title: string;
+	focus?: MaterialLineFocus;
 	location: string;
 	sectionTitle?: string;
 	lines: ExcerptLine[];
@@ -61,12 +64,6 @@ function formatLocation(reference: MaterialReference): string {
 		: `第 ${reference.line} 行`;
 }
 
-function truncateExcerptLine(content: string): { text: string; truncated: boolean } {
-	const chars = Array.from(content);
-	if (chars.length <= EXCERPT_LINE_LIMIT) return { text: content, truncated: false };
-	return { text: `${chars.slice(0, EXCERPT_LINE_LIMIT).join("")}…`, truncated: true };
-}
-
 /**
  * 只截取锚点所在的一个短段：正文锚点从引用行开始，遇到空行、下一页标记或下一节标题即停；
  * 标题锚点先保留标题，跳过标题后合理有限的空行抓到本节首段，但同样不跨页、不进入下一节。
@@ -76,6 +73,7 @@ function buildExcerpt(
 	sections: readonly MaterialSection[],
 	parsed: ParsedMaterialDocument,
 	anchorLine: number,
+	topicTitle: string,
 ): { lines: ExcerptLine[]; truncated: boolean; headingOnly: boolean } {
 	const nextSectionLine = sections
 		.map((section) => section.line)
@@ -91,9 +89,9 @@ function buildExcerpt(
 	const lines: ExcerptLine[] = [];
 	let truncated = false;
 	const pushLine = (lineNo: number, raw: string) => {
-		const display = truncateExcerptLine(raw);
-		if (display.truncated) truncated = true;
-		lines.push({ lineNo, content: display.text });
+		const content = materialLineExcerpt(raw, topicTitle);
+		if (content !== raw) truncated = true;
+		lines.push({ lineNo, content });
 	};
 
 	let cursor = anchorLine;
@@ -125,6 +123,7 @@ function buildExcerpt(
 
 export interface ReviewTopicReadingProps {
 	topicId: string;
+	topicTitle: string;
 	materialRef: MaterialReference;
 	/** 生成练习题进行中时禁用另一条学习动作，避免两个请求并发修改当前卡片。 */
 	generating?: boolean;
@@ -140,6 +139,7 @@ export interface ReviewTopicReadingProps {
  */
 export function ReviewTopicReading({
 	topicId,
+	topicTitle,
 	materialRef,
 	generating = false,
 	fetchImpl,
@@ -225,7 +225,7 @@ export function ReviewTopicReading({
 				});
 				return;
 			}
-			const built = buildExcerpt(material.sections ?? [], parsed, materialRef.line);
+			const built = buildExcerpt(material.sections ?? [], parsed, materialRef.line, topicTitle);
 			if (built.lines.length === 0) {
 				setReading({
 					status: "error",
@@ -240,6 +240,7 @@ export function ReviewTopicReading({
 				excerpt: {
 					title: material.title,
 					location: formatLocation(materialRef),
+					focus: materialLineFocus(parsed.lines[materialRef.line - 1] ?? "", topicTitle),
 					...(section?.title ? { sectionTitle: section.title } : {}),
 					lines: built.lines,
 					truncated: built.truncated,
@@ -282,7 +283,7 @@ export function ReviewTopicReading({
 
 	const fullLink = (
 		<Link
-			href={buildMaterialRefUrl(materialRef)}
+			href={buildMaterialRefUrl(materialRef, reading.status === "ready" ? reading.excerpt.focus : undefined)}
 			data-testid="review-reading-full-link"
 			className="inline-flex min-h-11 items-center text-xs font-medium text-[var(--accent-primary)] underline underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8"
 		>

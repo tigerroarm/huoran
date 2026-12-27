@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { calculusCourse, parseCoursePack, type CoursePack, type PackQuestion } from "../core/course-pack.ts";
-import { createKbIndex, searchKbIndex } from "../core/kb-search.ts";
+import { createKbIndex, searchKbIndex, type KbSearchResult } from "../core/kb-search.ts";
 import { binarySearchCourse, ohmsLawCourse } from "../core/lab-courses.ts";
 import { LEARNING_BUILTIN_PACKS, type LearningBuiltinPack, type LearningCourse, type LearningCourseInput, type LearningResult, type LearningTopic, type MaterialReference, type PracticeQuestion } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
@@ -43,6 +43,22 @@ export function isMaterialAnchorLine(raw: string): boolean {
 
 function normalizedAnchorTitle(title: string): string {
 	return title.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** 查整节时保留同名标题。节内考点直接定位到命中行，不能把空行或页标当作正文。 */
+export function materialHitLine(hit: KbSearchResult, title: string, lines: readonly string[]): number | undefined {
+	const { lineStart, matchLine, lineEnd } = hit;
+	if (!lineStart || !lineEnd) return;
+	const first = lines[lineStart - 1] ?? "";
+	if (first.startsWith("#") && normalizedAnchorTitle(hit.headingPath?.at(-1) ?? "") === normalizedAnchorTitle(title)) {
+		return lineStart;
+	}
+	if (matchLine && matchLine >= lineStart && matchLine <= lineEnd && isMaterialAnchorLine(lines[matchLine - 1] ?? "")) {
+		return matchLine;
+	}
+	for (let line = lineStart; line <= lineEnd && line <= lines.length; line++) {
+		if (isMaterialAnchorLine(lines[line - 1]!)) return line;
+	}
 }
 
 function materialReferenceAt(
@@ -120,7 +136,7 @@ function topicMaterialReferences(
 			const title = input.topics[topicIndex];
 			if (typeof title !== "string" || !title.trim()) continue;
 			const hit = searchKbIndex(index, title, { limit: 1, sourceId: material.id })[0];
-			const reference = materialReferenceAt(material, lines, pages, revision, hit?.lineStart);
+			const reference = materialReferenceAt(material, lines, pages, revision, hit && materialHitLine(hit, title, lines));
 			if (reference) references[topicIndex] = reference;
 		}
 	}
