@@ -6,6 +6,12 @@ import { describe, it } from "node:test";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { ExplorerWidget } from "../components/artifacts/explorer-widget.tsx";
+import {
+	ATTENTION_VARIANCE_ANSWER,
+	ATTENTION_VARIANCE_GUESS_OPTIONS,
+	computeAttentionVarianceDistribution,
+	getAttentionVarianceGuessFeedback,
+} from "../components/artifacts/attention-variance-experiment.tsx";
 import { StudyUiCard } from "../components/artifacts/study-ui-card.tsx";
 import {
 	ATTN_DK_DEFAULT,
@@ -576,5 +582,176 @@ describe("flux-induction and attention-weights interactive UI, accessibility, an
 		// 确认原有二次函数、割线、欧姆定律与二分查找预设导出分发均未受影响。
 		const parabolaHtml = renderToStaticMarkup(<ExplorerWidget block={{ type: "explorer", preset: "quadratic-parabola" }} />);
 		assert.match(parabolaHtml, /data-preset="quadratic-parabola"/);
+	});
+});
+
+describe("attention-variance experiment pure math and guess feedback", () => {
+	it("enumerates the independent ±1 products, giving identical mean 0 / variance 1 but different distributions", () => {
+		const one = computeAttentionVarianceDistribution(1);
+		assert.equal(one.sampleCount, 2);
+		assert.deepEqual(one.outcomes.map((item) => item.valueLabel), ["−1", "+1"]);
+		assert.deepEqual(one.outcomes.map((item) => item.fraction), ["1/2", "1/2"]);
+		assert.deepEqual(one.outcomes.map((item) => item.probability), [0.5, 0.5]);
+		assert.equal(one.mean, 0);
+		assert.equal(one.variance, 1);
+
+		const two = computeAttentionVarianceDistribution(2);
+		assert.equal(two.sampleCount, 4);
+		assert.deepEqual(two.outcomes.map((item) => item.valueLabel), ["−√2", "0", "√2"]);
+		assert.deepEqual(two.outcomes.map((item) => item.fraction), ["1/4", "1/2", "1/4"]);
+		assert.deepEqual(two.outcomes.map((item) => item.probability), [0.25, 0.5, 0.25]);
+		assert.ok(Math.abs(two.outcomes[0]!.value + Math.SQRT2) < 1e-12);
+		assert.equal(two.outcomes[1]!.value, 0);
+		assert.ok(Math.abs(two.outcomes[2]!.value - Math.SQRT2) < 1e-12);
+		assert.equal(two.mean, 0);
+		assert.equal(two.variance, 1);
+
+		const feedbacks = ATTENTION_VARIANCE_GUESS_OPTIONS.map((option) => getAttentionVarianceGuessFeedback(option.id));
+		assert.equal(new Set(feedbacks.map((item) => `${item.title}|${item.detail}`)).size, 3);
+		for (const item of feedbacks) {
+			assert.match(`${item.title}${item.detail}`, /抵消/);
+			assert.match(item.detail, /概率/);
+			assert.match(`${item.title}${item.detail}`, /2\/4 = 1\/2/);
+			assert.match(item.detail, /相同方差不代表相同分布/);
+		}
+		assert.equal(getAttentionVarianceGuessFeedback(ATTENTION_VARIANCE_ANSWER).tone, "mastered");
+		assert.equal(getAttentionVarianceGuessFeedback("zero").tone, "stuck");
+		assert.equal(getAttentionVarianceGuessFeedback("quarter").tone, "stuck");
+	});
+});
+
+describe("attention-variance experiment interaction, accessibility, and 320px layout", () => {
+	it("stays collapsed by default, expands by button, keeps guess unmarked before submit, and shows distinct feedback", async () => {
+		const mounted = await mountExplorer();
+		try {
+			await mounted.render(<ExplorerWidget block={{ type: "explorer", preset: "attention-weights", initial: 16 }} />);
+
+			// 默认收起，只保留 44px 可聚焦按钮；不改变原有四词元图与 d_k 操作。
+			const toggle = mounted.button("attention-variance-toggle");
+			assert.equal(toggle.tagName, "BUTTON");
+			assert.equal(toggle.getAttribute("type"), "button");
+			assert.equal(toggle.getAttribute("aria-expanded"), "false");
+			assert.match(toggle.textContent ?? "", /另一个实验/);
+			assert.match(toggle.textContent ?? "", /方差相同，分布也一样吗？/);
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-panel"]'), null);
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-guess-prompt"]'), null);
+			assert.equal(mounted.text("attention-dk-value"), "d_k = 16");
+			assert.equal(mounted.host.querySelectorAll('[data-testid^="attention-bar-"]').length, 4);
+
+			await mounted.click("attention-variance-toggle");
+			const expandedToggle = mounted.button("attention-variance-toggle");
+			assert.equal(expandedToggle.getAttribute("aria-expanded"), "true");
+			const panel = mounted.host.querySelector<HTMLElement>('[data-testid="attention-variance-panel"]');
+			assert.ok(panel);
+			assert.equal(expandedToggle.getAttribute("aria-controls"), panel.id);
+			assert.match(mounted.text("attention-variance-guess-prompt"), /二维时恰好为 0 的概率？/);
+			assert.equal(mounted.button("attention-variance-option-zero").textContent?.trim(), "0");
+			assert.equal(mounted.button("attention-variance-option-quarter").textContent?.trim(), "1/4");
+			assert.equal(mounted.button("attention-variance-option-half").textContent?.trim(), "1/2");
+
+			// 未选未交：无反馈文字、无正确/错误着色、提交按钮禁用。
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-feedback"]'), null);
+			assert.equal(mounted.button("attention-variance-submit").disabled, true);
+			for (const id of ["zero", "quarter", "half"]) {
+				const option = mounted.button(`attention-variance-option-${id}`);
+				assert.equal(option.getAttribute("aria-pressed"), "false");
+				assert.doesNotMatch(option.className, /semantic-(mastered|stuck)/);
+			}
+
+			// 1 维概率质量：±1 各 1/2，均值 0、方差 1；所有比例条高度与分数可读。
+			assert.equal(mounted.button("attention-variance-dim-1").getAttribute("aria-pressed"), "true");
+			assert.equal(mounted.button("attention-variance-dim-2").getAttribute("aria-pressed"), "false");
+			assert.equal(mounted.text("attention-variance-chart-meta"), "d = 1 · 2 个等可能结果");
+			assert.equal(mounted.text("attention-variance-mean"), "0");
+			assert.equal(mounted.text("attention-variance-variance"), "1");
+			let bars = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid^="attention-variance-bar-"]')];
+			assert.equal(bars.length, 2);
+			assert.deepEqual(bars.map((bar) => bar.textContent?.trim()), ["1/2", "1/2"]);
+			assert.deepEqual(bars.map((bar) => bar.style.height), ["100%", "100%"]);
+			let plotAria = mounted.host.querySelector('[data-testid="attention-variance-plot"]')?.getAttribute("aria-label") ?? "";
+			assert.match(plotAria, /−1 的概率为 1\/2/);
+			assert.match(plotAria, /\+1 的概率为 1\/2/);
+			assert.match(plotAria, /均值 0，方差 1/);
+
+			// 主动切到 2 维观察：−√2、0、√2 对应 1/4、1/2、1/4，未提交仍不标记答案（允许操作观察）。
+			await mounted.click("attention-variance-dim-2");
+			assert.equal(mounted.button("attention-variance-dim-2").getAttribute("aria-pressed"), "true");
+			assert.equal(mounted.text("attention-variance-chart-meta"), "d = 2 · 4 个等可能结果");
+			assert.equal(mounted.text("attention-variance-mean"), "0");
+			assert.equal(mounted.text("attention-variance-variance"), "1");
+			bars = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid^="attention-variance-bar-"]')];
+			assert.equal(bars.length, 3);
+			assert.deepEqual(bars.map((bar) => bar.textContent?.trim()), ["1/4", "1/2", "1/4"]);
+			assert.deepEqual(bars.map((bar) => bar.style.height), ["50%", "100%", "50%"]);
+			const panelText = panel.textContent?.replace(/\s+/g, " ") ?? "";
+			for (const expected of ["−√2", "√2", "1/4", "1/2"]) {
+				assert.ok(panelText.includes(expected), `2 维图应显示 ${expected}`);
+			}
+			plotAria = mounted.host.querySelector('[data-testid="attention-variance-plot"]')?.getAttribute("aria-label") ?? "";
+			assert.match(plotAria, /−√2 的概率为 1\/4/);
+			assert.match(plotAria, /0 的概率为 1\/2/);
+			assert.match(plotAria, /√2 的概率为 1\/4/);
+			assert.match(plotAria, /均值 0，方差 1/);
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-feedback"]'), null);
+
+			// 选择错误项但尚未提交：仍不显示反馈或正误着色。
+			await mounted.click("attention-variance-option-zero");
+			assert.equal(mounted.button("attention-variance-option-zero").getAttribute("aria-pressed"), "true");
+			assert.equal(mounted.button("attention-variance-submit").disabled, false);
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-feedback"]'), null);
+			assert.doesNotMatch(mounted.button("attention-variance-option-zero").className, /semantic-(mastered|stuck)/);
+			assert.doesNotMatch(mounted.button("attention-variance-option-half").className, /semantic-(mastered|stuck)/);
+
+			// 提交 0：反馈解释抵消不是不可能，并说明相同方差不代表相同分布。
+			await mounted.click("attention-variance-submit");
+			const feedbackZero = mounted.text("attention-variance-feedback");
+			assert.match(feedbackZero, /不是 0/);
+			assert.match(feedbackZero, /抵消/);
+			assert.match(feedbackZero, /2\/4 = 1\/2/);
+			assert.match(feedbackZero, /相同方差不代表相同分布/);
+			assert.match(mounted.button("attention-variance-option-half").className, /semantic-mastered/);
+			assert.match(mounted.button("attention-variance-option-zero").className, /semantic-stuck/);
+			assert.equal(mounted.button("attention-variance-option-quarter").disabled, true);
+
+			// 重置后回到 1 维与未提交状态，再试 1/4 与 1/2 得到另外两种不同反馈。
+			await mounted.click("attention-variance-reset");
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-feedback"]'), null);
+			assert.equal(mounted.button("attention-variance-submit").disabled, true);
+			assert.equal(mounted.button("attention-variance-dim-1").getAttribute("aria-pressed"), "true");
+			assert.equal(mounted.button("attention-variance-option-zero").getAttribute("aria-pressed"), "false");
+			await mounted.click("attention-variance-option-quarter");
+			await mounted.click("attention-variance-submit");
+			const feedbackQuarter = mounted.text("attention-variance-feedback");
+			assert.match(feedbackQuarter, /不是 1\/4/);
+			assert.match(feedbackQuarter, /抵消/);
+			assert.match(feedbackQuarter, /相同方差不代表相同分布/);
+
+			await mounted.click("attention-variance-reset");
+			await mounted.click("attention-variance-option-half");
+			await mounted.click("attention-variance-submit");
+			const feedbackHalf = mounted.text("attention-variance-feedback");
+			assert.match(feedbackHalf, /答对了/);
+			assert.match(feedbackHalf, /1\/2/);
+			assert.match(feedbackHalf, /相同方差不代表相同分布/);
+			assert.match(mounted.button("attention-variance-option-half").className, /semantic-mastered/);
+			assert.equal(new Set([feedbackZero, feedbackQuarter, feedbackHalf]).size, 3);
+
+			// 展开后的所有控件保持原生 button、移动端 44px 触控高度、无网络请求。
+			for (const btn of mounted.host.querySelectorAll<HTMLButtonElement>("button")) {
+				assert.equal(btn.getAttribute("type"), "button");
+				assert.ok(btn.className.split(/\s+/).includes("min-h-11"), `button ${btn.textContent} must keep 44px mobile touch target`);
+			}
+			const dimensions = mounted.host.querySelector('[data-testid="attention-variance-dimensions"]');
+			assert.ok(dimensions);
+			assert.match(dimensions.className, /\bgrid-cols-2\b/);
+			assert.equal(mounted.fetchCalls(), 0);
+
+			// 再次点击收起，恢复默认不抢主内容状态。
+			await mounted.click("attention-variance-toggle");
+			assert.equal(mounted.button("attention-variance-toggle").getAttribute("aria-expanded"), "false");
+			assert.equal(mounted.host.querySelector('[data-testid="attention-variance-panel"]'), null);
+		} finally {
+			await mounted.cleanup();
+		}
 	});
 });
