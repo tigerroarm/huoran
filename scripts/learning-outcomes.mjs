@@ -27,8 +27,8 @@ const MAX_MODEL_USAGE_BYTES = 128 * 1024 * 1024;
 const MAX_MODEL_USAGE_LINE_BYTES = 16 * 1024;
 const MODEL_USAGE_CHUNK_BYTES = 64 * 1024;
 const MODEL_USAGE_TOKEN_KEYS = new Set(["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cacheWrite1hTokens", "reasoningTokens"]);
-// v1-v5 没有暂停题表；v6 必须校验真实表结构，缺表或坏表不能冒充“没有暂停题”。
-const LEARNING_SCHEMA_MAX = 6;
+// v1-v5 没有暂停题表；v6+（含 v7）必须校验真实表结构，缺表或坏表不能冒充“没有暂停题”。
+const LEARNING_SCHEMA_MAX = 7;
 const CHAT_SCHEMA_MAX = 2;
 const VALID_CHAT_ID = /^[A-Za-z0-9_-]+$/;
 const NATIVE_SUBSCRIPTION_PREFIXES = ["chatgpt:", "github-copilot-subscription:", "xai-subscription:"];
@@ -295,7 +295,7 @@ function emptyLearningSource(status, schemaVersion, issueCodes = []) {
 	};
 }
 
-/** v6 的暂停表决定哪些作答不再作为掌握/延迟复习证据；坏表或坏行必须失败关闭。 */
+/** v6+ 的暂停表决定哪些作答不再作为掌握/延迟复习证据；坏表或坏行必须失败关闭。 */
 function inspectPausedQuestions(db, schemaVersion) {
 	if (schemaVersion < 6) return { ok: true, ids: new Set(), count: 0 };
 	const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='paused_questions'").get();

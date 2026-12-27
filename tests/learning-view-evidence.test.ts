@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -52,6 +52,24 @@ function withStore(work: (store: InstanceType<typeof LearningLedger>) => void) {
 function runner(store: InstanceType<typeof LearningLedger>) {
 	return (command: Exclude<LearningCommand, { action: "generate" }>, at: number) =>
 		store.transaction(() => runLocalCommand(store, command, at));
+}
+
+function rawTableSnapshot(file: string, tables: readonly string[]): Record<string, unknown[]> {
+	const db = new DatabaseSync(file, { readOnly: true });
+	try {
+		return Object.fromEntries(tables.map((table) => [table, db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all()]));
+	} finally { db.close(); }
+}
+
+function assertQuestionEvidenceSchema(file: string): void {
+	const db = new DatabaseSync(file, { readOnly: true });
+	try {
+		const columns = db.prepare("PRAGMA table_info(question_evidence)").all() as Array<{ name?: unknown; type?: unknown; pk?: unknown }>;
+		assert.deepEqual(Object.fromEntries(columns.map((column) => [String(column.name), String(column.type).toUpperCase()])), {
+			question_id: "TEXT", topic_id: "TEXT", digest: "TEXT",
+		});
+		assert.equal(Number(columns.find((column) => column.name === "question_id")?.pk), 1);
+	} finally { db.close(); }
 }
 
 async function post(body: unknown) {
@@ -239,7 +257,7 @@ test("question_views 跨连接可见、过滤未来、严格 24h 过期且不覆
 	} finally { readOnly.close(); }
 });
 
-test("v1-v5 原地迁移到 v6 保留旧证据并拒绝未知未来版本", t => {
+test("v1-v5 原地迁移到 v7 保留旧证据并拒绝未知未来版本", t => {
 	const base = mkdtempSync(join(tmpdir(), "huoran-view-migrate-"));
 	t.after(() => rmSync(base, { recursive: true, force: true }));
 	for (const version of [1, 2, 3, 4, 5]) {
@@ -271,6 +289,7 @@ test("v1-v5 原地迁移到 v6 保留旧证据并拒绝未知未来版本", t =>
 		old.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)")
 			.run(attempt.id, topic.id, question.id, attempt.at, 0, JSON.stringify(attempt));
 		old.close();
+		const originalRows = rawTableSnapshot(file, ["courses", "topics", "questions", "sessions", "attempts"]);
 
 		assert.throws(() => new LearningLedger(file, { readOnly: true }), /请先在课程页/);
 		const migrated = new LearningLedger(file);
@@ -283,24 +302,86 @@ test("v1-v5 原地迁移到 v6 保留旧证据并拒绝未知未来版本", t =>
 		} finally { migrated.close(); }
 		const inspector = new DatabaseSync(file, { readOnly: true });
 		try {
-			assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 6);
+			assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 7);
 			const pausedTable = inspector.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='paused_questions'").get() as { name?: string } | undefined;
 			assert.equal(pausedTable?.name, "paused_questions");
 			const view = inspector.prepare("SELECT solution_at FROM question_views WHERE question_id=?").get(question.id) as { solution_at?: number } | undefined;
 			assert.equal(view?.solution_at, start + 1000);
 		} finally { inspector.close(); }
+		assertQuestionEvidenceSchema(file);
+		assert.deepEqual(rawTableSnapshot(file, ["courses", "topics", "questions", "sessions", "attempts"]), originalRows, "迁移与查看记录不得改写旧数据");
 	}
 
 	const futureFile = join(base, "future.sqlite");
 	const future = new DatabaseSync(futureFile);
-	future.exec("CREATE TABLE attempts(id TEXT PRIMARY KEY); PRAGMA user_version=7;");
+	future.exec("CREATE TABLE attempts(id TEXT PRIMARY KEY); PRAGMA user_version=8;");
 	future.close();
+	const futureBefore = readFileSync(futureFile);
 	assert.throws(() => new LearningLedger(futureFile), /较新的版本/);
 	assert.throws(() => new LearningLedger(futureFile, { readOnly: true }), /请先在课程页/);
 	const inspector = new DatabaseSync(futureFile, { readOnly: true });
 	try {
+		assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 8);
+	} finally { inspector.close(); }
+	assert.deepEqual(readFileSync(futureFile), futureBefore, "未知未来版本不得改动文件");
+});
+
+test("v6 档案原地迁移到 v7 保留查看证据与原始数据", t => {
+	const base = mkdtempSync(join(tmpdir(), "huoran-view-migrate-v6-"));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const file = join(base, "learning.sqlite");
+	const old = new DatabaseSync(file);
+	const course = { id: "c_v6", title: "旧版课程", goal: "", minutes: 25, createdAt: start };
+	const topic = { id: "t_v6", courseId: course.id, title: "旧知识点", stage: "guided", attempts: 1,
+		independentCorrect: 0, activeErrors: 1, reason: "旧理由", prerequisites: [] };
+	const question = { id: "q_v6", topicId: topic.id, prompt: "旧题", options: ["甲", "乙"], answer: 0,
+		explanation: "旧解析", source: "course", hasHint: false };
+	const session = { id: "s_v6", questionId: question.id, assistance: "none", started: start };
+	const attempt = { id: session.id, at: start, topicId: topic.id, questionId: question.id, choice: 1, answer: 0,
+		correct: false, assistance: "none", kind: "practice", explanation: "旧解析", error: "旧错因" };
+	old.exec(`
+		PRAGMA foreign_keys=ON;
+		CREATE TABLE courses(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+		CREATE TABLE topics(id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses(id), body TEXT NOT NULL, schedule TEXT);
+		CREATE TABLE questions(id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id), body TEXT NOT NULL);
+		CREATE TABLE sessions(id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES questions(id), body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE attempts(id TEXT PRIMARY KEY REFERENCES sessions(id), topic_id TEXT NOT NULL REFERENCES topics(id), question_id TEXT NOT NULL REFERENCES questions(id), at INTEGER NOT NULL, mastered INTEGER NOT NULL, body TEXT NOT NULL);
+		CREATE TABLE planning_policy(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+		CREATE TABLE question_views(question_id TEXT PRIMARY KEY REFERENCES questions(id), hint_at INTEGER, solution_at INTEGER);
+		CREATE TABLE paused_questions(question_id TEXT PRIMARY KEY REFERENCES questions(id), paused_at INTEGER NOT NULL);
+		PRAGMA user_version=6;
+	`);
+	old.prepare("INSERT INTO courses(id,body) VALUES (?,?)").run(course.id, JSON.stringify(course));
+	old.prepare("INSERT INTO topics(id,course_id,body) VALUES (?,?,?)").run(topic.id, course.id, JSON.stringify(topic));
+	old.prepare("INSERT INTO questions(id,topic_id,body) VALUES (?,?,?)").run(question.id, topic.id, JSON.stringify(question));
+	old.prepare("INSERT INTO sessions(id,question_id,body,closed) VALUES (?,?,?,1)").run(session.id, question.id, JSON.stringify(session));
+	old.prepare("INSERT INTO attempts(id,topic_id,question_id,at,mastered,body) VALUES (?,?,?,?,?,?)")
+		.run(attempt.id, topic.id, question.id, attempt.at, 0, JSON.stringify(attempt));
+	old.prepare("INSERT INTO planning_policy(id,body) VALUES (1,?)").run("{}");
+	old.prepare("INSERT INTO question_views(question_id,hint_at,solution_at) VALUES (?,?,?)")
+		.run(question.id, start + 300, start + 500);
+	old.prepare("INSERT INTO paused_questions(question_id,paused_at) VALUES (?,?)").run(question.id, start + 400);
+	old.close();
+
+	const originalTables = ["courses", "topics", "questions", "sessions", "attempts", "planning_policy", "question_views", "paused_questions"];
+	const originalRows = rawTableSnapshot(file, originalTables);
+	assert.throws(() => new LearningLedger(file, { readOnly: true }), /请先在课程页/);
+	const migrated = new LearningLedger(file);
+	try {
+		assert.equal(migrated.course(course.id)?.title, course.title);
+		assert.deepEqual(migrated.attempts(topic.id), [attempt]);
+		assert.deepEqual(migrated.recentQuestionView(question.id, start + HOUR_MS, DAY_MS), { assistance: "solution", at: start + 500 });
+	} finally { migrated.close(); }
+	const inspector = new DatabaseSync(file, { readOnly: true });
+	try {
 		assert.equal(Number(inspector.prepare("PRAGMA user_version").get()?.user_version), 7);
 	} finally { inspector.close(); }
+	assertQuestionEvidenceSchema(file);
+	assert.deepEqual(rawTableSnapshot(file, originalTables), originalRows, "v6 升级只追加索引表，旧记录必须原样保留");
+	const readOnly = new LearningLedger(file, { readOnly: true });
+	try {
+		assert.deepEqual(readOnly.recentQuestionView(question.id, start + HOUR_MS, DAY_MS), { assistance: "solution", at: start + 500 });
+	} finally { readOnly.close(); }
 });
 
 test("查看证据在 24h 内参与判题并继承到考试锁题，锁定后查看不反向修改", t => {
