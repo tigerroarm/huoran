@@ -40,11 +40,28 @@ export interface ReviewQueueItem {
 /**
  * 复习页消费的快照契约：新版 view=review 精简投影与旧版全量快照的公共字段。
  * 旧版 mistakes 仅保留空态判断兼容，复习页不会伪造、展示或改写错题历史。
+ * focusTask 由服务端在 view=review + focusTopicId 专练入口按需返回，用类型交叉兼容后端独立演进。
  */
 export type ReviewSnapshot = Omit<ReviewLearningSnapshot, "courseOptions"> & {
 	courseOptions?: ReviewLearningSnapshot["courseOptions"];
 	mistakes?: LearningSnapshot["mistakes"];
+	focusTask?: StudyTask;
 };
+
+/**
+ * 仅在显式知识点专练（有 topic、无 question、非 exam）入口携带 focusTopicId，
+ * 供服务端在知识点未进今日计划时补算真实任务；其他入口不附带或残留旧焦点。
+ */
+export function resolveReviewFocusTopicId(options: {
+	mode: ReviewMode;
+	topicId?: string;
+	questionId?: string;
+}): string | undefined {
+	if (options.mode === "exam") return undefined;
+	if (options.questionId && options.questionId.trim().length > 0) return undefined;
+	const topicId = options.topicId?.trim();
+	return topicId && topicId.length > 0 ? topicId : undefined;
+}
 
 /** pausedAt 只要存在即暂停（含 0）；undefined 才表示可进入练习与安排。 */
 export function isQuestionPaused(
@@ -252,12 +269,105 @@ function makeQueueItem(
 	};
 }
 
+const VALID_STUDY_TASK_KINDS: ReadonlySet<StudyTask["kind"]> = new Set([
+	"review",
+	"repair",
+	"learn",
+	"variant",
+	"check",
+]);
+
+function isStudyTaskKind(value: unknown): value is StudyTask["kind"] {
+	return typeof value === "string" && VALID_STUDY_TASK_KINDS.has(value as StudyTask["kind"]);
+}
+
+interface ResolvedTopicFocusTask {
+	task: StudyTask & { questionId: string };
+	question: PracticeQuestion;
+}
+
+/**
+ * 校验知识点专练下的服务端推荐任务（优先 plan，其次 focusTask）：
+ * 必须同时满足同知识点、同课程且课程在学、题目存在且未暂停、任务字段完整合法，
+ * 绝不凭文案猜测或采用失效/跨课/暂停推荐。
+ */
+function validateTopicFocusTask(
+	rawTask: unknown,
+	context: {
+		topicId: string;
+		courseId?: string;
+		topic: LearningTopic | undefined;
+		course: LearningCourse | undefined;
+		questionMap: ReadonlyMap<string, PracticeQuestion>;
+	},
+): ResolvedTopicFocusTask | undefined {
+	if (!rawTask || typeof rawTask !== "object" || Array.isArray(rawTask)) return undefined;
+	if (!context.topic) return undefined;
+	if (context.courseId && context.topic.courseId !== context.courseId) return undefined;
+	if (!context.course || context.course.archivedAt !== undefined) return undefined;
+
+	if (
+		!("topicId" in rawTask)
+		|| !("title" in rawTask)
+		|| !("kind" in rawTask)
+		|| !("reason" in rawTask)
+		|| !("minutes" in rawTask)
+		|| !("questionId" in rawTask)
+	) {
+		return undefined;
+	}
+
+	const { topicId, title, kind, reason, minutes, questionId } = rawTask;
+	if (typeof topicId !== "string" || topicId !== context.topicId) return undefined;
+	if (typeof title !== "string" || title.trim().length === 0) return undefined;
+	if (!isStudyTaskKind(kind)) return undefined;
+	if (typeof reason !== "string" || reason.trim().length === 0) return undefined;
+	if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) return undefined;
+	if (typeof questionId !== "string" || questionId.trim().length === 0) return undefined;
+
+	const question = context.questionMap.get(questionId);
+	if (!question || question.topicId !== context.topicId || isQuestionPaused(question)) {
+		return undefined;
+	}
+
+	return {
+		task: {
+			topicId,
+			title: title.trim(),
+			kind,
+			reason: reason.trim(),
+			minutes,
+			questionId,
+		},
+		question,
+	};
+}
+
+function resolveTopicFocusTask(
+	snapshot: ReviewSnapshot,
+	context: {
+		topicId: string;
+		courseId?: string;
+		topic: LearningTopic | undefined;
+		course: LearningCourse | undefined;
+		questionMap: ReadonlyMap<string, PracticeQuestion>;
+	},
+): ResolvedTopicFocusTask | undefined {
+	// 优先采用今日计划中匹配当前知识点且带有效题号的任务；未命中时再回退到服务端 focusTask。
+	for (const task of snapshot.plan) {
+		const resolved = validateTopicFocusTask(task, context);
+		if (resolved) return resolved;
+	}
+	const focusTask = "focusTask" in snapshot ? snapshot.focusTask : undefined;
+	return validateTopicFocusTask(focusTask, context);
+}
+
 /**
  * 根据快照与当前上下文构建可执行队列。
  * 优先级：
  * 1. 模拟考试模式：严格限定当前选定课程的可用题库（新试卷不含暂停题）；
  * 2. 指定单题 (?question=xxx)：优先放入该题；该题已暂停时返回空队列，绝不暗中换题；
- * 3. 指定知识点 (?topic=xxx)：列出该知识点可用题目；仅有暂停题时返回空队列，不误判为待出题；
+ * 3. 指定知识点 (?topic=xxx)：列出该知识点可用题目；若 plan 或 focusTask 给出合法推荐题则置顶并沿用真实任务信息；仅有暂停题时返回空队列，不误判为待出题；
  * 4. 默认今日安排：忠实呈现后端返回的 snapshot.plan，但剔除暂停题及暂停题任务。
  */
 export function buildReviewQueue(
@@ -365,16 +475,40 @@ export function buildReviewQueue(
 		const topicQuestions = snapshot.questions.filter((q) => q.topicId === options.topicId);
 		const activeTopicQuestions = topicQuestions.filter((q) => !isQuestionPaused(q));
 		if (activeTopicQuestions.length > 0) {
-			return activeTopicQuestions.map((question, index) =>
-				makeQueueItem(`topic:${options.topicId}:${question.id}`, topic, course, {
+			const recommended = resolveTopicFocusTask(snapshot, {
+				topicId: options.topicId,
+				courseId: options.courseId,
+				topic,
+				course,
+				questionMap,
+			});
+			// 仅将服务端合法推荐题调到队首，其余可用题保持原相对顺序，确保可顺延继续练习。
+			const orderedQuestions = recommended
+				? [
+					recommended.question,
+					...activeTopicQuestions.filter((q) => q.id !== recommended.question.id),
+				]
+				: activeTopicQuestions;
+			return orderedQuestions.map((question, index) => {
+				if (index === 0 && recommended) {
+					return makeQueueItem(`topic:${options.topicId}:${question.id}`, topic, course, {
+						topicId: options.topicId!,
+						fallbackTitle: topic?.title ?? recommended.task.title,
+						kind: recommended.task.kind,
+						reason: recommended.task.reason,
+						minutes: recommended.task.minutes,
+						question,
+					});
+				}
+				return makeQueueItem(`topic:${options.topicId}:${question.id}`, topic, course, {
 					topicId: options.topicId!,
 					fallbackTitle: topic?.title ?? "当前知识点",
 					kind: index === 0 ? "review" : "check",
 					reason: topic?.reason || "按这个知识点练几道题",
 					minutes: 2,
 					question,
-				}),
-			);
+				});
+			});
 		}
 		// 该知识点有题但全部暂停：不当作无题去诱导生成，页面按暂停态提示回课程恢复。
 		if (topicQuestions.length > 0) return [];

@@ -1986,6 +1986,85 @@ describe("ReviewWorkspace 复习页真实 learning-changed 通知流", () => {
 		await flush(150);
 		assert.equal(getCount, 3, "卸载后必须清理订阅，不再响应通知或发起请求");
 	});
+
+	it("专练态跨页 learning-changed 静默刷新保持 focusTopicId 且不破坏草稿，取消专练后不再带旧焦点", async () => {
+		const source = createControlledNotifySource();
+		const q1 = makeQuestion("q1", "t1");
+		const q2 = makeQuestion("q2", "t1");
+		const q3 = makeQuestion("q3", "t1");
+		const getUrls: URL[] = [];
+		let revision = 0;
+
+		const fetchMock: typeof fetch = async (input, init) => {
+			if (!init?.method || init.method === "GET") {
+				const url = new URL(String(input), "http://localhost");
+				getUrls.push(url);
+				revision += 1;
+				const focusId = url.searchParams.get("focusTopicId");
+				const base = makeSnapshot({
+					questions: [q1, q2, q3],
+					plan: [],
+				});
+				return Response.json({
+					...base,
+					...(focusId === "t1"
+						? {
+							focusTask: {
+								topicId: "t1",
+								title: "可导与连续",
+								kind: "variant" as const,
+								reason: revision === 1 ? "首屏推荐第二题" : "跨页后服务端改推第三题",
+								minutes: 4,
+								questionId: revision === 1 ? "q2" : "q3",
+							},
+						}
+						: {}),
+				});
+			}
+			const cmd = JSON.parse(String(init.body)) as TestCommand;
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			return Response.json({});
+		};
+
+		setWindowUrl("/review?course=c1&topic=t1");
+		await mountWithLiveSource(
+			<ReviewWorkspace initialQuery={{ course: "c1", topic: "t1" }} fetchImpl={fetchMock} />,
+			source,
+		);
+		assert.equal(getUrls[0]?.searchParams.get("focusTopicId"), "t1");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q2",
+		);
+
+		// 学生正在 q2 上输入草稿时收到跨页变更通知：后台刷新携带 focusTopicId=t1，但绝不重建冻结轮次清草稿。
+		await click('[data-testid="practice-option-1"]');
+		await setTextareaValue('[data-testid="practice-reasoning"]', "正在写的变式思路");
+		await emitLearningChanged(source);
+		assert.equal(getUrls.length, 2);
+		assert.equal(getUrls[1]?.searchParams.get("focusTopicId"), "t1");
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q2",
+			"跨页刷新不得切走正在作答的题",
+		);
+		assert.equal(
+			document.querySelector('[data-testid="practice-option-1"]')?.getAttribute("aria-checked"),
+			"true",
+			"跨页刷新不得清空已选选项",
+		);
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>('[data-testid="practice-reasoning"]')?.value,
+			"正在写的变式思路",
+			"跨页刷新不得清空思路草稿",
+		);
+
+		// 取消专练后再收到跨页变更通知：后台刷新不再携带旧 focusTopicId。
+		await click('[data-testid="clear-focus-btn"]');
+		await emitLearningChanged(source);
+		assert.equal(getUrls.length, 3);
+		assert.equal(getUrls[2]?.searchParams.get("focusTopicId"), null, "取消专练后的跨页刷新不得带旧焦点");
+	});
 });
 
 function setWindowUrl(nextHref: string) {

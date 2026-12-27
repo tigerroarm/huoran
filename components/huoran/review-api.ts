@@ -1,4 +1,10 @@
-import type { LearningCommand, LearningResult, LearningSnapshot, ReviewLearningSnapshot } from "@/src/core";
+import type {
+	LearningCommand,
+	LearningResult,
+	LearningSnapshot,
+	ReviewLearningSnapshot,
+	StudyTask,
+} from "@/src/core";
 
 export const LEARNING_API_PATH = "/api/huoran/learning";
 
@@ -42,6 +48,16 @@ export interface FetchSnapshotOptions {
 	fetchImpl?: typeof fetch;
 }
 
+export interface FetchReviewSnapshotOptions extends FetchSnapshotOptions {
+	/** 显式知识点专练（有 topic、无 question、非 exam）时传给服务端补算 focusTask。 */
+	focusTopicId?: string;
+}
+
+/** 兼容后端独立分支为 view=review 补充的可选 focusTask 字段，避免强依赖或使用 any。 */
+export type ReviewLearningSnapshotResponse = ReviewLearningSnapshot & {
+	focusTask?: StudyTask;
+};
+
 /** 读取浏览器所在 IANA 时区，服务端或极简测试环境安全回退到东八区。 */
 export function resolveClientTimeZone(): string {
 	try {
@@ -74,7 +90,12 @@ async function readErrorDetail(
 
 function buildSnapshotParams(
 	view: "review" | undefined,
-	{ timeZone, minutes, courseId }: Pick<FetchSnapshotOptions, "timeZone" | "minutes" | "courseId">,
+	{
+		timeZone,
+		minutes,
+		courseId,
+		focusTopicId,
+	}: Pick<FetchReviewSnapshotOptions, "timeZone" | "minutes" | "courseId" | "focusTopicId">,
 ): URLSearchParams {
 	const params = new URLSearchParams();
 	if (view) params.set("view", view);
@@ -82,6 +103,10 @@ function buildSnapshotParams(
 	params.set("minutes", String(minutes));
 	if (courseId && courseId.trim().length > 0) {
 		params.set("courseId", courseId.trim());
+	}
+	// 仅 view=review 复习投影透传 focusTopicId，避免改变完整快照 GET 契约。
+	if (view === "review" && focusTopicId && focusTopicId.trim().length > 0) {
+		params.set("focusTopicId", focusTopicId.trim());
 	}
 	return params;
 }
@@ -112,12 +137,13 @@ export async function fetchLearningSnapshot(input: FetchSnapshotOptions): Promis
 
 /**
  * 拉取复习页精简投影（view=review）：保留题面、计划与统计，不下载错题历史与完整作答记录。
- * 课程筛选始终来自服务端 courseOptions，显式指定 courseId 时也不例外。
+ * 课程筛选始终来自服务端 courseOptions，显式指定 courseId 时也不例外；
+ * 显式知识点专练时可附带 focusTopicId，由服务端按需返回 focusTask。
  */
 export async function fetchReviewLearningSnapshot(
-	input: FetchSnapshotOptions,
-): Promise<ReviewLearningSnapshot> {
-	return requestSnapshot<ReviewLearningSnapshot>(buildSnapshotParams("review", input), input);
+	input: FetchReviewSnapshotOptions,
+): Promise<ReviewLearningSnapshotResponse> {
+	return requestSnapshot<ReviewLearningSnapshotResponse>(buildSnapshotParams("review", input), input);
 }
 
 /**
