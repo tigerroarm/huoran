@@ -322,13 +322,31 @@ function InlineRemoveConfirm({
  * - 聚合报告仅在预览后由学生手动下载，不自动外发
  * - 导入反馈先校验并展示明细，只有确认保存才 POST 到个人课程实例
  */
-export function StudentCourseCoach({ courseId }: { courseId: string }) {
+export function StudentCourseCoach({
+	courseId,
+	progressSignature,
+}: {
+	courseId: string;
+	/** 课程报告可见进度的稳定签名；变化时只静默刷新已展开报告，不重建面板或清空草稿。 */
+	progressSignature?: string;
+}) {
 	const panelId = useId();
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const parseButtonRef = useRef<HTMLButtonElement>(null);
 	const abortRef = useRef<AbortController | null>(null);
+	const backgroundAbortRef = useRef<AbortController | null>(null);
 	const loadSeqRef = useRef(0);
+	const silentSeqRef = useRef(0);
+	const silentInFlightIdRef = useRef<number | null>(null);
+	const silentPendingRef = useRef(false);
+	const silentFailedSignatureRef = useRef<string | null>(null);
+	const manualLoadInFlightRef = useRef(false);
+	const openRef = useRef(false);
+	const mutationRef = useRef<"save" | "remove" | null>(null);
+	const progressSignatureRef = useRef(progressSignature ?? "");
+	const loadedSignatureRef = useRef<string | null>(null);
+	progressSignatureRef.current = progressSignature ?? "";
 	const importSeqRef = useRef(0);
 	const mountedRef = useRef(true);
 	const focusParseAfterCancelRef = useRef(false);
@@ -350,14 +368,26 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 	const [importBusy, setImportBusy] = useState(false);
 	const [preview, setPreview] = useState<CourseFeedback | null>(null);
 
+	const cancelSilentRefresh = useCallback(() => {
+		silentSeqRef.current += 1;
+		silentInFlightIdRef.current = null;
+		silentPendingRef.current = false;
+		silentFailedSignatureRef.current = null;
+		backgroundAbortRef.current?.abort();
+		backgroundAbortRef.current = null;
+	}, []);
+
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
+			openRef.current = false;
+			mutationRef.current = null;
+			cancelSilentRefresh();
 			abortRef.current?.abort();
 			loadSeqRef.current += 1;
 		};
-	}, []);
+	}, [cancelSilentRefresh]);
 
 	useEffect(() => {
 		if (!preview && focusParseAfterCancelRef.current) {
@@ -377,10 +407,14 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 	}, []);
 
 	const loadReport = useCallback(async () => {
+		cancelSilentRefresh();
+		manualLoadInFlightRef.current = true;
+		loadedSignatureRef.current = null;
 		abortRef.current?.abort();
 		const controller = new AbortController();
 		abortRef.current = controller;
 		const requestId = ++loadSeqRef.current;
+		const signatureAtStart = progressSignatureRef.current;
 		setPhase("loading");
 		setLoadError(null);
 		setReport(null);
@@ -415,6 +449,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 				return;
 			}
 			if (!mountedRef.current || requestId !== loadSeqRef.current) return;
+			loadedSignatureRef.current = signatureAtStart;
 			setReport(payload.report);
 			setFeedback(payload.feedback);
 			setPhase("ready");
@@ -424,10 +459,108 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			}
 			setPhase("error");
 			setLoadError(`无法读取学习报告：${coachingErrorText(error, "网络连接失败，请稍后重试。")}`);
+		} finally {
+			if (requestId === loadSeqRef.current) manualLoadInFlightRef.current = false;
+		}
+	}, [cancelSilentRefresh, courseId]);
+
+	/**
+	 * 已展开报告在课程进度变化后的静默刷新：
+	 * - 保留当前报告直到新数据成功返回，不切 loading、不报错；
+	 * - 不清空反馈输入草稿、导入预览、状态提示、打开状态或焦点；
+	 * - 请求中收到更新签名时合并为完成后的一次追刷，失败后不在同签名上循环重试。
+	 */
+	const refreshReportSilentlyRef = useRef<() => Promise<void>>(async () => {});
+	const refreshReportSilently = useCallback(async () => {
+		if (!mountedRef.current || !openRef.current || mutationRef.current) return;
+		const targetSignature = progressSignatureRef.current;
+		if (
+			targetSignature === loadedSignatureRef.current
+			|| targetSignature === silentFailedSignatureRef.current
+		) return;
+		if (silentInFlightIdRef.current !== null) {
+			silentPendingRef.current = true;
+			return;
+		}
+		if (manualLoadInFlightRef.current) return;
+		const silentId = ++silentSeqRef.current;
+		silentInFlightIdRef.current = silentId;
+		silentPendingRef.current = false;
+		silentFailedSignatureRef.current = null;
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		backgroundAbortRef.current = controller;
+		const requestId = loadSeqRef.current;
+		try {
+			const response = await fetch(
+				`/api/huoran/learning/coaching?courseId=${encodeURIComponent(courseId)}`,
+				{ cache: "no-store", signal: controller.signal },
+			);
+			if (
+				!mountedRef.current
+				|| !openRef.current
+				|| controller.signal.aborted
+				|| silentId !== silentSeqRef.current
+				|| requestId !== loadSeqRef.current
+				|| mutationRef.current
+			) return;
+			if (!response.ok) {
+				silentFailedSignatureRef.current = targetSignature;
+				return;
+			}
+			let payload: CoachingPayload;
+			try {
+				const data: unknown = await response.json();
+				payload = parseCoachingPayload(data);
+			} catch {
+				if (silentId === silentSeqRef.current) silentFailedSignatureRef.current = targetSignature;
+				return;
+			}
+			if (
+				!mountedRef.current
+				|| !openRef.current
+				|| controller.signal.aborted
+				|| silentId !== silentSeqRef.current
+				|| requestId !== loadSeqRef.current
+				|| mutationRef.current
+			) return;
+			loadedSignatureRef.current = targetSignature;
+			setReport(payload.report);
+			setFeedback(payload.feedback);
+		} catch {
+			if (silentId === silentSeqRef.current) silentFailedSignatureRef.current = targetSignature;
+		} finally {
+			if (backgroundAbortRef.current === controller) backgroundAbortRef.current = null;
+			if (silentSeqRef.current === silentId) {
+				silentInFlightIdRef.current = null;
+				const needsLatest = progressSignatureRef.current !== loadedSignatureRef.current
+					&& progressSignatureRef.current !== silentFailedSignatureRef.current;
+				if (
+					mountedRef.current
+					&& openRef.current
+					&& !mutationRef.current
+					&& !manualLoadInFlightRef.current
+					&& (silentPendingRef.current || needsLatest)
+				) {
+					silentPendingRef.current = false;
+					void refreshReportSilentlyRef.current();
+				}
+			}
 		}
 	}, [courseId]);
+	refreshReportSilentlyRef.current = refreshReportSilently;
+
+	useEffect(() => {
+		if (!open || phase !== "ready" || mutation !== null) return;
+		if (progressSignature === loadedSignatureRef.current) return;
+		if (progressSignature === silentFailedSignatureRef.current) return;
+		void refreshReportSilentlyRef.current();
+	}, [open, phase, mutation, progressSignature]);
 
 	const openPanel = () => {
+		openRef.current = true;
+		loadedSignatureRef.current = null;
+		silentFailedSignatureRef.current = null;
 		setOpen(true);
 		setReportStatus(null);
 		setFeedbackStatus(null);
@@ -438,7 +571,12 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 	};
 
 	const closePanel = () => {
-		if (mutation) return;
+		if (mutation || mutationRef.current) return;
+		openRef.current = false;
+		manualLoadInFlightRef.current = false;
+		loadedSignatureRef.current = null;
+		silentFailedSignatureRef.current = null;
+		cancelSilentRefresh();
 		abortRef.current?.abort();
 		loadSeqRef.current += 1;
 		setOpen(false);
@@ -521,6 +659,9 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			else setActionError(message);
 			return;
 		}
+		const signatureAtStart = progressSignatureRef.current;
+		cancelSilentRefresh();
+		mutationRef.current = action === "save" ? "save" : "remove";
 		setMutation(action === "save" ? "save" : "remove");
 		setFeedbackStatus(null);
 		if (action === "save") {
@@ -557,6 +698,11 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 				return;
 			}
 			if (!mountedRef.current) return;
+			// POST 响应已包含操作完成时的最新报告；期间若进度未再变化，无需再追发一次静默读取。
+			if (progressSignatureRef.current === signatureAtStart) {
+				loadedSignatureRef.current = signatureAtStart;
+				silentFailedSignatureRef.current = null;
+			}
 			setReport(next.report);
 			setFeedback(next.feedback);
 			if (action === "save") {
@@ -578,6 +724,7 @@ export function StudentCourseCoach({ courseId }: { courseId: string }) {
 			if (action === "save") setImportError(message);
 			else setActionError(message);
 		} finally {
+			mutationRef.current = null;
 			if (mountedRef.current) setMutation(null);
 		}
 	};

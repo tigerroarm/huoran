@@ -65,6 +65,7 @@ import { CoursePracticeManager } from "./course-practice-manager";
 import { courseAtlasHref } from "./course-atlas-model";
 import { StudentCourseCoach } from "./course-coach";
 import { TeacherCourseCoach } from "./course-coach-teacher";
+import { useLearningLiveRefresh, type LearningLiveRefreshController } from "./use-learning-live-refresh";
 import { continueBuiltinCourse } from "./continue-calculus";
 import {
 	BuiltinCoursePicker,
@@ -216,14 +217,35 @@ export function CourseWorkspace({
 	selectedIdRef.current = selectedId;
 	const snapshotRequestSeqRef = useRef(0);
 	const snapshotAbortRef = useRef<AbortController | null>(null);
+	const backgroundAbortRef = useRef<AbortController | null>(null);
+	// 前台写操作与显式读取优先：期间延后实时刷新，并让其序号失效，防止迟到后台快照覆盖结果。
+	const foregroundInFlightRef = useRef(0);
+	const initialLoadInFlightRef = useRef(true);
+	const liveRefreshRef = useRef<LearningLiveRefreshController | null>(null);
 	const archiveBusyRef = useRef<string | null>(null);
 	const builtinBusyRef = useRef(false);
 	const builtinAbortRef = useRef<AbortController | null>(null);
 	const unmountedRef = useRef(false);
 
+	const beginForegroundActivity = useCallback(() => {
+		backgroundAbortRef.current?.abort();
+		backgroundAbortRef.current = null;
+		foregroundInFlightRef.current += 1;
+		snapshotRequestSeqRef.current += 1;
+	}, []);
+
+	const endForegroundActivity = useCallback(() => {
+		foregroundInFlightRef.current = Math.max(0, foregroundInFlightRef.current - 1);
+		if (foregroundInFlightRef.current === 0) {
+			liveRefreshRef.current?.notifySettled();
+		}
+	}, []);
+
 	const fetchSnapshot = useCallback(
 		async (preferredId?: string | null) => {
 			const requestId = ++snapshotRequestSeqRef.current;
+			backgroundAbortRef.current?.abort();
+			backgroundAbortRef.current = null;
 			snapshotAbortRef.current?.abort();
 			const controller = new AbortController();
 			snapshotAbortRef.current = controller;
@@ -252,6 +274,7 @@ export function CourseWorkspace({
 				selectedIdRef.current = nextId;
 				setSelectedId(nextId);
 				if (nextId) syncCourseIdToUrl(nextId);
+				liveRefreshRef.current?.markSyncedDate();
 				return data;
 			} catch {
 				if (requestId !== snapshotRequestSeqRef.current || controller.signal.aborted) return null;
@@ -267,17 +290,87 @@ export function CourseWorkspace({
 		[timeZone],
 	);
 
+	/**
+	 * 收到 learning-changed / 重连 / 隐藏恢复时的静默刷新：
+	 * - 不切换 loading、不报错、不重置创建/导入/编辑草稿或当前打开面板；
+	 * - 不改动用户当前选中的课程，只更新快照并保留原焦点与滚动位置；
+	 * - 请求期间若出现前台动作、课程上下文已失效或组件卸载，丢弃迟到结果。
+	 */
+	const refreshSnapshotInBackground = useCallback(async (): Promise<boolean> => {
+		backgroundAbortRef.current?.abort();
+		const controller = new AbortController();
+		backgroundAbortRef.current = controller;
+		const requestSeq = snapshotRequestSeqRef.current;
+		const isStale = () =>
+			unmountedRef.current
+			|| controller.signal.aborted
+			|| foregroundInFlightRef.current > 0
+			|| requestSeq !== snapshotRequestSeqRef.current;
+		try {
+			const response = await fetch(learningSnapshotUrl(timeZone, "all"), {
+				cache: "no-store",
+				signal: controller.signal,
+			});
+			if (isStale() || !response.ok) return false;
+			const data = (await response.json()) as LearningSnapshot;
+			if (isStale()) return false;
+			setSnapshot(data);
+			setLoadError(null);
+			const preferredId = selectedIdRef.current ?? readCourseIdFromWindow();
+			const nextId = resolveSelectedCourseId(data.courses, preferredId, selectedIdRef.current);
+			selectedIdRef.current = nextId;
+			setSelectedId(nextId);
+			if (nextId) syncCourseIdToUrl(nextId);
+			liveRefreshRef.current?.markSyncedDate();
+			return true;
+		} catch {
+			// 后台刷新失败时保留当前快照、草稿与打开状态；offline 恢复后由 hook 补刷。
+			return false;
+		} finally {
+			if (backgroundAbortRef.current === controller) backgroundAbortRef.current = null;
+		}
+	}, [timeZone]);
+
+	const liveRefresh = useLearningLiveRefresh({
+		onRefresh: refreshSnapshotInBackground,
+		initialLoadInFlightRef,
+		isDeferred: () => foregroundInFlightRef.current > 0,
+	});
+	liveRefreshRef.current = liveRefresh;
+
 	// 题目暂停/恢复成功后的回调只刷新快照与已展开的考前安排，不清空任何课程表单草稿。
 	const handleQuestionChanged = useCallback(async () => {
-		const updated = await fetchSnapshot();
-		if (updated && !unmountedRef.current) {
-			setAgendaRefreshKey((value) => value + 1);
+		beginForegroundActivity();
+		try {
+			const updated = await fetchSnapshot();
+			if (updated && !unmountedRef.current) {
+				setAgendaRefreshKey((value) => value + 1);
+			}
+		} finally {
+			endForegroundActivity();
 		}
-	}, [fetchSnapshot]);
+	}, [beginForegroundActivity, endForegroundActivity, fetchSnapshot]);
+
+	const retryLoadSnapshot = useCallback(() => {
+		beginForegroundActivity();
+		setLoading(true);
+		void fetchSnapshot().finally(() => endForegroundActivity());
+	}, [beginForegroundActivity, endForegroundActivity, fetchSnapshot]);
 
 	useEffect(() => {
 		const requested = initialCourseId?.trim() || readCourseIdFromWindow();
-		void fetchSnapshot(requested);
+		let active = true;
+		void (async () => {
+			try {
+				await fetchSnapshot(requested);
+			} finally {
+				initialLoadInFlightRef.current = false;
+				if (active) liveRefreshRef.current?.notifySettled();
+			}
+		})();
+		return () => {
+			active = false;
+		};
 	}, [fetchSnapshot, initialCourseId]);
 
 	useEffect(() => {
@@ -285,6 +378,8 @@ export function CourseWorkspace({
 		return () => {
 			unmountedRef.current = true;
 			snapshotAbortRef.current?.abort();
+			backgroundAbortRef.current?.abort();
+			backgroundAbortRef.current = null;
 			snapshotRequestSeqRef.current += 1;
 			builtinAbortRef.current?.abort();
 			builtinAbortRef.current = null;
@@ -434,6 +529,7 @@ export function CourseWorkspace({
 	const handleArchiveCourse = async (course: LearningCourse, archived: boolean) => {
 		if (archiveBusyRef.current) return;
 		archiveBusyRef.current = course.id;
+		beginForegroundActivity();
 		if (!archived) setArchiveConfirmingId(null);
 		setArchiveBusyId(course.id);
 		clearArchiveError(course.id);
@@ -473,6 +569,7 @@ export function CourseWorkspace({
 		} finally {
 			archiveBusyRef.current = null;
 			setArchiveBusyId(null);
+			endForegroundActivity();
 		}
 	};
 
@@ -483,6 +580,7 @@ export function CourseWorkspace({
 	};
 
 	const handleCreateCourse = async (course: LearningCourseInput) => {
+		beginForegroundActivity();
 		setCreateBusy(true);
 		setCreateError(null);
 		setPageError(null);
@@ -508,6 +606,7 @@ export function CourseWorkspace({
 			setCreateError("网络连接失败，课程尚未创建。刚才填的内容已保留。");
 		} finally {
 			setCreateBusy(false);
+			endForegroundActivity();
 		}
 	};
 
@@ -518,6 +617,7 @@ export function CourseWorkspace({
 		examDate?: string;
 		minutes: number;
 	}) => {
+		beginForegroundActivity();
 		setEditBusy(true);
 		setEditError(null);
 		setPageError(null);
@@ -538,10 +638,12 @@ export function CourseWorkspace({
 			setEditError("网络连接失败，课程修改未保存。刚才填的内容已保留。");
 		} finally {
 			setEditBusy(false);
+			endForegroundActivity();
 		}
 	};
 
 	const handleImportPack = async (pack: unknown) => {
+		beginForegroundActivity();
 		setImportBusy(true);
 		setImportError(null);
 		setPageError(null);
@@ -566,6 +668,7 @@ export function CourseWorkspace({
 			setImportError("网络连接失败，课程包未导入。刚才的 JSON 内容已保留。");
 		} finally {
 			setImportBusy(false);
+			endForegroundActivity();
 		}
 	};
 
@@ -574,6 +677,7 @@ export function CourseWorkspace({
 		if (builtinBusyRef.current) return;
 		const packMeta = getBuiltinCourseOption(pack);
 		builtinBusyRef.current = true;
+		beginForegroundActivity();
 		setBuiltinBusy(true);
 		setPageError(null);
 		setStatusMessage(null);
@@ -631,6 +735,7 @@ export function CourseWorkspace({
 			if (!unmountedRef.current) {
 				setBuiltinBusy(false);
 			}
+			endForegroundActivity();
 		}
 	};
 
@@ -638,6 +743,7 @@ export function CourseWorkspace({
 		const currentCourse = snapshot?.courses.find((course) => course.id === selectedIdRef.current);
 		if (currentCourse && isCourseArchived(currentCourse)) return;
 		if (generatingIds.has(topicId)) return;
+		beginForegroundActivity();
 		setGeneratingIds((prev) => new Set(prev).add(topicId));
 		setTopicErrors((prev) => {
 			if (!(topicId in prev)) return prev;
@@ -663,6 +769,7 @@ export function CourseWorkspace({
 				next.delete(topicId);
 				return next;
 			});
+			endForegroundActivity();
 		}
 	};
 
@@ -711,6 +818,25 @@ export function CourseWorkspace({
 			nowMs,
 		);
 	}, [snapshot, selectedCourse, nowMs]);
+
+	// 只包含报告可见字段的稳定签名：快照对象刷新但课程进度未变时，不触发报告重复请求。
+	const selectedCoachSignature = useMemo(() => {
+		if (!snapshot || !selectedCourse) return "";
+		return JSON.stringify([
+			selectedCourse.id,
+			selectedCourse.title,
+			snapshot.topics
+				.filter((topic) => topic.courseId === selectedCourse.id)
+				.map((topic) => [
+					topic.id,
+					topic.title,
+					topic.stage,
+					topic.attempts,
+					topic.independentCorrect,
+					topic.activeErrors,
+				]),
+		]);
+	}, [snapshot, selectedCourse]);
 
 	const isEditingSelected = Boolean(
 		selectedCourse && !isSelectedArchived && editingCourseId === selectedCourse.id && editDraft,
@@ -926,10 +1052,7 @@ export function CourseWorkspace({
 						type="button"
 						variant="outline"
 						data-testid="course-retry-load"
-						onClick={() => {
-							setLoading(true);
-							void fetchSnapshot();
-						}}
+						onClick={() => void retryLoadSnapshot()}
 						className="mt-4 min-h-11 sm:min-h-9"
 					>
 						<RefreshCwIcon aria-hidden="true" className="size-4" />
@@ -1059,7 +1182,7 @@ export function CourseWorkspace({
 									type="button"
 									variant="ghost"
 									size="xs"
-									onClick={() => void fetchSnapshot()}
+									onClick={() => void retryLoadSnapshot()}
 									className="mt-2 min-h-9 text-[var(--text-primary)]"
 								>
 									重新同步
@@ -1345,7 +1468,11 @@ export function CourseWorkspace({
 							</div>
 
 							{/* 同级组件必须使用互不冲突的独立 key，避免切课协调时漏卸载旧学习报告实例 */}
-							<StudentCourseCoach key={`coach:${selectedCourse.id}`} courseId={selectedCourse.id} />
+							<StudentCourseCoach
+								key={`coach:${selectedCourse.id}`}
+								courseId={selectedCourse.id}
+								progressSignature={selectedCoachSignature}
+							/>
 
 							<CourseTopicList
 								topics={selectedTopics}
