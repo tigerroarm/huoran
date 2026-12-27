@@ -460,7 +460,11 @@ export function buildExamQueue(
 	return items;
 }
 
-/** 将本轮答错的记录整理为新的错题重做队列。 */
+/**
+ * 将本轮答错的记录整理为新的错题重做队列。
+ * 可复做范围只认当前快照里仍存在且未暂停的题：缺题、空快照或已暂停都不生成复做项，
+ * 避免按钮数量与真实可执行队列不一致。
+ */
 export function buildRedoQueue(
 	records: readonly CompletedRecord[],
 	snapshot: ReviewSnapshot,
@@ -472,20 +476,20 @@ export function buildRedoQueue(
 	for (const record of records) {
 		if (record.attempt.correct) continue;
 		if (seen.has(record.question.id)) continue;
-		// 以最新快照的暂停状态为准，避免刚在其它页面暂停的错题被本地旧记录重新带进复做。
-		const latestQuestion = snapshot.questions.find((q) => q.id === record.question.id) ?? record.question;
-		if (isQuestionPaused(latestQuestion)) continue;
-		seen.add(record.question.id);
-		const topic = topicMap.get(record.question.topicId);
+		// 只按当前快照的可用题复做：题库快照缺题或题目已暂停时直接跳过。
+		const latestQuestion = snapshot.questions.find((q) => q.id === record.question.id);
+		if (!latestQuestion || isQuestionPaused(latestQuestion)) continue;
+		seen.add(latestQuestion.id);
+		const topic = topicMap.get(latestQuestion.topicId);
 		const course = topic ? courseMap.get(topic.courseId) : undefined;
 		items.push(
-			makeQueueItem(`redo:${record.question.id}:${record.attempt.id}`, topic, course, {
-				topicId: record.question.topicId,
+			makeQueueItem(`redo:${latestQuestion.id}:${record.attempt.id}`, topic, course, {
+				topicId: latestQuestion.topicId,
 				fallbackTitle: topic?.title ?? "重做错题",
 				kind: "redo",
 				reason: record.attempt.error || "刚才答错了这道题，再自己试一次。",
 				minutes: 2,
-				question: record.question,
+				question: latestQuestion,
 			}),
 		);
 	}

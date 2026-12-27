@@ -447,6 +447,11 @@ describe("暂停题模型过滤契约", () => {
 		});
 		const redoQueue = buildRedoQueue([stalePausedRecord, activeRecord], snapshot);
 		assert.deepEqual(redoQueue.map((item) => item.question?.id), ["q2"]);
+		assert.deepEqual(
+			buildRedoQueue([stalePausedRecord, activeRecord], makeSnapshot({ questions: [] })),
+			[],
+			"当前快照没有可用题时不得凭旧记录生成复做队列",
+		);
 
 		const frozenSnapshot = makeSnapshot({
 			questions: [
@@ -619,6 +624,8 @@ describe("复习与考试中的暂停题交互", () => {
 		assert.ok(link);
 		assert.equal(link.getAttribute("href"), "/courses?id=c1");
 		assert.ok(link.className.includes("min-h-11"), "移动端保持 44px 触控高度");
+		assert.equal(document.querySelector("aside"), null, "直达暂停题已有主区提示，不再显示重复空队列");
+		assert.doesNotMatch(document.body.textContent ?? "", /0\/0|约 10 分钟|执行队列|排期/);
 		assert.equal(commands.length, 0, "直达暂停题不得 start 或退到其他题");
 	});
 
@@ -639,6 +646,7 @@ describe("复习与考试中的暂停题交互", () => {
 		};
 		await mount(<ReviewWorkspace initialQuery={{ topic: "t1" }} fetchImpl={fetchMock} />);
 		assert.ok(document.querySelector('[data-testid="review-paused-notice"]'));
+		assert.equal(document.querySelector("aside"), null, "直达全部暂停知识点也不显示重复空队列");
 		assert.equal(document.querySelector('[data-testid="review-no-question-card"]'), null);
 		assert.equal(document.querySelector('[data-testid="review-generate-btn"]'), null);
 		assert.equal(commands.some((cmd) => cmd.action === "start"), false);
@@ -678,10 +686,15 @@ describe("复习与考试中的暂停题交互", () => {
 			document.querySelector<HTMLAnchorElement>('[data-testid="review-paused-course-link"]')?.getAttribute("href"),
 			"/courses?id=c1",
 		);
+		const aside = document.querySelector("aside");
+		assert.ok(aside, "非直达暂停仍保留队列上下文");
+		assert.match(aside.textContent ?? "", /暂停/);
+		assert.match(aside.textContent ?? "", /复习/);
+		assert.doesNotMatch(aside.textContent ?? "", /执行队列|排期/);
 		assert.equal(commands.length, 0);
 	});
 
-	it("错题复做排除暂停题：最新快照已暂停时不重开暂停题", async () => {
+	it("错题复做入口过滤暂停题：全部暂停时不显示死按钮并保留刷新与错题本入口", async () => {
 		const commands: TestCommand[] = [];
 		let paused = false;
 		const snapshot = makeSnapshot({
@@ -709,11 +722,97 @@ describe("复习与考试中的暂停题交互", () => {
 		paused = true;
 		await click('[data-testid="practice-submit-btn"]');
 		await click('[data-testid="practice-continue-btn"]');
-		assert.ok(document.querySelector('[data-testid="review-round-summary"]'));
+		await flush(80);
+		const summary = document.querySelector<HTMLElement>('[data-testid="review-round-summary"]');
+		assert.ok(summary);
+		assert.match(summary.textContent ?? "", /共提交\s*1\s*题/);
+		assert.match(summary.textContent ?? "", /正确率\s*0%/);
 		const startsBefore = commands.filter((cmd) => cmd.action === "start").length;
-		await click('[data-testid="summary-redo-wrong-btn"]');
+		assert.equal(document.querySelector('[data-testid="summary-redo-wrong-btn"]'), null, "没有可复做错题时不显示死按钮");
+		assert.ok([...summary.querySelectorAll("button")].some((button) => button.textContent?.includes("刷新最新安排")));
+		assert.ok(summary.querySelector('a[href="/mistakes"]'), "仍保留错题本入口");
 		assert.equal(commands.filter((cmd) => cmd.action === "start").length, startsBefore);
 		assert.equal(document.querySelector('[data-testid="review-practice-card"]'), null);
+	});
+
+	it("小结复做入口按实时可用错题更新：混合只算可用题、全部暂停隐藏、恢复后按原记录重做", async () => {
+		const source = createControlledNotifySource();
+		const commands: TestCommand[] = [];
+		let currentSnapshot = makeSnapshot({
+			questions: [makeQuestion("q1", "t1"), makeQuestion("q2", "t2")],
+			plan: [
+				{ topicId: "t1", title: "可导与连续", kind: "review", reason: "到期", minutes: 4, questionId: "q1" },
+				{ topicId: "t2", title: "链式法则", kind: "review", reason: "到期", minutes: 4, questionId: "q2" },
+			],
+		});
+		let answerSeq = 0;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(currentSnapshot);
+			const cmd = JSON.parse(String(init.body)) as TestCommand;
+			commands.push(cmd);
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			if (cmd.action === "answer") {
+				answerSeq += 1;
+				const questionId = cmd.sessionId.replace("sess-", "");
+				return Response.json({
+					attempt: makeAttempt({
+						id: `att-live-summary-${answerSeq}`,
+						questionId,
+						topicId: questionId === "q1" ? "t1" : "t2",
+						choice: cmd.choice,
+						answer: 0,
+						correct: false,
+						kind: "review",
+						reasoning: cmd.reasoning,
+						explanation: "实时小结解析",
+					}),
+				});
+			}
+			return Response.json({});
+		};
+		await mountWithLiveSource(
+			<ReviewWorkspace initialQuery={{ course: "c1" }} fetchImpl={fetchMock} />,
+			source,
+		);
+		await click('[data-testid="practice-option-1"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="practice-continue-btn"]');
+		await click('[data-testid="practice-option-1"]');
+		await click('[data-testid="practice-submit-btn"]');
+		await click('[data-testid="practice-continue-btn"]');
+		await flush(80);
+		const summary = document.querySelector<HTMLElement>('[data-testid="review-round-summary"]');
+		assert.ok(summary);
+		assert.match(summary.textContent ?? "", /共提交\s*2\s*题/);
+		assert.match(summary.textContent ?? "", /正确率\s*0%/);
+		assert.match(document.querySelector('[data-testid="summary-redo-wrong-btn"]')?.textContent ?? "", /重做这 2 道错题/);
+
+		currentSnapshot = makeSnapshot({
+			questions: [
+				makeQuestion("q1", "t1", { pausedAt: 1700000000000 }),
+				makeQuestion("q2", "t2", { pausedAt: 1700000000000 }),
+			],
+			plan: [],
+		});
+		await emitLearningChanged(source);
+		assert.match(document.querySelector('[data-testid="review-round-summary"]')?.textContent ?? "", /共提交\s*2\s*题/);
+		assert.match(document.querySelector('[data-testid="review-round-summary"]')?.textContent ?? "", /正确率\s*0%/);
+		assert.equal(document.querySelector('[data-testid="summary-redo-wrong-btn"]'), null, "全部暂停后隐藏复做入口");
+
+		currentSnapshot = makeSnapshot({
+			questions: [
+				makeQuestion("q1", "t1", { pausedAt: 1700000000000 }),
+				makeQuestion("q2", "t2"),
+			],
+			plan: [],
+		});
+		await emitLearningChanged(source);
+		assert.match(document.querySelector('[data-testid="summary-redo-wrong-btn"]')?.textContent ?? "", /重做这 1 道错题/);
+		const startsBefore = commands.filter((cmd) => cmd.action === "start").length;
+		await click('[data-testid="summary-redo-wrong-btn"]');
+		const newStarts = commands.filter((cmd) => cmd.action === "start").slice(startsBefore);
+		assert.deepEqual(newStarts.map((cmd) => (cmd.action === "start" ? cmd.questionId : "")), ["q2"]);
+		assert.equal(document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"), "q2");
 	});
 
 	it("已开始练习在另一页暂停：刷新保留选项与思路草稿、不标为已提交并阻止继续提交", async () => {
@@ -1050,6 +1149,224 @@ describe("模拟考试中的暂停题与冻结试卷", () => {
 		assert.equal(commands[0]?.action, "exam-get");
 		assert.ok(document.querySelector('[data-testid="exam-report-paused-note"]'));
 		assert.ok(document.querySelector('[data-testid="exam-report-item-paused-0"]'));
+	});
+
+	it("已交卷旧卷错题已暂停：保留原卷成绩与作答，隐藏错题复做并禁止无效重开新卷", async () => {
+		const snapshot = makeSnapshot({
+			questions: [makeQuestion("q1", "t1", { pausedAt: 0 })],
+			plan: [],
+		});
+		const commands: TestCommand[] = [];
+		const submittedExam = makeExam({
+			id: "hist-wrong-paused",
+			questionIds: ["q1"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: "原卷思路" }],
+			submittedAt: 1700001000000,
+			attempts: [makeAttempt({
+				id: "att-wrong-paused",
+				questionId: "q1",
+				choice: 1,
+				answer: 0,
+				correct: false,
+				reasoning: "原卷思路",
+				explanation: "原卷错题解析",
+				error: "概念混淆",
+			})],
+		});
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: submittedExam });
+			if (cmd.action === "exam-start") {
+				return Response.json({ error: "这门课程的题目都已暂停，恢复后才能开始模拟考试。" }, { status: 409 });
+			}
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+		setWindowUrl("/review?mode=exam&course=c1&exam=hist-wrong-paused");
+		await mount(
+			<ReviewWorkspace
+				initialQuery={{ mode: "exam", course: "c1", exam: "hist-wrong-paused" }}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		const report = document.querySelector<HTMLElement>('[data-testid="exam-report-panel"]');
+		assert.ok(report, "旧卷暂停时仍可只读恢复查看");
+		assert.match(report.textContent ?? "", /共 1 题 · 已答 1 题 · 答对 0 题 · 正确率 0%/);
+		assert.match(report.textContent ?? "", /第 1 题/);
+		assert.match(report.textContent ?? "", /选项 B/);
+		assert.match(report.textContent ?? "", /原卷思路/);
+		assert.match(report.textContent ?? "", /原卷错题解析/);
+		assert.match(report.textContent ?? "", /概念混淆/);
+		const pausedNote = document.querySelector<HTMLElement>('[data-testid="exam-report-paused-note"]');
+		assert.ok(pausedNote);
+		assert.match(pausedNote.textContent ?? "", /本卷 1 道题均已暂停/);
+		assert.match(pausedNote.textContent ?? "", /只计原卷成绩/);
+		assert.match(pausedNote.textContent ?? "", /重新开考/);
+		assert.doesNotMatch(report.textContent ?? "", /后续安排|执行队列|排期/);
+		assert.ok(document.querySelector('[data-testid="exam-report-item-paused-0"]'));
+		assert.equal(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), null, "无可复做错题时不出现死按钮");
+		assert.ok(report.querySelector('a[href="/mistakes"]'), "仍保留错题本入口");
+		const retake = document.querySelector<HTMLButtonElement>('[data-testid="exam-retake-btn"]');
+		assert.ok(retake);
+		assert.equal(retake.disabled, true, "原卷全部暂停时禁止无效重开新卷");
+		await click('[data-testid="exam-retake-btn"]');
+		await flush();
+		assert.equal(commands.some((cmd) => cmd.action === "exam-start"), false, "不得发起无效开新卷请求");
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-get").length, 1);
+	});
+
+	it("混合错题按当前快照可用题计数与复做：原卷错误数不变，只复做未暂停题", async () => {
+		const snapshot = makeSnapshot({
+			questions: [
+				makeQuestion("q1", "t1", { pausedAt: 1700000000000 }),
+				makeQuestion("q2", "t2"),
+			],
+			plan: [],
+		});
+		const commands: TestCommand[] = [];
+		const submittedExam = makeExam({
+			id: "hist-mixed",
+			questionIds: ["q1", "q2"],
+			answers: [
+				{ questionId: "q1", choice: 1 },
+				{ questionId: "q2", choice: 1 },
+			],
+			submittedAt: 1700001000000,
+			attempts: [
+				makeAttempt({
+					id: "att-mixed-1",
+					questionId: "q1",
+					topicId: "t1",
+					choice: 1,
+					answer: 0,
+					correct: false,
+					explanation: "暂停题解析",
+				}),
+				makeAttempt({
+					id: "att-mixed-2",
+					questionId: "q2",
+					topicId: "t2",
+					choice: 1,
+					answer: 0,
+					correct: false,
+					explanation: "可用题解析",
+				}),
+			],
+		});
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") return Response.json(snapshot);
+			const cmd = JSON.parse(String(init.body)) as TestCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: submittedExam });
+			if (cmd.action === "start") return Response.json({ sessionId: `sess-${cmd.questionId}` });
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+		setWindowUrl("/review?mode=exam&course=c1&exam=hist-mixed");
+		await mount(
+			<ReviewWorkspace
+				initialQuery={{ mode: "exam", course: "c1", exam: "hist-mixed" }}
+				fetchImpl={fetchMock}
+			/>,
+		);
+		const report = document.querySelector<HTMLElement>('[data-testid="exam-report-panel"]');
+		assert.ok(report);
+		assert.match(report.textContent ?? "", /共 2 题 · 已答 2 题 · 答对 0 题 · 正确率 0%/);
+		assert.ok(document.querySelector('[data-testid="exam-report-item-paused-0"]'));
+		assert.equal(document.querySelector('[data-testid="exam-report-item-paused-1"]'), null);
+		const pausedNote = document.querySelector<HTMLElement>('[data-testid="exam-report-paused-note"]');
+		assert.ok(pausedNote);
+		assert.match(pausedNote.textContent ?? "", /本卷含 1 道已暂停题目/);
+		assert.match(pausedNote.textContent ?? "", /只计原卷成绩/);
+		assert.match(document.querySelector('[data-testid="exam-redo-wrong-btn"]')?.textContent ?? "", /错题复做（1）/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="exam-retake-btn"]')?.disabled, false);
+		await click('[data-testid="exam-redo-wrong-btn"]');
+		const starts = commands.filter((cmd) => cmd.action === "start");
+		assert.deepEqual(starts.map((cmd) => (cmd.action === "start" ? cmd.questionId : "")), ["q2"]);
+		assert.equal(document.querySelector('[data-testid="exam-report-panel"]'), null);
+		assert.equal(
+			document.querySelector('[data-testid="review-practice-card"]')?.getAttribute("data-question-id"),
+			"q2",
+		);
+	});
+
+	it("已交卷报告实时同步跨窗口暂停与恢复：成绩与作答不变，复做按钮和暂停标记跟随当前快照", async () => {
+		const source = createControlledNotifySource();
+		const commands: TestCommand[] = [];
+		let phase: "active" | "paused" | "resumed" = "active";
+		const activeSnapshot = makeSnapshot({
+			questions: [makeQuestion("q1", "t1")],
+			plan: [],
+		});
+		const pausedSnapshot = makeSnapshot({
+			questions: [makeQuestion("q1", "t1", { pausedAt: 1700000000000 })],
+			plan: [],
+		});
+		const submittedExam = makeExam({
+			id: "hist-live-pause",
+			questionIds: ["q1"],
+			answers: [{ questionId: "q1", choice: 1, reasoning: "原卷思路" }],
+			submittedAt: 1700001000000,
+			attempts: [makeAttempt({
+				id: "att-live-pause",
+				questionId: "q1",
+				choice: 1,
+				answer: 0,
+				correct: false,
+				reasoning: "原卷思路",
+				explanation: "实时报告原卷解析",
+			})],
+		});
+		let getCount = 0;
+		const fetchMock: typeof fetch = async (_input, init) => {
+			if (!init?.method || init.method === "GET") {
+				getCount += 1;
+				return Response.json(phase === "paused" ? pausedSnapshot : activeSnapshot);
+			}
+			const cmd = JSON.parse(String(init.body)) as TestCommand;
+			commands.push(cmd);
+			if (cmd.action === "exam-get") return Response.json({ exam: submittedExam });
+			throw new Error(`意外命令：${cmd.action}`);
+		};
+		setWindowUrl("/review?mode=exam&course=c1&exam=hist-live-pause");
+		await mountWithLiveSource(
+			<ReviewWorkspace
+				initialQuery={{ mode: "exam", course: "c1", exam: "hist-live-pause" }}
+				fetchImpl={fetchMock}
+			/>,
+			source,
+		);
+		const assertOriginalScore = () => {
+			const report = document.querySelector<HTMLElement>('[data-testid="exam-report-panel"]');
+			assert.ok(report);
+			assert.match(report.textContent ?? "", /共 1 题 · 已答 1 题 · 答对 0 题 · 正确率 0%/);
+			assert.match(report.textContent ?? "", /选项 B/);
+			assert.match(report.textContent ?? "", /原卷思路/);
+			assert.match(report.textContent ?? "", /实时报告原卷解析/);
+		};
+		assertOriginalScore();
+		assert.match(document.querySelector('[data-testid="exam-redo-wrong-btn"]')?.textContent ?? "", /错题复做（1）/);
+		assert.equal(document.querySelector('[data-testid="exam-report-item-paused-0"]'), null);
+
+		phase = "paused";
+		await emitLearningChanged(source);
+		assert.equal(getCount, 2);
+		assertOriginalScore();
+		assert.equal(document.querySelector('[data-testid="exam-redo-wrong-btn"]'), null);
+		assert.ok(document.querySelector('[data-testid="exam-report-item-paused-0"]'));
+		assert.match(document.querySelector('[data-testid="exam-report-paused-note"]')?.textContent ?? "", /只计原卷成绩/);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="exam-retake-btn"]')?.disabled, true);
+
+		phase = "resumed";
+		await emitLearningChanged(source);
+		assert.equal(getCount, 3);
+		assertOriginalScore();
+		assert.match(document.querySelector('[data-testid="exam-redo-wrong-btn"]')?.textContent ?? "", /错题复做（1）/);
+		assert.equal(document.querySelector('[data-testid="exam-report-item-paused-0"]'), null);
+		assert.equal(document.querySelector('[data-testid="exam-report-paused-note"]'), null);
+		assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="exam-retake-btn"]')?.disabled, false);
+		assert.equal(commands.filter((cmd) => cmd.action === "exam-get").length, 1);
+		assert.equal(commands.some((cmd) => cmd.action === "exam-start"), false);
 	});
 });
 

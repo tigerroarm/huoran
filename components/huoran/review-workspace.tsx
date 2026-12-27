@@ -420,6 +420,13 @@ export function ReviewWorkspace({
 	);
 
 	const summary = useMemo(() => summarizeCompletedRecords(completedRecords), [completedRecords]);
+	// 小结里的原始成绩保持不变；重做入口只统计当前快照中仍存在的可用错题。
+	const redoableWrongCount = useMemo(
+		() => (snapshot ? buildRedoQueue(completedRecords, snapshot).length : 0),
+		[completedRecords, snapshot],
+	);
+	// 直达暂停题/知识点时主区已有完整提示，隐藏重复的空队列与说明，避免出现 0/0 和约 10 分钟的死队列。
+	const hidePausedQueueAside = showPausedNotice && Boolean(focusedQuestionId || focusedTopicId);
 	const courseOptions = useMemo(
 		() => (snapshot ? resolveReviewCourseOptions(snapshot) : []),
 		[snapshot],
@@ -685,7 +692,9 @@ export function ReviewWorkspace({
 			const version = ++contextVersionRef.current;
 			const refreshCourseId = courseIdRef.current || undefined;
 			const current = snapshotRef.current;
-			if (current) {
+			// 当前未提交题已被暂停时不得先用旧队列重建轮次，否则会卸载卡片清掉选择和思路草稿。
+			const preservePausedDraft = Boolean(current && shouldPreserveActivePaused(current));
+			if (current && !preservePausedDraft) {
 				const built = buildQueueForContext(current, {
 					mode: modeRef.current,
 					courseId: refreshCourseId ?? "",
@@ -700,7 +709,7 @@ export function ReviewWorkspace({
 			);
 			if (result.status !== "ok" || version !== contextVersionRef.current || touchedRef.current) return;
 			setAgendaRefreshKey((key) => key + 1);
-			if (shouldPreserveActivePaused(result.data)) return;
+			if (preservePausedDraft || shouldPreserveActivePaused(result.data)) return;
 			const built = buildQueueForContext(result.data, {
 				mode: modeRef.current,
 				courseId: refreshCourseId ?? "",
@@ -1110,14 +1119,15 @@ export function ReviewWorkspace({
 				</div>
 			)}
 
-			{/* 主体双栏：专注作答 + 执行队列 */}
-			<div className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+			{/* 主体双栏：专注作答 + 队列栏；直达暂停题时只保留主区提示 */}
+			<div className={cn("grid gap-6", !hidePausedQueueAside && "lg:grid-cols-[260px_minmax(0,1fr)]")}>
 				{/* 主区：专注作答或结果小结 */}
-				<section className="min-w-0 lg:col-start-2 lg:row-start-1">
+				<section className={cn("min-w-0", !hidePausedQueueAside && "lg:col-start-2 lg:row-start-1")}>
 					{roundFinished ? (
 						/* 本轮常规复习完成小结 */
 						<RoundSummaryPanel
 							summary={summary}
+							redoableWrongCount={redoableWrongCount}
 							isRedo={isRedo}
 							onRedoWrong={handleStartRedoWrong}
 							onRefreshPlan={() => void handleRefreshPlan()}
@@ -1210,10 +1220,10 @@ export function ReviewWorkspace({
 							}
 						>
 							{focusedQuestionId
-								? "这道题已暂停，不会自动换成其他题目，也不计入练习安排；可回到课程恢复后再继续。"
+								? "这道题已暂停，不会自动换成其他题目，也不计入今日复习；回课程恢复后再继续。"
 								: focusedTopicId
-									? "暂停题不计入练习安排，也不会被当作无题去生成新题；可回到课程恢复后再继续。"
-									: "暂停题不计入后续安排与掌握记录；可回到课程恢复后再继续。"}
+									? "这个知识点的题目已暂停，不会被当成没题去生成新题，也不算进今日复习；回课程恢复后再继续。"
+									: "有题目已暂停，先不算进今日复习和掌握记录；回课程恢复后再继续。"}
 						</ReviewPausedNotice>
 					) : (
 						/* 场景 E：当前筛选下队列为空（但已有课程/知识点） */
@@ -1260,6 +1270,7 @@ export function ReviewWorkspace({
 					)}
 				</section>
 				{/* 队列栏：桌面端在左；DOM 上排在主区之后，手机上题目先出现 */}
+				{!hidePausedQueueAside && (
 				<aside className="space-y-4 lg:col-start-1 lg:row-start-1 lg:sticky lg:top-6 lg:self-start">
 					<section>
 						<div className="flex items-center justify-between gap-2">
@@ -1274,8 +1285,8 @@ export function ReviewWorkspace({
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
 								{showPausedNotice
-									? "暂停的题目暂不计入今日执行队列，可从课程恢复后继续。"
-									: "当前筛选条件下今日没有待执行任务。"}
+									? "暂停的题目先不计入今天的复习，回课程恢复后继续。"
+									: "当前筛选下今天没有要练的题。"}
 							</p>
 						) : (
 							<ol className="mt-3 space-y-1.5" data-testid="review-queue-list">
@@ -1328,6 +1339,7 @@ export function ReviewWorkspace({
 						)}
 					</section>
 				</aside>
+				)}
 			</div>
 		</div>
 	);
@@ -1335,11 +1347,13 @@ export function ReviewWorkspace({
 
 function RoundSummaryPanel({
 	summary,
+	redoableWrongCount,
 	isRedo,
 	onRedoWrong,
 	onRefreshPlan,
 }: {
 	summary: ReturnType<typeof summarizeCompletedRecords>;
+	redoableWrongCount: number;
 	isRedo: boolean;
 	onRedoWrong: () => void;
 	onRefreshPlan: () => void;
@@ -1359,19 +1373,19 @@ function RoundSummaryPanel({
 			</p>
 
 			<div className="mt-5 flex flex-wrap items-center gap-3">
-				{summary.wrongCount > 0 && (
+				{redoableWrongCount > 0 && (
 					<Button
 						type="button"
 						data-testid="summary-redo-wrong-btn"
 						className="min-h-11 sm:min-h-9"
 						onClick={onRedoWrong}
 					>
-						<RotateCcwIcon className="size-4" /> 重做这 {summary.wrongCount} 道错题
+						<RotateCcwIcon className="size-4" /> 重做这 {redoableWrongCount} 道错题
 					</Button>
 				)}
 				<Button
 					type="button"
-					variant={summary.wrongCount > 0 ? "outline" : "default"}
+					variant={redoableWrongCount > 0 ? "outline" : "default"}
 					className="min-h-11 sm:min-h-9"
 					onClick={onRefreshPlan}
 				>
