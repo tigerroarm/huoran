@@ -16,10 +16,12 @@ import * as path from "node:path";
 import { after, describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import Link from "next/link";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import { parseHTML } from "linkedom";
 import {
 	classifyPublicDemoNavigation,
 	PUBLIC_DEMO_DESKTOP_RELEASE_URL,
+	PUBLIC_DEMO_DOWNLOADS_PATH,
 	PUBLIC_DEMO_SELF_HOST_URL,
 	PUBLIC_DEMO_THEME_STORAGE_KEY,
 	type PublicDemoThemeBoots,
@@ -158,10 +160,12 @@ describe("公开示范课纯内存主题启动与受控导航判定", () => {
 
 	it("classifyPublicDemoNavigation 准确区分放行链接、返回首页与私有页面", () => {
 		const origin = "https://huoran.vercel.app";
-		// 放行：/demo 路由、页内锚点、外链与 mailto
+		// 放行：/demo 路由（含公开下载页）、页内锚点、外链与 mailto
 		assert.equal(classifyPublicDemoNavigation("/demo", origin), "allow");
 		assert.equal(classifyPublicDemoNavigation("/demo?step=2#quiz", origin), "allow");
 		assert.equal(classifyPublicDemoNavigation("/demo/calculus", origin), "allow");
+		assert.equal(classifyPublicDemoNavigation(PUBLIC_DEMO_DOWNLOADS_PATH, origin), "allow");
+		assert.equal(classifyPublicDemoNavigation("/demo/downloads?from=demo#mac", origin), "allow");
 		assert.equal(classifyPublicDemoNavigation("#public-demo-main", origin), "allow");
 		assert.equal(classifyPublicDemoNavigation(PUBLIC_DEMO_DESKTOP_RELEASE_URL, origin), "allow");
 		assert.equal(classifyPublicDemoNavigation(PUBLIC_DEMO_SELF_HOST_URL, origin), "allow");
@@ -183,7 +187,7 @@ describe("公开示范课纯内存主题启动与受控导航判定", () => {
 });
 
 describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
-	it("清楚展示公开示范课、本机数据、不收密钥说明与桌面版/自托管链接", () => {
+	it("清楚展示公开示范课、本机数据、不收密钥说明与站内下载/自托管/发布页兜底链接", () => {
 		const html = renderToStaticMarkup(
 			<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
 				<article>
@@ -199,12 +203,25 @@ describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
 		assert.match(html, /保存在本机/);
 		assert.match(html, /导数与瞬时速度示范课/);
 
-		// 桌面版链接指向 GitHub releases/latest 的发布页（不承诺已有可下载的正式包），自托管指向部署文档，均新开且带 noopener noreferrer。
-		assert.ok(html.includes(`href="${PUBLIC_DEMO_DESKTOP_RELEASE_URL}"`));
+		const doc = parseHTML(html).document;
+		// 主入口是站内「下载豁然」普通锚点，不新开、不预取，全页只出现一次；不再把空白 GitHub 发布页当主按钮。
+		const downloadsLink = doc.querySelector('[data-testid="public-demo-downloads-link"]');
+		assert.ok(downloadsLink, "首屏应有站内下载豁然入口");
+		assert.equal(downloadsLink.getAttribute("href"), PUBLIC_DEMO_DOWNLOADS_PATH);
+		assert.equal(downloadsLink.getAttribute("target"), null);
+		assert.equal(downloadsLink.textContent?.trim(), "下载豁然");
+		assert.equal(doc.querySelectorAll(`a[href="${PUBLIC_DEMO_DOWNLOADS_PATH}"]`).length, 1);
+		assert.doesNotMatch(html, /下载桌面版|桌面版下载/);
+
+		// GitHub 发布页仍在页脚作为兜底（非主按钮），自托管指向部署文档，均新开且带 noopener noreferrer。
+		const footerRelease = doc.querySelector('[data-testid="public-demo-desktop-link"]');
+		assert.ok(footerRelease, "页脚应保留 GitHub 发布页兜底链接");
+		assert.equal(footerRelease.getAttribute("href"), PUBLIC_DEMO_DESKTOP_RELEASE_URL);
+		assert.equal(footerRelease.getAttribute("target"), "_blank");
+		assert.equal(footerRelease.getAttribute("rel"), "noopener noreferrer");
+		assert.match(footerRelease.textContent ?? "", /GitHub 发布页/);
 		assert.ok(html.includes(`href="${PUBLIC_DEMO_SELF_HOST_URL}"`));
 		assert.match(html, /rel="noopener noreferrer"/);
-		assert.match(html, /桌面版发布页/);
-		assert.doesNotMatch(html, /下载桌面版|桌面版下载/);
 
 		// 隐私/本机说明只出现一次：页头提示条已承担，页脚不再重复。
 		assert.equal(html.match(/不收集模型密钥与个人数据/g)?.length, 1);
@@ -219,6 +236,36 @@ describe("PublicDemoShell 静态渲染与外链/隐私契约", () => {
 		assert.match(html, /min-h-11/);
 		assert.ok(html.includes('data-testid="public-demo-self-host-link"'));
 		assert.ok(html.includes('data-testid="public-demo-desktop-link"'));
+	});
+
+	it("下载页顶部回到示范课且不指回本页，保留主题、自托管与发布页兜底", () => {
+		const html = renderToStaticMarkup(
+			<PathnameContext.Provider value={PUBLIC_DEMO_DOWNLOADS_PATH}>
+				<PublicDemoShell themeBoots={PUBLIC_DEMO_THEME_BOOTS}>
+					<div>下载正文</div>
+				</PublicDemoShell>
+			</PathnameContext.Provider>,
+		);
+		const doc = parseHTML(html).document;
+
+		// 当前页不再渲染指回 /demo/downloads 的导航入口；顶部提供回到示范课普通锚点。
+		assert.equal(doc.querySelectorAll(`a[href="${PUBLIC_DEMO_DOWNLOADS_PATH}"]`).length, 0);
+		const backLink = doc.querySelector('[data-testid="public-demo-back-link"]');
+		assert.ok(backLink, "下载页顶部应有回到示范课入口");
+		assert.equal(backLink.getAttribute("href"), "/demo");
+		assert.equal(backLink.getAttribute("target"), null);
+		assert.match(backLink.textContent ?? "", /回到示范课/);
+
+		// 主题切换、自托管、发布页兜底与 44px 触控目标继续保留。
+		assert.equal(doc.querySelectorAll('[data-testid="huoran-theme-toggle"]').length, 1);
+		assert.ok(doc.querySelector(`a[href="${PUBLIC_DEMO_SELF_HOST_URL}"]`));
+		const footerRelease = doc.querySelector('[data-testid="public-demo-desktop-link"]');
+		assert.ok(footerRelease);
+		assert.equal(footerRelease.getAttribute("href"), PUBLIC_DEMO_DESKTOP_RELEASE_URL);
+		assert.equal(footerRelease.getAttribute("target"), "_blank");
+		assert.equal(footerRelease.getAttribute("rel"), "noopener noreferrer");
+		assert.match(html, /回到示范课/);
+		assert.match(html, /min-h-11/);
 	});
 });
 
@@ -383,7 +430,8 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 							<Link id="link-home" href="/" onClick={trackChildClick("/")}>返回首页</Link>
 							<Link id="link-private" href="/settings" onClick={trackChildClick("/settings")}>模型设置</Link>
 							<Link id="link-demo" href="/demo#step-2" onClick={trackChildClick("/demo#step-2")}>下一节</Link>
-							<a id="link-external" href={PUBLIC_DEMO_DESKTOP_RELEASE_URL} onClick={trackChildClick(PUBLIC_DEMO_DESKTOP_RELEASE_URL)}>下载页</a>
+							<a id="link-external" href={PUBLIC_DEMO_DESKTOP_RELEASE_URL} onClick={trackChildClick(PUBLIC_DEMO_DESKTOP_RELEASE_URL)}>发布页</a>
+							<a id="link-downloads" href={PUBLIC_DEMO_DOWNLOADS_PATH} onClick={trackChildClick(PUBLIC_DEMO_DOWNLOADS_PATH)}>下载豁然</a>
 							<Link id="link-blank" href="/" target="_blank" rel="noopener noreferrer" onClick={trackChildClick("blank:/")}>新标签</Link>
 						</div>
 					</PublicDemoShell>,
@@ -436,13 +484,15 @@ describe("PublicDemoShell 客户端交互：零网络双主题切换与受控导
 			});
 			assert.equal(document.querySelector('[data-testid="public-demo-nav-notice"]'), null);
 
-			// 3. 反例：/demo 站内锚点、外链、Ctrl+点击、target="_blank" 均不拦截。
+			// 3. 反例：/demo 站内锚点、下载页、外链、Ctrl+点击、target="_blank" 均不拦截。
 			assert.equal((await clickLink("link-demo")).defaultPrevented, false);
+			assert.equal((await clickLink("link-downloads")).defaultPrevented, false);
 			assert.equal((await clickLink("link-external")).defaultPrevented, false);
 			assert.equal((await clickLink("link-home", { ctrlKey: true })).defaultPrevented, false);
 			assert.equal((await clickLink("link-blank")).defaultPrevented, false);
 			assert.deepEqual(allowedNavigations, [
 				"/demo#step-2",
+				PUBLIC_DEMO_DOWNLOADS_PATH,
 				PUBLIC_DEMO_DESKTOP_RELEASE_URL,
 				"/",
 				"blank:/",
@@ -573,6 +623,7 @@ describe("公开/私有打包与隔离边界约束", () => {
 		assert.match(contract, /export const PUBLIC_DEMO_LIGHT_THEME_ID = "ivory";/);
 		assert.match(contract, /export const PUBLIC_DEMO_DARK_THEME_ID = "default";/);
 		assert.match(contract, /export const PUBLIC_DEMO_THEME_STORAGE_KEY = "huoran:public-demo-theme";/);
+		assert.match(contract, /export const PUBLIC_DEMO_DOWNLOADS_PATH = "\/demo\/downloads";/);
 		assert.match(contract, /export interface PublicDemoThemeBoots/);
 		assert.match(contract, /export function classifyPublicDemoNavigation/);
 		assert.doesNotMatch(contract, /publicDemoThemeBoot/);
@@ -583,6 +634,15 @@ describe("公开/私有打包与隔离边界约束", () => {
 				assert.match(line, /^\s*import\s+type\b/, "轻量契约仅允许类型级 core 导入");
 			}
 		}
+
+		// 下载入口必须是普通锚点，不能使用 next/link 预取到 /demo/downloads。
+		const shellSource = read("components/huoran/public-demo-shell.tsx");
+		assert.match(
+			shellSource,
+			/<a\s+href=\{PUBLIC_DEMO_DOWNLOADS_PATH\}[\s\S]*?data-testid="public-demo-downloads-link"/,
+		);
+		assert.doesNotMatch(shellSource, /<Link[^>]*href=\{PUBLIC_DEMO_DOWNLOADS_PATH\}/);
+		assert.doesNotMatch(shellSource, /prefetch=|prefetch\b/);
 
 		for (const relPath of [
 			"components/huoran/public-demo-shell.tsx",

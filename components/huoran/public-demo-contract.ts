@@ -14,8 +14,9 @@ export const PUBLIC_DEMO_LIGHT_THEME_ID = "ivory";
 export const PUBLIC_DEMO_DARK_THEME_ID = "default";
 export const PUBLIC_DEMO_THEME_STORAGE_KEY = "huoran:public-demo-theme";
 
-/** 公开示范课外链契约：指向仓库、最新桌面版发布页与自托管部署文档。 */
+/** 公开示范课站内入口与外链契约：下载页、仓库、GitHub 发布页兜底与自托管部署文档。 */
 export const PUBLIC_DEMO_REPO_URL = "https://github.com/tigerroarm/huoran";
+export const PUBLIC_DEMO_DOWNLOADS_PATH = "/demo/downloads";
 export const PUBLIC_DEMO_DESKTOP_RELEASE_URL = `${PUBLIC_DEMO_REPO_URL}/releases/latest`;
 export const PUBLIC_DEMO_SELF_HOST_URL = `${PUBLIC_DEMO_REPO_URL}/blob/HEAD/docs/deploy.md`;
 
