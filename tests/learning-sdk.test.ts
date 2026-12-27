@@ -184,6 +184,36 @@ describe("LearningClient 读取接口", () => {
 		}
 	});
 
+	it("复习专练携带 focusTopicId 并校验可选 focusTask", async () => {
+		const question = { id: "q1", topicId: "t1", prompt: "1+1=?", source: "course", hasHint: false, options: ["2", "3"] };
+		const focusTask = { topicId: "t1", title: "知识点", kind: "variant", reason: "用变式题验证迁移", minutes: 5, questionId: "q1" };
+		const review = { courses: [], topics: [], questions: [question], plan, minutes: 15, date: "2026-01-01", stats,
+			courseOptions: [{ id: "c/1", title: "数学" }], focusTask };
+		const { calls, fetchImpl } = makeJsonFetch(review);
+		const client = createLearningClient({ fetch: fetchImpl });
+		assert.deepEqual(await client.getReviewSnapshot({ courseId: "c/1", minutes: 15, focusTopicId: " t/1 " }), review);
+		assert.equal(calls[0]?.url, "/api/huoran/learning?view=review&minutes=15&courseId=c%2F1&focusTopicId=t%2F1");
+		await client.getReviewSnapshot({ focusTopicId: "   " });
+		assert.equal(calls[1]?.url, "/api/huoran/learning?view=review");
+		await assert.rejects(client.getReviewSnapshot({ focusTopicId: "x".repeat(257) }), { status: 400 });
+		assert.equal(calls.length, 2);
+
+		for (const payload of [
+			{ ...review, focusTask: { ...focusTask, kind: "unknown" } },
+			{ ...review, focusTask: { ...focusTask, minutes: 0 } },
+			{ ...review, focusTask: { ...focusTask, minutes: 1.5 } },
+			{ ...review, focusTask: { ...focusTask, questionId: "missing" } },
+			{ ...review, focusTask: { ...focusTask, topicId: "t2" } },
+			{ ...review, focusTask: { ...focusTask, questionId: "" } },
+			{ ...review, focusTask: { ...focusTask, extra: true } },
+			{ ...review, focusTask: null },
+			{ ...review, questions: [{ ...question, pausedAt: 123 }] },
+		]) {
+			await assert.rejects(client.getReviewSnapshot({ fetch: makeJsonFetch(payload).fetchImpl }),
+				(error) => error instanceof LearningClientError && error.status === 502);
+		}
+	});
+
 	it("允许显式本机开发服务地址，拒绝外部、带凭据或带路径的地址", async () => {
 		const { calls, fetchImpl } = makeJsonFetch(snapshot);
 		const client = createLearningClient({ baseUrl: "http://127.0.0.1:4310/", fetch: fetchImpl });

@@ -164,6 +164,8 @@ export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistake
 /** 复习页只读投影：保留所选课程题面与统计/计划，不返回错题历史、解析或思路。 */
 export type ReviewLearningSnapshot = Omit<LearningSnapshot, "mistakes"> & {
 	courseOptions: Pick<LearningCourse, "id" | "title">[];
+	/** 指定专练知识点时返回的单项任务；目标不在可用范围时省略。 */
+	focusTask?: StudyTask;
 };
 
 export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId"> & {

@@ -83,7 +83,8 @@ export function learningGet(request: Request) {
 		const options = { now: Date.now(), timeZone: params.get("timeZone")?.slice(0, 80),
 			minutes: params.has("minutes") ? minutes.parse(Number(params.get("minutes"))) : undefined,
 			courseId: params.has("courseId") ? id.parse(params.get("courseId")) : undefined,
-			scope: params.has("scope") ? scope.parse(params.get("scope")) : undefined };
+			scope: params.has("scope") ? scope.parse(params.get("scope")) : undefined,
+			focusTopicId: params.has("focusTopicId") ? id.parse(params.get("focusTopicId")) : undefined };
 		const view = params.get("view");
 		const project = view === "home" ? homeLearningSnapshot
 			: view === "review" ? reviewLearningSnapshot : learningSnapshot;

@@ -1,5 +1,5 @@
 import { isLearningReviewDue } from "../core/learning.ts";
-import { planLearning } from "../core/learning-strategy.ts";
+import { planLearning, planLearningWithFocus } from "../core/learning-strategy.ts";
 import { createDayKeyer, DAY_MS, sevenLocalDayKeys } from "../core/study-stats.ts";
 import type { HomeLearningSnapshot, LearningMistake, LearningSnapshot, LearningTopic, PlanningAttempt, PlanningQuestion, PracticeQuestion, ReviewLearningSnapshot } from "../core/learning.ts";
 import type { LearningLedger, StoredQuestion } from "../store/learning.ts";
@@ -20,6 +20,8 @@ export interface SnapshotOptions {
 	minutes?: number;
 	courseId?: string;
 	scope?: "active" | "archived" | "all";
+	/** 仅复习投影使用：优先返回该知识点的带题专练任务。 */
+	focusTopicId?: string;
 }
 
 /** 归档只过滤可见投影；历史统计仍统计该课程的完整证据，避免归档抹掉已产生的数字。 */
@@ -66,7 +68,7 @@ function collectMistakes<T extends Pick<PlanningAttempt, "questionId" | "topicId
 
 function summary<T extends PlanningAttempt>(store: LearningLedger, options: SnapshotOptions,
 	context: ReturnType<typeof scopeContext>, questions: PlanningQuestion[], attempts: T[],
-	historyQuestions: PlanningQuestion[], historyAttempts: T[]) {
+	historyQuestions: PlanningQuestion[], historyAttempts: T[], focusTopicId?: string) {
 	const { now, timeZone } = options;
 	const { courses, topics, historyTopics } = context;
 	const day = createDayKeyer(timeZone);
@@ -109,7 +111,7 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		}
 	}
 	// 学习计划只为在学课程安排任务，归档课程即使通过 scope=all 读取也不产生任务。
-	const plan = planLearning({
+	const planningInput = {
 		courses: activeCourses,
 		topics: activeTopics,
 		questions: questions.filter(question => activeTopicIds.has(question.topicId)),
@@ -118,9 +120,14 @@ function summary<T extends PlanningAttempt>(store: LearningLedger, options: Snap
 		fullyPausedTopicIds: store.fullyPausedTopicIds(options.courseId),
 		questionKeys: store.questionEvidenceKeys(options.courseId),
 		minutes, now, date: options.planningDate ?? date,
-	}, store.policy());
+	};
+	const policy = store.policy();
+	const planned = focusTopicId === undefined
+		? { plan: planLearning(planningInput, policy) }
+		: planLearningWithFocus(planningInput, focusTopicId, policy);
 	return {
-		courses, topics, errors, openErrorsByCourse, plan, minutes, date,
+		courses, topics, errors, openErrorsByCourse, plan: planned.plan, minutes, date,
+		...(planned.focusTask && { focusTask: planned.focusTask }),
 		stats: {
 			masteredToday: first.filter(item => day(item.at) === date).length,
 			masteredWeek: first.length, correctedToday,
@@ -157,7 +164,21 @@ export function reviewLearningSnapshot(store: LearningLedger, options: SnapshotO
 		index.filter(question => visibleTopicIds.has(question.topicId)),
 		attempts.filter(attempt => visibleTopicIds.has(attempt.topicId)),
 		index.filter(question => historyTopicIds.has(question.topicId)),
-		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)));
+		attempts.filter(attempt => historyTopicIds.has(attempt.topicId)),
+		options.focusTopicId);
+	if (options.focusTopicId !== undefined) {
+		// 只允许活跃课程、当前范围内知识点，且题目必须真实存在于投影中并处于可用状态。
+		const focusTask = progress.focusTask;
+		const target = context.topics.find(topic => topic.id === options.focusTopicId);
+		const targetCourse = target ? context.courses.find(course => course.id === target.courseId) : undefined;
+		const question = focusTask?.questionId
+			? questions.find(item => item.id === focusTask.questionId)
+			: undefined;
+		if (!focusTask || !target || targetCourse?.archivedAt !== undefined || focusTask.topicId !== target.id
+			|| !question || question.topicId !== target.id || question.pausedAt !== undefined) {
+			delete progress.focusTask;
+		}
+	}
 	return { ...progress, questions, courseOptions: context.courseOptions };
 }
 
