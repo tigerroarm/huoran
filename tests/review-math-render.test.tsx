@@ -11,7 +11,10 @@ import type {
 	LearningTopic,
 	PracticeQuestion,
 } from "../src/core/index.ts";
-import { convertPlainMathSuperscripts } from "../src/core/plain-math.ts";
+import {
+	convertPlainMathSuperscripts,
+	readPlainMathSpans,
+} from "../src/core/plain-math.ts";
 import { buildMistakeViewItems } from "../components/huoran/mistake-model.ts";
 
 const dom = parseHTML("<!doctype html><html><body></body></html>");
@@ -174,10 +177,52 @@ function mathSnapshot(question: PracticeQuestion, mistakeAttempt?: GradedAttempt
 	};
 }
 
+/** Collect rendered text excluding KaTeX's `<annotation>` TeX metadata. */
+function renderedTextWithoutAnnotations(el: Element): string {
+	let out = "";
+	const walk = (node: Node) => {
+		if (node.nodeType === 3) {
+			out += node.nodeValue ?? "";
+			return;
+		}
+		if (node.nodeType !== 1) return;
+		const element = node as Element;
+		if (element.tagName.toLowerCase() === "annotation") return;
+		for (const child of Array.from(element.childNodes)) walk(child);
+	};
+	walk(el);
+	return out;
+}
+
+/** Collect accessible text (excluding `aria-hidden="true"` and `<annotation>`). */
+function accessibleTextOf(el: Element): string {
+	let out = "";
+	const walk = (node: Node) => {
+		if (node.nodeType === 3) {
+			out += node.nodeValue ?? "";
+			return;
+		}
+		if (node.nodeType !== 1) return;
+		const element = node as Element;
+		if (element.getAttribute("aria-hidden") === "true") return;
+		if (element.tagName.toLowerCase() === "annotation") return;
+		for (const child of Array.from(element.childNodes)) walk(child);
+	};
+	walk(el);
+	return out;
+}
+
 function assertRenderedMath(el: Element, label: string): void {
-	assert.ok(el.querySelectorAll(".katex").length > 0, `${label}应渲染 KaTeX`);
+	const formulas = [...el.querySelectorAll(".katex")];
+	assert.ok(formulas.length > 0, `${label}应渲染 KaTeX`);
 	assert.equal(el.querySelector(".katex-error"), null, `${label}不应出现 KaTeX 错误`);
-	const text = el.textContent ?? "";
+	for (const formula of formulas) {
+		assert.ok(formula.getAttribute("data-tex"), `${label}公式应保留 data-tex`);
+		const mathml = formula.querySelector(".katex-mathml math");
+		assert.ok(mathml, `${label}公式应包含可访问 MathML`);
+		assert.equal(mathml.closest('[aria-hidden="true"]'), null, `${label}MathML 不得被 aria-hidden 隐藏`);
+	}
+	const text = renderedTextWithoutAnnotations(el);
 	assert.equal(text.includes("$"), false, `${label}不得残留原始 $ 定界符：${text.slice(0, 240)}`);
 	assert.equal(text.includes("^"), false, `${label}不得残留裸 ^ 上标：${text.slice(0, 240)}`);
 }
@@ -221,6 +266,113 @@ describe("convertPlainMathSuperscripts", () => {
 			convertPlainMathSuperscripts("x^2\n[ref]: /docs/x^3\n<mailto:a^4@b.com>"),
 			"x²\n[ref]: /docs/x^3\n<mailto:a^4@b.com>",
 		);
+		assert.equal(convertPlainMathSuperscripts("12x^2(3x^2+1)^3"), "12x²(3x²+1)³");
+		assert.equal(convertPlainMathSuperscripts("sin^2(x) + cos^2(x) = 1"), "sin²(x) + cos²(x) = 1");
+		assert.equal(convertPlainMathSuperscripts("f(x)^2 + (-1)^n + 2^n + [x+1]^2"), "f(x)² + (-1)ⁿ + 2ⁿ + [x+1]²");
+	});
+
+	it("preserves Python/JavaScript bitwise XOR expressions outside bare x^2", () => {
+		const untouched = [
+			"mask^1",
+			"flag^1",
+			"bits^0",
+			"num^2",
+			"res^i",
+			"state^n",
+			"bit_mask^1",
+			"_x^1",
+			"x_1^2",
+			"x1^2",
+			"a0^1",
+			"obj.x^1",
+			"this.x^2",
+			"Math.sin(x)^2",
+			"0xff^1",
+			"0x10^2",
+			"0b101^1",
+			"0o77^1",
+			"arr[i]^1",
+			"nums[0]^1",
+			"dp[i][j]^1",
+			"fn()^1",
+			"len(s)^1",
+			"int(a)^1",
+			"Math.floor(x)^1",
+			"(a & b)^1",
+			"(a | b)^1",
+			"(x >> 1)^1",
+			"(x << 2)^1",
+			"(~x)^1",
+			"(a ^ b)^1",
+			"(a % 2)^1",
+			"(a == b)^1",
+			"(a ** 2)^1",
+			"(a // 2)^1",
+			"a^b^1",
+			"1^0^1",
+			"x^1^2",
+			"a ^ b^1",
+			"x^1 ^ y",
+			"x^1 & 1",
+			"1 & x^1",
+			"x^1 | 2",
+			"x^1 >> 1",
+			"x^1 << 1",
+			"~x^1",
+			"x^1 == 0",
+			"x^1 != 0",
+			"x^1 === 1",
+			"a^=1",
+			"return x^1",
+			"x => x^1",
+			"print(x^1)",
+			"console.log(x^1)",
+			"x^1.5",
+		];
+		for (const sample of untouched) {
+			assert.equal(convertPlainMathSuperscripts(sample), sample, `代码异或表达式不得被改写：${sample}`);
+		}
+	});
+
+	it("keeps currency dollar pairs as prose and scans pathological inputs in linear time", () => {
+		for (const currency of [
+			"$5 and $10",
+			"$5-$10",
+			"$5~$10",
+			"$5/$10",
+			"$5,$10",
+			"$5 to $10",
+			"$5.50 and $10.00",
+			"价格在 $5~$10 之间",
+			"$5（含税）与$10（不含税）",
+			"$PATH and $HOME",
+			"${a} and ${b}",
+		]) {
+			const spans = readPlainMathSpans(currency);
+			assert.equal(spans.length, 1, `金额/变量不应误判为公式：${currency}`);
+			assert.equal(spans[0]!.kind, "prose");
+			assert.equal(spans[0]!.raw, currency);
+		}
+
+		const mixed = readPlainMathSpans("$5 and $x^2$");
+		assert.deepEqual(
+			mixed.map((s) => (s.kind === "math" ? ["math", s.body] : [s.kind, s.raw])),
+			[["prose", "$5 and "], ["math", "x^2"]],
+		);
+
+		const pathological = [
+			"$ ".repeat(5000),
+			"\\".repeat(20000),
+			"<!--".repeat(5000),
+			"[a](".repeat(5000),
+			"` `` ``` ```` ".repeat(1000),
+		];
+		const start = performance.now();
+		for (const input of pathological) {
+			assert.equal(convertPlainMathSuperscripts(input), input);
+		}
+		const elapsed = performance.now() - start;
+		assert.ok(elapsed < 500, `扫描应保持线性复杂度，实际耗时 ${elapsed.toFixed(1)}ms`);
 	});
 });
 
@@ -287,10 +439,42 @@ describe("PlainMathText 纯文本与数学展示", () => {
 		assert.equal(root.querySelectorAll(".katex").length, 4);
 		assert.equal(root.querySelector(".katex-error"), null);
 		assert.ok(root.querySelector(".katex-display"), "display 数学应交给 KaTeX display 模式");
-		const content = root.textContent ?? "";
+		assert.equal(root.querySelectorAll('[data-plain-math="inline"].lh-plain-math-inline').length, 3);
+		assert.equal(root.querySelectorAll('[data-plain-math="display"].lh-plain-math-display').length, 1);
+		assert.equal(root.querySelectorAll(".katex-mathml math").length, 4, "每个公式都应输出可访问 MathML");
+		const content = renderedTextWithoutAnnotations(root);
 		assert.equal(content.includes("$"), false);
 		assert.equal(content.includes("^"), false);
 		assert.equal(content.includes("\\("), false);
+	});
+
+	it("keeps currency $5 and $10 literal while still rendering valid delimited math after currency", async () => {
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text="$5 and $10；共$5，求$x^2$；$5，面积 x^2，另一项 $10" />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		assert.equal(root.querySelectorAll(".katex").length, 1);
+		assert.equal(root.querySelector(".katex[data-tex]")?.getAttribute("data-tex"), "x^2");
+		assert.equal(root.querySelector(".katex-error"), null);
+		const visible = renderedTextWithoutAnnotations(root);
+		assert.ok(visible.startsWith("$5 and $10；共$5，求"), `金额应原样显示：${visible}`);
+		assert.ok(visible.endsWith("；$5，面积 x²，另一项 $10"), `后续上标与金额应正确保留：${visible}`);
+	});
+
+	it("keeps pure currency $5 and $10 completely untouched without KaTeX", async () => {
+		await mount(
+			<div data-testid="plain-math-root">
+				<PlainMathText text="$5 and $10" />
+			</div>,
+		);
+		const root = document.querySelector<HTMLElement>('[data-testid="plain-math-root"]');
+		assert.ok(root);
+		assert.equal(root.querySelector(".katex"), null);
+		assert.equal(root.querySelector(".katex-error"), null);
+		assert.equal(root.textContent, "$5 and $10");
 	});
 
 	it("falls back to prose with superscripts when misread currency math cannot parse", async () => {
@@ -304,6 +488,27 @@ describe("PlainMathText 纯文本与数学展示", () => {
 		assert.equal(root.querySelector(".katex"), null);
 		assert.equal(root.querySelector(".katex-error"), null);
 		assert.equal(root.textContent, "$5，面积 x²，另一项 $10");
+	});
+
+	it("exposes accessible MathML names and local scroll wrappers for long formulas inside flex buttons", async () => {
+		const longFormula = String.raw`$\sum_{k=1}^{20} \frac{a_k x^k + b_k x^{k+1}}{c_k + d_k} = \int_0^\infty e^{-tx} f(t)\,dt$`;
+		await mount(
+			<button type="button" role="radio" aria-checked="false" className="flex w-full items-start gap-3">
+				<span className="shrink-0">A</span>
+				<PlainMathText text={longFormula} className="min-w-0 flex-1 leading-relaxed" />
+			</button>,
+		);
+		const button = document.querySelector<HTMLButtonElement>('button[role="radio"]');
+		assert.ok(button);
+		assert.equal(button.querySelector("div, p, pre, a, button"), null, "按钮内不得嵌套块级元素或链接");
+		const plainRoot = button.querySelector<HTMLElement>(".lh-plain-math");
+		assert.ok(plainRoot);
+		assert.match(plainRoot.className, /\bmin-w-0\b/);
+		assert.match(plainRoot.className, /\bflex-1\b/);
+		const scroller = button.querySelector<HTMLElement>('[data-plain-math="inline"].lh-plain-math-inline');
+		assert.ok(scroller, "长行内公式应具备局部横向滚动包装");
+		const a11yName = accessibleTextOf(button);
+		assert.ok(a11yName.includes("A") && a11yName.includes("20") && a11yName.includes("dt"), `纯公式选项应有可访问名称：${a11yName}`);
 	});
 });
 
@@ -341,7 +546,9 @@ describe("ReviewPracticeCard 数学渲染", () => {
 		assert.ok(option0 && option1);
 		assert.equal(option0.getAttribute("role"), "radio");
 		assert.ok(option0.querySelector(".katex"), "含 $...$ 的选项应渲染 KaTeX");
-		assert.equal(option0.textContent?.includes("$"), false, "选项不得残留 $ 定界符");
+		assert.ok(option0.querySelector(".katex-mathml math"), "纯公式选项应包含可访问 MathML");
+		assert.ok(accessibleTextOf(option0).includes("24x(3x2+1)3"), `纯公式选项应具备可访问名称：${accessibleTextOf(option0)}`);
+		assert.equal(renderedTextWithoutAnnotations(option0).includes("$"), false, "选项不得残留 $ 定界符");
 		assert.equal(option1.querySelector(".katex"), null);
 		assert.match(option1.textContent ?? "", /24x\(3x²\+1\)³/);
 		assert.equal(option1.textContent?.includes("^"), false, "历史选项不得残留裸 ^");
@@ -478,9 +685,8 @@ describe("MistakeCard 数学渲染", () => {
 		const options = document.querySelector<HTMLElement>('ul[aria-label="原题选项"]');
 		assert.ok(options);
 		assert.ok(options.querySelectorAll(".katex").length >= 2, "含 $...$ 的原题选项应渲染 KaTeX");
-		assert.equal(options.textContent?.includes("$"), false);
-		assert.equal(options.textContent?.includes("^"), false);
-		assert.match(options.textContent ?? "", /24x\(3x²\+1\)³/);
+		assertRenderedMath(options, "错题原题选项");
+		assert.match(renderedTextWithoutAnnotations(options), /24x\(3x²\+1\)³/);
 
 		assert.equal(document.querySelector('[data-testid="mistake-solution-panel-q-math"]'), null);
 		assert.equal(document.body.textContent?.includes("漏乘内层导数"), false, "展开前不得泄露错因");

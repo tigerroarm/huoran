@@ -2,68 +2,70 @@
 
 import { Fragment, memo, useMemo } from "react";
 import katex from "katex";
+import { cn } from "@/lib/utils";
 import {
 	convertPlainProseSuperscripts,
-	readContentSpans,
+	readPlainMathSpans,
 } from "@/src/core";
 
 type PlainSegment =
 	| { kind: "text"; text: string }
-	| { kind: "math"; html: string }
+	| { kind: "math"; html: string; display: boolean }
 	| { kind: "code"; text: string };
 
-const TEX_CACHE_LIMIT = 512;
-const texCache = new Map<string, string | null>();
+function escapeHtmlAttr(value: string): string {
+	return value
+		.replace(/&/g, "&amp;")
+		.replace(/"/g, "&quot;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;");
+}
+
+function attachDataTex(html: string, body: string): string {
+	return html.replace('<span class="katex">', `<span class="katex" data-tex="${escapeHtmlAttr(body)}">`);
+}
 
 /** Validate and render one TeX fragment with the safe, non-trusting profile.
- * Unparseable pairs (for example misread currency dollars) return null so the
- * caller can show the original text as prose instead of a KaTeX error. */
+ * Stateless (no module-level cache retaining learner stems across SSR requests
+ * or users); outputs both HTML and MathML so formulas remain accessible inside
+ * radio buttons, links and flashcards. */
 export function renderPlainMathTex(body: string, display: boolean): string | null {
-	const key = `${display ? "d" : "i"}:${body}`;
-	const cached = texCache.get(key);
-	if (cached !== undefined) return cached;
-	let html: string | null = null;
 	try {
-		html = katex.renderToString(body, {
+		const html = katex.renderToString(body, {
 			throwOnError: true,
 			trust: false,
 			strict: "error",
 			displayMode: display,
-			output: "html",
+			output: "htmlAndMathml",
 		});
+		return attachDataTex(html, body);
 	} catch {
-		html = null;
+		return null;
 	}
-	if (texCache.size >= TEX_CACHE_LIMIT) texCache.clear();
-	texCache.set(key, html);
-	return html;
-}
-
-function codeLiteral(raw: string): string {
-	const lines = raw.split("\n");
-	if (lines.length >= 2) {
-		const open = /^[ ]{0,3}(`{3,}|~{3,})/.exec(lines[0]!);
-		const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(lines.at(-1)!);
-		if (open && close && open[1]![0] === close[1]![0] && close[1]!.length >= open[1]!.length) {
-			return lines.slice(1, -1).join("\n");
-		}
-	}
-	const inline = /^(`+)([\s\S]*)\1$/.exec(raw);
-	if (inline) return inline[2] ?? "";
-	return raw;
 }
 
 function buildPlainSegments(text: string): PlainSegment[] {
+	// Per-call local map avoids double-rendering during validation without
+	// holding problem stems in a cross-user module cache.
+	const rendered = new Map<string, string | null>();
+	const renderOnce = (body: string, display: boolean): string | null => {
+		const key = `${display ? "d" : "i"}:${body}`;
+		if (rendered.has(key)) return rendered.get(key) ?? null;
+		const html = renderPlainMathTex(body, display);
+		rendered.set(key, html);
+		return html;
+	};
+
 	const segments: PlainSegment[] = [];
-	for (const span of readContentSpans(text)) {
+	for (const span of readPlainMathSpans(text, (body, display) => renderOnce(body, display) !== null)) {
 		if (span.kind === "code") {
-			segments.push({ kind: "code", text: codeLiteral(span.raw) });
+			segments.push({ kind: "code", text: span.text });
 			continue;
 		}
 		if (span.kind === "math") {
-			const html = renderPlainMathTex(span.body, span.display);
+			const html = renderOnce(span.body, span.display);
 			if (html !== null) {
-				segments.push({ kind: "math", html });
+				segments.push({ kind: "math", html, display: span.display });
 				continue;
 			}
 			segments.push({ kind: "text", text: convertPlainProseSuperscripts(span.raw) });
@@ -76,10 +78,11 @@ function buildPlainSegments(text: string): PlainSegment[] {
 }
 
 /** Display-only plain text + math for stored question/option/explanation
- * strings. Markdown, HTML tags and links stay literal text nodes; only real
- * delimited math reaches KaTeX. The root and every wrapper are inline spans
- * (plus phrase-level code/KaTeX spans), so it is valid inside `<p>`, `<dd>`
- * and radio `<button>` labels. */
+ * strings and interactive handbook phrases. Markdown, HTML tags and links stay
+ * literal text nodes; only real delimited math reaches KaTeX. The root and
+ * every wrapper are inline spans (plus phrase-level code/KaTeX spans), so it
+ * is valid inside `<p>`, `<dd>`, `<a>` and `<button>` labels, while long
+ * formulas scroll locally without clipping on narrow panes or flex items. */
 export const PlainMathText = memo(function PlainMathText({
 	text,
 	className,
@@ -89,12 +92,14 @@ export const PlainMathText = memo(function PlainMathText({
 }) {
 	const segments = useMemo(() => buildPlainSegments(text), [text]);
 	return (
-		<span className={className}>
+		<span className={cn("lh-plain-math", className)}>
 			{segments.map((segment, index) => {
 				if (segment.kind === "math") {
 					return (
 						<span
 							key={index}
+							data-plain-math={segment.display ? "display" : "inline"}
+							className={segment.display ? "lh-plain-math-display" : "lh-plain-math-inline"}
 							// KaTeX output is generated locally with trust:false; source HTML is never injected.
 							dangerouslySetInnerHTML={{ __html: segment.html }}
 						/>

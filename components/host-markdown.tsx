@@ -5,7 +5,6 @@ import type { ExtraProps } from "streamdown";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { MarkdownDisplayOnlyContext, mdComponents } from "@/components/md-blocks";
 import { cn } from "@/lib/utils";
-import { convertPlainMathSuperscripts } from "@/src/core";
 
 /** Streamdown's default image adds a download button independently of its
  * controls setting. Keep its image styling and passive error fallback here,
@@ -50,12 +49,11 @@ const linkSafety = { enabled: false };
  * pipeline, including its presentation-only tool-math recovery. The local
  * profile never changes transcript controls or plugin renderers. A new snapshot
  * retires the old async code/diagram subtree. */
-export function HostMarkdown({ text, plainMath = false }: { text: string; plainMath?: boolean }) {
-	const content = plainMath ? convertPlainMathSuperscripts(text) : text;
+export function HostMarkdown({ text }: { text: string }) {
 	return (
 		<MarkdownDisplayOnlyContext.Provider value={true}>
 			<ToolContentResponse key={text} mode="static" isAnimating={false} controls={false} components={getComponents()} linkSafety={linkSafety}>
-				{content}
+				{text}
 			</ToolContentResponse>
 		</MarkdownDisplayOnlyContext.Provider>
 	);
@@ -64,7 +62,7 @@ export function HostMarkdown({ text, plainMath = false }: { text: string; plainM
 /** Compact inline generated text (list items, options, titles): reuse the
  * display-only Markdown/KaTeX pipeline, flatten block children to inline flow,
  * and inherit surrounding typography instead of .lh-prose defaults. */
-export function InlineHostMarkdown({ text, className, plainMath = false }: { text: string; className?: string; plainMath?: boolean }) {
+export function InlineHostMarkdown({ text, className }: { text: string; className?: string }) {
 	return (
 		<div
 			className={cn(
@@ -72,7 +70,7 @@ export function InlineHostMarkdown({ text, className, plainMath = false }: { tex
 				className,
 			)}
 		>
-			<HostMarkdown text={text} plainMath={plainMath} />
+			<HostMarkdown text={text} />
 		</div>
 	);
 }
