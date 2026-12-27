@@ -85,7 +85,13 @@ function resolveQuestionReference(question: StoredQuestion): MaterialReference {
 	if (!validMaterialReference(ref, record.material.id, revision, lines, materialLinePages(lines))) {
 		throw new LearningError("资料已更新，这道题的原文定位已过期，请重新开始练习。", 409);
 	}
-	return { id: ref.id, line: ref.line, ...(ref.page !== undefined ? { page: ref.page } : {}), revision: ref.revision };
+	return {
+		id: ref.id,
+		line: ref.line,
+		...(ref.page !== undefined ? { page: ref.page } : {}),
+		revision: ref.revision,
+		...(ref.focus && { focus: { start: ref.focus.start, end: ref.focus.end } }),
+	};
 }
 
 export function runLocalCommand(store: LearningLedger, input: Exclude<LearningCommand, {action:"generate"}>, now: number): LearningResult {

@@ -1,6 +1,6 @@
 import { createHash, randomInt } from "node:crypto";
 import { parseQuestion, type PackQuestion } from "../core/course-pack.ts";
-import { createKbIndex, formatCitation, materialLineExcerpt, searchKbIndex } from "../core/kb-search.ts";
+import { createKbIndex, findMaterialFocus, formatCitation, materialLineExcerpt, searchKbIndex } from "../core/kb-search.ts";
 import type { LearningCourse, LearningTopic, MaterialReference } from "../core/learning.ts";
 import {
 	isMaterialAnchorLine,
@@ -205,7 +205,7 @@ function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference, titl
 		const separator = parts.length > 0 ? 1 : 0;
 		const room = MAX_SOURCE_EXCERPT_CHARS - used - separator;
 		if (room <= 0) break;
-		const piece = room < 4 ? raw.slice(0, room) : materialLineExcerpt(raw, title, room);
+		const piece = room < 4 ? raw.slice(0, room) : materialLineExcerpt(raw, title, room, lineNo === start ? ref.focus : undefined);
 		parts.push((separator ? "\n" : "") + piece);
 		used += separator + piece.length;
 		if (piece.trim()) lastContentLine = lineNo;
@@ -227,6 +227,7 @@ function anchoredSource(prepared: PreparedMaterial, ref: MaterialReference, titl
 		materialRef: {
 			id: material.id,
 			line: start,
+			...(ref.focus && { focus: ref.focus }),
 			...(page !== undefined ? { page } : {}),
 			revision,
 		},
@@ -246,7 +247,8 @@ function bm25Source(prepared: PreparedMaterial, topic: LearningTopic): QuestionS
 	if (!Number.isSafeInteger(start) || start < 1 || start > lines.length || !Number.isSafeInteger(end) || end < start) {
 		throw new LearningError(NO_MATCH, 422);
 	}
-	const excerpt = materialLineExcerpt(lines.slice(start - 1, end).join("\n"), topic.title, MAX_SOURCE_EXCERPT_CHARS);
+	const focus = findMaterialFocus(lines[start - 1]!, topic.title, hit.matchedTerms);
+	const excerpt = materialLineExcerpt(lines.slice(start - 1, end).join("\n"), topic.title, MAX_SOURCE_EXCERPT_CHARS, focus);
 	if (!excerpt.trim() || lacksUsableBody(lines, start, end, headingLinesFor(prepared))) {
 		throw new LearningError(EMPTY_EXCERPT, 422);
 	}
@@ -257,6 +259,7 @@ function bm25Source(prepared: PreparedMaterial, topic: LearningTopic): QuestionS
 		materialRef: {
 			id: material.id,
 			line: start,
+			...(focus && { focus }),
 			...(page !== undefined ? { page } : {}),
 			revision,
 		},
@@ -276,6 +279,12 @@ export function validMaterialReference(
 	if (!Number.isSafeInteger(ref.line) || ref.line < 1 || ref.line > lines.length) return false;
 	const raw = lines[ref.line - 1];
 	if (raw === undefined || !isMaterialAnchorLine(raw)) return false;
+	if (ref.focus !== undefined) {
+		if (!ref.focus || typeof ref.focus !== "object") return false;
+		const { start, end } = ref.focus;
+		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > raw.length
+			|| end <= start || end - start > 160 || /[\uDC00-\uDFFF]/.test(raw[start]!) || /[\uDC00-\uDFFF]/.test(raw[end] ?? "")) return false;
+	}
 	const page = pages[ref.line - 1];
 	// 不接受与真实分页不一致的旧定位；缺省页码允许按当前真实行重新推导。
 	if (ref.page !== undefined && ref.page !== page) return false;

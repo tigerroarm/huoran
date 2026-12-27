@@ -74,6 +74,7 @@ function buildExcerpt(
 	parsed: ParsedMaterialDocument,
 	anchorLine: number,
 	topicTitle: string,
+	focus?: MaterialLineFocus,
 ): { lines: ExcerptLine[]; truncated: boolean; headingOnly: boolean } {
 	const nextSectionLine = sections
 		.map((section) => section.line)
@@ -89,7 +90,7 @@ function buildExcerpt(
 	const lines: ExcerptLine[] = [];
 	let truncated = false;
 	const pushLine = (lineNo: number, raw: string) => {
-		const content = materialLineExcerpt(raw, topicTitle);
+		const content = materialLineExcerpt(raw, topicTitle, 160, lineNo === anchorLine ? focus : undefined);
 		if (content !== raw) truncated = true;
 		lines.push({ lineNo, content });
 	};
@@ -225,7 +226,8 @@ export function ReviewTopicReading({
 				});
 				return;
 			}
-			const built = buildExcerpt(material.sections ?? [], parsed, materialRef.line, topicTitle);
+			const focus = materialRef.focus ?? materialLineFocus(parsed.lines[materialRef.line - 1] ?? "", topicTitle);
+			const built = buildExcerpt(material.sections ?? [], parsed, materialRef.line, topicTitle, focus);
 			if (built.lines.length === 0) {
 				setReading({
 					status: "error",
@@ -240,7 +242,7 @@ export function ReviewTopicReading({
 				excerpt: {
 					title: material.title,
 					location: formatLocation(materialRef),
-					focus: materialLineFocus(parsed.lines[materialRef.line - 1] ?? "", topicTitle),
+					focus,
 					...(section?.title ? { sectionTitle: section.title } : {}),
 					lines: built.lines,
 					truncated: built.truncated,

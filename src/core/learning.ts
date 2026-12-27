@@ -42,6 +42,8 @@ export interface MaterialReference {
 	line: number;
 	page?: number;
 	revision: string;
+	/** 本版本原文中的行内 UTF-16 区间。只在长行命中时保存，不复制资料正文。 */
+	focus?: { start: number; end: number };
 }
 
 export interface LearningTopic {

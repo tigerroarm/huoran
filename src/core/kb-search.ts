@@ -12,6 +12,7 @@
  */
 
 import { glossaryOffset, queryGlossary, sourceGlossary, type SourceGlossary } from "./kb-glossary.ts";
+import type { MaterialReference } from "./learning.ts";
 
 export type KbDocKind = "资料" | "命题" | "维基";
 
@@ -725,11 +726,27 @@ function splitSource(source: KbRawSource, glossaries?: Map<string, SourceGlossar
 
 // ─── 智能多词窗口摘录 ────────────────────────────────────────────────────────
 
-/** 教材阅读、查原文和出题共享的单行摘录。按原始字符截取，不改写公式和缩进。 */
-export function materialLineExcerpt(raw: string, title: string, limit = 160): string {
-	if (raw.length <= limit) return raw;
+/** 只在原始行上定位。索引已折叠空白和全角字符，不能直接把索引中的位置用作阅读器坐标。 */
+export function findMaterialFocus(raw: string, title: string, matchedTerms?: readonly string[]): MaterialReference["focus"] {
 	const needle = title.trim();
-	const hit = needle ? raw.indexOf(needle) : -1;
+	if (raw.length <= 160 || !needle || needle.length > 160) return;
+	const exact = raw.indexOf(needle);
+	if (exact >= 0) return { start: exact, end: exact + needle.length };
+	// 只做等长替换，不让前面的 Unicode 字符改变后续位置。
+	const fold = (s: string) => s.replace(/[A-Z]/g, c => c.toLowerCase()).replaceAll("’", "'");
+	const text = fold(raw);
+	const terms = matchedTerms ?? queryGlossary(needle).map(pair => pair.target);
+	for (const term of [fold(needle), ...terms]) {
+		if (term.length < 2 || term.length > 160) continue;
+		const start = glossaryOffset(text, term);
+		if (start >= 0) return { start, end: start + term.length };
+	}
+}
+
+/** 教材阅读、查原文和出题共享的单行摘录。按原始字符截取，不改写公式和缩进。 */
+export function materialLineExcerpt(raw: string, title: string, limit = 160, focus?: MaterialReference["focus"]): string {
+	if (raw.length <= limit) return raw;
+	const hit = (focus ?? findMaterialFocus(raw, title))?.start ?? -1;
 	const width = Math.max(1, limit - 2);
 	let start = Math.min(Math.max(0, hit - Math.floor(width / 3)), raw.length - width);
 	let end = start + width;
