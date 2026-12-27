@@ -25,6 +25,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { HostMarkdown, InlineHostMarkdown } from "@/components/host-markdown";
+import { PlainMathText } from "@/components/plain-math-text";
 import { ConfirmInline } from "@/components/huoran/confirm-inline";
 import {
 	MISTAKES_ENTRY_HREF,
@@ -623,7 +624,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									>
 										{String(index + 1).padStart(2, "0")}
 									</span>
-									<InlineHostMarkdown text={item.title} className="min-w-0 flex-1 leading-[1.45]" />
+									<PlainMathText text={item.title} className="min-w-0 flex-1 leading-[1.45]" />
 									<span
 										className="mt-1.5 size-1.5 shrink-0 rounded-full"
 										style={{
@@ -1296,7 +1297,7 @@ function HandbookQuizBlock({
 								>
 									{formatOptionLabel(index, option.label)}
 								</span>
-								<InlineHostMarkdown text={option.text} className="min-w-0 flex-1 leading-6" />
+								<PlainMathText text={option.text} className="min-w-0 flex-1 leading-6" />
 								{optionIsRight && (
 									<CheckCircle2Icon className="mt-1 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-hidden="true" />
 								)}
@@ -1607,13 +1608,13 @@ function Block({
 						borderTopWidth: cardFlipped ? "2px" : "1px",
 					}}
 				>
-					<div className="flex w-full items-center justify-between text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
+					<span className="flex w-full items-center justify-between text-[13px] font-medium tracking-[0.02em] text-[var(--text-muted)]">
 						<span>{cardFlipped ? "背面 · 答案" : "正面 · 提示"}</span>
 						<span>点击翻面</span>
-					</div>
-					<div className="mt-3 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
-						<InlineHostMarkdown text={cardFlipped ? current.back : current.front} />
-					</div>
+					</span>
+					<span className="mt-3 block w-full min-w-0 text-[15.5px] leading-[1.75] text-[var(--text-primary)]">
+						<PlainMathText text={cardFlipped ? current.back : current.front} />
+					</span>
 				</button>
 
 				{cards.length > 1 && (

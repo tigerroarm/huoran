@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { ChevronDownIcon, ChevronUpIcon, PauseIcon } from "lucide-react";
+import { PlainMathText } from "@/components/plain-math-text";
 import type { LearningTopic, PracticeQuestion } from "@/src/core";
 import {
 	groupCoursePracticeQuestions,
@@ -125,7 +126,7 @@ export function CoursePracticeManager({
 															data-testid={`course-practice-prompt-${question.id}`}
 															className="min-w-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-primary)]"
 														>
-															{question.prompt}
+															<PlainMathText text={question.prompt} />
 														</p>
 													</div>
 													<div
