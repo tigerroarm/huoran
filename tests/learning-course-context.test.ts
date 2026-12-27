@@ -376,4 +376,143 @@ describe("学习对话按课程区分证据与记忆", () => {
 		assert.match(direct, /- 函数（引导下完成/);
 		assert.doesNotMatch(direct, /高中数学/);
 	});
+
+	it("点名唯一在学课程询问整门课进度时给出课程知识点、总数与下一步", () => {
+		seedLearning(
+			[{ id: "course_calc", title: "高数·复合函数求导" }],
+			[
+				topic("topic_chain", "course_calc", "复合函数求导的链式法则", "independent",
+					"有 1 道错题待独立订正", { attempts: 2, independentCorrect: 1, activeErrors: 1 }),
+				topic("topic_domain", "course_calc", "复合函数定义域", "guided",
+					"已完成作答，尚未独立通过", { attempts: 1, independentCorrect: 0, activeErrors: 0 }),
+				topic("topic_limit", "course_calc", "复合函数极限", "new", "还没有作答记录，尚未开始学习"),
+				topic("topic_apply", "course_calc", "复合函数求导应用", "mastered",
+					"已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握",
+					{ attempts: 3, independentCorrect: 3, activeErrors: 0 }),
+			],
+		);
+		seedMemory([]);
+		const query = "我在课程「高数·复合函数求导」里现在学得怎么样？只根据已记录的作答证据简短说明，并告诉我下一步做什么，不要讲概念或出题。";
+		const prompt = learningMemoryPrompt(query);
+		assert.doesNotMatch(prompt, /没有找到/);
+		assert.match(prompt, /高数·复合函数求导共 4 个知识点/);
+		const chainLine = lineOf(prompt, "高数·复合函数求导 · 复合函数求导的链式法则（独立答对，作答2次，独立答对1次，待订正错题1道）");
+		assert.match(chainLine, /下一步：先独立订正错题/);
+		assert.match(prompt, /复合函数定义域（引导下完成，作答1次，独立答对0次）/);
+		assert.match(prompt, /复合函数极限（尚未学习/);
+		assert.doesNotMatch(prompt, /复合函数求导应用/);
+		assert.ok(prompt.indexOf("复合函数求导的链式法则") < prompt.indexOf("复合函数定义域"));
+		assert.ok(prompt.indexOf("复合函数定义域") < prompt.indexOf("复合函数极限"));
+	});
+
+	it("整门课进度的中英文常见问法都能返回课程证据", () => {
+		seedLearning(
+			[{ id: "course_py", title: "Python" }],
+			[
+				topic("topic_list", "course_py", "列表", "guided", "有 1 道错题待独立订正",
+					{ attempts: 2, activeErrors: 1 }),
+				topic("topic_func", "course_py", "函数", "independent",
+					"已独立答对，下一步用不同题目或变式验证迁移", { attempts: 1, independentCorrect: 1, activeErrors: 0 }),
+				topic("topic_loop", "course_py", "循环", "new", "还没有作答记录，尚未开始学习",
+					{ attempts: 0, independentCorrect: 0, activeErrors: 0 }),
+			],
+		);
+		seedMemory([]);
+		const queries = [
+			"Python",
+			"Python 现在进度怎么样？",
+			"Python 有哪些薄弱点？下一步如何学？",
+			"请简短总结 Python 的学习情况，只根据已记录证据，不要讲概念或出题",
+			"What should I do next in my Python course?",
+			"How am I doing in my Python course?",
+		];
+		for (const query of queries) {
+			const prompt = learningMemoryPrompt(query);
+			assert.doesNotMatch(prompt, /没有找到/, query);
+			assert.match(prompt, /Python共 3 个知识点/, query);
+			assert.match(prompt, /Python · 列表（引导下完成，作答2次，独立答对0次，待订正错题1道）/, query);
+			assert.match(prompt, /下一步：/, query);
+		}
+	});
+
+	it("点名课程又问不存在概念时仍不编造课程证据", () => {
+		seedLearning(
+			[
+				{ id: "course_math", title: "高中数学" },
+				{ id: "course_py", title: "Python" },
+			],
+			[
+				topic("topic_math_func", "course_math", "函数", "mastered",
+					"已独立答对并通过变式与至少7天后的独立延迟复习，稳定掌握",
+					{ attempts: 3, independentCorrect: 3, activeErrors: 0 }),
+				topic("topic_py_list", "course_py", "列表", "guided", "有 1 道错题待独立订正"),
+			],
+		);
+		seedMemory([]);
+		const chinese = learningMemoryPrompt("高中数学课里，量子力学学得怎么样？");
+		assert.match(chinese, /没有找到与“高中数学课里，量子力学学得怎么样？”相关的学习记录/);
+		assert.doesNotMatch(chinese, /数学 · 函数|稳定掌握|待订正错题/);
+		const english = learningMemoryPrompt("How am I doing with organic chemistry in my Python course?");
+		assert.match(english, /没有找到与“How am I doing with organic chemistry in my Python course\?”相关的学习记录/);
+		assert.doesNotMatch(english, /Python · 列表|待订正错题/);
+	});
+
+	it("多课程整课查询保持两门课证据且不混入未归属记忆", () => {
+		seedLearning(
+			[
+				{ id: "course_math", title: "高中数学" },
+				{ id: "course_py", title: "Python" },
+			],
+			[
+				topic("topic_math_func", "course_math", "函数", "guided", "有 1 道错题待独立订正",
+					{ attempts: 2, activeErrors: 1 }),
+				topic("topic_math_derivative", "course_math", "导数", "independent", "已独立答对",
+					{ attempts: 2, independentCorrect: 1, activeErrors: 0 }),
+				topic("topic_py_func", "course_py", "函数", "guided", "已完成作答，尚未独立通过", { activeErrors: 1 }),
+				topic("topic_py_loop", "course_py", "循环", "new", "还没有作答记录，尚未开始学习",
+					{ attempts: 0, independentCorrect: 0, activeErrors: 0 }),
+			],
+		);
+		seedMemory([
+			entry({ id: "mem_math", kind: "weakness", conceptId: "topic_math_func", title: "数学函数",
+				detail: "数学归属记忆" }),
+			entry({ id: "mem_py", kind: "weakness", conceptId: "topic_py_func", title: "Python函数记录",
+				detail: "Python归属记忆" }),
+			entry({ id: "mem_unattributed", kind: "weakness", title: "函数", detail: "未归属课程记忆" }),
+			entry({ id: "mem_goal", kind: "goal", title: "总目标", detail: "全局目标保留" }),
+		]);
+		const prompt = learningMemoryPrompt("对比高中数学和Python的整门进度");
+		assert.match(prompt, /高中数学 · 函数（引导下完成/);
+		assert.match(prompt, /Python · 函数（引导下完成/);
+		assert.match(prompt, /数学归属记忆/);
+		assert.match(prompt, /Python归属记忆/);
+		assert.match(prompt, /全局目标保留/);
+		assert.doesNotMatch(prompt, /未归属课程记忆/);
+		assert.match(prompt, /高中数学共 2 个知识点/);
+		assert.match(prompt, /Python共 2 个知识点/);
+	});
+
+	it("整课查询同样遵守同名课程澄清与归档课程隔离", () => {
+		seedLearning(
+			[
+				{ id: "dup_a", title: "高中数学" },
+				{ id: "dup_b", title: "高中 数学" },
+				{ id: "old_math", title: "旧数学", archivedAt: BASE + 1000 },
+				{ id: "active_math", title: "当前数学" },
+			],
+			[
+				topic("topic_dup_a", "dup_a", "函数", "guided", "同名A证据"),
+				topic("topic_dup_b", "dup_b", "导数", "guided", "同名B证据"),
+				topic("topic_old", "old_math", "极限", "mastered", "归档证据"),
+				topic("topic_active", "active_math", "概率", "guided", "在学证据"),
+			],
+		);
+		seedMemory([]);
+		const duplicatePrompt = learningMemoryPrompt("高中数学整门课进度怎么样？");
+		assert.match(duplicatePrompt, /确认.*哪一门|哪一门.*确认/);
+		assert.doesNotMatch(duplicatePrompt, /同名A证据|同名B证据/);
+		const archivedPrompt = learningMemoryPrompt("旧数学整门课进度怎么样？");
+		assert.match(archivedPrompt, /当前在学课程/);
+		assert.doesNotMatch(archivedPrompt, /归档证据|在学证据|旧数学|当前数学/);
+	});
 });

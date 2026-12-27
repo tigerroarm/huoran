@@ -775,6 +775,8 @@ export interface LearningGuidanceSelection {
 	topics: LearningTopic[];
 	/** 仅用于提示词展示的课程名；内部 ID 不进入模型提示。 */
 	courseTitles: Map<string, string>;
+	/** 整门课进度查询时的各课知识点总数；只用于提示词展示。 */
+	courseTopicTotals?: Map<string, number>;
 	/** 存在无法区分的同名课程/知识点时要求向学生确认，不能任选一条。 */
 	clarification?: { kind: "course" | "topic" | "inactive"; label: string; count?: number };
 }
@@ -864,6 +866,132 @@ export function resolveCourseMentions(
 	return { courses: matched, ambiguousTitles };
 }
 
+/** 整门课进度提问里允许出现的通用说法；去掉课程名后只剩这些才算课程级提问。 */
+const COURSE_OVERVIEW_PHRASES: readonly string[] = [
+	"只根据已记录的作答证据", "根据已记录的作答证据", "已记录的作答证据",
+	"整门课程", "整门课", "整门", "这门课程", "这门课", "那门课程", "那门课", "两门课", "两门", "几门课", "几门", "多门课", "多门",
+	"学习情况", "学习进度", "学习状况", "学习状态", "学习表现", "学习效果", "学习成果",
+	"进度", "进展", "状况", "状态", "情况", "表现", "效果", "成果", "水平", "基础", "能力",
+	"学习记录", "学习证据", "学习得怎么样", "学习怎么样", "学习如何", "学习得如何",
+	"学到哪里", "学到哪儿", "学到哪", "掌握情况", "掌握程度", "掌握得怎么样", "掌握如何",
+	"整体情况", "整体进度", "整体怎么样", "整体如何", "总体情况", "总体进度", "总体怎么样", "总体如何",
+	"大概情况", "大概怎么样", "当前进度", "目前进度", "现在进度", "最近进度",
+	"当前情况", "目前情况", "现在情况", "最近情况", "当前状态", "目前状态", "现在状态",
+	"怎么样", "咋样", "怎样", "如何", "好不好", "好吗", "如何了", "什么情况",
+	"薄弱环节", "薄弱点", "薄弱项", "薄弱", "弱项", "强项", "优势", "不足", "短板", "弱", "强", "问题", "错题", "待订正",
+	"下一步", "接下来", "后续", "做什么", "怎么办", "该怎么", "怎么学", "如何学",
+	"如何提高", "怎么提高", "如何提升", "怎么提升", "如何改进", "怎么改进",
+	"从哪里开始", "从哪里开始学", "从哪开始", "从何开始", "从哪开始学", "开始学", "先学什么", "学什么", "学哪些", "我学",
+	"重点", "建议", "计划", "安排", "目标", "应该", "需要", "需",
+	"告诉我", "帮忙", "帮我", "请问", "只问", "问一下", "问问", "提问", "麻烦你", "能不能", "能否", "是否可以", "可不可以",
+	"简短", "简要", "简单", "简洁", "通俗", "直接", "客观", "准确", "真实", "具体", "详细",
+	"一点", "一些", "一下", "说下", "看下", "查下",
+	"说明", "描述", "总结", "概括", "评价", "评估", "分析", "诊断", "反馈", "回答", "介绍",
+	"概览", "概述", "复盘", "回顾", "看看", "看一下", "查一下", "查看", "查询", "了解", "知道", "想知道",
+	"只根据", "仅根据", "只依据", "仅依据", "只基于", "仅基于", "根据", "依据", "基于", "按照",
+	"已记录", "记录", "作答证据", "作答记录", "做题记录", "回答记录", "证据", "数据", "结果",
+	"不要讲概念", "不要讲", "不讲概念", "不讲", "不解释", "不要解释", "不要出题", "别出题", "不出题",
+	"不要", "不用", "不需要", "无需", "不必", "别", "没", "没有", "不好",
+	"概念", "定义", "理论", "出题", "题目", "讲概念", "解释", "展开", "科普", "任何",
+	"对比", "比较", "区别", "分别", "各自", "一起", "同时", "以及", "或者", "还是", "并且",
+	"学习", "学得", "学的", "学了", "学过", "学完", "在学", "正在学", "学到", "程度",
+	"现在", "目前", "当前", "最近", "近期", "这学期", "阶段", "时候", "以来", "为止",
+	"大致", "大概", "大约", "整体", "总体", "全部", "所有", "各门", "每门", "掌握",
+	"课程", "课堂", "学科", "科目", "课里", "课中", "课上", "课", "这门", "那门",
+	"我们", "我的", "我在", "你", "我", "他", "她", "这里", "那里", "方面", "地方", "部分", "这块", "点", "多",
+	"多少", "几个", "哪些", "哪个", "哪里", "哪儿", "什么", "为什么", "是否", "有没有", "是不是",
+	"知识点", "章节",
+	"的", "了", "得", "地", "着", "过", "吗", "呢", "啊", "呀", "吧", "哦", "嘛", "么",
+	"是", "有", "在", "里", "中", "内", "上", "下", "和", "与", "及", "或", "并",
+	"也", "都", "就", "还", "又", "再", "才", "很", "更", "最", "挺", "蛮", "太",
+	"请", "帮", "看", "说", "只", "仅", "已", "不", "要", "会", "能", "可", "想",
+	"给", "让", "把", "对", "于", "个", "门", "次", "做", "讲", "出", "题", "学", "到", "用",
+	"来", "去", "啥", "哪", "怎", "样", "何", "如", "这", "那", "些", "每", "各", "跟", "向", "从", "为", "以",
+].sort((a, b) => b.length - a.length);
+
+const COURSE_OVERVIEW_WORDS = new Set([
+	"a", "about", "across", "advice", "am", "an", "and", "answer", "answers", "any", "are", "area", "areas", "as", "at", "attempt", "attempts",
+	"be", "based", "brief", "briefly", "but",
+	"can", "class", "concept", "concepts", "concisely", "correct", "could", "course", "courses", "current", "currently",
+	"describe", "description", "do", "does", "doing", "dont", "error", "errors", "evidence", "explain", "far", "focus", "focusing", "for", "from",
+	"general", "generally", "give", "going", "good", "have", "has", "how", "hows", "i", "im", "improve", "improving",
+	"in", "is", "it", "its", "just", "knowledge", "learn", "learning", "lesson", "lessons", "like", "made", "make", "making", "me", "much", "my", "need",
+	"next", "no", "not", "now", "of", "on", "only", "or", "overall", "overview", "performance", "please", "point", "points",
+	"progress", "quick", "quiz", "recent", "recently", "recorded", "regarding", "review", "right", "should", "show", "situation", "so", "start",
+	"status", "step", "steps", "strength", "strengths", "struggle", "struggling", "study", "studying", "subject", "summarize", "summary",
+	"tell", "than", "that", "the", "them", "then", "there", "these", "they", "things", "this", "to", "today", "topic", "topics", "understand",
+	"use", "used", "using", "us", "was", "weak", "weakness", "weaknesses", "weakest", "we", "well", "were", "what", "whats",
+	"when", "where", "which", "who", "why", "will", "with", "work", "would", "you", "your",
+]);
+
+function isCourseProgressQuestion(query: string, mentionedCourses: readonly LearningCourseSummary[]): boolean {
+	let residual = normalizeCourseMatchText(query);
+	for (const course of mentionedCourses) {
+		const title = normalizeCourseMatchText(course.title);
+		if (title) residual = residual.replaceAll(title, "");
+	}
+	residual = residual.replace(/['’]/gu, "");
+	for (const phrase of COURSE_OVERVIEW_PHRASES) residual = residual.replaceAll(phrase, "");
+	let known = true;
+	residual = residual.replace(/[a-z0-9]+/gu, (word) => {
+		if (COURSE_OVERVIEW_WORDS.has(word)) return "";
+		known = false;
+		return word;
+	});
+	if (!known) return false;
+	return residual.replace(/[\s\p{P}\p{S}]+/gu, "").length === 0;
+}
+
+const COURSE_OVERVIEW_STAGE_RANK: Record<LearningStage, number> = {
+	guided: 0,
+	exploring: 1,
+	independent: 2,
+	transfer: 3,
+	new: 4,
+	mastered: 5,
+};
+
+function selectCourseOverviewTopics(
+	topics: readonly LearningTopic[],
+	courses: readonly LearningCourseSummary[],
+	maxTopics: number,
+): LearningTopic[] {
+	const byCourse = new Map<string, Array<{ topic: LearningTopic; index: number }>>();
+	for (const course of courses) byCourse.set(course.id, []);
+	topics.forEach((topic, index) => {
+		const list = byCourse.get(topic.courseId);
+		if (list) list.push({ topic, index });
+	});
+	for (const list of byCourse.values()) {
+		list.sort((a, b) => {
+			const aHasError = a.topic.activeErrors > 0 ? 0 : 1;
+			const bHasError = b.topic.activeErrors > 0 ? 0 : 1;
+			if (aHasError !== bHasError) return aHasError - bHasError;
+			if (a.topic.activeErrors !== b.topic.activeErrors) return b.topic.activeErrors - a.topic.activeErrors;
+			const stageDelta = COURSE_OVERVIEW_STAGE_RANK[a.topic.stage] - COURSE_OVERVIEW_STAGE_RANK[b.topic.stage];
+			if (stageDelta !== 0) return stageDelta;
+			return a.index - b.index;
+		});
+	}
+	// 多课程整课查询轮流取每门课的知识点，避免一门课占满名额把另一门课挤掉。
+	const cursors = new Map<string, number>();
+	const related: LearningTopic[] = [];
+	let progressed = true;
+	while (related.length < maxTopics && progressed) {
+		progressed = false;
+		for (const course of courses) {
+			if (related.length >= maxTopics) break;
+			const list = byCourse.get(course.id) ?? [];
+			const cursor = cursors.get(course.id) ?? 0;
+			if (cursor >= list.length) continue;
+			related.push(list[cursor]!.topic);
+			cursors.set(course.id, cursor + 1);
+			progressed = true;
+		}
+	}
+	return related;
+}
+
 /** 选出本轮可注入的知识点证据；课程名、标题和原因都只作为数据，不暴露内部 ID。 */
 export function selectLearningGuidance(
 	topics: readonly LearningTopic[],
@@ -879,6 +1007,7 @@ export function selectLearningGuidance(
 	const hidden = new Map(inactiveCourses.map(course => [normalizeCourseMatchText(course.title), course]));
 	const catalog = [...courses, ...[...hidden].filter(([name]) => !names.has(name)).map(([, course]) => course)];
 	const mentions = resolveCourseMentions(query, catalog);
+	const mentionedCourses = mentions.courses;
 	const active = mentions.courses.filter(course => courseTitles.has(course.id));
 	if (mentions.courses.length && !active.length && !mentions.ambiguousTitles.length) {
 		return { courses: [], topics: [], courseTitles, clarification: { kind: "inactive", label: "" } };
@@ -919,6 +1048,21 @@ export function selectLearningGuidance(
 			return { topic, index, score };
 		}).filter((entry) => entry.score > 0)
 			.sort((a, b) => b.score - a.score || a.index - b.index);
+		if (scored.length === 0 && mentions.courses.length > 0 && isCourseProgressQuestion(query, mentionedCourses)) {
+			related = selectCourseOverviewTopics(scoped, mentions.courses, maxTopics);
+			if (related.length > 0) {
+				return {
+					courses: mentions.courses,
+					topics: related,
+					courseTitles,
+					courseTopicTotals: new Map(mentions.courses.map((course) => [
+						course.id,
+						scoped.filter((topic) => topic.courseId === course.id).length,
+					])),
+				};
+			}
+			return { courses: mentions.courses, topics: related, courseTitles };
+		}
 		if (hasCatalog && mentions.courses.length === 0 && scored.length > 0) {
 			const courseTitleCounts = new Map<string, number>();
 			for (const course of courses) {
@@ -990,7 +1134,13 @@ export function learningGuidance(
 }
 
 export function formatLearningGuidance(selection: LearningGuidanceSelection, query: string): string {
-	const lines: string[] = ["当前学习证据（只来自已记录作答）："];
+	const totals = selection.courseTopicTotals;
+	const totalHint = totals && totals.size > 0
+		? [...totals].map(([courseId, count]) => `${selection.courseTitles.get(courseId) ?? ""}共 ${count} 个知识点`).join("；")
+		: "";
+	const lines: string[] = [totalHint
+		? `当前学习证据（只来自已记录作答）：${totalHint}`
+		: "当前学习证据（只来自已记录作答）："];
 	if (selection.clarification) {
 		const { kind, label, count } = selection.clarification;
 		if (kind === "inactive") {
