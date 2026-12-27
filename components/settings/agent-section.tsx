@@ -359,12 +359,12 @@ export function ConnectionVerification({
 	const buttonLabel = verifying ? "验证中…" : state.status === "error" ? "重试" : state.status === "success" ? "再次验证" : "验证连接";
 	return (
 		<div data-testid={`${testIdPrefix}-connection-verification`} className="flex flex-col gap-1.5 py-1">
-			<div className="flex items-center justify-between gap-4">
+			<div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
 				<span className="min-w-0">
 					<span className={layout === "setup" ? "block font-ui text-sm text-foreground" : "block font-prose text-(length:--lh-prose-size)"}>连接验证</span>
 					<span data-testid={`${testIdPrefix}-verify-disclosure`} className="block text-xs text-muted-foreground/70">{CONNECTION_VERIFY_DISCLOSURE}</span>
 				</span>
-				<span className="flex shrink-0 items-center gap-2">
+				<span className="flex shrink-0 flex-wrap items-center gap-2">
 					{state.status === "error" && (
 						<Button type="button" variant="ghost" size="sm" data-testid={`${testIdPrefix}-verify-skip`}
 							onClick={skip} className="min-h-11 sm:min-h-8">
@@ -390,7 +390,7 @@ export function ConnectionVerification({
 				</p>
 			)}
 			{state.status === "success" && (
-				<p role="status" data-testid={`${testIdPrefix}-verify-status`} className="text-xs text-[var(--semantic-mastered)]">
+				<p role="status" data-testid={`${testIdPrefix}-verify-status`} className="min-w-0 wrap-anywhere text-xs text-[var(--semantic-mastered)]">
 					连接正常：{state.result.provider} / {state.result.model} · {Math.max(0, Math.round(state.result.elapsedMs))} ms
 				</p>
 			)}

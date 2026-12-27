@@ -7,7 +7,7 @@ export const MODEL_FAILURE_MESSAGES: Record<ModelFailureCode, string> = {
 	model_unconfigured: "请先在设置中连接文字模型，再重试。",
 	timeout: "模型响应超时，请稍后重试。",
 	auth: "模型认证失败，请检查 API 密钥或登录状态后重试。",
-	quota: "模型账户余额不足或额度已用尽，请检查账户额度后重试。",
+	quota: "模型账户余额不足或额度已用尽。请核对账户余额，或等待额度恢复后重试。",
 	rate_limit: "模型服务请求过于频繁，请稍后重试。",
 	network: "连接模型服务失败，请检查网络后重试。",
 	stream_error: "模型响应中断，请稍后重试。",
@@ -21,6 +21,8 @@ const QUOTA_CODE_PATTERNS = [
 	"billing_hard_limit_reached",
 	"billing_not_active",
 	"insufficient_balance",
+	"insufficient_credit",
+	"out_of_credits",
 	"payment_required",
 	"balance_insufficient",
 	"gousagelimiterror",
@@ -176,7 +178,10 @@ function hasCodeSignal(codes: readonly string[], patterns: readonly string[]): b
 }
 
 function hasQuotaSignal(message: string, codes: readonly string[]): boolean {
-	return hasCodeSignal(codes, QUOTA_CODE_PATTERNS) || message.toLowerCase().includes("gousagelimiterror") || QUOTA_MESSAGE.test(message);
+	const text = message.toLowerCase();
+	return hasCodeSignal(codes, QUOTA_CODE_PATTERNS) || QUOTA_MESSAGE.test(message)
+		|| text.includes("gousagelimiterror") || text.includes("out of credits")
+		|| text.includes("insufficient credit") || text.includes("credit balance too low");
 }
 
 function classifyFailureCode(input: {

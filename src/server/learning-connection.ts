@@ -16,6 +16,7 @@
 import { normalizeContext, type AssistantMessageEvent, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { piEngineForSpec, type PiEngine, type ResolvedModelSpec } from "../agent/models.ts";
 import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { classifyModelFailure, MODEL_FAILURE_MESSAGES } from "../core/model-failure.ts";
 import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import type { EffectiveSlot } from "../core/settings-resolution.ts";
@@ -69,7 +70,7 @@ const ERROR_MESSAGES: Record<LearningConnectionErrorCode, string> = {
 	busy: "连接验证正在进行，请稍候再试。",
 	not_configured: "尚未配置可用的文字模型或 API 密钥，请先在设置中完成配置。",
 	invalid_key: "模型服务拒绝了当前 API 密钥，请检查密钥是否有效以及是否有权访问该模型。",
-	insufficient_balance: "模型账户余额或额度不足，请充值或更换密钥后重试。",
+	insufficient_balance: MODEL_FAILURE_MESSAGES.quota,
 	rate_limited: "模型服务请求过于频繁或已达到限频，请稍后重试。",
 	network_error: "无法连接模型服务，请检查网络或服务地址后重试。",
 	model_unavailable: "当前文字模型没有返回内容，请检查模型是否可用。",
@@ -192,10 +193,20 @@ function rawErrorText(error: unknown): string {
 }
 
 /** 按固定顺序把供应商错误映射到对外分类；原始文本只用于内部分类，绝不回传。 */
-function classifyRawError(raw: string, timedOut = false, cancelled = false): HandshakeResult {
-	if (timedOut) return failure("timeout");
-	if (cancelled) return failure("cancelled");
-	const text = raw.toLowerCase();
+function classifyError(error: unknown, status?: number): HandshakeResult {
+	// 优先使用 HTTP 状态与服务商结构化信号。保留连接验证原有的 code 和状态码。
+	switch (classifyModelFailure(error, status)) {
+		case "quota": return failure("insufficient_balance");
+		case "rate_limit": return failure("rate_limited");
+		case "auth": return failure("invalid_key");
+		case "network": return failure("network_error");
+		case "timeout": return failure("timeout");
+		case "model_unconfigured": return failure("not_configured");
+		case "too_large": return failure("model_unavailable");
+	}
+	if (status === 404) return failure("model_unavailable");
+	if (status !== undefined && status >= 500) return failure("network_error");
+	const text = rawErrorText(error).toLowerCase();
 	if (/no api key|not configured|missing[\s\S]{0,30}(api )?key|api key[\s\S]{0,30}missing/.test(text)) return failure("not_configured");
 	if (text.includes("gousagelimiterror") || /insufficient[_\s-]?quota|insufficient[_\s-]?balance|insufficient[_\s-]?credit|credit balance|out of credits|payment required|\bbilling\b|\b402\b|余额|欠费/.test(text)) return failure("insufficient_balance");
 	if (/\b429\b|rate[\s_-]?limit|too many requests|resource_exhausted|requests? per (?:minute|second)|限频|频率/.test(text)) return failure("rate_limited");
@@ -204,10 +215,6 @@ function classifyRawError(raw: string, timedOut = false, cancelled = false): Han
 	if (/model[\s\S]{0,80}(?:not found|does not exist|unavailable|not available|not supported|unsupported|unknown|disabled|deprecated)|no such model|unknown model|invalid model|catalog has no model|model_not_found|\b404\b|context (?:length|window)|maximum context|too many tokens/.test(text)) return failure("model_unavailable");
 	if (/fetch failed|network|econnrefused|econnreset|enotfound|eai_again|ehostunreach|enetunreach|socket|connection (?:error|closed|reset|refused)|no such host|internal server error|service unavailable|bad gateway|gateway timeout|\btls\b|\bssl\b|certificate|\bdns\b|\b5\d{2}\b/.test(text)) return failure("network_error");
 	return failure("provider_error");
-}
-
-function classifyError(error: unknown, timedOut = false, cancelled = false): HandshakeResult {
-	return classifyRawError(rawErrorText(error), timedOut, cancelled);
 }
 
 function messageHasText(message: unknown): boolean {
@@ -261,6 +268,7 @@ async function runHandshake(
 	let timedOut = false;
 	let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
 	let terminal: "done" | "error" | undefined;
+	let status: number | undefined;
 	let errorText = "";
 	let hasText = false;
 	const timeoutMs = Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0 ? deps.timeoutMs : CONNECTION_CHECK_TIMEOUT_MS;
@@ -276,6 +284,9 @@ async function runHandshake(
 		maxTokens: CONNECTION_CHECK_MAX_TOKENS,
 		temperature: 0,
 		maxRetries: 0,
+		onResponse: response => {
+			if (response?.status >= 400) status = response.status;
+		},
 		sessionId: `connection_check_${crypto.randomUUID()}`,
 	};
 	try {
@@ -313,7 +324,7 @@ async function runHandshake(
 	} catch (error) {
 		if (timedOut) return failure("timeout");
 		if (requestSignal.aborted) return failure("cancelled");
-		return classifyError(error);
+		return classifyError(error, status);
 	} finally {
 		clearTimeout(timer);
 		requestSignal.removeEventListener("abort", onRequestAbort);
@@ -328,7 +339,7 @@ async function runHandshake(
 	}
 	if (timedOut) return failure("timeout");
 	if (requestSignal.aborted || controller.signal.aborted) return failure("cancelled");
-	if (terminal === "error") return classifyError(errorText);
+	if (terminal === "error" || status !== undefined) return classifyError(errorText, status);
 	if (terminal !== "done") return failure("network_error");
 	if (!hasText) return failure("model_unavailable");
 	return { ok: true };
