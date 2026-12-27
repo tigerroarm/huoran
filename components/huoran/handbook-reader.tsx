@@ -38,6 +38,8 @@ import { Button } from "@/components/ui/button";
 import {
 	LEARNING_STAGE_LABEL,
 	MEMORY_KIND_LABEL,
+	isLearnerMemoryEntryCurrent,
+	isVerifiedMastery,
 	type HandbookBlock,
 	type HandbookChapter,
 	type HandbookRecord,
@@ -100,9 +102,9 @@ function rankMemoryEntries(entries: LearnerMemoryEntry[], topicText: string): {
 	items: Array<{ entry: LearnerMemoryEntry; related: boolean }>;
 	stuckCount: number;
 } {
-	// 已被结构化练习推翻的旧结论只作此前记录展示，不参与当前卡点与记忆排序。
+	// 已被练习更新或待确认的条目不参与当前卡点与记忆排序。
 	const topicTokens = tokenizeText(topicText);
-	const scored = entries.filter((entry) => !entry.supersededByPractice).map((entry) => {
+	const scored = entries.filter((entry) => isLearnerMemoryEntryCurrent(entry)).map((entry) => {
 		const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
 		const haystack = `${entry.title} ${entry.detail} ${(entry.tags ?? []).join(" ")}`.toLowerCase();
 		let overlap = 0;
@@ -158,9 +160,13 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 		() => rankMemoryEntries(memory?.entries ?? [], `${record.topic} ${record.title}`),
 		[memory?.entries, record.topic, record.title],
 	);
+	const pendingMemory = useMemo(
+		() => (memory?.entries ?? []).filter((entry) => Boolean(entry.pendingConflict)),
+		[memory?.entries],
+	);
 	const previousMemory = useMemo(
 		() => (memory?.entries ?? [])
-			.filter((entry) => Boolean(entry.supersededByPractice))
+			.filter((entry) => Boolean(entry.supersededByPractice) && !entry.pendingConflict)
 			.sort((a, b) => (b.supersededByPractice?.at ?? 0) - (a.supersededByPractice?.at ?? 0)),
 		[memory?.entries],
 	);
@@ -604,6 +610,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						</h2>
 						<p className="lh-tabular mt-0.5 font-mono text-xs text-[var(--text-muted)]">
 							{rankedMemory.stuckCount} 个当前卡点 · {rankedMemory.items.length} 条当前记忆
+							{pendingMemory.length > 0 ? ` · ${pendingMemory.length} 条待确认` : ""}
 							{previousMemory.length > 0 ? ` · ${previousMemory.length} 条此前记录` : ""}
 						</p>
 					</div>
@@ -616,7 +623,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 				</div>
 
 				{rankedMemory.items.length === 0 ? (
-					previousMemory.length === 0 ? (
+					previousMemory.length === 0 && pendingMemory.length === 0 ? (
 						<div className="rounded-[12px] bg-[var(--bg-canvas)] px-4 py-6 text-center">
 							<p className="text-[13.5px] font-medium text-[var(--text-primary)]">还没有记录的卡点</p>
 							<p className="mt-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">
@@ -635,6 +642,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						{rankedMemory.items.map(({ entry, related }) => {
 							const tone = KIND_ACCENT[entry.kind];
 							const isStuck = entry.kind === "weakness" || entry.kind === "misconception";
+							const unverifiedModelStrength = isUnverifiedModelStrength(entry);
 							return (
 								<article
 									key={entry.id}
@@ -645,10 +653,17 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										<div className="flex items-center justify-between gap-2">
 											<span
 												className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
-												style={{ backgroundColor: tone.badgeBg, color: tone.badgeText }}
+												style={
+													unverifiedModelStrength
+														? { backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }
+														: { backgroundColor: tone.badgeBg, color: tone.badgeText }
+												}
 											>
-												<span className="size-1.5 rounded-full" style={{ backgroundColor: tone.bar }} />
-												{MEMORY_KIND_LABEL[entry.kind]}
+												<span
+													className="size-1.5 rounded-full"
+													style={{ backgroundColor: unverifiedModelStrength ? "var(--border-strong)" : tone.bar }}
+												/>
+												{unverifiedModelStrength ? "待验证 · 模型推测已会" : MEMORY_KIND_LABEL[entry.kind]}
 											</span>
 											{related && (
 												<span className="font-mono text-[12px] text-[var(--accent-primary)]">相关</span>
@@ -661,6 +676,11 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 										<p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.55] text-[var(--text-secondary)]">
 											{entry.detail}
 										</p>
+										{unverifiedModelStrength && (
+											<p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
+												仅模型观察，尚未经你确认或练习验证，暂不视为稳定掌握。
+											</p>
+										)}
 
 										<dl className="mt-3 space-y-1 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
 											<div className="flex items-start justify-between gap-2">
@@ -691,6 +711,8 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 											</div>
 										</dl>
 
+										<MemoryHistoryDetails history={entry.history} />
+
 										<div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[13px]">
 											<Link
 												href="/memory"
@@ -712,6 +734,52 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 					</div>
 				)}
 
+				{pendingMemory.length > 0 && (
+					<section
+						data-testid="handbook-conflict-section"
+						className="mt-4 space-y-2.5 border-t border-[var(--border-hairline)] pt-4"
+					>
+						<div>
+							<h3 className="text-sm font-semibold text-[var(--text-primary)]">待确认记录</h3>
+							<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+								这些旧记录暂时无法确定归属，不参与当前讲义推荐；可前往学习记忆改具体标题或删除。
+							</p>
+						</div>
+						{pendingMemory.map((entry) => (
+							<article
+								key={entry.id}
+								data-testid="handbook-conflict-record"
+								className="rounded-lg border border-[var(--semantic-stuck)]/35 bg-[var(--bg-canvas)] p-3.5"
+							>
+								<div className="flex items-center justify-between gap-2">
+									<span
+										className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+										style={{ backgroundColor: "var(--semantic-stuck-bg)", color: "var(--semantic-stuck)" }}
+									>
+										<span className="size-1.5 rounded-full" style={{ backgroundColor: "var(--semantic-stuck)" }} />
+										待确认 · {memoryKindDisplayLabel(entry)}
+									</span>
+								</div>
+								<h4 className="mt-2 text-sm font-medium leading-5 text-[var(--text-primary)]">
+									{entry.title}
+								</h4>
+								<p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">
+									{entry.detail}
+								</p>
+								<MemoryHistoryDetails history={entry.history} />
+								<div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+									<span className="text-xs text-[var(--text-muted)]">
+										来源：{memorySourceLabel(entry)} · 暂未计入当前记忆
+									</span>
+									<Link href="/memory" className="text-xs font-medium text-[var(--accent-primary)] hover:underline">
+										修改或删除
+									</Link>
+								</div>
+							</article>
+						))}
+					</section>
+				)}
+
 				{previousMemory.length > 0 && (
 					<section
 						data-testid="handbook-previous-section"
@@ -720,7 +788,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 						<div>
 							<h3 className="text-sm font-semibold text-[var(--text-primary)]">此前记录</h3>
 							<p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
-								已被最新练习推翻，不再作为当前记忆，也不会用于讲义；仍可在学习记忆查看、修改或删除。
+								已被最新练习结果更新，仅作历史练习记录保留，不再作为当前记忆，也不会用于讲义；仍可在学习记忆查看、修改或删除。
 							</p>
 						</div>
 						{previousMemory.map((entry) => {
@@ -734,16 +802,11 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									<div className="flex items-center justify-between gap-2">
 										<span
 											className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-											style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-secondary)" }}
+											style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}
 										>
 											<span className="size-1.5 rounded-full" style={{ backgroundColor: "var(--border-strong)" }} />
 											此前记录 · {MEMORY_KIND_LABEL[entry.kind]}
 										</span>
-										{entry.history && entry.history.length > 0 && (
-											<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
-												更早 {entry.history.length} 条
-											</span>
-										)}
 									</div>
 									<h4 className="mt-2 text-sm font-medium leading-5 text-[var(--text-primary)]">
 										{entry.title}
@@ -763,6 +826,7 @@ function HandbookReaderContent({ initial, memory }: { initial: HandbookRecord; m
 									{practice?.reason && (
 										<p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{practice.reason}</p>
 									)}
+									<MemoryHistoryDetails history={entry.history} />
 									<div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
 										<span className="text-xs text-[var(--text-muted)]">
 											来源：{memorySourceLabel(entry)} · 我的确认：{isLearnerConfirmed(entry) ? "此前确认过" : "还没确认"}
@@ -1366,14 +1430,60 @@ function Block({
 	);
 }
 
-function isLearnerConfirmed(entry: LearnerMemoryEntry): boolean {
+function MemoryHistoryDetails({ history }: { history: LearnerMemoryEntry["history"] }) {
+	if (!history || history.length === 0) return null;
+	return (
+		<details className="mt-2.5 text-xs text-[var(--text-secondary)]">
+			<summary className="cursor-pointer select-none py-0.5 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]">
+				更早 {history.length} 条记录
+			</summary>
+			<ul className="mt-1.5 space-y-2 border-l border-[var(--border-hairline)] pl-3">
+				{history.map((revision, index) => (
+					<li key={`${revision.id ?? "rev"}-${revision.updatedAt}-${index}`}>
+						<p className="leading-5 text-[var(--text-secondary)]">
+							<span className="font-medium text-[var(--text-primary)]">{revision.title}</span>
+							<span className="lh-tabular ml-1.5 font-mono text-[var(--text-muted)]">
+								{memoryKindDisplayLabel(revision)} · {memorySourceLabel(revision)} · {formatDate(revision.updatedAt)}
+							</span>
+						</p>
+						<p className="mt-0.5 leading-5 text-[var(--text-muted)]">{revision.detail}</p>
+					</li>
+				))}
+			</ul>
+		</details>
+	);
+}
+
+function isLearnerConfirmed(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): boolean {
 	return entry.confirmedByLearner === true || entry.source === "learner" || entry.evidence?.source === "learner";
 }
 
-function memorySourceLabel(entry: LearnerMemoryEntry): string {
+function isUnverifiedModelStrength(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): boolean {
+	return entry.kind === "strength" && !isVerifiedMastery(entry);
+}
+
+function memoryKindDisplayLabel(
+	entry: Pick<LearnerMemoryEntry, "kind" | "source" | "confirmedByLearner" | "evidence">,
+): string {
+	return isUnverifiedModelStrength(entry) ? "模型推测已会" : MEMORY_KIND_LABEL[entry.kind];
+}
+
+function memorySourceLabel(
+	entry: Pick<LearnerMemoryEntry, "confirmedByLearner" | "source" | "evidence">,
+): string {
 	if (entry.source === "answer" || entry.evidence?.source === "answer") return "练习作答";
 	if (isLearnerConfirmed(entry)) return "你记下的";
 	return "模型观察";
+}
+
+function formatDate(value: string): string {
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return "";
+	return new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }).format(date);
 }
 
 function practiceSummary(entry: LearnerMemoryEntry): string {
