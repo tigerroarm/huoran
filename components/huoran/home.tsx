@@ -1364,6 +1364,7 @@ export function HuoranHome({
 							dashboard={dashboard}
 							learning={learning}
 							scope="all"
+							minutes={activeMinutes}
 						/>
 					</div>
 				)}
@@ -1544,6 +1545,7 @@ export function HuoranHome({
 							dashboard={dashboard}
 							learning={learning}
 							scope="exam"
+							minutes={activeMinutes}
 							scopePending={statsScopePending}
 							scopeError={scopeError}
 						/>
@@ -1846,12 +1848,14 @@ function BottomStatsSection({
 	dashboard,
 	learning,
 	scope,
+	minutes = null,
 	scopePending = false,
 	scopeError = null,
 }: {
 	dashboard: HomeDashboardData;
 	learning: LearningFetchState;
 	scope: "all" | "exam";
+	minutes?: number | null;
 	scopePending?: boolean;
 	scopeError?: string | null;
 }) {
@@ -2018,6 +2022,7 @@ function BottomStatsSection({
 						scope={scope}
 						courseId={masteryCourseId}
 						courseTitle={masteryCourseTitle}
+						minutes={minutes}
 						refreshKey={learning.status === "ready" ? learning.snapshot : null}
 					/>
 				)}
