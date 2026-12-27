@@ -157,6 +157,8 @@ export interface LearningSnapshot {
 /** 首页只展示任务和统计，不下载题干、学生作答或完整错题历史。 */
 export type HomeLearningSnapshot = Omit<LearningSnapshot, "questions" | "mistakes"> & {
 	openErrorsByCourse: Record<string, number>;
+	/** 全局统计还含归档记录，不能用可见的在学课程数推断考试统计范围。 */
+	hasArchivedHistory?: boolean;
 };
 
 /** 复习页只读投影：保留所选课程题面与统计/计划，不返回错题历史、解析或思路。 */
@@ -164,7 +166,11 @@ export type ReviewLearningSnapshot = Omit<LearningSnapshot, "mistakes"> & {
 	courseOptions: Pick<LearningCourse, "id" | "title">[];
 };
 
-export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId">;
+export type PlanningQuestion = Pick<PracticeQuestion, "id" | "topicId"> & {
+	/** 纯规则层可直接传完整题目；服务端首页索引不读取这些字段。 */
+	prompt?: string;
+	options?: string[];
+};
 export type PlanningAttempt = Pick<GradedAttempt, "topicId" | "questionId" | "at" | "correct" | "assistance" | "kind">;
 
 export interface LearningCourseInput {

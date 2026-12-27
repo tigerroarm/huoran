@@ -5,6 +5,31 @@ import { runLocalCommand } from "../src/server/learning-service.ts";
 import { homeLearningSnapshot, learningSnapshot } from "../src/server/learning-snapshot.ts";
 import { DAY_MS } from "../src/core/study-stats.ts";
 
+test("只剩一门在学课程时，全局统计仍明确标记归档历史，按课读取时不混入", t => {
+	const store = new LearningLedger(":memory:");
+	t.after(() => store.close());
+	const now = Date.parse("2026-12-27T01:00:00Z");
+	const run = (command: Parameters<typeof runLocalCommand>[1], at = now) =>
+		store.transaction(() => runLocalCommand(store, command, at));
+	const active = run({ action: "import", pack: "calculus" }, now - 12 * DAY_MS).courseId!;
+	const prior = run({ action: "import", pack: "calculus" }, now - 11 * DAY_MS).courseId!;
+	const [q1, q2] = store.questions(prior);
+	for (const [question, at] of [[q1!, now - 9 * DAY_MS], [q2!, now - 8 * DAY_MS], [q1!, now - DAY_MS]] as const) {
+		const sessionId = run({ action: "start", questionId: question.id }, at).sessionId!;
+		run({ action: "answer", sessionId, choice: question.answer }, at);
+	}
+	run({ action: "archive", courseId: prior, archived: true });
+	const global = homeLearningSnapshot(store, { now, timeZone: "Asia/Shanghai" });
+	assert.deepEqual(global.courses.map(c => c.id), [active]);
+	assert.equal(global.stats.masteredWeek, 1);
+	assert.equal(global.hasArchivedHistory, true);
+	assert.equal(JSON.stringify(global).includes(prior), false);
+	const scoped = homeLearningSnapshot(store, { now, timeZone: "Asia/Shanghai", courseId: active });
+	assert.equal(scoped.hasArchivedHistory, undefined);
+	assert.equal(scoped.stats.masteredWeek, 0);
+	assert.equal(scoped.stats.delayedTotal, 0);
+});
+
 test("首页索引与完整档案共用统计口径，并且不读取题目、思路或历次解析", t => {
 	const store = new LearningLedger(":memory:");
 	t.after(() => store.close());

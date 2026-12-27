@@ -55,6 +55,7 @@ export interface ExamAgendaInput {
 	attempts: PlanningAttempt[];
 	questionViews?: PlanLearningInput["questionViews"];
 	fullyPausedTopicIds?: PlanLearningInput["fullyPausedTopicIds"];
+	questionKeys?: PlanLearningInput["questionKeys"];
 	now: number;
 	timeZone?: string;
 	/** 只缩短今天的临时预算；未来日期仍按课程日常时长。 */
@@ -215,6 +216,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			attempts,
 			questionViews: input.questionViews,
 			fullyPausedTopicIds: input.fullyPausedTopicIds,
+			questionKeys: input.questionKeys,
 			minutes: todayMinutes,
 			now: input.now,
 			date: today,
@@ -295,6 +297,7 @@ export function planExamAgenda(input: ExamAgendaInput, policy: LearningPolicy = 
 			topics: eligible,
 			questions,
 			attempts,
+			questionKeys: input.questionKeys,
 			minutes: courseDaily,
 			now: syntheticNow,
 			date,

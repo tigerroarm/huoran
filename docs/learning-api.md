@@ -20,6 +20,24 @@ console.log(today.stats);
 
 复习时用 `await app.getReviewSnapshot({ courseId, minutes: 15 })`，对应 `GET /api/huoran/learning?view=review`。`questions` 只含当前范围内的题面，`courseOptions` 列出全部在学课程的编号和名称，方便直接切课。响应不含答案、解题思路或错题历史。需要回看错题时再用 `getSnapshot`。
 
+## 核对近七天的新增掌握
+
+用同一时区读取首页的 `stats.masteredWeek` 和 `GET /api/huoran/learning/mastery`。下面的示例沿用上文的客户端，按首次掌握时间从新到旧读取。
+
+```ts
+let offset: number | null = 0;
+while (offset !== null) {
+    const page = await app.getWeeklyMastery({ timeZone: "Asia/Shanghai", offset, limit: 10 });
+    console.table(page.items.map(({ topicTitle, independentAt, variantAt, firstMasteredAt, stage }) =>
+        ({ topicTitle, independentAt, variantAt, firstMasteredAt, stage })));
+    offset = page.nextOffset;
+}
+```
+
+`from` 和 `date` 是所选时区下的起止日期，含今天和前六个自然日。`total` 是窗口内首次达到稳定掌握的知识点总数，含已归档课程。传入 `courseId` 时只看这一门在学课程，课程不存在或已归档会返回 404。`offset` 默认 0，`limit` 默认 10，范围 1 到 50。`nextOffset` 为 `null` 时已经读完。收到进度更新或跨过午夜后，从第一页重读。
+
+`independentAt`、`variantAt` 和 `firstMasteredAt` 以毫秒记录首次掌握所依据的独立答对、变式通过和延迟复习通过时间。旧档缺少可靠依据时，前两项可能省略。`stage`、`activeErrors` 和可选的 `dueAt` 描述当前状态。后来答错或重新掌握，都不会让同一个知识点重复计数。接口只读，不返回题号、选项、答案或学生思路。
+
 ## 备考日历
 
 给在学课程设置目标日期后，调用 `await app.getExamAgenda(courseId, { minutes: 15, timeZone: "Asia/Shanghai" })`。对应的只读接口是 `GET /api/huoran/learning/agenda?courseId=…&minutes=15&timeZone=Asia%2FShanghai`。
@@ -68,6 +86,8 @@ await app.setPolicy({
 展开解法前调用 `await app.viewMistake(questionId, "solution")`，展开历史时用 `"history"`。对应的请求为 `{ action: "view-mistake", questionId, section }`。收到 `{ viewed: true }` 后再展示内容。服务端只接受学生实际答错过的题，按历史里能看到的内容区分提示和答案。明确打开成绩单时调用 `await app.getExam(examId, { openReport: true })`。同步进度时省略该选项。未交卷、只读成绩列表或读取错题列表都不会记为看过答案。
 
 查看时间由服务端记录，24 小时内重练同题不计独立作答。锁定之后再看不会改写之前的答案。查看本身不产生作答、分数或活跃天数，也不改变间隔复习日期。首页和备考日历会优先选择可以独立练习的题目。
+
+学习档案版本 7 增加了题目内容索引。同一知识点内，题干和选项内容相同的题共用一份练习依据。选项换序、常见排版变化、换了提示或参考答案都不会产生新的变式。系统保留每道题原来的选项顺序和判分。未提交的练习始终记得自己用过的帮助，其他等价题和模拟考按查看时刻继承 24 小时。首次用新版打开个人课程时，服务会在同一事务内建立索引，重算存在重复题的知识点。旧版程序无法写入升级后的档案，升级前可用备份工具保留副本。
 
 学习进度发生变化时，个人服务通过已有的 `GET /api/events` 连接发送 `learning-changed`。数据只含空对象。收到通知或重新连接时，按当前课程和时间重新读取计划，保留正在作答的题目与草稿。
 

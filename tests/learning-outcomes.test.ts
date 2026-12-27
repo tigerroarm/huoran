@@ -121,7 +121,8 @@ function createLearningDb(dataDir: string, options: {
 			CREATE TABLE sessions(id TEXT PRIMARY KEY, question_id TEXT NOT NULL, body TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
 			CREATE TABLE attempts(id TEXT PRIMARY KEY, topic_id TEXT NOT NULL, question_id TEXT NOT NULL, at INTEGER NOT NULL, mastered INTEGER NOT NULL, body TEXT NOT NULL);
 		`);
-		const pausedTable = version === 6 ? (options.pausedTable ?? "real") : "missing";
+		if (version >= 7) db.exec("CREATE TABLE question_evidence(question_id TEXT PRIMARY KEY, topic_id TEXT, digest TEXT);");
+		const pausedTable = version >= 6 ? (options.pausedTable ?? "real") : "missing";
 		if (pausedTable === "missing-columns") {
 			db.exec("CREATE TABLE paused_questions(question_id TEXT PRIMARY KEY);");
 		} else if (pausedTable === "wrong-types") {
@@ -369,13 +370,13 @@ describe("学习效果指标口径", () => {
 
 		const future = tempDir();
 		createLearningDb(future, {
-			version: 7,
+			version: 8,
 			attempts: [{ id: "future1", topicId: "topic-future", at: INSIDE_DEC27, mastered: true }],
 		});
 		createChatsDir(future);
 		const futureReport = okJson(["--data", future, "--time-zone", TZ, "--as-of", AS_OF]);
 		assert.equal(futureReport.sources.learning.status, "unsupported-version");
-		assert.equal(futureReport.sources.learning.schemaVersion, 7);
+		assert.equal(futureReport.sources.learning.schemaVersion, 8);
 		assert.equal(futureReport.metrics.firstMasteriesLast7Days.count, null);
 		assert.equal(futureReport.metrics.delayedReview.allTime.total, null);
 		assert.equal(futureReport.metrics.d7Return.flag, null);
@@ -544,7 +545,7 @@ describe("v6 暂停题排除与真实 schema 兼容", () => {
 		assert.equal(paused.metrics.d7Return.flag, true);
 	});
 
-	it("v6 缺暂停表、坏表或坏行都失败关闭而不是误报；未知 v7 仍拒绝", () => {
+	it("v6 缺暂停表、坏表或坏行都失败关闭而不是误报；未知 v8 仍拒绝", () => {
 		for (const [pausedTable, issueCode] of [
 			["missing", "missing_paused_questions_table"],
 			["missing-columns", "invalid_paused_questions_table"],
@@ -571,6 +572,99 @@ describe("v6 暂停题排除与真实 schema 兼容", () => {
 			assert.equal(report.metrics.d7Return.status, "incomplete");
 			assert.equal(report.metrics.costPerNewMastery.amount, null);
 		}
+	});
+});
+
+describe("v7 question_evidence 与暂停题兼容", () => {
+	it("v7 档案可读，question_evidence 不改变暂停排除与 v6 指标口径", () => {
+		const attempts: AttemptFixture[] = [
+			{ id: "p-first", topicId: "paused-topic", questionId: "q_paused", at: FIRST_ACTIVE, correct: false, kind: "practice" },
+			{ id: "p-return", topicId: "paused-topic", questionId: "q_paused", at: TARGET_RETURN, mastered: true, correct: true, kind: "review" },
+			{ id: "e-master", topicId: "enabled-topic", questionId: "q_enabled", at: INSIDE_DEC27, mastered: true, correct: true, kind: "review" },
+		];
+		const makeData = (version: 6 | 7) => {
+			const data = tempDir();
+			const file = createLearningDb(data, {
+				version,
+				pausedQuestions: [{ questionId: "q_paused", pausedAt: INSIDE_DEC27 }],
+				attempts,
+			});
+			if (version === 7) {
+				const db = new DatabaseSync(file);
+				db.prepare("INSERT INTO question_evidence(question_id,topic_id,digest) VALUES (?,?,?)")
+					.run("q_enabled", "enabled-topic", "a".repeat(64));
+				db.close();
+			}
+			writeChat(data, "cost", {
+				turns: [{ id: "turn-cost", messageId: "m", at: "2026-12-27T00:10:00.000Z", model: PRICED_MODEL, steps: [pricedStep()] }],
+			});
+			return okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+		};
+		const v6 = makeData(6);
+		const v7 = makeData(7);
+		assert.equal(v7.sources.learning.status, "ok");
+		assert.equal(v7.sources.learning.schemaVersion, 7);
+		assert.equal(v7.sources.learning.pausedQuestions, 1);
+		assert.equal(v7.sources.learning.pausedExcludedAttempts, 2);
+		assert.equal(v7.sources.learning.usableAttempts, 1);
+		assert.equal(v7.metrics.firstMasteriesLast7Days.count, 1);
+		assert.equal(v7.metrics.delayedReview.allTime.total, 1);
+		assert.equal(v7.metrics.d7Return.flag, true);
+		assert.equal(v7.metrics.costPerNewMastery.amount, 1);
+		const { schemaVersion: v6Version, ...v6Learning } = v6.sources.learning;
+		const { schemaVersion: v7Version, ...v7Learning } = v7.sources.learning;
+		assert.equal(v6Version, 6);
+		assert.equal(v7Version, 7);
+		assert.deepEqual(v7Learning, v6Learning, "v7 仅新增内部索引，不改变旧版学习来源聚合口径");
+		assert.deepEqual(v7.metrics, v6.metrics, "v7 与 v6 指标口径保持完全一致");
+	});
+
+	it("v7 缺暂停表、坏表或坏行仍失败关闭；未知 v8 拒绝且数据目录不变", () => {
+		for (const [pausedTable, issueCode] of [
+			["missing", "missing_paused_questions_table"],
+			["missing-columns", "invalid_paused_questions_table"],
+			["wrong-types", "invalid_paused_questions_table"],
+			["bad-row", "invalid_paused_questions_rows"],
+		] as const) {
+			const data = tempDir();
+			createLearningDb(data, {
+				version: 7,
+				pausedTable,
+				attempts: [
+					{ id: "m1", topicId: "topic-m", questionId: "q_m", at: INSIDE_DEC27, mastered: true },
+					{ id: "r1", topicId: "topic-m", questionId: "q_m", at: TARGET_RETURN, mastered: true },
+				],
+			});
+			createChatsDir(data);
+			const before = treeSnapshot(data);
+			const report = okJson(["--data", data, "--time-zone", TZ, "--as-of", AS_OF]);
+			assert.equal(report.sources.learning.status, "corrupt", pausedTable);
+			assert.equal(report.sources.learning.schemaVersion, 7);
+			assert.ok(report.sources.learning.issueCodes.includes(issueCode), `${pausedTable}: ${report.sources.learning.issueCodes}`);
+			assert.equal(report.metrics.firstMasteriesLast7Days.count, null);
+			assert.equal(report.metrics.delayedReview.allTime.total, null);
+			assert.equal(report.metrics.d7Return.flag, null);
+			assert.equal(report.metrics.d7Return.status, "incomplete");
+			assert.equal(report.metrics.costPerNewMastery.amount, null);
+			assert.deepEqual(treeSnapshot(data), before, "失败关闭不得改写数据");
+		}
+
+		const future = tempDir();
+		const futureFile = createLearningDb(future, {
+			version: 8,
+			attempts: [{ id: "future-v8", topicId: "topic-future", at: INSIDE_DEC27, mastered: true }],
+		});
+		createChatsDir(future);
+		const beforeBytes = fs.readFileSync(futureFile);
+		const beforeTree = treeSnapshot(future);
+		const futureReport = okJson(["--data", future, "--time-zone", TZ, "--as-of", AS_OF]);
+		assert.equal(futureReport.sources.learning.status, "unsupported-version");
+		assert.equal(futureReport.sources.learning.schemaVersion, 8);
+		assert.equal(futureReport.metrics.firstMasteriesLast7Days.count, null);
+		assert.equal(futureReport.metrics.delayedReview.allTime.total, null);
+		assert.equal(futureReport.metrics.costPerNewMastery.amount, null);
+		assert.deepEqual(fs.readFileSync(futureFile), beforeBytes, "未知未来版本不得改写档案");
+		assert.deepEqual(treeSnapshot(future), beforeTree);
 	});
 });
 

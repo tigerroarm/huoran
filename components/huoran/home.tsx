@@ -54,6 +54,7 @@ import {
 	detectSpeechSupport,
 	examSimulationHref,
 	formatLocalCalendarDate,
+	isScopedExamSnapshotValid,
 	mapSpeechErrorMessage,
 	parseDashboardRefreshPayload,
 	parseHomeLearningSnapshot,
@@ -80,6 +81,14 @@ import {
 	classifyHomeFiles,
 	readUploadedHomeMaterial,
 } from "./home-material-import";
+import {
+	WEEKLY_MASTERY_CRITERIA_TEXT,
+	WEEKLY_MASTERY_PANEL_ID,
+	WEEKLY_MASTERY_ZERO_HELP_ID,
+	WeeklyMasteryExplorer,
+	WeeklyMasteryToggle,
+	WeeklyMasteryZeroHelpToggle,
+} from "./weekly-mastery-explorer";
 import { useHomeComposerDraft } from "./home-composer-draft";
 import { buildMaterialUrl, SUPPORTED_MATERIAL_LABELS } from "./material-types";
 import {
@@ -240,21 +249,23 @@ export function HuoranHome({
 		const seq = ++learningReqSeqRef.current;
 		foregroundInFlightRef.current = true;
 		if (isInitialMount) initialLoadInFlightRef.current = true;
+		const scopedCourseId = courseId?.trim() || null;
 		setPlanRefreshError(null);
 		if (preserveExisting) {
 			setRefreshingMinutes(true);
-			if (courseId) setScopeError(null);
+			if (scopedCourseId) setScopeError(null);
 		} else {
+			examScopeRequestedRef.current = null;
 			setLearning({ status: "loading" });
 			setScopeError(null);
 		}
-		const scopedPreserveMessage = courseId
+		const scopedPreserveMessage = scopedCourseId
 			? "暂时无法读取本课程统计，已保留当前内容。"
 			: "切换时段失败，已保留当前学习计划。";
 		try {
 			const tz = localTimeZoneRef.current ?? detectLocalTimeZone();
 			localTimeZoneRef.current = tz;
-			const res = await fetch(buildLearningApiUrl(tz, minutes, courseId), {
+			const res = await fetch(buildLearningApiUrl(tz, minutes, scopedCourseId), {
 				cache: "no-store",
 				signal: controller.signal,
 			});
@@ -262,7 +273,7 @@ export function HuoranHome({
 			if (!res.ok) {
 				if (preserveExisting) {
 					setPlanRefreshError(scopedPreserveMessage);
-					if (courseId) setScopeError(scopedPreserveMessage);
+					if (scopedCourseId) setScopeError(scopedPreserveMessage);
 				} else {
 					setLearning({ status: "error", message: "暂时无法读取学习计划，请稍后重试。" });
 				}
@@ -273,10 +284,22 @@ export function HuoranHome({
 			const snapshot = parseHomeLearningSnapshot(data);
 			if (!snapshot) {
 				if (preserveExisting) {
-					setPlanRefreshError(courseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
-					if (courseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
+					setPlanRefreshError(scopedCourseId ? "本课程统计数据格式异常，已保留当前内容。" : "切换时段返回格式异常，已保留当前学习计划。");
+					if (scopedCourseId) setScopeError("本课程统计数据格式异常，已保留当前内容。");
 				} else {
 					setLearning({ status: "error", message: "学习计划数据格式异常，请稍后重试。" });
+				}
+				return;
+			}
+			// 按考试课拉取时必须核对返回确实已收窄到目标课程且未混入归档历史，
+			// 防止服务端异常仍返回全局/跨课数据时污染统计或卡在永久加载态。
+			if (scopedCourseId && !isScopedExamSnapshotValid(snapshot, scopedCourseId)) {
+				const message = "本课程统计范围异常，已保留当前内容。";
+				if (preserveExisting) {
+					setPlanRefreshError(message);
+					setScopeError(message);
+				} else {
+					setLearning({ status: "error", message });
 				}
 				return;
 			}
@@ -300,8 +323,8 @@ export function HuoranHome({
 				return;
 			}
 			if (preserveExisting) {
-				setPlanRefreshError(courseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
-				if (courseId) setScopeError("网络异常，未能读取本课程统计。");
+				setPlanRefreshError(scopedCourseId ? "网络异常，未能读取本课程统计。" : "网络异常，未能按所选时长刷新学习计划。");
+				if (scopedCourseId) setScopeError("网络异常，未能读取本课程统计。");
 			} else {
 				setLearning({ status: "error", message: "暂时无法读取学习计划，请检查连接后重试。" });
 			}
@@ -320,8 +343,8 @@ export function HuoranHome({
 	/**
 	 * 收到 learning-changed / 断线重连 / 跨本地日时的安静后台刷新：
 	 * 1. 先请求全局 view=home（不带旧 courseId），避免原考试课程归档或取消考试日期后被旧范围卡住；
-	 * 2. 若最新全局快照存在未过期考试且含其他课程，在同一刷新流程内立刻按新考试课程重新限定后再原子提交，
-	 *    防止其他课程统计污染考试态或陷入重复限定循环；
+	 * 2. 若最新全局快照存在未过期考试且含其他可见课程或隐藏归档历史（hasArchivedHistory），
+	 *    在同一刷新流程内立刻按新考试课程重新限定后再原子提交，防止其他/归档课程统计污染考试态或陷入重复限定循环；
 	 * 3. 背景失败静默保留当前数据，不切 loading、不报切换时段错误，不丢失用户输入与手选时长。
 	 */
 	const refreshHomeInBackground = useCallback(async (): Promise<boolean> => {
@@ -364,9 +387,8 @@ export function HuoranHome({
 				// 范围限定未成功时保留当前已渲染数据，绝不用未限定全局快照污染考试态统计。
 				return false;
 			}
-			const scopedExam = selectActiveExam(scopedSnapshot);
-			if (scopedExam && snapshotNeedsExamScope(scopedSnapshot, scopedExam)) {
-				// 防守：服务端异常仍返回多课快照时拒绝污染当前统计，并记录已尝试范围避免请求循环。
+			if (!isScopedExamSnapshotValid(scopedSnapshot, nextExam.course.id)) {
+				// 防守：服务端异常仍返回含归档历史/多课/跨课快照时拒绝污染当前统计，并记录已尝试范围避免请求循环。
 				examScopeRequestedRef.current = nextExam.course.id;
 				return false;
 			}
@@ -497,7 +519,7 @@ export function HuoranHome({
 		&& view.activeExam !== null
 		&& snapshotNeedsExamScope(learning.snapshot, view.activeExam);
 
-	// 考试态专用：首屏全量快照若含其他课程，按当前考试课程重新拉取，统计与任务都不串课。
+	// 考试态专用：首屏全量快照若含其他可见课程或隐藏归档历史，按当前考试课程重新拉取，统计与任务都不串课。
 	useEffect(() => {
 		if (learning.status !== "ready") return;
 		const activeExam = view.activeExam;
@@ -830,6 +852,7 @@ export function HuoranHome({
 	const firstRunSummaryText = "对话与学习记录保存在当前学习空间；使用云模型时，发送的内容会传给模型服务。";
 
 	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
+	const submitLabel = mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答";
 
 	// 三种首页状态共用的输入反馈区；联网语音同意提示紧贴输入框，未同意前不会开始录音。
 	const composerNotices = (
@@ -1016,8 +1039,8 @@ export function HuoranHome({
 				className="w-full resize-none bg-transparent px-4 py-3 font-ui text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:px-5"
 			/>
 
-			{/* 输入栏底部工具条：手机一行放熟悉图标与可访问名称，主按钮固定在右侧。 */}
-			<div className="flex flex-nowrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
+			{/* 输入栏底部工具条：按工具条自身宽度收敛为图标或完整文字，始终保留 44px 触控目标且不挤压主按钮。 */}
+			<div className="@container flex flex-nowrap items-center justify-between gap-2 px-3 pb-3 pt-1 sm:px-4">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
 					<input
 						ref={fileInputRef}
@@ -1047,7 +1070,7 @@ export function HuoranHome({
 						className="min-h-11 min-w-11 px-2 text-[var(--text-secondary)] sm:min-h-8 sm:min-w-0 sm:px-2.5"
 					>
 						<ImagePlusIcon className="size-4" />
-						<span className="hidden sm:inline">拖图 / 拍照</span>
+						<span className="hidden @xl:inline">拖图 / 拍照</span>
 					</Button>
 					<Button
 						type="button"
@@ -1063,7 +1086,7 @@ export function HuoranHome({
 						{importingMaterialName
 							? <Loader2Icon className="size-4 animate-spin" />
 							: <UploadIcon className="size-4" />}
-						<span className="hidden sm:inline">{importingMaterialName ? "导入中…" : "导入资料"}</span>
+						<span className="hidden @xl:inline">{importingMaterialName ? "导入中…" : "导入资料"}</span>
 					</Button>
 
 					<Button
@@ -1074,7 +1097,7 @@ export function HuoranHome({
 					>
 						<Link href="/materials" data-testid="home-materials-link" aria-label="我的资料" title="我的资料">
 							<FolderOpenIcon className="size-4" />
-							<span className="hidden sm:inline">我的资料</span>
+							<span className="hidden @xl:inline">我的资料</span>
 						</Link>
 					</Button>
 
@@ -1103,7 +1126,7 @@ export function HuoranHome({
 							)}
 						>
 							{listening ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-							<span className="hidden sm:inline">{listening ? "正在听写…" : voiceLabel}</span>
+							<span className="hidden @xl:inline">{listening ? "正在听写…" : voiceLabel}</span>
 						</Button>
 					)}
 				</div>
@@ -1113,15 +1136,15 @@ export function HuoranHome({
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
 					disabled={busy || (!topic.trim() && images.length === 0)}
-					className="ml-auto min-h-11 shrink-0 px-4 sm:min-h-9"
+					aria-label={submitLabel}
+					title={submitLabel}
+					className="ml-auto min-h-11 min-w-11 shrink-0 px-2 sm:min-h-9 @xl:px-4"
 				>
 					{busy ? (
 						<Loader2Icon className="size-4 animate-spin" />
 					) : (
 						<>
-							<span>
-								{mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答"}
-							</span>
+							<span className="hidden @xl:inline">{submitLabel}</span>
 							<ArrowRightIcon className="size-4" />
 						</>
 					)}
@@ -1841,6 +1864,26 @@ function BottomStatsSection({
 	const error = learning.status === "error" || (scope === "exam" && Boolean(scopeError));
 	const errorText = scope === "exam" && scopeError ? scopeError : "暂时无法读取学习统计。";
 
+	// 考试态核对明细必须携带当前唯一考试课程；普通态绝不传 courseId。
+	const hasMasteryCount = stats !== null && stats.masteredWeek > 0;
+	const activeExamCourse = scope === "exam" && hasMasteryCount && learning.status === "ready"
+		? selectActiveExam(learning.snapshot)?.course ?? null
+		: null;
+	const masteryCourseId = scope === "exam" ? activeExamCourse?.id ?? null : null;
+	const masteryCourseTitle = scope === "exam" ? activeExamCourse?.title ?? null : null;
+	const showMasteryExplorer = hasMasteryCount && (scope !== "exam" || masteryCourseId !== null);
+	const showZeroMasteryHelp = stats !== null && stats.masteredWeek === 0;
+	const [masteryOpen, setMasteryOpen] = useState(false);
+	const [zeroHelpOpen, setZeroHelpOpen] = useState(false);
+
+	useEffect(() => {
+		if (!showMasteryExplorer) setMasteryOpen(false);
+	}, [showMasteryExplorer]);
+
+	useEffect(() => {
+		setZeroHelpOpen(false);
+	}, [scope, showZeroMasteryHelp]);
+
 	const metrics = [
 		{
 			key: "corrected",
@@ -1853,7 +1896,7 @@ function BottomStatsSection({
 			key: "masteredWeek",
 			label: "7 天新增掌握",
 			value: stats ? stats.masteredWeek : "—",
-			hint: "近 7 个自然日内首次达到稳定掌握的知识点数。",
+			hint: `近 7 个自然日内首次达到稳定掌握的知识点数：${WEEKLY_MASTERY_CRITERIA_TEXT}`,
 			testId: "home-stat-mastered-week",
 		},
 		{
@@ -1903,38 +1946,81 @@ function BottomStatsSection({
 						<RhythmChart days={dashboard.rhythm.days} />
 					</div>
 					<div className="sm:col-span-7">
-						<dl className="grid grid-cols-2 gap-x-4 gap-y-4">
-							{metrics.map((metric) => (
-								<div key={metric.key}>
-									<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
-										{metric.label}
-									</dt>
-									<dd
-										data-testid={metric.testId}
-										className="lh-tabular mt-1 font-mono text-xl font-semibold text-[var(--text-primary)]"
-									>
-										{metric.value}
-									</dd>
-								</div>
-							))}
-						</dl>
+						<div className="grid grid-cols-2 gap-x-4 gap-y-4">
+							{metrics.map((metric) => {
+								const isMasteredWeek = metric.key === "masteredWeek";
+								const zeroMasteryHelp = isMasteredWeek && showZeroMasteryHelp;
+								return (
+									<div key={metric.key} className="min-w-0">
+										<div className="flex flex-wrap items-end gap-x-2 gap-y-1">
+											<dl className="min-w-0">
+												<dt title={metric.hint} className="font-ui text-xs text-[var(--text-muted)]">
+													{metric.label}
+												</dt>
+												<dd
+													data-testid={metric.testId}
+													className="lh-tabular mt-1 font-mono text-xl font-semibold text-[var(--text-primary)]"
+												>
+													{metric.value}
+												</dd>
+											</dl>
+											{isMasteredWeek && showMasteryExplorer && (
+												<WeeklyMasteryToggle
+													open={masteryOpen}
+													onToggle={() => setMasteryOpen((value) => !value)}
+													controlsId={WEEKLY_MASTERY_PANEL_ID}
+												/>
+											)}
+											{zeroMasteryHelp && (
+												<WeeklyMasteryZeroHelpToggle
+													open={zeroHelpOpen}
+													onToggle={() => setZeroHelpOpen((value) => !value)}
+													controlsId={WEEKLY_MASTERY_ZERO_HELP_ID}
+												/>
+											)}
+										</div>
+									</div>
+								);
+							})}
+						</div>
 
-						<dl className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
-							<div className="flex items-baseline gap-1.5">
+						{showZeroMasteryHelp && (
+							<p
+								id={WEEKLY_MASTERY_ZERO_HELP_ID}
+								hidden={!zeroHelpOpen}
+								className="mt-3 font-ui text-xs text-[var(--text-muted)]"
+							>
+								7 天新增掌握为 0：{WEEKLY_MASTERY_CRITERIA_TEXT}
+							</p>
+						)}
+
+						<div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-hairline)] pt-3 font-ui text-xs text-[var(--text-muted)]">
+							<dl className="flex items-baseline gap-1.5">
 								<dt title="今天首次达到稳定掌握的知识点数。">今日新掌握</dt>
 								<dd data-testid="home-stat-mastered-today" className="lh-tabular font-mono text-[var(--text-primary)]">
 									{stats ? stats.masteredToday : "—"}
 								</dd>
-							</div>
-							<div className="flex items-baseline gap-1.5">
+							</dl>
+							<dl className="flex items-baseline gap-1.5">
 								<dt title="间隔至少 7 天的独立复习中答对的题数 / 已作答的题数。">延迟复习答对</dt>
 								<dd data-testid="home-stat-delayed" className="lh-tabular font-mono text-[var(--text-primary)]">
 									{stats ? `${stats.delayedCorrect} / ${stats.delayedTotal}` : "—"}
 								</dd>
-							</div>
-						</dl>
+							</dl>
+						</div>
 					</div>
 				</div>
+
+				{showMasteryExplorer && (
+					<WeeklyMasteryExplorer
+						open={masteryOpen}
+						panelId={WEEKLY_MASTERY_PANEL_ID}
+						scope={scope}
+						courseId={masteryCourseId}
+						courseTitle={masteryCourseTitle}
+						refreshKey={learning.status === "ready" ? learning.snapshot : null}
+					/>
+				)}
 
 				<p
 					id="home-stats-scope-note"
