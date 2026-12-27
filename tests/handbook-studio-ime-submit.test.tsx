@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import type { HandbookSummary } from "../src/core/index.ts";
 
 (globalThis as Record<string, unknown>).React = React;
 
 type TestWindow = Window & {
 	Event: typeof Event;
+	HTMLInputElement: typeof HTMLInputElement;
 	HTMLTextAreaElement: typeof HTMLTextAreaElement;
 };
 
@@ -19,8 +21,14 @@ async function withMountedStudio(
 		requests: { url: string; method?: string; body: unknown }[];
 		pushed: string[];
 	}) => Promise<void>,
-	createResponse?: () => Response,
+	options?: (() => Response) | {
+		initial?: HandbookSummary[];
+		fetchImpl?: (input: unknown, init?: RequestInit) => Promise<Response>;
+	},
 ) {
+	const createResponse = typeof options === "function" ? options : undefined;
+	const initial = typeof options === "object" ? (options.initial ?? []) : [];
+	const customFetch = typeof options === "object" ? options.fetchImpl : undefined;
 	const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 	Object.defineProperty(dom.document, "oninput", { configurable: true, value: null });
 	const requests: { url: string; method?: string; body: unknown }[] = [];
@@ -40,6 +48,7 @@ async function withMountedStudio(
 		KeyboardEvent: dom.window.KeyboardEvent,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (input: unknown, init?: RequestInit) => {
+			if (customFetch) return customFetch(input, init);
 			const url = String(input);
 			if (url === "/api/huoran/handbooks" && init?.method === "POST") {
 				requests.push({
@@ -81,7 +90,7 @@ async function withMountedStudio(
 		await act(async () => {
 			root.render(
 				<AppRouterContext.Provider value={router}>
-					<HandbookStudio initial={[]} />
+					<HandbookStudio initial={initial} />
 				</AppRouterContext.Provider>,
 			);
 		});
@@ -210,6 +219,151 @@ describe("讲义创建的输入法 Enter 守卫", () => {
 			{ error: "还没有配置可用的文字模型，请先在设置中连接模型后重试。", failure: { code: "model_unconfigured" } },
 			{ status: 503 },
 		));
+	});
+
+	it("初建目录时支持取消、立即中止请求并保留原题与适用读者，不跳转", async () => {
+		const signals: Array<AbortSignal | null | undefined> = [];
+		await withMountedStudio(async ({ document, window, flush, pushed }) => {
+			const input = document.querySelector<HTMLTextAreaElement>("textarea");
+			const audienceInput = document.querySelector<HTMLInputElement>("input");
+			assert.ok(input && audienceInput);
+			await setTextarea(window, input, TOPIC);
+			await act(async () => {
+				const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+				const tracker = Reflect.get(audienceInput, "_valueTracker") as { setValue?: (value: string) => void } | undefined;
+				const prev = audienceInput.value;
+				if (setter) setter.call(audienceInput, "高二");
+				else audienceInput.value = "高二";
+				tracker?.setValue?.(prev);
+				audienceInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+			});
+
+			await clickCreate(document);
+			await flush();
+			assert.equal(signals.length, 1);
+			const cancelBtn = [...document.querySelectorAll("button")].find((item) => /取消生成/.test(item.textContent ?? ""));
+			assert.ok(cancelBtn, "初建目录进行中应提供取消按钮");
+
+			await act(async () => {
+				cancelBtn.click();
+			});
+			await flush();
+			assert.equal(signals[0]?.aborted, true, "点击取消应中止初建目录请求");
+			assert.equal(input.value, TOPIC, "取消后必须保留原题");
+			assert.equal(audienceInput.value, "高二", "取消后必须保留适用读者");
+			assert.deepEqual(pushed, [], "取消后不得跳转");
+			assert.match(document.body.textContent ?? "", /已取消目录生成/);
+		}, {
+			fetchImpl: (_input, init) => {
+				signals.push(init?.signal);
+				return new Promise<Response>((_resolve, reject) => {
+					const signal = init?.signal;
+					const abort = () => reject(new DOMException("Aborted", "AbortError"));
+					if (signal?.aborted) abort();
+					else signal?.addEventListener("abort", abort, { once: true });
+				});
+			},
+		});
+	});
+
+	it("初建目录取消前响应已返回时诚实加入列表，不跳转也不假报未生成", async () => {
+		let resolveCreate: ((response: Response) => void) | null = null;
+		await withMountedStudio(async ({ document, window, flush, pushed }) => {
+			const input = document.querySelector<HTMLTextAreaElement>("textarea");
+			assert.ok(input);
+			await setTextarea(window, input, TOPIC);
+			await clickCreate(document);
+			await flush();
+			const cancelBtn = [...document.querySelectorAll("button")].find((item) => /取消生成/.test(item.textContent ?? ""));
+			assert.ok(cancelBtn);
+			await act(async () => {
+				cancelBtn.click();
+				resolveCreate?.(Response.json({
+					handbook: {
+						id: "hb_race_created",
+						title: "导数的几何意义",
+						topic: TOPIC,
+						status: "outline",
+						outline: [{ title: "第1章", goal: "目标" }],
+						chapters: [],
+						updatedAt: "2026-12-27T00:00:00.000Z",
+					},
+				}));
+			});
+			await flush();
+			assert.deepEqual(pushed, [], "已点击取消时不强制跳转");
+			assert.equal(input.value, TOPIC, "仍保留原题");
+			const text = document.body.textContent ?? "";
+			assert.match(text, /取消前目录已生成/);
+			assert.match(text, /导数的几何意义/);
+		}, {
+			fetchImpl: () => new Promise<Response>((resolve) => {
+				resolveCreate = resolve;
+			}),
+		});
+	});
+
+	it("删除讲义失败时保留原卡片并展示错误，满章但状态为 failed 的讲义不误报已完成", async () => {
+		const failedFull: HandbookSummary = {
+			id: "hb_failed_full",
+			title: "导数讲义（重写失败）",
+			topic: "导数的几何意义",
+			status: "failed",
+			chapterCount: 6,
+			totalChapters: 6,
+			updatedAt: "2026-12-27T00:00:00.000Z",
+		};
+		let deleteAttempt = 0;
+		await withMountedStudio(async ({ document, flush }) => {
+			const initialText = document.body.textContent ?? "";
+			assert.match(initialText, /上次未完成/);
+			assert.match(initialText, /查看并重试/);
+			assert.doesNotMatch(initialText, /01 · 已完成/);
+
+			const deleteTrigger = [...document.querySelectorAll("button")].find((item) => /删除 导数讲义/.test(item.getAttribute("aria-label") ?? ""));
+			assert.ok(deleteTrigger);
+			await act(async () => {
+				deleteTrigger.click();
+			});
+			const confirmDelete = [...document.querySelectorAll("button")].find((item) => /确认删除/.test(item.textContent ?? ""));
+			assert.ok(confirmDelete);
+			await act(async () => {
+				confirmDelete.click();
+			});
+			await flush();
+
+			assert.equal(deleteAttempt, 1);
+			const afterFailText = document.body.textContent ?? "";
+			assert.match(afterFailText, /讲义正在写入，暂不能删除/);
+			assert.match(afterFailText, /导数讲义（重写失败）/, "删除失败时不得误删卡片");
+
+			// 第二次删除成功时才从列表移除
+			const retryTrigger = [...document.querySelectorAll("button")].find((item) => /删除 导数讲义/.test(item.getAttribute("aria-label") ?? ""));
+			assert.ok(retryTrigger);
+			await act(async () => {
+				retryTrigger.click();
+			});
+			const retryConfirm = [...document.querySelectorAll("button")].find((item) => /确认删除/.test(item.textContent ?? ""));
+			assert.ok(retryConfirm);
+			await act(async () => {
+				retryConfirm.click();
+			});
+			await flush();
+			assert.equal(deleteAttempt, 2);
+			assert.doesNotMatch(document.body.textContent ?? "", /导数讲义（重写失败）/);
+		}, {
+			initial: [failedFull],
+			fetchImpl: async (input, init) => {
+				if (String(input) === "/api/huoran/handbooks/hb_failed_full" && init?.method === "DELETE") {
+					deleteAttempt += 1;
+					if (deleteAttempt === 1) {
+						return Response.json({ deleted: false, error: "讲义正在写入，暂不能删除。" }, { status: 409 });
+					}
+					return Response.json({ deleted: true });
+				}
+				return new Response(null, { status: 404 });
+			},
+		});
 	});
 
 });
