@@ -27,6 +27,8 @@ const barItemSchema = Type.Object({
 	])),
 });
 
+const attentionExample = "本实验把固定的四个分数同乘 √d_k，除回 √d_k 后权重不随维度变化。改变 d_k 时只观察未缩放侧的变化。换一组输入则权重可能改变。";
+
 const blockSchema = Type.Object({
 	type: Type.Optional(Type.String({
 		description: "卡片类型：explain、steps、compare、formula、timeline、flashcards、quiz、table、keypoints、note、callout、diagram、bars、explorer。",
@@ -64,13 +66,13 @@ const blockSchema = Type.Object({
 			"explorer 交互图解预设（参数与控件以真实能力为准）：\n" +
 			"- secant-tangent：割线逼近切线/导数瞬时速度；min/max/step/initial/paramLabel 控制 Δt 滑块。\n" +
 			"- flux-induction：磁通量与感应电动势/楞次定律；initial 为时间 t（0..6.28 秒，每格 0.04 秒）。\n" +
-			"- attention-weights：Transformer 缩放点积注意力 softmax 随 d_k 变化；仅 initial 控制 d_k（1..512）。\n" +
+			"- attention-weights：Transformer 缩放点积注意力，仅 initial 控制 d_k（1..512）。" + attentionExample + "\n" +
 			"- quadratic-parabola：二次函数顶点与根；initial 为初始 a（显式 0 保留），默认 a=1、h=0.5、k=-1.5。\n" +
 			"- binary-search：固定有序数组二分查找/不存在的目标；仅 title/caption 展示内容，没有滑块或可拖动边界。\n" +
 			"- ohms-law：欧姆定律：理想直流电源与定值电阻，电阻 R=5/10/20/30/60 Ω，初始 10 Ω，滑块为电压 U 0..12 V，initial 为初始电压（默认 6，显式 0 保留）；只在给定工作范围内近似为通过原点直线、温度等条件不变的欧姆元件上用 I=U/R，不能笼统说金属或电解液满足，R=U/I 是定义式不能当作电压决定电阻，I=0 时不可相除。",
 	})),
 	caption: Type.Optional(Type.String()),
-	paramLabel: Type.Optional(Type.String({ description: "explorer 滑块标签；仅 secant-tangent、flux-induction 使用。" })),
+	paramLabel: Type.Optional(Type.String({ description: "时间间隔滑块标签，仅 secant-tangent 使用。" })),
 	min: Type.Optional(Type.Number({ description: "explorer 滑块最小值；仅 secant-tangent 的 Δt 滑块实际使用。" })),
 	max: Type.Optional(Type.Number({ description: "explorer 滑块最大值；仅 secant-tangent 的 Δt 滑块实际使用。" })),
 	step: Type.Optional(Type.Number({ description: "explorer 滑块步长；仅 secant-tangent 的 Δt 滑块实际使用。" })),
@@ -84,8 +86,8 @@ export const studyUiInputSchema = Type.Object({
 	summary: Type.Optional(Type.String({ description: "完整讲解；即使卡片渲染失败也能读。" })),
 	blocks: Type.Optional(Type.Array(blockSchema)),
 	actions: Type.Optional(Type.Array(Type.Object({
-		label: Type.String(),
-		prompt: Type.String(),
+		label: Type.String({ description: "追问按钮文案，准确概括要发送的消息，题目数量要一致。" }),
+		prompt: Type.String({ description: "学生点击时发送的完整追问。此按钮不能改变实验参数或执行其他操作。" }),
 	}))),
 	sources: Type.Optional(Type.Array(Type.String())),
 });
@@ -153,7 +155,8 @@ const EXPLORER_CONSTRAINTS: Record<StudyUiExplorerPreset, readonly string[]> = {
 	],
 	"attention-weights": [
 		"注意力权重为 softmax(Q·Kᵀ/√d_k)；不缩放时为 softmax(Q·Kᵀ)",
-		"示例将同一组分数乘以 √d_k，缩放后权重保持不变。独立零均值单位方差分量下，点积方差为 d_k。不能用最大权重断定梯度消失",
+		attentionExample,
+		"一般情况下需先说明假设。只有在这里假定各分量独立、零均值、单位方差，才可据此推出点积方差为 d_k。不能用最大权重断定梯度消失",
 		"d_k 范围 1..512；使用固定的 4 个 token 示例分数",
 	],
 	"quadratic-parabola": [
@@ -224,7 +227,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"适用场景：任何概念机制、公式推导、对比辨析、物理过程、算法原理、时间线、知识梳理、检查题。\n" +
 		"不适用场景：一句话就能答完的简单事实、纯闲聊。\n\n" +
 		"图文并茂原则（非常重要）：\n" +
-		"- 讲解先用简短正文给结论，再调用本工具配图与结构化卡片，避免大段纯文字墙。\n" +
+		"- 先看学生允许讲到哪一步。学生只要提示或只解释某一步时直接短答，不用此工具。需要交互实验时按学生指定的初值配置，操作留给他做。\n" +
 		"- 优先至少包含 1 个视觉/交互块：\n" +
 		"  • 讲导数/瞬时速度/平均变化率 → 用 `explorer`（preset: \"secant-tangent\"）\n" +
 		"  • 讲法拉第电磁感应/磁通量/楞次定律 → 用 `explorer`（preset: \"flux-induction\"）\n" +
@@ -234,11 +237,11 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"  • 讲欧姆定律 / 电流与电压、电阻的关系 → 用 `explorer`（preset: \"ohms-law\"，理想直流电源与定值电阻，R=5/10/20/30/60 Ω，初始 10 Ω）\n" +
 		"  • 其他流程、因果链、结构关系、概念地图 → 用 `diagram`（Mermaid graph LR / graph TD / sequenceDiagram）\n" +
 		"  • 数值大小、权重占比、前后对比 → 用 `bars`（横向比例条）\n" +
-		"- 至少写 2 个 blocks，最多 8 个；每个 block 都要有干货内容。\n" +
+		"- 一般写 2 到 8 个 blocks。学生只想试一下时可只用一个 explorer。一次调用完成一份讲解，正文不重复卡片，不能猜测学生屏幕上的状态。\n" +
 		"explorer 预设真实能力（构造参数以此为准，不能虚构操作）：\n" +
 		"- secant-tangent：拖动 Δt（min/max/step/initial/paramLabel 生效），播放/暂停逼近、快照与重置；s(t)=t²，t₀=1，0.05≤Δt≤1.50 秒。\n" +
 		"- flux-induction：拖动时间 t（initial 生效），切换 ω 为 1 或 2、播放或暂停；Φ=cos(ωt)，E=−dΦ/dt。\n" +
-		"- attention-weights：拖动 d_k（仅 initial 生效，1..512），点常见维度、切换是否除以 √d_k；比较 softmax 权重。\n" +
+		"- attention-weights：拖动 d_k（仅 initial 生效，1..512），点常见维度、切换是否除以 √d_k。" + attentionExample + "\n" +
 		"- quadratic-parabola：调 a/h/k 滑块与重置；initial 为初始 a（显式 0 保留），默认 a=1、h=0.5、k=-1.5，a=0 时是常数 y=k。\n" +
 		"- binary-search：固定有序数组 [2,5,8,12,16,23,38,56]，选择目标 56/30、上一步/下一步、重置、预测左/右；没有滑块，不能手动拖动 low/high 边界（min/max/step/initial 不生效）。\n" +
 		"- ohms-law：调电压滑块 0..12 V（步进 1，initial 为初始电压，默认 6，显式 0 保留）、更换定值电阻 5/10/20/30/60 Ω（默认 10 Ω）、先猜再试。\n" +
@@ -247,6 +250,7 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 		"- 生活类比或核心洞见用 `callout`（tone: \"analogy\" | \"warning\" | \"success\" | \"info\"）。\n" +
 		"- 中文像老师当面讲，短句，具体；公式用 $...$ 或 $$...$$；不要输出 HTML、React 或脚本。\n\n" +
 		"参数结构（必须遵守，避免校验失败）：\n" +
+		"- 追问按钮会发送一条消息。只可引用返回的 actions 中实际存在的 label 原文。别把标题、例题或建议当成按钮。\n" +
 		"- `blocks` 直接传对象数组。actions、bars 等嵌套数组、对象保持原结构，别包成 JSON 字符串，避免双重字符串化。\n" +
 		"- 简短示例：\n" +
 		"```json\n" +

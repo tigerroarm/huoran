@@ -112,6 +112,9 @@ describe("study_ui explorer 返回契约", () => {
 		assert.match(description, /不能手动拖动/);
 		assert.match(description, /显式 0 保留/);
 		assert.match(description, /不代表客户端已渲染、学生已操作或已学会/);
+		assert.match(description, /除回 √d_k 后权重不随维度变化/);
+		assert.match(description, /只解释某一步时直接短答/);
+		assert.ok(description.includes("只可引用返回的 actions 中实际存在的 label 原文"));
 		assert.doesNotMatch(description, /卡片已渲染|学生已学会|已掌握/);
 	});
 
@@ -235,6 +238,7 @@ describe("study_ui explorer 返回契约", () => {
 		]);
 		assert.match(explorer[1]!.constraints.join(" "), /变化率为正时，感应磁场沿负法向/);
 		assert.match(explorer[2]!.constraints.join(" "), /不能用最大权重断定梯度消失/);
+		assert.match(explorer[2]!.constraints.join(" "), /除回 √d_k 后权重不随维度变化/);
 		for (const entry of explorer) {
 			assert.ok(entry.operations.length > 0);
 			assert.ok(entry.constraints.length > 0);
