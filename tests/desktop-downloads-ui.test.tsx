@@ -2,7 +2,8 @@
  * 公开下载页与公开课入口回归：
  * - 四状态区分：未发布 / 检查失败 / 文件不完整不渲染假下载或假按钮，available 才展示真实链接与元数据；
  * - 版本、文件大小、可选 SHA-256 可复制及 Windows 未签名提醒；
- * - 服务端页面个人环境先 redirect("/demo") 且不联网，公开站按独立发布模块直引；
+ * - 服务端页面个人环境先 redirect("/demo") 且不联网，公开站经服务端 barrel 获取发布信息；
+ * - 边界：页面函数只从 @/src/server 读取，组件类型只从 @/src/core 导入；
  * - 复用公开 shell 时下载页顶部回到示范课且不指回本页，入口普通锚点不预取；
  * - 隔离不调用个人 API / SSE，复制校验值仅使用本地剪贴板。
  */
@@ -33,7 +34,8 @@ import DesktopDownloadsPage, {
 	dynamic as downloadsPageDynamic,
 	metadata as downloadsPageMetadata,
 } from "../app/demo/downloads/page.tsx";
-import type { DesktopRelease } from "../src/server/desktop-downloads.ts";
+import type { DesktopRelease } from "../src/core/index.ts";
+import { getPublicDesktopRelease } from "../src/server/index.ts";
 
 const PUBLIC_DEMO_THEME_BOOTS: PublicDemoThemeBoots = {
 	light: publicDemoThemeBoot("light"),
@@ -359,23 +361,40 @@ describe("公开下载页客户端隔离与校验值复制", () => {
 });
 
 describe("公开下载页服务端契约与隔离", () => {
-	it("页面为显式访问的动态服务端组件，直引独立发布模块并在个人环境先 redirect(/demo) 不联网", async () => {
+	it("页面为显式访问的动态服务端组件，经服务端 barrel 获取发布信息并在个人环境先 redirect(/demo) 不联网", async () => {
 		assert.equal(downloadsPageDynamic, "force-dynamic");
 		assert.equal(downloadsPageMetadata.title, "下载豁然");
+		assert.equal(typeof getPublicDesktopRelease, "function");
 
 		const pageSource = fs.readFileSync(path.resolve(process.cwd(), "app/demo/downloads/page.tsx"), "utf8");
 		assert.doesNotMatch(pageSource, /^\s*["']use client["']/m);
 		assert.match(pageSource, /export const dynamic = "force-dynamic";/);
 		assert.match(
 			pageSource,
-			/import\s*\{\s*getPublicDesktopRelease,\s*type DesktopAsset,\s*type DesktopRelease\s*\}\s*from\s*["']@\/src\/server\/desktop-downloads["']/,
+			/import\s*\{[^}]*\bgetPublicDesktopRelease\b[^}]*\}\s*from\s*["']@\/src\/server["']/,
 		);
-		assert.doesNotMatch(pageSource, /from\s+["']@\/src\/server["'][^;]*getPublicDesktopRelease/);
+		assert.match(
+			pageSource,
+			/import\s+type\s*\{[^}]*\bDesktopRelease\b[^}]*\}\s*from\s*["']@\/src\/core["']/,
+		);
+		assert.doesNotMatch(pageSource, /@\/src\/server\/desktop-downloads/);
+		assert.doesNotMatch(pageSource, /eslint-disable/);
 		assert.doesNotMatch(pageSource, /\/api\//);
 		assert.doesNotMatch(
 			pageSource,
 			/useRouter|next\/navigation.*push|sidebar|appearance|private-workspace|components\/huoran\/demo-page-chrome/,
 		);
+
+		const componentSource = fs.readFileSync(
+			path.resolve(process.cwd(), "components/huoran/desktop-downloads.tsx"),
+			"utf8",
+		);
+		assert.match(
+			componentSource,
+			/import\s+type\s*\{[^}]*\bDesktopAsset\b[^}]*\bDesktopRelease\b[^}]*\}\s*from\s*["']@\/src\/core["']/,
+		);
+		assert.doesNotMatch(componentSource, /@\/src\/server/);
+		assert.doesNotMatch(componentSource, /eslint-disable/);
 
 		const redirectIndex = pageSource.indexOf("if (!isPublicDemo())");
 		const fetchIndex = pageSource.indexOf("getPublicDesktopRelease()");

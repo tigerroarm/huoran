@@ -1,25 +1,8 @@
 import { expectedAssets, type ExpectedAssets } from "../../lib/desktop-release-assets.ts";
+import type { DesktopAsset, DesktopRelease } from "../core/desktop-downloads.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
-export type DesktopAsset = {
-	name: string;
-	size: number;
-	url: string;
-	sha256?: string;
-};
-
-export type DesktopRelease =
-	| { status: "unpublished" | "unavailable" | "incomplete" }
-	| {
-		status: "available";
-		version: string;
-		downloads: {
-			mac: DesktopAsset;
-			windows: DesktopAsset;
-			appImage: DesktopAsset;
-			deb: DesktopAsset;
-		};
-	};
+export type { DesktopAsset, DesktopRelease } from "../core/desktop-downloads.ts";
 
 const GITHUB_REPOSITORY = "tigerroarm/huoran";
 const LATEST_RELEASE_URL = `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest`;

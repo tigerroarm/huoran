@@ -10,9 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { CopyChecksumButton } from "./desktop-download-copy";
 import { PUBLIC_DEMO_SELF_HOST_URL } from "./public-demo-contract";
-// 下载视图只接收后端发布契约的结构化结果；按产品分工从独立模块直引类型，不经 public 首屏 barrel。
-// eslint-disable-next-line import/no-restricted-paths -- 仅类型导入后端下载契约，运行时只接收页面下传的普通对象
-import type { DesktopAsset, DesktopRelease } from "@/src/server/desktop-downloads";
+import type { DesktopAsset, DesktopRelease } from "@/src/core";
 
 type PlatformKey = "mac" | "windows" | "appImage" | "deb";
 
