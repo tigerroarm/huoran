@@ -539,7 +539,9 @@ export function useQuizEvidenceController(params: {
 					setUngraded(false);
 					conflictQuestionIdRef.current = outcome.attempt.questionId;
 					setConflictQuestionId(outcome.attempt.questionId);
-					setSubmitError("这道题已有不同的提交记录，请到复习页重做原题。");
+					setSubmitError(outcome.attempt.choice !== submittedChoice
+						? "这道题此前已按其他选项提交过，请到复习页重做原题。"
+						: "这次的猜测标记与原记录不同，请到复习页重做原题。");
 					return;
 				}
 				viewedSolutionRef.current = true;
