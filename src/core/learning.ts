@@ -131,6 +131,8 @@ export interface LearningMistake {
 	attempt: GradedAttempt;
 	history: GradedAttempt[];
 	resolvedAt?: number;
+	/** 同知识点可直接练习的另一道题，题面从当前快照 questions 读取。 */
+	practiceQuestionId?: string;
 }
 
 export interface StudyTask {

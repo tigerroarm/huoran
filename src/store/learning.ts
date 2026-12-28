@@ -290,6 +290,15 @@ export class LearningLedger {
 		}
 		return best;
 	}
+	/** 错题本换题时避开看过提示或答案、已锁定但尚未交卷的题。无帮助的草稿可以接着做。 */
+	practiceReservations(): Set<string> {
+		const rows = this.#db.prepare(`SELECT question_id FROM question_views
+			UNION ALL SELECT question_id FROM sessions INDEXED BY one_pending WHERE closed=0
+				AND coalesce(json_extract(body,'$.viewed'), json_extract(body,'$.assistance') IN ('hint','solution'))
+			UNION ALL SELECT json_extract(a.value, '$.questionId') AS question_id
+			FROM exams e, json_each(e.body,'$.answers') a WHERE e.submitted_at IS NULL`).all();
+		return new Set(rows.map(row => String(row.question_id)));
+	}
 	/** 只读排课投影：过滤未来与过期记录，每题仅返回窗口内最强的一条查看证据。 */
 	recentQuestionViews(now: number, windowMs: number): Map<string, QuestionViewEvidence> {
 		const rows = this.#db.prepare(`SELECT question_id, hint_at, solution_at FROM question_views

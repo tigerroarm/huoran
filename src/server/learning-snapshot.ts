@@ -1,4 +1,5 @@
 import { isLearningReviewDue } from "../core/learning.ts";
+import { normalizeLearningPrompt } from "../core/learning-equivalence.ts";
 import { planLearning, planLearningWithFocus } from "../core/learning-strategy.ts";
 import { createDayKeyer, sevenLocalDayKeys } from "../core/study-stats.ts";
 import { planningAssistance } from "./learning-session.ts";
@@ -66,6 +67,32 @@ function collectMistakes<T extends Pick<PlanningAttempt, "questionId" | "topicId
 		errors.set(question.id, { attempt, history, ...(resolvedAt !== undefined && { resolvedAt }) });
 	}
 	return errors;
+}
+
+/** 只在完整错题快照里匹配。先排除所有已接触的题干，再按题库顺序为每个知识点选一题。
+ * 即使旧题被暂停、重排了选项或换了干扰项，相同题干也不作为另一道新题推荐。 */
+function suggestPractice(store: LearningLedger, mistakes: LearningMistake[], questions: PracticeQuestion[],
+	attempts: readonly PlanningAttempt[], activeCourses: Set<string>, topics: LearningTopic[]) {
+	const eligible = new Set(topics.filter(t => activeCourses.has(t.courseId)).map(t => t.id));
+	const targets = new Set(mistakes.filter(m => m.question.pausedAt === undefined && m.resolvedAt === undefined
+		&& eligible.has(m.question.topicId)).map(m => m.question.topicId));
+	if (!targets.size) return;
+	const seen = store.practiceReservations();
+	for (const attempt of attempts) seen.add(attempt.questionId);
+	const seenPrompts = new Set<string>();
+	const promptKey = (q: PracticeQuestion) => q.topicId + "\u0000" + normalizeLearningPrompt(q.prompt);
+	for (const q of questions) {
+		if (targets.has(q.topicId) && seen.has(q.id)) seenPrompts.add(promptKey(q));
+	}
+	const picks = new Map<string, string>();
+	for (const q of questions) {
+		if (!targets.has(q.topicId) || picks.has(q.topicId) || q.pausedAt !== undefined || seen.has(q.id)) continue;
+		if (!seenPrompts.has(promptKey(q))) picks.set(q.topicId, q.id);
+	}
+	for (const m of mistakes) {
+		const id = picks.get(m.question.topicId);
+		if (id && m.question.pausedAt === undefined && m.resolvedAt === undefined) m.practiceQuestionId = id;
+	}
 }
 
 function summary<T extends PlanningAttempt>(store: LearningLedger, options: SnapshotOptions,
@@ -212,6 +239,8 @@ export function learningSnapshot(store: LearningLedger, options: SnapshotOptions
 		const mistake = mistakeMap.get(question.id);
 		if (mistake) mistakes.push({ question, ...mistake });
 	}
+	if (mistakes.length) suggestPractice(store, mistakes, questions, visibleAttempts,
+		new Set(context.courseOptions.map(course => course.id)), context.topics);
 	mistakes.sort((a, b) => Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || b.attempt.at - a.attempt.at);
 	return { ...progress, questions, mistakes };
 }
