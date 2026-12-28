@@ -100,7 +100,7 @@ test("compatible release selection and listing reports work without a local cata
 	assert.equal(compatibleCommunityRelease(plugin!, "0.7.0", 1)?.version, "2.0.0");
 	assert.equal(compatibleCommunityRelease(plugin!, "0.8.0", 1)?.version, "3.0.0");
 	const report = new URL(communityListingReport(plugin!));
-	assert.equal(report.pathname, "/amosblomqvist/learnharness/issues/new");
+	assert.equal(report.pathname, "/tigerroarm/huoran/issues/new");
 	assert.equal(report.searchParams.get("labels"), "community-plugin");
 	assert.match(report.searchParams.get("body")!, /Plugin ID: fixture-plugin\nSource: https:\/\/github.com\/example\/fixture-plugin/);
 	assert.throws(() => parseCommunityFeed({ schemaVersion: 1, plugins: [{ ...listing, repository: "../bad" }] }));

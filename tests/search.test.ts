@@ -11,15 +11,24 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveSearchEngineFor, tavilyProvider, braveProvider, exaProvider, firecrawlProvider, ollamaProvider } from "../src/server/search.ts";
-import { SEARCH_ENGINES, isSearchEngineId, type SearchEngineId } from "../src/core/search.ts";
+import { resolveSearchEngineFor, tavilyProvider, braveProvider, exaProvider, firecrawlProvider, ollamaProvider, duckDuckGoProvider } from "../src/server/search.ts";
+import { FREE_SEARCH_ENGINE, SEARCH_ENGINES, SEARCH_ENGINE_OPTIONS, isSearchEngineId, type KeyedSearchEngineId } from "../src/core/search.ts";
 
 describe("resolveSearchEngineFor (the auto-detect decision)", () => {
-	it("no keys: honestly unavailable, no default", () => {
+	it("no keys: built-in DuckDuckGo keeps search immediately available", () => {
 		const out = resolveSearchEngineFor(undefined, {});
-		assert.ok(!out.available);
-		assert.equal(out.engine, null);
-		assert.match(out.reason, /no search engine configured/i);
+		assert.ok(out.available);
+		assert.equal(out.engine, "duckduckgo");
+		assert.equal(out.key, null);
+		assert.match(out.reason, /duckduckgo \(auto\)/i);
+	});
+
+	it("DuckDuckGo can be chosen explicitly without a key", () => {
+		const out = resolveSearchEngineFor("duckduckgo", {});
+		assert.ok(out.available);
+		assert.equal(out.engine, "duckduckgo");
+		assert.equal(out.key, null);
+		assert.match(out.reason, /chosen/);
 	});
 
 	it("a key alone is enough — no engine choice needed", () => {
@@ -285,11 +294,64 @@ describe("ollamaProvider (hosted search only)", () => {
 	});
 });
 
+describe("duckDuckGoProvider (built-in free search)", () => {
+	const lucky = encodeURIComponent("https://example.com/lucky path");
+	const html = `<html><body><table>
+		<tr><td>1.</td><td><a class="result-link" href="//duckduckgo.com/l/?uddg=${lucky}&amp;rut=abc">Example <b>title</b></a></td></tr>
+		<tr><td></td><td class="result-snippet">  first
+		line  </td></tr>
+		<tr><td>2.</td><td><a class="result-link" href="https://example.org/second">Second result</a></td></tr>
+		<tr><td></td><td class="result-snippet">${"x".repeat(600)}</td></tr>
+		<tr><td>3.</td><td><a class="result-link" href="javascript:alert(1)">Unsafe</a></td></tr>
+		<tr><td></td><td class="result-snippet">must be dropped</td></tr>
+		<tr><td>4.</td><td><a class="result-link" href="https://example.com/lucky%20path">Duplicate</a></td></tr>
+	</table></body></html>`;
+
+	it("calls the fixed Lite endpoint, decodes redirects, and normalizes bounded hits", async () => {
+		let calls = 0;
+		const provider = duckDuckGoProvider(async (input, init) => {
+			calls++;
+			const url = new URL(input);
+			assert.equal(url.origin, "https://lite.duckduckgo.com");
+			assert.equal(url.pathname, "/lite/");
+			assert.equal(url.searchParams.get("q"), "test query");
+			assert.equal(init.method, undefined);
+			assert.equal((init.headers as Record<string, string>).accept, "text/html,application/xhtml+xml");
+			assert.ok(init.signal);
+			return new Response(html, { status: 200 });
+		});
+		assert.deepEqual(await provider.search("test query", 5), [
+			{ title: "Example title", url: "https://example.com/lucky%20path", snippet: "first line" },
+			{ title: "Second result", url: "https://example.org/second", snippet: "x".repeat(500) },
+		]);
+		assert.equal(calls, 1);
+	});
+
+	it("honors the requested count and treats a challenge page as a clear failure", async () => {
+		const limited = duckDuckGoProvider(async () => new Response(html, { status: 200 }));
+		assert.equal((await limited.search("q", 1)).length, 1);
+
+		const challenged = duckDuckGoProvider(async () => new Response(
+			'<html><body><div class="anomaly-modal">Select all squares containing a duck</div></body></html>',
+			{ status: 202 },
+		));
+		await assert.rejects(challenged.search("q", 5), /限制了自动搜索/);
+
+		const failed = duckDuckGoProvider(async () => new Response("rate limited", { status: 429 }));
+		await assert.rejects(failed.search("q", 5), /DuckDuckGo 搜索暂时不可用（429）/);
+	});
+});
+
 describe("five-engine catalog and resolution", () => {
 	it("pins the approved Automatic order independently of table-driven tests", () => {
 		assert.deepEqual(SEARCH_ENGINES.map(({ id }) => id), ["tavily", "brave", "exa", "firecrawl", "ollama"]);
+		assert.deepEqual(
+			SEARCH_ENGINE_OPTIONS.map(({ id }) => id),
+			[FREE_SEARCH_ENGINE.id, "tavily", "brave", "exa", "firecrawl", "ollama"],
+		);
 		assert.equal(isSearchEngineId("chatgpt"), false);
 		assert.equal(isSearchEngineId("deepseek"), false);
+		assert.equal(isSearchEngineId("duckduckgo"), true);
 		for (const value of [null, {}, 1, "", "toString"]) assert.equal(isSearchEngineId(value), false);
 	});
 
@@ -298,14 +360,14 @@ describe("five-engine catalog and resolution", () => {
 			const configured = SEARCH_ENGINES.filter((_, index) => mask & (1 << index));
 			const keys = Object.fromEntries(configured.map(({ id }) => [id, `fake-${id}`]));
 			const result = resolveSearchEngineFor(undefined, keys);
-			assert.equal(result.engine, configured[0]?.id ?? null, `key mask ${mask}`);
-			assert.equal(result.available, configured.length > 0);
+			assert.equal(result.engine, configured[0]?.id ?? "duckduckgo", `key mask ${mask}`);
+			assert.equal(result.available, true);
 		}
 	});
 
 	for (const { id, envVar } of SEARCH_ENGINES) {
 		it(`${id}: an explicit pin wins, but a missing pinned key never falls back`, () => {
-			const keys: Partial<Record<SearchEngineId, string>> = Object.fromEntries(SEARCH_ENGINES.map(({ id }) => [id, `fake-${id}`]));
+			const keys: Partial<Record<KeyedSearchEngineId, string>> = Object.fromEntries(SEARCH_ENGINES.map(({ id }) => [id, `fake-${id}`]));
 			assert.equal(resolveSearchEngineFor(id, keys).engine, id);
 			delete keys[id];
 			const missing = resolveSearchEngineFor(id, keys);

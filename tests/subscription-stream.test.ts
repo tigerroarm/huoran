@@ -76,7 +76,11 @@ for (const p of NATIVE_SUBSCRIPTIONS) test(`${p.providerId}: every SDK transport
 		assert(!result.errorMessage?.includes("private-fixture-provider-detail")); assert(result.errorMessage?.includes("No API-key fallback"));
 		capture.reply(result); capture.finish();
 		const record = JSON.parse(fs.readFileSync(path.join(dir, `researcher-${runId}.json`), "utf8"));
-		assert.deepEqual(record.request.payload, actualBody, "Observe after the selected model is enforced, not the caller replacement");
+		// pi-ai 1.12 exposes Anthropic's beta list on onPayload; the SDK sends it
+		// as an anthropic-beta header rather than in the JSON body.
+		const recordedPayload = structuredClone(record.request.payload) as Record<string, unknown>;
+		delete recordedPayload.betas;
+		assert.deepEqual(recordedPayload, actualBody, "Observe after the selected model is enforced, not the caller replacement");
 		assert.equal(record.request.model.provider, p.logicalId);
 		assert(!JSON.stringify(record).includes("fixture-oauth-only"));
 		assert(!JSON.stringify(record).includes("native-retained"));

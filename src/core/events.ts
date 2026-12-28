@@ -25,6 +25,10 @@ export interface ServerEvents {
 	"sources-changed": Record<string, never>;
 	/** Web subscription state changed. No account or credential data on the bus. */
 	"subscriptions-changed": Record<string, never>;
+	/** Learning progress or course data changed and was committed.
+	 *  Notify-then-fetch: consumers refetch learning snapshots. The payload
+	 *  deliberately carries no ids, titles, question content or learner data. */
+	"learning-changed": Record<string, never>;
 	/** A chat's record changed WITHOUT a turn (the silent dismissal write).
 	 *  Same notify-then-fetch contract as the turn events: open views of
 	 *  the chat refetch and adopt the durable record. */
@@ -56,6 +60,7 @@ export const SERVER_EVENT_TYPES = [
 	"chats-changed",
 	"sources-changed",
 	"subscriptions-changed",
+	"learning-changed",
 	"record-changed",
 	"compaction-changed",
 	"side-chats-changed",

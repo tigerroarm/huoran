@@ -16,6 +16,8 @@ import { lazyApi, lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type ModelRole } from "../../config.ts";
 import { DEFAULT_THINKING_ORDER } from "../core/settings.ts";
+import { CLAUDE_CODE_PROVIDER } from "../core/contracts/claude-code.ts";
+import { classifyModelFailure, MODEL_FAILURE_MESSAGES } from "../core/model-failure.ts";
 import packageMetadata from "../../package.json" with { type: "json" };
 import { capturePreparedBackgroundPayload } from "./background-capture.ts";
 import { chatGPTModel } from "./chatgpt-bridge.ts";
@@ -29,8 +31,8 @@ import { nativeSubscriptionStream } from "./subscription-stream.ts";
 /** App identity is immutable and shared by Models and every native Agent.
  * Agent's default Pi attribution otherwise overrides the Models identity. */
 export const APP_IDENTITY = Object.freeze({
-	userAgent: Object.freeze({ custom: `learnharness/${packageMetadata.version}` }),
-	attribution: Object.freeze({ name: packageMetadata.name, url: packageMetadata.homepage }),
+	userAgent: Object.freeze({ custom: `huoran/${packageMetadata.version}` }),
+	attribution: Object.freeze({ name: "Huoran", url: packageMetadata.homepage }),
 });
 
 /**
@@ -49,6 +51,8 @@ export const APP_IDENTITY = Object.freeze({
 export interface PiEngine {
 	model: Model<Api>;
 	streamFn: StreamFunction;
+	/** 对话记录只展示可公开的错误说明。订阅和本机 CLI 有各自的错误提示。 */
+	chatError?: (error: unknown) => string;
 	/** The initially resolved (config-or-settings, CLAMPED) thinking level.
 	 *  Custom streams re-resolve the original preference per operation. */
 	level?: ThinkingLevel;
@@ -239,6 +243,9 @@ export function piEngineForSpec(spec: ResolvedModelSpec, background: boolean | (
 	return {
 		model,
 		level,
+		...(spec.provider !== "chatgpt" && spec.provider !== CLAUDE_CODE_PROVIDER && !nativeId
+			? { chatError: (error: unknown) => MODEL_FAILURE_MESSAGES[classifyModelFailure(error)] }
+			: {}),
 		// The agent loop forwards state.thinkingLevel as `reasoning` (undefined
 		// = off on pi-ai's scale). Built-ins keep the factory clamp; custom
 		// requests re-resolve thinking against their current metadata below.

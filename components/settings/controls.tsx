@@ -26,7 +26,7 @@ export function SettingsSection({
 	testid?: string;
 }) {
 	return (
-		<section data-testid={testid} className="px-6 py-5">
+		<section data-testid={testid} className="px-4 py-4 md:px-6 md:py-5">
 			<h2 className="text-sm uppercase tracking-widest text-foreground">{title}</h2>
 			{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
 			<div className="mt-4 flex flex-col gap-3">{children}</div>
@@ -70,9 +70,11 @@ export function SettingsRow({
 	 *  control is inert (parent off, no file yet, …). */
 	dimmed?: boolean;
 }) {
+	// 移动端(<md)允许行内控件在窄屏折行，避免 320px/390px 下把左侧标签挤压成竖排；
+	// 桌面端(>=md)保持单行左右对齐，并保留内层标签原有类名以兼容既有渲染断言。
 	return (
-		<div data-testid={testid} className={cn("flex items-center justify-between gap-4 py-1", dimmed && "opacity-40")}>
-			<span className="min-w-0">
+		<div data-testid={testid} className={cn("flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1 md:flex-nowrap", dimmed && "opacity-40")}>
+			<span className="min-w-32 flex-1 break-words md:min-w-0">
 				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
 				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}
 			</span>
@@ -95,7 +97,8 @@ export function SettingsMenuTrigger({
 		{...props}
 		disabled={disabled}
 		className={cn(
-			"flex h-7 items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors",
+			// 保留 h-7 与 px-1.5 等既有紧凑 token；移动端用 min-h-11 保证 44px 触控高度，桌面端 md:min-h-0 还原 28px。
+			"flex h-7 min-h-11 max-w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors md:min-h-0",
 			disabled || unavailable ? "cursor-not-allowed" : "hover:border-muted-foreground/50",
 			className,
 		)}
@@ -113,11 +116,11 @@ export function SettingsSegmentedControl<T extends string>({ label, options, val
 	testidPrefix?: string;
 	onChange: (value: T) => void;
 }) {
-	return <div role="radiogroup" aria-label={label} className="flex rounded-lg border border-border/60 bg-muted/30 p-0.5">
+	return <div role="radiogroup" aria-label={label} className="flex max-w-full flex-wrap rounded-lg border border-border/60 bg-muted/30 p-0.5">
 		{options.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === value}
 			data-testid={testidPrefix ? `${testidPrefix}-${option.value}` : undefined}
 			disabled={disabled} onClick={() => onChange(option.value)}
-			className={cn("h-8 rounded-md px-3 text-sm font-medium transition-colors",
+			className={cn("h-8 min-h-11 rounded-md px-3 text-sm font-medium transition-colors md:min-h-0",
 				option.value === value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
 			{option.label}
 		</button>)}
@@ -149,6 +152,7 @@ export function Toggle({
 	title?: string;
 }) {
 	return (
+		// 移动端外层按钮提供 44×44px 触控命中区，内层轨道保持原有 32×18px 视觉尺寸；桌面端 md 起按钮紧贴轨道尺寸。
 		<button
 			type="button"
 			role="switch"
@@ -159,35 +163,42 @@ export function Toggle({
 			data-testid={`toggle-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
 			onClick={() => onChange(!checked)}
 			className={cn(
-				"relative h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors",
-				// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
-				// track was too loud); off stays the muted track. Theme wave: the on
-				// track is the theme accent (Default's accent IS that gray).
-				checked ? "bg-(--lh-accent)" : "bg-muted",
+				"inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md md:min-h-0 md:min-w-0 md:rounded-full",
 				disabled && "cursor-not-allowed",
 			)}
 		>
-			{discIcon ? (
-				// The icon IS the disc: same size, same slide, same state colors —
-				// only the knob's face changes (the invert affordance).
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 flex size-3 items-center justify-center rounded-full transition-transform",
-						checked ? "translate-x-4 text-foreground" : "translate-x-0.5 text-muted-foreground",
-					)}
-				>
-					{discIcon}
-				</span>
-			) : (
-				<span
-					className={cn(
-						"absolute left-0 top-0.5 size-3 rounded-full transition-transform",
-						// 2px inset from each inner edge, both states (owner round: the on
-						// disc used to touch the pill's right edge).
-						checked ? "translate-x-4 bg-foreground" : "translate-x-0.5 bg-muted-foreground",
-					)}
-				/>
-			)}
+			<span
+				aria-hidden="true"
+				className={cn(
+					"relative block h-4.5 w-8 shrink-0 rounded-full border border-border transition-colors",
+					// Owner (2026-09-20): on is a gray track with a WHITE disc (a full-white
+					// track was too loud); off stays the muted track. Theme wave: the on
+					// track is the theme accent (Default's accent IS that gray).
+					checked ? "bg-(--lh-accent)" : "bg-muted",
+				)}
+			>
+				{discIcon ? (
+					// The icon IS the disc: same size, same slide, same state colors —
+					// only the knob's face changes (the invert affordance).
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 flex size-3 items-center justify-center rounded-full transition-transform",
+							checked ? "translate-x-4 text-foreground" : "translate-x-0.5 text-muted-foreground",
+						)}
+					>
+						{discIcon}
+					</span>
+				) : (
+					<span
+						className={cn(
+							"absolute left-0 top-0.5 size-3 rounded-full transition-transform",
+							// 2px inset from each inner edge, both states (owner round: the on
+							// disc used to touch the pill's right edge).
+							checked ? "translate-x-4 bg-foreground" : "translate-x-0.5 bg-muted-foreground",
+						)}
+					/>
+				)}
+			</span>
 		</button>
 	);
 }
@@ -216,7 +227,7 @@ export function ThinSelect({
 			disabled={disabled}
 			onChange={(e) => onChange(e.target.value)}
 			className={cn(
-				"h-7 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground outline-none",
+				"h-7 min-h-11 max-w-full rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground outline-none md:min-h-0",
 				disabled && "cursor-not-allowed",
 			)}
 		>
@@ -345,7 +356,7 @@ export function CommitInput({
 					e.currentTarget.blur();
 				}
 			}}
-			className="h-7 w-40 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground outline-none placeholder:text-muted-foreground/60"
+			className="h-7 min-h-11 w-40 max-w-full min-w-0 rounded-sm border border-border bg-background px-2 font-ui text-xs text-foreground outline-none placeholder:text-muted-foreground/60 md:min-h-0"
 		/>
 	);
 }

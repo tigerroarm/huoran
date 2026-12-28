@@ -10,7 +10,7 @@ import { TopBar } from "@/components/top-bar";
 import { PluginTopBarActions } from "@/components/plugin-chrome";
 import { usePluginShortcutPage } from "@/components/plugin-shortcuts";
 import { Hint } from "@/components/ui/hint";
-import { useSettingsDialog } from "@/components/settings/settings-dialog";
+import { useSettingsDialog } from "@/components/settings/settings-dialog-context";
 import { Button } from "@/components/ui/button";
 
 export function PluginViewScreen({ pluginId, viewId }: { pluginId: string; viewId: string }) {
@@ -28,7 +28,7 @@ export function PluginViewScreen({ pluginId, viewId }: { pluginId: string; viewI
 	const unavailable = !plugin ? "插件尚未安装。" : !plugin.info.enabled ? "该插件已停用。" : "该插件页面暂不可用。";
 	return <div className="flex h-dvh min-w-0 flex-col">
 		<TopBar>
-			<h1 data-plugin-chrome-title className="min-w-0 truncate font-title text-3xl tracking-tight">{view?.name ?? plugin?.info.manifest?.name ?? "插件"}</h1>
+			<h1 data-plugin-chrome-title className="min-w-0 truncate font-title text-xl leading-tight tracking-tight sm:text-2xl">{view?.name ?? plugin?.info.manifest?.name ?? "插件"}</h1>
 			<div className="min-w-4 flex-1" aria-hidden="true" />
 			<PluginTopBarActions context={{ placement: "top-bar", surface: "plugin-view", pluginId, viewId }} />
 			<Hint label="插件设置" side="bottom">

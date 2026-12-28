@@ -21,6 +21,7 @@
 
 export type KeyAction =
 	| "toggle-dictation"
+	| "open-command-palette"
 	| "open-model-picker"
 	| "cycle-thinking"
 	| "toggle-sidebar"
@@ -61,7 +62,8 @@ export interface KeyActionDef {
 export const KEYBOARD_ACTIONS: readonly KeyActionDef[] = [
 	{ id: "toggle-dictation", label: "Toggle dictation", scope: "global", binding: "mod+d" },
 	{ id: "open-settings", label: "Open settings", scope: "global", binding: "mod+," },
-	{ id: "open-model-picker", label: "Model selector", scope: "global", binding: "mod+k" },
+	{ id: "open-command-palette", label: "Command palette", scope: "global", binding: "mod+k" },
+	{ id: "open-model-picker", label: "Model selector", scope: "global", binding: "mod+shift+m" },
 	{ id: "cycle-thinking", label: "Cycle thinking level", scope: "global", binding: "shift+tab" },
 	{ id: "toggle-sidebar", label: "Toggle sessions sidebar", scope: "global", binding: "mod+b" },
 	{ id: "sessions-search", label: "Search sessions", scope: "global", binding: "mod+shift+f" },
@@ -215,10 +217,6 @@ export function isTypingSurface(e: KeyboardEvent): boolean {
 export const IS_MAC =
 	typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
 
-const MOD_GLYPH = IS_MAC ? "⌘" : "Ctrl+";
-const ALT_GLYPH = IS_MAC ? "⌥" : "Alt+";
-const SHIFT_GLYPH = IS_MAC ? "⇧" : "Shift+";
-
 const KEY_GLYPH: Record<string, string> = {
 	arrowup: "↑",
 	arrowdown: "↓",
@@ -231,15 +229,20 @@ const KEY_GLYPH: Record<string, string> = {
 	" ": "Space",
 };
 
-/** Format a binding for display: "mod+shift+f" → "⌘⇧F". */
-export function formatBinding(binding: string): string {
+/** Format a binding for display: "mod+shift+f" → "⌘⇧F" or "Ctrl+Shift+F".
+ *  The optional platform flag keeps hydration deterministic on servers whose
+ *  OS differs from the browser (for example Linux rendering for a Mac). */
+export function formatBinding(binding: string, mac = IS_MAC): string {
+	const modGlyph = mac ? "⌘" : "Ctrl+";
+	const altGlyph = mac ? "⌥" : "Alt+";
+	const shiftGlyph = mac ? "⇧" : "Shift+";
 	const parts = binding.split("+");
 	const key = parts.pop()!; // last part is always the key
 	const glyphs: string[] = [];
 	for (const part of parts) {
-		if (part === "mod") glyphs.push(MOD_GLYPH);
-		else if (part === "alt") glyphs.push(ALT_GLYPH);
-		else if (part === "shift") glyphs.push(SHIFT_GLYPH);
+		if (part === "mod") glyphs.push(modGlyph);
+		else if (part === "alt") glyphs.push(altGlyph);
+		else if (part === "shift") glyphs.push(shiftGlyph);
 	}
 	const keyGlyph = KEY_GLYPH[key] ?? key.toUpperCase();
 	return glyphs.join("") + keyGlyph;

@@ -51,13 +51,40 @@ class DataHelpersTest(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_mac_standard_root(self):
-        expected = self.base / "Library" / "Application Support" / "LearnHarness" / "data"
+        expected = self.base / "Library" / "Application Support" / "豁然 Huoran" / "data"
         expected.mkdir(parents=True)
         with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
             self.assertEqual(_data.data_root(), expected.resolve())
 
+    def test_legacy_root_fallback(self):
+        legacy = self.base / "Library" / "Application Support" / "LearnHarness" / "data"
+        legacy.mkdir(parents=True)
+        with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(_data.data_root(), legacy.resolve())
+
+    def test_empty_renamed_scaffold_does_not_shadow_legacy_data(self):
+        base = self.base / "Library" / "Application Support"
+        current, legacy = base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"
+        current.mkdir(parents=True)
+        legacy.mkdir(parents=True)
+        (legacy / "settings.json").write_text("{}", encoding="utf-8")
+        with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(_data.data_root(), legacy.resolve())
+        self.assertEqual(list(current.iterdir()), [])
+
+    def test_both_populated_profiles_keep_renamed_and_preserve_legacy(self):
+        base = self.base / "Library" / "Application Support"
+        current, legacy = base / "豁然 Huoran" / "data", base / "LearnHarness" / "data"
+        current.mkdir(parents=True)
+        legacy.mkdir(parents=True)
+        (legacy / "settings.json").write_text('{"fixture":"legacy"}', encoding="utf-8")
+        (current / "settings.json").write_text('{"fixture":"current"}', encoding="utf-8")
+        with patch.object(_data.sys, "platform", "darwin"), patch.object(Path, "home", return_value=self.base):
+            self.assertEqual(_data.data_root(), current.resolve())
+        self.assertEqual((legacy / "settings.json").read_text(encoding="utf-8"), '{"fixture":"legacy"}')
+
     def test_windows_standard_root(self):
-        expected = self.base / "roaming" / "LearnHarness" / "data"
+        expected = self.base / "roaming" / "豁然 Huoran" / "data"
         expected.mkdir(parents=True)
         with patch.object(_data.sys, "platform", "win32"), patch.dict(os.environ, {"APPDATA": str(self.base / "roaming")}):
             self.assertEqual(_data.data_root(), expected.resolve())
@@ -69,11 +96,11 @@ class DataHelpersTest(unittest.TestCase):
 
     def test_linux_xdg_and_fallback(self):
         xdg = self.base / "config"
-        expected = xdg / "LearnHarness" / "data"
+        expected = xdg / "豁然 Huoran" / "data"
         expected.mkdir(parents=True)
         with patch.object(_data.sys, "platform", "linux"), patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
             self.assertEqual(_data.data_root(), expected.resolve())
-        fallback = self.base / ".config" / "LearnHarness" / "data"
+        fallback = self.base / ".config" / "豁然 Huoran" / "data"
         fallback.mkdir(parents=True)
         with patch.object(_data.sys, "platform", "linux"), patch.object(Path, "home", return_value=self.base), patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_data.data_root(), fallback.resolve())

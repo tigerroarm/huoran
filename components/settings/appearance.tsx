@@ -75,6 +75,8 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
  *  one fills in otherwise. Exported for the font menu and tests. */
 export const BUNDLED_READING_FONTS: Readonly<Record<string, string>> = {
 	"JetBrains Mono": "var(--font-jetbrains)",
+	"Source Sans 3": "var(--font-sans3)",
+	"Noto Sans SC": "var(--font-noto-sans-sc)",
 };
 
 /** THE mapping: resolved appearance + active theme → the CSS variables to
@@ -88,7 +90,7 @@ export function appearanceVars(
 	const vars: Record<string, string> = themeVars(effectiveColors(theme, a), theme.mode);
 	if (a.fontFamily !== null) {
 		const bundled = BUNDLED_READING_FONTS[a.fontFamily];
-		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}var(--font-sans3), ui-sans-serif, system-ui, sans-serif`;
+		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}"Geist", var(--font-noto-sans-sc), "PingFang SC", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif`;
 	}
 	// The ONE documented reading-size variable (typography round 4): prose,
 	// inputs, and session titles all read it, so one setProperty moves them.
@@ -96,10 +98,9 @@ export function appearanceVars(
 	// Code surfaces opt in to this token; never change prose or UI shaping.
 	// "normal" permits the font's behavior rather than forcing glyph joining.
 	vars["--lh-code-ligatures"] = a.codeLigatures ? "normal" : "none";
-	// Session names: CMU Serif by default; the toggle swaps the title font
-	// to the prose family — covers chat.tsx + new-session.tsx titles with
-	// zero component edits (they use the .font-title utility).
-	if (!a.sessionNameSerif) vars["--font-title"] = "var(--font-prose)";
+	// Titles follow the current reading family by default. An explicit serif
+	// preference applies the editorial stack and remains reversible.
+	if (a.sessionNameSerif) vars["--font-title"] = "var(--font-editorial)";
 	// The session transcript's maximum width (rem). Absent = Full: the
 	// stylesheet's `none` returns, exactly today's full-width column.
 	if (a.transcriptMaxWidth !== null) vars["--lh-transcript-max"] = `${a.transcriptMaxWidth}rem`;

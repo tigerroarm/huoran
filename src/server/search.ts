@@ -19,9 +19,33 @@
  * tool depends on the PORT only and tests never touch the network.
  */
 
-import { SEARCH_ENGINES, type SearchEngineId, type SearchHit, type SearchProvider, type SearchStatus } from "../core/search.ts";
+import {
+	FREE_SEARCH_ENGINE,
+	SEARCH_ENGINES,
+	isFreeSearchEngine,
+	type KeyedSearchEngineId,
+	type SearchEngineId,
+	type SearchHit,
+	type SearchProvider,
+	type SearchStatus,
+} from "../core/search.ts";
 import { keyValue } from "./keys.ts";
 import { effectiveSettings } from "./stores.ts";
+import { freeSearchProvider } from "./search-fallback.ts";
+
+// 免费搜索的 DuckDuckGo 适配器与无密钥后备链在独立模块中实现/校验；这里
+// 保持既有导出名与付费服务解析策略不变（范围仅免费引擎）。
+export {
+	bingRssProvider,
+	duckDuckGoProvider,
+	freeSearchProvider,
+	normalizePublicResultUrl,
+	searchFallbackEnabled,
+	wikipediaProvider,
+	type FreeSearchOptions,
+	type SearchAdapterOptions,
+	type SearchFetch,
+} from "./search-fallback.ts";
 
 /** The wire-callable shape the adapters close over (tests inject a stub). */
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
@@ -227,15 +251,15 @@ function searchHit(title: unknown, url: unknown, snippet: unknown): SearchHit[] 
 
 /** The engine's key (env-or-file; env wins) — null when the engine is
  *  not keyed, which by owner decision means NOT LIVE. */
-function engineKey(id: SearchEngineId): string | null {
+function engineKey(id: KeyedSearchEngineId): string | null {
 	const envVar = SEARCH_ENGINES.find((e) => e.id === id)?.envVar;
 	const value = envVar ? keyValue(envVar) : undefined;
 	return value ? value : null;
 }
 
 /** Every engine's live key, read fresh (the resolver's input). */
-function engineKeys(): Partial<Record<SearchEngineId, string>> {
-	const keys: Partial<Record<SearchEngineId, string>> = {};
+function engineKeys(): Partial<Record<KeyedSearchEngineId, string>> {
+	const keys: Partial<Record<KeyedSearchEngineId, string>> = {};
 	for (const { id } of SEARCH_ENGINES) {
 		const key = engineKey(id);
 		if (key) keys[id] = key;
@@ -249,9 +273,17 @@ function engineKeys(): Partial<Record<SearchEngineId, string>> {
 export function resolveSearchEngineFor(
 	pinned: SearchEngineId | undefined,
 	/** Per-engine live keys (absent engine = absent property is fine). */
-	keys: Partial<Record<SearchEngineId, string | undefined>>,
+	keys: Partial<Record<KeyedSearchEngineId, string | undefined>>,
 ): SearchStatus & { key: string | null } {
-	const pinnedKey = pinned ? keys[pinned] ?? null : null;
+	if (pinned && isFreeSearchEngine(pinned)) {
+		return {
+			available: true,
+			engine: pinned,
+			reason: `search engine: ${pinned} (chosen)`,
+			key: null,
+		};
+	}
+	const pinnedKey = pinned ? keys[pinned as KeyedSearchEngineId] ?? null : null;
 	if (pinned) {
 		if (!pinnedKey) {
 			return {
@@ -268,9 +300,9 @@ export function resolveSearchEngineFor(
 		if (key) return { available: true, engine: id, reason: `search engine: ${id} (auto)`, key };
 	}
 	return {
-		available: false,
-		engine: null,
-		reason: "no search engine configured — set a Tavily, Brave, Exa, Firecrawl, or Ollama search API key",
+		available: true,
+		engine: FREE_SEARCH_ENGINE.id,
+		reason: `search engine: ${FREE_SEARCH_ENGINE.id} (auto)`,
 		key: null,
 	};
 }
@@ -296,7 +328,9 @@ export function searchAvailable(): boolean {
  *  rotations take effect immediately. */
 export function searchProvider(): SearchProvider | null {
 	const resolved = resolveSearchEngineFor(effectiveSettings().agent.search?.engine, engineKeys());
-	if (!resolved.available || !resolved.key) return null;
+	if (!resolved.available) return null;
+	if (resolved.engine === FREE_SEARCH_ENGINE.id) return freeSearchProvider();
+	if (!resolved.key) return null;
 	switch (resolved.engine) {
 		case "tavily":
 			return tavilyProvider(resolved.key);

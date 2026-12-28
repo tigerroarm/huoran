@@ -44,6 +44,7 @@ import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } fro
 import { pluginQuestionOccurrenceKey, samePluginQuestionOccurrence, type PluginQuestionAnswerState, type PluginQuestionSnapshot, type PluginQuestionOccurrence } from "../src/core/index.ts";
 
 import type { PluginProblemSnapshot, PluginProblemSubmissionState } from "../src/core/index.ts";
+import { markFetchFailure, userFacingErrorMessage } from "./network-failure.ts";
 
 export interface PluginProblemAvailability { problemId: string; status: "available" | "unavailable" }
 export interface PluginProblemDraft { submission: PluginProblemSubmissionState; thinking: string }
@@ -280,6 +281,22 @@ export function visibleQueuedSteers(
 	return queue.filter((s) => !ids.has(s.id));
 }
 
+/** 当前浏览器 IANA 时区；缺失、异常或运行环境不提供 Intl 时省略请求头。 */
+export function requestTimeZone(): string | undefined {
+	if (typeof Intl === "undefined" || typeof Intl.DateTimeFormat !== "function") return undefined;
+	try {
+		const value = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		if (typeof value !== "string") return undefined;
+		const timeZone = value.trim();
+		// 时区名限制为合法的 IANA 标识，避免把空串、控制字符或超长值写进请求头。
+		if (!timeZone || timeZone.length > 80 || /[\u0000-\u001f\u007f]/.test(timeZone)) return undefined;
+		new Intl.DateTimeFormat("en-US", { timeZone });
+		return timeZone;
+	} catch {
+		return undefined;
+	}
+}
+
 export interface SessionModelOptions extends SessionModelDeps {
 	chatId: string;
 	initialMessages: LhMessage[];
@@ -479,6 +496,15 @@ export class SessionModel {
 		this.invalidateCanonicalReads();
 	}
 
+	/** fetch 直接 reject 时打上来源标记；HTTP 响应与解析错误保持真实语义。 */
+	private async fetchRequest(url: string, init?: RequestInit): Promise<Response> {
+		try {
+			return await this.fetch(url, init);
+		} catch (error) {
+			throw markFetchFailure(error, init?.signal);
+		}
+	}
+
 	/** Shared canonical read/adoption seam. A stale or locally canceled read
 	 * returns undefined, never a snapshot callers may adopt independently. */
 	async readRecord(options: SessionRecordReadOptions = {}): Promise<SessionRecordSnapshot | undefined> {
@@ -516,7 +542,7 @@ export class SessionModel {
 	async readStats(signal?: AbortSignal): Promise<SessionStatsSnapshot | undefined> {
 		const ticket = ++this.canonicalIssued;
 		const epoch = this.canonicalEpoch;
-		const response = await this.fetch(`/api/chats/${encodeURIComponent(this.chatId)}?view=stats`, { signal });
+		const response = await this.fetchRequest(`/api/chats/${encodeURIComponent(this.chatId)}?view=stats`, { signal });
 		if (!response.ok) throw new Error("Could not refresh session stats.");
 		const stats = await response.json() as SessionStatsSnapshot;
 		if (signal?.aborted || epoch !== this.canonicalEpoch || ticket < this.canonicalAcknowledged) return undefined;
@@ -586,12 +612,12 @@ export class SessionModel {
 		if (!current || (current.snapshot ? current.snapshot.questionId !== questionId : current.annotation.status !== "unreadable" || (questionId !== undefined && (current.annotation.binding?.questionId ?? current.annotation.identity?.questionId) !== questionId))) return;
 		this.setStatus("submitted");
 		try {
-			const response = await this.fetch(`/api/chats/${encodeURIComponent(this.chatId)}/dismiss`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { type: "dismiss-plugin-question", occurrence, ...(questionId ? { questionId } : {}) } }) });
+			const response = await this.fetchRequest(`/api/chats/${encodeURIComponent(this.chatId)}/dismiss`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { type: "dismiss-plugin-question", occurrence, ...(questionId ? { questionId } : {}) } }) });
 			if (!response.ok) throw new Error("The dismissal failed.");
 			await response.text();
 			this.invalidateCanonicalReads();
 			await this.reconcile();
-		} catch (error) { this.setError((error as Error).message); }
+		} catch (error) { this.setError(userFacingErrorMessage(error, "The dismissal failed.")); }
 		finally { this.setStatus("ready"); }
 	}
 
@@ -602,15 +628,19 @@ export class SessionModel {
 	 *  never an automatic second grading attempt. */
 	async postInputEvent(input: ChatInput, signal?: AbortSignal, onPostPending?: (pending: boolean) => void): Promise<Response> {
 		const body = JSON.stringify({ chatId: this.chatId, input });
+		const timeZone = requestTimeZone();
 		const init: RequestInit = {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: {
+				"Content-Type": "application/json",
+				...(timeZone ? { "X-Huoran-Time-Zone": timeZone } : {}),
+			},
 			body,
 			signal,
 		};
 		const post = async () => {
 			onPostPending?.(true);
-			try { return await this.fetch("/api/chat", init); }
+			try { return await this.fetchRequest("/api/chat", init); }
 			finally { onPostPending?.(false); }
 		};
 		let response = await post();
@@ -811,7 +841,7 @@ export class SessionModel {
 
 	private async fetchView(url: string, signal: AbortSignal | undefined, recoveringDrop: boolean): Promise<Response> {
 		try {
-			const res = await this.fetch(url, { signal });
+			const res = await this.fetchRequest(url, { signal });
 			if (recoveringDrop && !res.ok) throw new Error((await res.text()) || STREAM_DROPPED);
 			return res;
 		} catch (err) {
@@ -893,7 +923,9 @@ export class SessionModel {
 				this.tail = this.tail.filter(m => !this.unconfirmedAnswers.has(m.id));
 				this.unconfirmedAnswers.clear();
 			});
-			this.setError(!allowRecovery && err instanceof StreamReadError ? STREAM_DROPPED : (err as Error).message);
+			this.setError(!allowRecovery && err instanceof StreamReadError
+				? STREAM_DROPPED
+				: userFacingErrorMessage(err, "Could not sync the saved session."));
 			this.setStatus("error");
 		}
 	}
@@ -962,7 +994,7 @@ export class SessionModel {
 				}
 			} catch (err) {
 				if (this.consumeAbort !== controller || controller.signal.aborted) return refused();
-				this.setError((err as Error).message);
+				this.setError(userFacingErrorMessage(err, "Could not sync the saved session."));
 				this.setStatus("error");
 				return refused();
 			}
@@ -1078,7 +1110,7 @@ export class SessionModel {
 					for (const id of ids) this.unconfirmedAnswers.delete(id);
 				});
 			}
-			this.setError((err as Error).message);
+			this.setError(userFacingErrorMessage(err, "An error occurred."));
 			this.setStatus("error");
 			if (imageBearing && !accepted && this.latestRequest === controller) {
 				// Refusal and lost acknowledgment both reconcile read-only. Canonical
@@ -1118,7 +1150,7 @@ export class SessionModel {
 			this.onChange?.();
 		};
 		try {
-			const res = await this.fetch(`/api/chats/${this.chatId}/steer`, {
+			const res = await this.fetchRequest(`/api/chats/${this.chatId}/steer`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ input: { type: "steer", id, text: t, ...(images?.length ? { images } : {}) } }),
@@ -1133,7 +1165,7 @@ export class SessionModel {
 			this.setError((await res.text()) || `The steer failed (${res.status}).`);
 		} catch (err) {
 			dropSteer(); settleDelivery();
-			this.setError((err as Error).message);
+			this.setError(userFacingErrorMessage(err, "The steer failed."));
 		}
 		return false;
 	}
@@ -1161,7 +1193,7 @@ export class SessionModel {
 			this.tail = [...this.tail, { ...newAnswerResult(toolCallId, tool, answer), id: localId() }];
 		});
 		try {
-			const res = await this.fetch(`/api/chats/${this.chatId}/dismiss`, {
+			const res = await this.fetchRequest(`/api/chats/${this.chatId}/dismiss`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ input: { type: "dismiss", toolCallId, answer } }),
@@ -1169,7 +1201,7 @@ export class SessionModel {
 			if (!res.ok) throw new Error(`The dismissal failed (${res.status}).`);
 			this.invalidateCanonicalReads();
 		} catch (err) {
-			this.setError((err as Error).message);
+			this.setError(userFacingErrorMessage(err, "The dismissal failed."));
 		}
 	}
 
@@ -1184,7 +1216,7 @@ export class SessionModel {
 			this.tail = [...this.tail, { ...newProblemDismissedMarker(problemCallId), id: localId() }];
 		});
 		try {
-			const res = await this.fetch(`/api/chats/${this.chatId}/dismiss`, {
+			const res = await this.fetchRequest(`/api/chats/${this.chatId}/dismiss`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ input: { type: "dismiss-problem", problemCallId } }),
@@ -1192,7 +1224,7 @@ export class SessionModel {
 			if (!res.ok) throw new Error(`The dismissal failed (${res.status}).`);
 			this.invalidateCanonicalReads();
 		} catch (err) {
-			this.setError((err as Error).message);
+			this.setError(userFacingErrorMessage(err, "The dismissal failed."));
 		}
 	}
 

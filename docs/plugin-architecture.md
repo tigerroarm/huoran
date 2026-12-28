@@ -98,7 +98,7 @@ installation, root-manifest fallback or automatic community updater. Build clean
 never reach sibling data or follow symlinked/misplaced data inside build output.
 
 The website repository owns the public community catalog and its pinned release metadata.
-Browse reads `https://learnharness.ai/community-plugins.json` (schema version 1);
+Browse reads `https://huoran.vercel.app/community-plugins.json` (schema version 1);
 there is no app-side listing seed. The app's parser and Core ID list define the
 consumer contract: `tsx scripts/sync-community-catalog.ts [--check] <website-checkout>`
 validates the feed in place and generates the website's `plugins/catalog-contract.js`.

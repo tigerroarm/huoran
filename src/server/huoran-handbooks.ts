@@ -6,34 +6,117 @@
  * - 弱模型只负责一章，上下文短，跑偏了也只坏一章；
  * - 前端能显示真实进度，而不是一个转圈。
  *
- * 模型不可用或输出不合格时，落“讲义骨架”而不是报错。骨架明确标注
- * 哪些地方还需要补，学生至少能拿到结构和自测题。
+ * 模型未配置、被取消、超时或输出不合格都按真实失败落盘并保留已完成章节；
+ * 只有历史数据里已经存在的 offline template 章节保持可读、可导出。
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config.ts";
-import { piEngineForSpec } from "../agent/models.ts";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { classifyModelFailure, MODEL_FAILURE_MESSAGES } from "../core/model-failure.ts";
 import {
 	HANDBOOK_VERSION,
-	handbookBlockId,
 	handbookId,
 	handbookSummary,
 	normalizeHandbookBlocks,
 	normalizeOutline,
-	type HandbookBlock,
 	type HandbookChapter,
+	type HandbookFailure,
+	type HandbookFailureCode,
 	type HandbookRecord,
 	type HandbookSummary,
 } from "../core/handbook.ts";
 import { learnerMemoryContext, type LearnerMemory } from "../core/learner-memory.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
-import { readLearnerMemory } from "./huoran-memory.ts";
+import { activeLearningContext } from "./huoran-memory.ts";
+import type { LessonUsageOperation } from "./lesson-usage.ts";
 import { effectiveSettings } from "./stores.ts";
+import { LessonModelError, requestLessonText } from "./lesson-model.ts";
 
 const DIR = path.join(PATHS.data, "huoran", "handbooks");
-const CHAPTERS_IN_FLIGHT = new Set<string>();
+// Next 可能把同一份服务打入多个入口。整本讲义共用一个写入锁，防止重写和续写相互覆盖。
+const LOCKS_KEY = Symbol.for("huoran.handbook.chapter-locks.v1");
+const shared = globalThis as typeof globalThis & { [LOCKS_KEY]?: Set<string> };
+const CHAPTERS_IN_FLIGHT = (shared[LOCKS_KEY] ??= new Set<string>());
+
+export const HANDBOOK_GENERATION_LIMITS = Object.freeze({
+	timeoutMs: 90_000,
+	maxOutputChars: 64_000,
+	maxTokens: 8192,
+});
+
+export interface HandbookGenerationOptions {
+	signal?: AbortSignal;
+	timeoutMs?: number;
+}
+
+const FAILURE_MESSAGES: Record<HandbookFailureCode, string> = {
+	model_unconfigured: "还没有配置可用的文字模型，请先在设置中连接模型后重试。",
+	model_unavailable: MODEL_FAILURE_MESSAGES.model_unavailable,
+	cancelled: "已取消本次生成，已完成的章节仍然保留。",
+	timeout: "模型响应超时，已完成的章节仍然保留，请重试。",
+	auth: MODEL_FAILURE_MESSAGES.auth,
+	quota: MODEL_FAILURE_MESSAGES.quota,
+	rate_limit: MODEL_FAILURE_MESSAGES.rate_limit,
+	network: MODEL_FAILURE_MESSAGES.network,
+	stream_error: "模型流式响应中断或报错，请重试。",
+	too_large: "模型返回的内容过长，已停止生成，请重试。",
+	invalid_output: "模型返回的内容格式不完整或无法解析，请重试。",
+	provider_error: MODEL_FAILURE_MESSAGES.provider_error,
+};
+
+const FAILURE_RETRYABLE: Record<HandbookFailureCode, boolean> = {
+	model_unconfigured: false,
+	model_unavailable: false,
+	cancelled: true,
+	timeout: true,
+	auth: false,
+	quota: false,
+	rate_limit: true,
+	network: true,
+	stream_error: true,
+	too_large: true,
+	invalid_output: true,
+	provider_error: true,
+};
+
+export function handbookFailureHttpStatus(code: HandbookFailureCode): number {
+	if (code === "model_unconfigured") return 503;
+	if (code === "cancelled") return 499;
+	return 502;
+}
+
+export class HandbookGenerationError extends Error {
+	readonly failure: HandbookFailure;
+
+	constructor(code: HandbookFailureCode, stage: HandbookFailure["stage"], message?: string) {
+		const failure: HandbookFailure = {
+			code,
+			stage,
+			message: message ?? FAILURE_MESSAGES[code],
+			retryable: FAILURE_RETRYABLE[code],
+			at: new Date().toISOString(),
+		};
+		super(failure.message);
+		this.name = "HandbookGenerationError";
+		this.failure = failure;
+	}
+}
+
+function normalizeGenerationOptions(input?: AbortSignal | HandbookGenerationOptions): HandbookGenerationOptions {
+	if (!input) return {};
+	if (typeof (input as AbortSignal).aborted === "boolean" && typeof (input as AbortSignal).addEventListener === "function") {
+		return { signal: input as AbortSignal };
+	}
+	return input as HandbookGenerationOptions;
+}
+
+function timeoutFor(options: HandbookGenerationOptions): number {
+	const value = options.timeoutMs;
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: HANDBOOK_GENERATION_LIMITS.timeoutMs;
+}
 
 function ensureDir(): void {
 	fs.mkdirSync(DIR, { recursive: true });
@@ -91,28 +174,38 @@ interface Completion {
 	model: string;
 }
 
-async function completeText(system: string, user: string): Promise<Completion | null> {
-	const effective = effectiveSettings();
-	const strong = effective.models.strong;
-	if (!strong) return null;
-	const spec = { provider: strong.provider, id: strong.id, thinkingLevel: strong.thinkingLevel };
+// ─── 失败识别：只看结构化 status/code 与受控关键词，不持久化原始上游文案 ─────
+
+function classifyGenerationError(error: unknown, stage: HandbookFailure["stage"]): HandbookGenerationError {
+	if (error instanceof HandbookGenerationError) return error;
+	const code = error instanceof LessonModelError ? error.code : classifyModelFailure(error);
+	return new HandbookGenerationError(code, stage);
+}
+
+async function completeText(
+	system: string,
+	user: string,
+	operation: LessonUsageOperation,
+	stage: HandbookFailure["stage"],
+	options: HandbookGenerationOptions,
+): Promise<Completion> {
+	const strong = effectiveSettings().models.strong;
+	if (!strong) throw new HandbookGenerationError("model_unconfigured", stage);
+	const timeoutMs = timeoutFor(options);
+	const timeout = AbortSignal.timeout(timeoutMs);
+	const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 	try {
-		const engine = piEngineForSpec(spec, true);
-		const stream = engine.streamFn(
-			engine.model,
-			normalizeContext({ systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }),
-			// OpenCode Go 拒绝没有会话标识的请求。讲义生成不挂在某一堂课上，但仍要带上这个标识。
-			{ sessionId: `handbook_${crypto.randomUUID()}` },
-		);
-		let text = "";
-		for await (const event of stream) {
-			if (event.type === "text_delta") text += event.delta;
-			else if (event.type === "error") return null;
-		}
-		const trimmed = text.trim();
-		return trimmed ? { text: trimmed, model: `${spec.provider}:${spec.id}` } : null;
-	} catch {
-		return null;
+		const text = (await requestLessonText({
+			spec: strong, system, data: user, operation, signal, timeoutMs,
+			maxChars: HANDBOOK_GENERATION_LIMITS.maxOutputChars,
+			maxTokens: HANDBOOK_GENERATION_LIMITS.maxTokens,
+		})).trim();
+		if (!text) throw new HandbookGenerationError("invalid_output", stage);
+		return { text, model: strong.provider + ":" + strong.id };
+	} catch (error) {
+		if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", stage);
+		if (timeout.aborted) throw new HandbookGenerationError("timeout", stage);
+		throw classifyGenerationError(error, stage);
 	}
 }
 
@@ -152,7 +245,7 @@ const CHAPTER_SYSTEM = `你是一位中国的一线老师，正在写讲义中�
 
 写作规则：
 - 先说人话结论，再拆步骤；每一步都回答“为什么可以这样”。
-- 例子用中国学生熟悉的情境和题型，不用英文人名、美元、棒球。
+- 例子用贴近用户所在地区和日常经验的情境与题型，不硬套陌生文化背景。
 - 公式用 LaTeX：行内 $...$，独立 $$...$$。
 - 不写空话，不写“综上所述”，不重复章标题。
 - 讲完一个难点，立刻给一个很小的检查题。
@@ -166,208 +259,36 @@ const CHAPTER_SYSTEM = `你是一位中国的一线老师，正在写讲义中�
 {"type":"figure","title":"结构图","items":["第一步","第二步","第三步"]}
 ]}`;
 
-function fallbackOutline(topic: string): Array<{ title: string; goal: string }> {
-	return [
-		{ title: "先把问题说清楚", goal: `分清「${topic}」里哪些是会考的定义，哪些只是背景。` },
-		{ title: "核心原理是怎么来的", goal: "能用自己的话复述关键原理，不靠背结论。" },
-		{ title: "典型题的第一步", goal: "看到题先判断类型，知道第一步该写什么。" },
-		{ title: "最容易错的地方", goal: "识别三个高频错误，并能说出错在哪。" },
-		{ title: "十分钟自测", goal: "用五道小题检查自己是不是真的会了。" },
-	];
-}
-
-function scaffoldChapter(topic: string, title: string, goal: string, index: number): HandbookBlock[] {
-	const intro: HandbookBlock = {
-		id: handbookBlockId(),
-		type: "section",
-		title: "这一章怎么读",
-		body: `先把最容易混淆的地方分开：**它是什么**、**为什么成立**、**题目里怎么用**。读的时候手边放一张纸，每读完一小节，合上书用自己的话写一句。`,
-	};
-	const callout: HandbookBlock = {
-		id: handbookBlockId(),
-		type: "callout",
-		title: "这一章先记住",
-		tone: "note",
-		body: `不要一上来套公式。先判断题目在问「${title}」的哪一层：概念、推导，还是应用。层判断错了，后面算得再快也没用。`,
-	};
-	const quiz: HandbookBlock = {
-		id: handbookBlockId(),
-		type: "quiz",
-		question: `下面哪种做法最像在真正理解「${topic}」，而不是背答案？`,
-		options: [
-			{ label: "A", text: "把课本上的结论原样抄三遍" },
-			{ label: "B", text: "换一个数字，自己重推一遍并解释每一步" },
-			{ label: "C", text: "只看例题的最终答案" },
-		],
-		answer: "B",
-		explanation: "能换条件重推、还能解释为什么，说明你握住的是关系，不是句子。",
-	};
-	const cards: HandbookBlock = {
-		id: handbookBlockId(),
-		type: "flashcards",
-		title: "随手记",
-		cards: [
-			{ front: "先问什么", back: "这道题在考哪一层：概念、推导还是应用？" },
-			{ front: "最容易错", back: "条件没看全就开始套公式。" },
-			{ front: "怎么算真会", back: "不看笔记，能把这个例子讲给同学听。" },
-		],
-	};
-	if (index === 0) {
-		return [
-			intro,
-			{
-				id: handbookBlockId(),
-				type: "section",
-				title: "先分清三层",
-				body: "同一句结论，在三个地方出现，意思并不一样：定义回答“它是什么”，推导回答“为什么可以这样”，应用回答“题目里什么时候用”。三层混在一起，就会出现“每个字都认识，连起来不会”。",
-				items: [
-					`用自己的话写下「${topic}」的一句话定义，不许抄书。`,
-					"找一个最小例子，把定义里的每个条件都对上。",
-					"换掉一个条件，看结论还成不成立；不成立的地方就是易错点。",
-				],
-			},
-			callout,
-			quiz,
-			cards,
-		];
-	}
-	if (index === 1) {
-		return [
-			intro,
-			{
-				id: handbookBlockId(),
-				type: "figure",
-				title: "原理通常这样长出来",
-				items: ["观察一个具体例子", "猜一个规律", "换条件验证", "写成能复用的结论"],
-				body: "不要直接背最后一步。回到第一个例子，看它是从哪个量开始变的、哪一步做了近似或等价变形。",
-			},
-			{
-				id: handbookBlockId(),
-				type: "callout",
-				title: "推导里最容易被跳过的一句",
-				tone: "warning",
-				body: "“显然”“同理”“代入可得”后面，往往正是考试要你写的那一步。合上书，把这三个词后面的内容补出来。",
-			},
-			quiz,
-			cards,
-		];
-	}
-	if (index === 2) {
-		return [
-			intro,
-			{
-				id: handbookBlockId(),
-				type: "section",
-				title: "看到题，先做这三件事",
-				body: "解题速度不是从第一行公式开始的，是从读题那三十秒开始的。",
-				items: [
-					"圈出题目最后一句到底在问什么，不要急着看已知。",
-					"把已知条件翻译成符号或图，缺什么先标出来。",
-					"判断它属于哪一类：直接套、要变形、还是要先证明一个小结论。",
-				],
-			},
-			callout,
-			{
-				id: handbookBlockId(),
-				type: "quiz",
-				question: "一道题算了很久还是不对，最该先回头检查什么？",
-				options: [
-					{ label: "A", text: "再算一遍最后一步" },
-					{ label: "B", text: "题目到底在问什么，条件有没有用全" },
-					{ label: "C", text: "换一个公式试试" },
-				],
-				answer: "B",
-				explanation: "大多数“算错”其实是题意或条件读漏。先对齐问题，再谈计算。",
-			},
-			cards,
-		];
-	}
-	if (index === 3) {
-		return [
-			intro,
-			{
-				id: handbookBlockId(),
-				type: "section",
-				title: "三个高频错误",
-				body: "下面三种错法，几乎每次考试都能遇到。看到题目时先在心里过一遍，能省下很多返工。",
-				items: [
-					"条件没看全就套公式，尤其是“恒成立”“任意”“至少”这类限定词。",
-					"把特殊情况当成一般结论，换一个数就失效。",
-					"只写答案不写依据，过程分全丢。",
-				],
-			},
-			{
-				id: handbookBlockId(),
-				type: "callout",
-				title: "检查清单",
-				tone: "warning",
-				body: "做完题别立刻翻答案。先用三十秒做三件事：单位对不对、边界条件代没代、结论和题目问的是不是同一件事。",
-			},
-			quiz,
-			cards,
-		];
-	}
-	return [
-		intro,
-		{
-			id: handbookBlockId(),
-			type: "section",
-			title: "闭卷自测",
-			body: `下面不追求难题，只检查「${topic}」有没有真的立住。先合上讲义，把答案写在纸上，再回来对照。`,
-		},
-		{
-			id: handbookBlockId(),
-			type: "quiz",
-			question: "不看笔记，用一句话说出这个主题在解决什么问题。",
-			options: [
-				{ label: "A", text: "说不出来，或者只能说标题" },
-				{ label: "B", text: "能说出来，但例子要看书" },
-				{ label: "C", text: "能说出来，还能举一个反例" },
-			],
-			answer: "C",
-			explanation: "能举反例，说明你知道结论的边界在哪里。",
-		},
-		{
-			id: handbookBlockId(),
-			type: "quiz",
-			question: "找一道做错过的题，不看答案重做一遍。你最先卡在哪一步？",
-			options: [
-				{ label: "A", text: "读不懂题" },
-				{ label: "B", text: "知道思路但算不下去" },
-				{ label: "C", text: "算完了但不确定对不对" },
-			],
-			answer: "先如实记下来",
-			explanation: "卡点写清楚，下次问老师或问豁然时，就能直接从那里讲起。",
-		},
-		cards,
-	];
-}
-
-export async function createHandbook(input: {
-	topic: string;
-	audience?: string;
-}): Promise<HandbookRecord> {
+export async function createHandbook(
+	input: {
+		topic: string;
+		audience?: string;
+	},
+	signalOrOptions?: AbortSignal | HandbookGenerationOptions,
+): Promise<HandbookRecord> {
+	const options = normalizeGenerationOptions(signalOrOptions);
 	const topic = input.topic.trim().slice(0, 300);
-	const memory = readLearnerMemory();
+	// 讲义只消费当前有效记忆，不把已被结构化练习推翻的旧结论带进提示词。
+	const { memory } = activeLearningContext();
 	const now = new Date().toISOString();
-
-	let title = `${topic}：从看懂到会做`;
-	let outline = fallbackOutline(topic);
-	let model: string | undefined;
 
 	const completion = await completeText(
 		OUTLINE_SYSTEM,
 		`主题：${topic}\n读者：${input.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
+		"handbook_outline",
+		"outline",
+		options,
 	);
-	if (completion) {
-		const parsed = extractJson(completion.text) as Record<string, unknown> | null;
-		const proposed = normalizeOutline(parsed?.outline);
-		if (proposed.length >= 3) {
-			outline = proposed;
-			model = completion.model;
-		}
-		if (typeof parsed?.title === "string" && parsed.title.trim()) title = parsed.title.trim().slice(0, 120);
+	const parsed = extractJson(completion.text);
+	const parsedRecord = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+		? parsed as Record<string, unknown>
+		: null;
+	const outline = normalizeOutline(parsedRecord?.outline);
+	if (!parsedRecord || outline.length < 3) {
+		throw new HandbookGenerationError("invalid_output", "outline");
 	}
+	const modelTitle = typeof parsedRecord.title === "string" ? parsedRecord.title.trim().slice(0, 120) : "";
+	const title = modelTitle || `${topic}：从看懂到会做`;
 
 	const record: HandbookRecord = {
 		version: HANDBOOK_VERSION,
@@ -380,92 +301,106 @@ export async function createHandbook(input: {
 		chapters: [],
 		createdAt: now,
 		updatedAt: now,
-		...(model ? { model } : {}),
+		model: completion.model,
 	};
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "outline");
 	return writeHandbook(record);
 }
 
-function fallbackChapter(record: HandbookRecord, index: number): HandbookChapter {
+export class HandbookConflictError extends Error {
+	constructor() {
+		super("讲义正在生成或已有更新，请刷新后再试。");
+	}
+}
+
+async function draftChapter(record: HandbookRecord, index: number, options: HandbookGenerationOptions): Promise<HandbookRecord> {
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "chapter");
 	const item = record.outline[index]!;
-	return {
+	const { memory } = activeLearningContext();
+	const existing = record.chapters.filter(chapter => chapter.index !== index).map((chapter) => `第${chapter.index + 1}章 ${chapter.title}`).join("\n");
+	const completion = await completeText(
+		CHAPTER_SYSTEM,
+		`整本讲义：${record.title}\n当前主题：${record.topic}\n` +
+		`已经写完：\n${existing || "（这是第一章）"}\n\n` +
+		`现在写第 ${index + 1} 章《${item.title}》。\n这一章的目标：${item.goal}\n` +
+		`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
+		"handbook_chapter",
+		"chapter",
+		options,
+	);
+	const parsed = extractJson(completion.text);
+	const parsedRecord = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+		? parsed as Record<string, unknown>
+		: null;
+	const blocks = normalizeHandbookBlocks(parsedRecord?.blocks);
+	if (!parsedRecord || blocks.length < 2) {
+		throw new HandbookGenerationError("invalid_output", "chapter");
+	}
+	const chapter: HandbookChapter = {
 		id: `ch_${index + 1}_${crypto.randomUUID().replace(/-/g, "").slice(0, 7)}`,
 		index,
 		title: item.title,
 		goal: item.goal,
-		summary: item.goal,
-		blocks: scaffoldChapter(record.topic, item.title, item.goal, index),
+		summary: typeof parsedRecord.summary === "string" ? parsedRecord.summary.slice(0, 800) : item.goal,
+		blocks,
 		updatedAt: new Date().toISOString(),
-		generatedBy: "template",
+		generatedBy: "model",
+	};
+	if (options.signal?.aborted) throw new HandbookGenerationError("cancelled", "chapter");
+	const chapters = [...record.chapters];
+	chapters[index] = chapter;
+	return {
+		...record,
+		status: chapters.length >= record.outline.length ? "ready" : "writing",
+		chapters,
+		model: completion.model,
+		failure: undefined,
+		error: undefined,
 	};
 }
 
-export async function generateNextChapter(id: string): Promise<{ record: HandbookRecord; added: boolean; pending: boolean } | null> {
+async function generateChapter(
+	id: string,
+	rewriteIndex: number | undefined,
+	options: HandbookGenerationOptions,
+): Promise<{ record: HandbookRecord; added: boolean; pending: boolean } | null> {
 	const record = readHandbook(id);
 	if (!record) return null;
-	if (record.chapters.length >= record.outline.length) {
-		if (record.status !== "ready") {
-			const ready = writeHandbook({ ...record, status: "ready", error: undefined });
-			return { record: ready, added: false, pending: false };
-		}
-		return { record, added: false, pending: false };
-	}
-	const key = `${id}:${record.chapters.length}`;
+	const index = rewriteIndex ?? record.chapters.length;
+	if (rewriteIndex !== undefined && (record.chapters[index]?.index !== index || !record.outline[index])) return null;
+	const key = fileFor(id);
 	if (CHAPTERS_IN_FLIGHT.has(key)) return { record, added: false, pending: true };
+	if (index >= record.outline.length) return { record, added: false, pending: false };
 	CHAPTERS_IN_FLIGHT.add(key);
 	try {
-		const index = record.chapters.length;
-		const item = record.outline[index]!;
-		const memory = readLearnerMemory();
-		const existing = record.chapters.map((chapter) => `第${chapter.index + 1}章 ${chapter.title}`).join("\n");
-		const completion = await completeText(
-			CHAPTER_SYSTEM,
-			`整本讲义：${record.title}\n当前主题：${record.topic}\n` +
-			`已经写完：\n${existing || "（这是第一章）"}\n\n` +
-			`现在写第 ${index + 1} 章《${item.title}》。\n这一章的目标：${item.goal}\n` +
-			`读者：${record.audience || "中国高中/大学学生，基础一般"}${memoryLine(memory)}`,
-		);
-		let chapter = fallbackChapter(record, index);
-		let usedModel = false;
-		if (completion) {
-			const parsed = extractJson(completion.text) as Record<string, unknown> | null;
-			const blocks = normalizeHandbookBlocks(parsed?.blocks);
-			if (blocks.length >= 2) {
-				chapter = {
-					...chapter,
-					summary: typeof parsed?.summary === "string" ? parsed.summary.slice(0, 800) : chapter.summary,
-					blocks,
-					generatedBy: "model",
-				};
-				usedModel = true;
-			}
+		let next: HandbookRecord;
+		try {
+			next = await draftChapter(record, index, options);
+		} catch (error) {
+			const failure = { ...classifyGenerationError(error, "chapter").failure, chapterIndex: index };
+			next = { ...record, status: "failed", failure, error: failure.message };
 		}
-		const next = writeHandbook({
-			...record,
-			status: record.chapters.length + 1 >= record.outline.length ? "ready" : "writing",
-			chapters: [...record.chapters, chapter],
-			...(usedModel && completion ? { model: completion.model } : {}),
-		});
-		return { record: next, added: true, pending: false };
-	} catch (error) {
-		const failed = writeHandbook({
-			...record,
-			status: "failed",
-			error: error instanceof Error ? error.message.slice(0, 300) : "生成失败",
-		});
-		return { record: failed, added: false, pending: false };
+		// 等待模型时可能已删除讲义或恢复了备份。成功和失败都不能覆盖之后的版本。
+		const latest = readHandbook(id);
+		if (!latest) return null;
+		if (JSON.stringify(latest) !== JSON.stringify(record)) throw new HandbookConflictError();
+		return { record: writeHandbook(next), added: rewriteIndex === undefined && !next.failure, pending: false };
 	} finally {
 		CHAPTERS_IN_FLIGHT.delete(key);
 	}
 }
 
-export async function regenerateChapter(id: string, index: number): Promise<HandbookRecord | null> {
-	const record = readHandbook(id);
-	if (!record || !Number.isInteger(index) || index < 0 || index >= record.outline.length) return null;
-	const trimmed: HandbookRecord = {
-		...record,
-		status: "writing",
-		error: undefined,
-		chapters: record.chapters.filter((chapter) => chapter.index < index),
-	};
-	return writeHandbook(trimmed);
+export function generateNextChapter(id: string, signalOrOptions?: AbortSignal | HandbookGenerationOptions) {
+	return generateChapter(id, undefined, normalizeGenerationOptions(signalOrOptions));
+}
+
+export async function regenerateChapter(
+	id: string,
+	index: number,
+	signalOrOptions?: AbortSignal | HandbookGenerationOptions,
+): Promise<HandbookRecord | null> {
+	if (!Number.isSafeInteger(index) || index < 0) return null;
+	const result = await generateChapter(id, index, normalizeGenerationOptions(signalOrOptions));
+	if (result?.pending) throw new HandbookConflictError();
+	return result?.record ?? null;
 }

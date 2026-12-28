@@ -58,6 +58,7 @@ import { customProviderAvailable, installCustomProviderSource } from "./custom-p
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
+import { isPublicDemo } from "./public-demo.ts";
 
 // Shared HMR-stable provenance lets external CLIs exclude file-only injections
 // without importing this store-backed module into the agent layer.
@@ -91,6 +92,8 @@ export function envKeysIgnored(): boolean {
  * resurrects (its file entry is gone too).
  */
 export function initAuthEnv(): void {
+	// 公开示范进程不读取个人密钥文件，也不把文件值回填到进程环境。
+	if (isPublicDemo()) return;
 	const record = boot();
 	const fileVars = Object.fromEntries(Object.entries(authStore.authVars()).filter(([name]) => name !== CUSTOM_AUTH_BINDING));
 	const managed = new Set<string>([
@@ -244,6 +247,9 @@ export function deleteKey(id: string): AuthKeyStatus {
 }
 
 // Reflect the file into the env at first import (idempotent; the module is
-// imported by every route/handler path that touches keys).
-initAuthEnv();
-installCustomProviderSource();
+// imported by every route/handler path that touches keys). 公开示范加载
+// server barrel 时不触碰个人密钥与设置文件。
+if (!isPublicDemo()) {
+	initAuthEnv();
+	installCustomProviderSource();
+}

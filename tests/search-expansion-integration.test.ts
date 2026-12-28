@@ -35,7 +35,8 @@ const engines = [
 for (const { id, envVar, url, header, prefix, payload } of engines) {
 	it(`${id}: saving, rotating, env override, pinning and deleting use the live shared composition`, async () => {
 		const fake = id === "firecrawl" ? "fc-fake-key-1234567890" : `${id}-fake-key-1234567890`;
-		assert.equal(searchStatus().available, false);
+		assert.equal(searchStatus().available, true);
+		assert.equal(searchStatus().engine, "duckduckgo");
 		assert.equal(saveKey(envVar, fake).ok, true);
 		assert.equal(keyStatuses().find((row) => row.id === envVar)?.present, true);
 		assert.equal(searchStatus().engine, id, "key alone activates Automatic search");
@@ -67,7 +68,7 @@ for (const { id, envVar, url, header, prefix, payload } of engines) {
 		assert.equal(saveKey("TAVILY_API_KEY", "tvly-fake-key-1234567890").ok, true);
 		await search();
 		deleteKey(envVar);
-		assert.equal(searchStatus().available, false, "a missing explicit pin never falls back to keyed Tavily");
+		assert.equal(searchStatus().available, false, "a missing explicit pin never falls back to keyed Tavily or free search");
 		assert.equal(searchProvider(), null);
 		assert.ok(searchStatus().reason.includes(envVar));
 		assert.equal(keyStatuses().find((row) => row.id === envVar)?.present, false);
@@ -87,8 +88,9 @@ it("all five saved keys follow the approved Automatic order as keys are removed"
 		assert.equal(searchProvider()?.id, id);
 		deleteKey(envVar);
 	}
-	assert.equal(searchStatus().available, false);
-	assert.equal(searchProvider(), null);
+	assert.equal(searchStatus().available, true);
+	assert.equal(searchStatus().engine, "duckduckgo");
+	assert.equal(searchProvider()?.id, "duckduckgo");
 });
 
 it("a configured later engine does not become a network-error fallback", async () => {

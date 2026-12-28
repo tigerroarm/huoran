@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
 import { bindingForAction, formatBinding, type KeyAction } from "@/src/core"
+import { useIsMacPlatform } from "@/components/shortcut-label"
 
 /**
  * The tooltip composition for icon and pill controls (tooltip wave, owner
@@ -34,21 +35,22 @@ interface HintProps {
 
 /** The composition itself, pure — "Dictate" + ⌘D → "Dictate (⌘D)". Exported
  *  for the mechanism pins (tests/tooltip-mechanism.test.tsx). */
-export function hintText(label: string, action?: KeyAction, binding?: string): string {
+export function hintText(label: string, action?: KeyAction, binding?: string, mac?: boolean): string {
 	const live = action
-		? formatBinding(bindingForAction(action))
+		? formatBinding(bindingForAction(action), mac)
 		: binding
-			? formatBinding(binding)
+			? formatBinding(binding, mac)
 			: ""
 	return live ? `${label} (${live})` : label
 }
 
 export function Hint({ label, action, binding, side = "top", children }: HintProps) {
+	const mac = useIsMacPlatform()
 	return (
 		<TooltipProvider>
 			<Tooltip>
 				<TooltipTrigger asChild>{children}</TooltipTrigger>
-				<TooltipContent side={side}>{hintText(label, action, binding)}</TooltipContent>
+				<TooltipContent side={side}>{hintText(label, action, binding, mac)}</TooltipContent>
 			</Tooltip>
 		</TooltipProvider>
 	)

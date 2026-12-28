@@ -168,8 +168,12 @@ export function resolveSlot(slot: ModelSlot | undefined): EffectiveSlot | null {
  *  override → SLOT → NOTHING, each field independent (an override may
  *  borrow only the slot's model, or only its thinking budget — a level
  *  with no model anywhere stays unset and the engine build resolves it
- *  from DEFAULT_THINKING_ORDER). undefined = no model resolved; the
- *  per-need refusal gates fire on exactly that. */
+ *  from DEFAULT_THINKING_ORDER). On-demand text capability: cheap-tier
+ *  text roles fall back to strong when cheap has no model, while an
+ *  explicit role override or explicit cheap model keeps priority. Vision
+ *  roles never borrow strong/cheap — without vision they refuse instead of
+ *  claiming image capability. undefined = no model resolved; the per-need
+ *  refusal gates fire on exactly that. */
 export function resolveModelSpec(
 	role: ModelRole,
 	override: RoleModelOverride | undefined,
@@ -177,12 +181,15 @@ export function resolveModelSpec(
 ): EffectiveModelSpec | undefined {
 	const slotName = ROLE_SLOT[role] as ModelSlotName | undefined;
 	const slot = slotName ? slots?.[slotName] : undefined;
-	const model = override?.model ?? slot?.model;
+	// Only text-tier roles inherit strong; vision capability is never faked.
+	const fallback = slotName === "cheap" && !slot?.model ? slots?.strong : undefined;
+	const model = override?.model ?? slot?.model ?? fallback?.model;
 	if (!model) return undefined;
+	const thinkingLevel = override?.thinkingLevel ?? (slot?.model ? slot.thinkingLevel : fallback ? slot?.thinkingLevel ?? fallback.thinkingLevel : slot?.thinkingLevel);
 	return {
 		provider: model.provider,
 		id: model.id,
-		thinkingLevel: override?.thinkingLevel ?? slot?.thinkingLevel,
+		thinkingLevel,
 	};
 }
 

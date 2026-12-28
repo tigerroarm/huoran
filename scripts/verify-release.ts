@@ -13,21 +13,21 @@
  * emits for this repo's electron-builder.yml, not pattern guesses:
  *
  *   mac (dmg + zip, arm64; no user artifactName there):
- *     dmg    LearnHarness-<v>-arm64.dmg       + .blockmap (createBlockmap)
- *     zip    LearnHarness-<v>-arm64-mac.zip   + .blockmap (createBlockmap;
+ *     dmg    Huoran-<v>-arm64.dmg       + .blockmap (createBlockmap)
+ *     zip    Huoran-<v>-arm64-mac.zip   + .blockmap (createBlockmap;
  *            Squirrel.Mac updates from the ZIP — it IS the updater payload)
  *     feed   latest-mac.yml — files[0] is the ZIP (writeUpdateInfoFiles
  *            sorts zip first) and the legacy top-level path/sha512 point
  *            at it.
  *   win (nsis x64; artifactName "${productName}-${version}-${arch}-setup.${ext}"):
- *     exe    LearnHarness-<v>-x64-setup.exe   + .blockmap (createBlockmap)
+ *     exe    Huoran-<v>-x64-setup.exe   + .blockmap (createBlockmap)
  *     feed   latest.yml — a single file entry, the exe.
  *   linux (AppImage + deb, x64; artifactName "${productName}-${version}-${arch}.${ext}"
  *            is user-forced at the linux level, so it overrides BOTH targets'
  *            default name formats, and ${arch} expands per target ext:
  *            x64→x86_64 for AppImage, x64→amd64 for deb):
- *     image  LearnHarness-<v>-x86_64.AppImage (no blockmap in 26.15.3)
- *     deb    LearnHarness-<v>-amd64.deb       (no blockmap)
+ *     image  Huoran-<v>-x86_64.AppImage (no blockmap in 26.15.3)
+ *     deb    Huoran-<v>-amd64.deb       (no blockmap)
  *     feed   latest-linux.yml — the AppImage and deb entries merged by
  *            writeUpdateInfoFiles (order not deterministic; checked as a set).
  *
@@ -71,6 +71,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { PRODUCT_NAME, expectedAssets, type ExpectedAssets } from "../lib/desktop-release-assets.ts";
 
 const require = createRequire(import.meta.url);
 const yaml = require("js-yaml") as { load(source: string): unknown };
@@ -87,15 +88,7 @@ export type DraftSelection =
 	| { ok: true; release: ReleaseRecord; warnings: string[] }
 	| Failures;
 
-/** The full expected asset inventory for one version (11 files). */
-export type ExpectedAssets = {
-	version: string;
-	mac: { dmg: string; zip: string; feed: string };
-	win: { exe: string; feed: string };
-	linux: { appImage: string; deb: string; feed: string };
-	/** Every asset name the draft must hold, and no others. */
-	files: string[];
-};
+export { expectedAssets, type ExpectedAssets };
 
 type Issue = string;
 type Issues = Issue[];
@@ -104,9 +97,6 @@ type Issues = Issue[];
 // Version + expected assets
 // ---------------------------------------------------------------------------
 
-/** Verified product name spelled into every artifact (electron-builder.yml productName). */
-const PRODUCT_NAME = "LearnHarness";
-
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 export function checkVersion(version: unknown): { ok: true; version: string } | { ok: false; errors: Issues } {
@@ -114,34 +104,6 @@ export function checkVersion(version: unknown): { ok: true; version: string } | 
 		return { ok: false, errors: [`package.json version must be a plain semver string, got ${JSON.stringify(version)}`] };
 	}
 	return { ok: true, version };
-}
-
-/** The exact asset set the installed builder emits for this repo's config. */
-export function expectedAssets(version: string): ExpectedAssets {
-	const mac = {
-		dmg: `${PRODUCT_NAME}-${version}-arm64.dmg`,
-		zip: `${PRODUCT_NAME}-${version}-arm64-mac.zip`,
-		feed: "latest-mac.yml",
-	};
-	const win = {
-		exe: `${PRODUCT_NAME}-${version}-x64-setup.exe`,
-		feed: "latest.yml",
-	};
-	const linux = {
-		appImage: `${PRODUCT_NAME}-${version}-x86_64.AppImage`,
-		deb: `${PRODUCT_NAME}-${version}-amd64.deb`,
-		feed: "latest-linux.yml",
-	};
-	// Sidecar differential-update blockmaps: emitted for dmg, mac zip and
-	// NSIS exe (createBlockmap); AppImage/deb have none in app-builder-lib 26.15.3.
-	const blockmaps = [mac.dmg, mac.zip, win.exe].map((name) => `${name}.blockmap`);
-	return {
-		version,
-		mac,
-		win,
-		linux,
-		files: [mac.dmg, mac.zip, win.exe, linux.appImage, linux.deb, ...blockmaps, mac.feed, win.feed, linux.feed],
-	};
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +221,7 @@ export function verifyConfigAssumptions(config: unknown, pkg: unknown): { ok: tr
 	const errors: Issues = [];
 	const bad = (message: string) => errors.push(message);
 	if (!isPlainObject(pkg) || typeof pkg.version !== "string") bad("package.json has no string version");
-	if (!isPlainObject(pkg) || pkg.name !== "learnharness") bad("package.json name is no longer \"learnharness\"");
+	if (!isPlainObject(pkg) || pkg.name !== "huoran") bad("package.json name is no longer \"huoran\"");
 	if (!isPlainObject(config)) {
 		return { ok: false, errors: ["electron-builder.yml did not parse to a mapping", ...errors] };
 	}
@@ -293,9 +255,11 @@ export function verifyConfigAssumptions(config: unknown, pkg: unknown): { ok: tr
 		}
 	}
 	const publish = Array.isArray(config.publish) ? config.publish[0] : undefined;
-	if (!isPlainObject(publish) || publish.provider !== "github" || publish.releaseType !== "draft" ||
-		publish.owner !== "tigerroarm" || publish.repo !== "huoran") {
-		bad(`publish[0] must target tigerroarm/huoran with the github provider and releaseType "draft" (${JSON.stringify(config.publish)}) — uploads would not land in the draft`);
+	if (!isPlainObject(publish) || publish.provider !== "github" || publish.releaseType !== "draft") {
+		bad(`publish[0] must be the github provider with releaseType "draft" (${JSON.stringify(config.publish)}) — uploads would not land in the draft`);
+	}
+	if (!isPlainObject(publish) || publish.owner !== "tigerroarm" || publish.repo !== "huoran") {
+		bad(`publish[0] must target tigerroarm/huoran (${JSON.stringify(config.publish)}) — updates would come from another repository`);
 	}
 	if (errors.length > 0) {
 		errors.push("packaging config drifted from the verified shapes — re-derive the expected assets in scripts/verify-release.ts");

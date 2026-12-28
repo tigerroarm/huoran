@@ -52,11 +52,15 @@ import { InteractionLayerOwner, useInteractionLayer } from "./interaction-layers
 
 /** The label type every plan view draws its titles in. Width-relevant
  *  classes only (size + weight) — the probe measures with exactly these.
- *  font-medium is the HEAVIEST weight any status draws (the current node,
- *  TEXT.current below), so every box fits its text at any status and the
- *  layout never shifts when the current step moves (owner, #671 design). */
+ *  The diagram draws regular and medium labels. Both weights are
+ *  measured: variable and fallback fonts can have wider regular advances
+ *  than medium (e.g. Korean at 24px with Geist). The maximum keeps boxes
+ *  stable and fully padded regardless of the current step.
+ *  The probe and drawn labels opt into geometricPrecision so Chromium
+ *  does not substitute different hinted emoji advances at a scaled viewBox. */
 const LABEL_TYPE = "text-xs";
 const PROBE_TYPE = `${LABEL_TYPE} font-medium`;
+const REGULAR_TYPE = `${LABEL_TYPE} font-normal`;
 /** A fixed sample for size/visibility changes. It cannot represent every
  *  title's glyphs: font settings and completed font loads also invalidate
  *  measurement, even when this sample keeps exactly the same dimensions. */
@@ -66,12 +70,14 @@ const SENTINEL_TEXT = "Hamburgefonstiv 0123 漢字";
  *  inherits the same reading font (including subtree --font-prose overrides)
  *  without inheriting the diagram's changing viewBox scale:
  *  - sentinel: fixed text the ResizeObserver watches;
- *  - measurer: SVG <text> whose width answers `width(line)`;
+ *  - measurers: SVG <text> at each drawn weight whose widest advance
+ *    answers `width(line)`;
  *  - breaker: HTML block where the browser's own line breaker lays out each
  *    title, answering `lines(title)`. */
 interface PlanProbe {
 	sentinel: RefObject<SVGTextElement | null>;
 	measurer: RefObject<SVGTextElement | null>;
+	regularMeasurer: RefObject<SVGTextElement | null>;
 	breaker: RefObject<HTMLDivElement | null>;
 }
 
@@ -83,8 +89,9 @@ export function PlanLayoutProbe({ probe }: { probe: PlanProbe }) {
 			className="pointer-events-none absolute top-0 left-0 overflow-hidden"
 			style={{ fontFamily: "var(--font-prose)" }}
 		>
-			<text ref={probe.sentinel} className={PROBE_TYPE}>{SENTINEL_TEXT}</text>
-			<text ref={probe.measurer} className={PROBE_TYPE} />
+			<text textRendering="geometricPrecision" ref={probe.sentinel} className={PROBE_TYPE}>{SENTINEL_TEXT}</text>
+			<text textRendering="geometricPrecision" ref={probe.measurer} className={PROBE_TYPE} />
+			<text textRendering="geometricPrecision" ref={probe.regularMeasurer} className={REGULAR_TYPE} />
 			<foreignObject width={1} height={1} overflow="visible">
 				<div
 					ref={probe.breaker}
@@ -135,9 +142,9 @@ function browserLines(box: HTMLDivElement, title: string, maxWidth: number): str
 }
 
 /** The real-font measure: the breaker answers line breaks, the SVG
- *  measurer answers widths (PROBE_TYPE on both). Answers are cached per
+ *  measurers answer widths at both drawn weights. Answers are cached per
  *  measure — a new measure is made whenever the font may have changed. */
-function probeMeasure(el: SVGTextElement, box: HTMLDivElement): LabelMeasure {
+function probeMeasure(el: SVGTextElement, regular: SVGTextElement, box: HTMLDivElement): LabelMeasure {
 	const widths = new Map<string, number>();
 	const breaks = new Map<string, string[]>();
 	return {
@@ -146,7 +153,8 @@ function probeMeasure(el: SVGTextElement, box: HTMLDivElement): LabelMeasure {
 			let w = widths.get(text);
 			if (w === undefined) {
 				el.textContent = text;
-				w = el.getComputedTextLength();
+				regular.textContent = text;
+				w = Math.max(el.getComputedTextLength(), regular.getComputedTextLength());
 				widths.set(text, w);
 			}
 			return w;
@@ -201,17 +209,19 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 	const { appearance: { fontFamily } } = useAppearance();
 	const sentinel = useRef<SVGTextElement>(null);
 	const measurer = useRef<SVGTextElement>(null);
+	const regularMeasurer = useRef<SVGTextElement>(null);
 	const breaker = useRef<HTMLDivElement>(null);
 	const chart = useMemo(() => blockLayout(nodes, edges, chartMeasure), [nodes, edges]);
 	const [measured, setMeasured] = useState<{ nodes: typeof nodes; edges: typeof edges; layout: PlanLayout } | null>(null);
 	useLayoutEffect(() => {
 		const watch = sentinel.current;
 		const el = measurer.current;
+		const regular = regularMeasurer.current;
 		const box = breaker.current;
-		if (nodes.length === 0 || !watch || !el || !box || typeof el.getComputedTextLength !== "function") return;
+		if (nodes.length === 0 || !watch || !el || !regular || !box || typeof el.getComputedTextLength !== "function") return;
 		const measure = () => {
 			if (watch.getComputedTextLength() === 0) return; // not rendered yet
-			setMeasured({ nodes, edges, layout: blockLayout(nodes, edges, probeMeasure(el, box)) });
+			setMeasured({ nodes, edges, layout: blockLayout(nodes, edges, probeMeasure(el, regular, box)) });
 		};
 		measure();
 		const remeasure = () => flushSync(measure);
@@ -241,7 +251,7 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 		};
 	}, [nodes, edges, fontFamily]);
 	const layout = measured && measured.nodes === nodes && measured.edges === edges ? measured.layout : chart;
-	const probe: PlanProbe = { sentinel, measurer, breaker };
+	const probe: PlanProbe = { sentinel, measurer, regularMeasurer, breaker };
 	return { layout, probe };
 }
 
@@ -283,19 +293,19 @@ const BOX: Record<PlanNodeStatus, string> = {
 	// The grayed-out not-yet-visited look stays as-is (owner).
 	upcoming: "fill-card stroke-border",
 };
-// Every label's size + weight must stay within PROBE_TYPE (the probe
-// measures the heaviest of them), or boxes stop fitting their text.
+// Each label uses exactly one of the two measured weights; the width is
+// reserved for both so a status change cannot cause padding loss.
 const TEXT: Record<PlanNodeStatus, string> = {
-	visited: `fill-line-strong ${LABEL_TYPE}`,
-	current: `fill-line-strong ${LABEL_TYPE} font-medium`,
-	upcoming: `fill-muted-foreground/80 ${LABEL_TYPE}`,
+	visited: `fill-line-strong ${REGULAR_TYPE}`,
+	current: `fill-line-strong ${PROBE_TYPE}`,
+	upcoming: `fill-muted-foreground/80 ${REGULAR_TYPE}`,
 };
 // The in-chat block speaks the dock language now (owner, plan-hug
 // round 2026-10-07): boxes in the lighter background variant like
 // the composer/dock shells — but the outlines STAY the strong line ink,
 // white in dark (owner follow-up: the gray fill is good, white box edges).
 const MONO_BOX = "fill-card stroke-line-strong";
-const MONO_TEXT = `fill-foreground ${LABEL_TYPE}`;
+const MONO_TEXT = `fill-foreground ${REGULAR_TYPE}`;
 
 /** The diagram itself: positioned nodes + bezier edges, drawn from the
  *  layout usePlanLayout hands it (`plan`) — every input is data, so SSR
@@ -490,6 +500,7 @@ export function PlanDiagram({
 								x={w / 2}
 								y={y0 + i * layout.lineH}
 								textAnchor="middle"
+								textRendering="geometricPrecision"
 								dominantBaseline="central"
 								className={monochrome ? MONO_TEXT : TEXT[status]}
 							>
@@ -717,7 +728,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 			// SESSION-SCOPED (absolute, not fixed): the chat page mounts this
 			// INSIDE the session-area div — below the drag bar, right of the
 			// sidebar. 80% + blur: the transcript ghosts through.
-			className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-background/80 p-4 backdrop-blur-sm"
+			className="pointer-events-auto absolute inset-0 z-40 flex flex-col bg-black/40 p-4"
 			// Ranked inside the session's bounded view stack, below app modals.
 			style={{ zIndex: 100 + layer.order }}
 			role="region"
@@ -726,16 +737,16 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 				if (e.target === e.currentTarget) onClose();
 			}}
 		>
-			<div className="mb-2 flex items-center gap-2">
-				<span className="text-sm font-medium">学习计划</span>
-				<span className="text-xs text-muted-foreground">实时更新，状态随你的检查结果变化</span>
+			<div className="mb-2 flex items-center gap-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
+				<span className="text-sm font-medium text-[var(--text-primary)]">学习计划</span>
+				<span className="text-xs text-[var(--text-muted)]">实时更新，状态随你的检查结果变化</span>
 				<Hint label="关闭" binding="escape" side="left">
 <button
 					type="button"
 					onClick={onClose}
 					aria-label="关闭"
 					data-testid="plan-popup-close"
-					className="ml-auto rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className="ml-auto rounded-[8px] p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 				>
 					<XIcon className="size-4" />
 				</button>
@@ -744,7 +755,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 			<div
 				ref={viewportRef}
 				className={cn(
-					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-xl border select-none",
+					"relative min-h-0 flex-1 touch-none overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] select-none",
 					atFloor ? "cursor-default" : "cursor-grab",
 				)}
 				onPointerDown={startDrag}
@@ -790,7 +801,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 									type="button"
 									aria-label="缩小"
 									onClick={() => stepZoom(1 / 1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<MinusIcon className="size-3.5" />
 								</button>
@@ -801,7 +812,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 									aria-label="适应窗口"
 									onClick={fitView}
 									data-testid="plan-popup-fit"
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<MaximizeIcon className="size-3.5" />
 								</button>
@@ -811,7 +822,7 @@ export function PlanPopup({ messages, onClose }: { messages: readonly PopupMessa
 									type="button"
 									aria-label="放大"
 									onClick={() => stepZoom(1.25)}
-									className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+									className="pointer-events-auto flex size-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
 								>
 									<PlusIcon className="size-3.5" />
 								</button>

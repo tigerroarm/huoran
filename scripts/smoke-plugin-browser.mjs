@@ -23,16 +23,16 @@ import { PLUGIN_KNOWLEDGE_FIXTURE as KNOWLEDGE, PLUGIN_PICKER_SETTINGS_FIXTURE a
 const PLUGIN = "/api/plugins/native-smoke";
 const VIEW = "/plugins/native-smoke/proof";
 const ROW = '[data-testid="plugin-native-smoke"]';
-const TOGGLE = `${ROW} [role="switch"][aria-label="Enable Runtime proof"]`;
+const TOGGLE = `${ROW} [role="switch"][aria-label="启用 Runtime proof"]`;
 const SIDEBAR_LINK = '[data-plugin-action="native-smoke/open-sidebar"]';
 const MOUNT = 'main div[aria-label="Runtime proof"]';
 const WORKER_ROW = '[data-testid="activity-blob-plugin-worker"]';
-const CONCURRENCY_INPUT = 'input[type="number"][aria-label="Concurrent worker requests"]';
+const CONCURRENCY_INPUT = 'input[type="number"][aria-label="后台任务并发请求数"]';
 const KNOWLEDGE_OVERLAY = '[data-testid="chain-table-overlay"]';
 const KNOWLEDGE_CHIP = `${MOUNT} [data-testid="practice-props-chip"]`;
 const PICKER_DIALOG = '[role="dialog"][aria-label="Picker dialog proof"] [data-plugin-ui-dialog]';
 const PICKER_SETTINGS_ROW = `[data-testid="plugin-${PICKER_SETTINGS.id}"]`;
-const PICKER_SETTINGS_TOGGLE = `${PICKER_SETTINGS_ROW} [role="switch"][aria-label="Enable ${PICKER_SETTINGS.name}"]`;
+const PICKER_SETTINGS_TOGGLE = `${PICKER_SETTINGS_ROW} [role="switch"][aria-label="启用 ${PICKER_SETTINGS.name}"]`;
 
 async function chromeExecutable(supplied) {
 	const candidates = supplied ? [supplied] : [
@@ -221,7 +221,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		return entry.knowledgePickerOpened === true && entry.method === "GET"
 			&& target.origin === base && target.pathname === "/api/graph/sources" && target.search === ""
 			&& entry.failure?.errorText === "net::ERR_ABORTED"
-			&& ["controlled knowledge bubble and full-content shared picker", "knowledge picker retains normal source rename/folder/drag editing", "SPA Home navigation and view reattach", "public dialog-origin picker foreground", "fresh Settings nests above an active main picker", "custom Settings-origin picker foreground"].includes(entry.requestStage ?? entry.stage);
+			&& ["controlled knowledge bubble and full-content shared picker", "knowledge picker retains normal source rename/folder/drag editing", "SPA Graph navigation and view reattach", "public dialog-origin picker foreground", "fresh Settings nests above an active main picker", "custom Settings-origin picker foreground"].includes(entry.requestStage ?? entry.stage);
 	};
 	// SessionModel deliberately reader.cancel()s after its explicit SSE [DONE]
 	// terminal. Admit only this chat's exact successful terminal streams: CDP
@@ -488,13 +488,14 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await markdownAction(scope, "race"); await waitMarkdownPlain(scope);
 		const raced = await observation.evaluate(({ state, observer }) => { observer.disconnect(); return state; }); await observation.dispose();
 		evidence.markdown.push({ scope, label: "diagram update superseded by latest plain snapshot", ...raced, latestPlainRetained: true });
-		assert.equal(raced.pendingObserved, true, "The race proof must observe real async Mermaid work before accepting the latest plain snapshot; an unrendered batched update is not evidence");
+		assert.equal(raced.svgObserved, true, "The race proof must render the first diagram snapshot before accepting the latest plain snapshot");
+		assert.equal(raced.pendingObserved, false, "Static display-only Markdown must never show streaming placeholders");
 		await markdownAction(scope, "formatted"); await assertStaticFormatted(scope, customBaseline);
 		await screenshot(`markdown-${scope}-formatted`);
 		await markdownAction(scope, "invalid");
 		await page.waitForFunction(selector => {
 			const output = document.querySelector(selector), error = output?.querySelector('[data-streamdown="mermaid-error"]'), source = error?.querySelector("pre");
-			return output?.querySelector("h1")?.textContent === "Invalid diagram proof" && error?.textContent.includes("Diagram failed to render") && source?.textContent.includes("Static[unterminated") && source.getClientRects().length > 0;
+			return output?.querySelector("h1")?.textContent === "Invalid diagram proof" && error?.textContent.includes("图表渲染失败") && source?.textContent.includes("Static[unterminated") && source.getClientRects().length > 0;
 		}, { timeout: timeoutMs }, markdownOutput(scope));
 		await assertMarkdownNoControls(scope); await screenshot(`markdown-${scope}-invalid-visible-source`);
 		evidence.markdown.push({ scope, label: "invalid Mermaid keeps heading, error and source directly visible without disclosure/retry" });
@@ -587,10 +588,10 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const documentResponse = await page.goto(base, { waitUntil: "domcontentloaded" });
 		assert.equal(documentResponse?.status(), 200, "The caller's live app must serve its home screen");
 		await openPlugins(false);
-		const communityMode = '::-p-aria(Exit restricted mode)';
+		const communityMode = '::-p-aria(退出受限模式)';
 		await page.waitForSelector(communityMode);
 		const warning = await page.$eval('[data-testid="section-plugins"]', element => element.textContent);
-		for (const copy of ["unreviewed third-party code", "not sandboxed", "chats and credentials", "network requests", "previously enabled"]) assert.ok(warning.includes(copy), `Missing trust/default-state warning: ${copy}`);
+		for (const copy of ["未经审核的第三方代码", "没有沙箱隔离", "学习记录和凭据", "网络请求", "之前启用"]) assert.ok(warning.includes(copy), `Missing trust/default-state warning: ${copy}`);
 		await page.locator(communityMode).click();
 		await page.waitForSelector(TOGGLE);
 		assert.equal(await page.$eval(TOGGLE, element => element.getAttribute("aria-checked")), "false", "verifyPluginServer must leave the runtime fixture disabled");
@@ -608,8 +609,8 @@ export async function verifyPluginBrowser(url, options = {}) {
 			first: node.children[0]?.textContent.trim(), second: node.children[1]?.textContent.trim(),
 		}));
 		assert.equal(sidebarLayout.columns, 2); assert.equal(sidebarLayout.children, 11);
-		assert.equal(sidebarLayout.scrollable, true); assert.match(sidebarLayout.first, /Teaching/); assert.match(sidebarLayout.second, /Practice/);
-		evidence.assertions.push("Sidebar uses row-major Teaching/Practice first row and capped two-column overflow above ten total buttons");
+		assert.equal(sidebarLayout.scrollable, true); assert.match(sidebarLayout.first, /开始学习/); assert.match(sidebarLayout.second, /刷题巩固/);
+		evidence.assertions.push("Sidebar uses row-major 开始学习/刷题巩固 first row and capped two-column overflow above ten total buttons");
 		await closeSettings();
 		await openProof();
 		for (const asset of ["/plugin-loader.js", `${PLUGIN}/assets/main.js`, `${PLUGIN}/assets/assets/helper.js`, `${PLUGIN}/assets/assets/markdown-proof.js`, `${PLUGIN}/assets/assets/question-proof.js`, `${PLUGIN}/assets/assets/session-proof.js`]) {
@@ -628,25 +629,27 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${MOUNT} button[title="Open host dialog"]`).click();
 		await page.waitForSelector('[role="dialog"][aria-label="Plugin dialog proof"]', { visible: true });
 		assert.match(await page.$eval('[role="dialog"][aria-label="Plugin dialog proof"]', node => node.textContent), /Host dialog content/);
-		await page.locator('[aria-label="Close dialog"]').click();
+		await page.locator('[aria-label="关闭对话框"]').click();
 		await page.waitForSelector('[role="dialog"][aria-label="Plugin dialog proof"]', { hidden: true });
 		await page.locator(`${MOUNT} [contenteditable="true"]`).fill("Controlled plugin message");
-		await page.locator(`${MOUNT} [aria-label="Send"]`).click();
+		await page.locator(`${MOUNT} [aria-label="发送"]`).click();
 		await page.waitForFunction(() => document.querySelector('[data-smoke-submitted]')?.textContent === "Controlled plugin message");
 		await page.locator(`${MOUNT} [contenteditable="true"]`).click();
 		await page.keyboard.down(modifier);
-		await page.keyboard.press("k");
+		await page.keyboard.down("Shift");
+		await page.keyboard.press("m");
+		await page.keyboard.up("Shift");
 		await page.keyboard.up(modifier);
 		await page.waitForSelector('[data-testid="plugin-model-menu"]', { visible: true });
 		await page.keyboard.press("Escape");
 		await page.waitForSelector('[data-testid="plugin-model-menu"]', { hidden: true });
-		await page.locator('main button[aria-label="Plugin settings"]').click();
+		await page.locator('main button[aria-label="插件设置"]').click();
 		await page.waitForSelector('[data-testid="section-plugin-native-smoke"]', { visible: true });
 		await page.locator('[data-testid="section-plugin-native-smoke"] [role="switch"]').click();
 		await page.waitForSelector('[data-testid="section-plugin-native-smoke"] [role="switch"][aria-checked="true"]');
 		await closeSettings();
 		await health();
-		evidence.assertions.push("Host portal button/dialog, controlled composer and focused Mod+K model menu, gear deep-link and schema toggle work without plugin React imports or settings writes");
+		evidence.assertions.push("Host portal button/dialog, controlled composer and focused Mod+Shift+M model menu, gear deep-link and schema toggle work without plugin React imports or settings writes");
 		await screenshot("host-ui");
 
 		evidence.stage = "public display-only Markdown in view and dialog";
@@ -657,7 +660,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForSelector('[role="dialog"][aria-label="Static Markdown dialog proof"]', { visible: true });
 		await exerciseStaticMarkdown("dialog");
 		const markdownDialogOrigin = await page.$(markdownRoot("dialog"));
-		await page.locator('[role="dialog"][aria-label="Static Markdown dialog proof"] [aria-label="Close dialog"]').click();
+		await page.locator('[role="dialog"][aria-label="Static Markdown dialog proof"] [aria-label="关闭对话框"]').click();
 		await page.waitForSelector('[role="dialog"][aria-label="Static Markdown dialog proof"]', { hidden: true });
 		assert.equal(await markdownDialogOrigin.evaluate(root => !root.isConnected && root.dataset.parentAborted === "true" && !root.querySelector("[data-plugin-ui-widget],svg")), true, "Closing a public dialog must abort and clean its Markdown widgets");
 		await markdownDialogOrigin.dispose();
@@ -782,15 +785,21 @@ export async function verifyPluginBrowser(url, options = {}) {
 		// pane with the view signal, without requiring a sidebar interaction
 		// or adding proof RPCs.
 
-		evidence.stage = "SPA Home navigation and view reattach";
+		evidence.stage = "SPA Graph navigation and view reattach";
 		await chord("g");
-		await page.waitForFunction(mount => window.location.pathname === "/" && document.querySelectorAll(mount).length === 0, {}, MOUNT);
-		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0, "Route-away must dispose the open knowledge portal, not leave an orphan over Home");
+		await page.waitForFunction(mount => window.location.pathname === "/atlas" && document.querySelectorAll(mount).length === 0, {}, MOUNT);
+		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0, "Route-away must dispose the open knowledge portal, not leave an orphan over Graph");
 		assert.equal(await markdownViewOrigin.evaluate(root => !root.isConnected && root.dataset.parentAborted === "true" && !root.querySelector("[data-plugin-ui-widget],svg")), true, "Route-away must abort formatted Markdown without stale SVG/widget descendants");
 		await markdownViewOrigin.dispose();
 		assert.equal(await page.$$eval('[data-smoke-markdown-output]', nodes => nodes.length), 0, "Markdown must not orphan DOM after its plugin view signal ends");
 		assert.equal(await page.$$eval(SIDEBAR_LINK, elements => elements.length), 1, "Activation must survive leaving the view");
 		await page.waitForSelector('[data-testid="plugin-graph-actions"] [data-plugin-action="native-smoke/open-graph"]', { visible: true });
+		await page.waitForSelector('[data-testid="graph-folder-filter-slot"] button', { visible: true });
+		await page.waitForFunction(() => {
+			const rail = document.querySelector('[data-testid="plugin-graph-actions"] button')?.getBoundingClientRect();
+			const filter = document.querySelector('[data-testid="graph-folder-filter-slot"] button')?.getBoundingClientRect();
+			return rail && filter && rail.top >= filter.bottom;
+		});
 		const rail = await page.$eval('[data-testid="plugin-graph-actions"]', element => {
 			const button = element.querySelector('button');
 			const bounds = button.getBoundingClientRect();
@@ -808,15 +817,15 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.mouse.wheel({ deltaY: 500 });
 		await page.waitForFunction(() => document.querySelector('[data-testid="plugin-graph-actions"]').scrollTop > 0);
 		await page.$eval('[data-testid="plugin-graph-actions"]', element => { element.scrollTop = 0; });
-		await page.locator('aside button[aria-label="Close sidebar"]').click();
+		await page.locator('aside button[aria-label="收起侧栏"]').click();
 		await page.waitForSelector('aside[aria-hidden="true"]');
 		await page.waitForFunction(() => {
 			const rail = document.querySelector('[data-testid="plugin-graph-actions"] button')?.getBoundingClientRect();
-			const toggle = document.querySelector('button[aria-label="Open sidebar"]')?.getBoundingClientRect();
+			const toggle = document.querySelector('button[aria-label="打开侧栏"]')?.getBoundingClientRect();
 			return rail && toggle && rail.top >= toggle.bottom + 7 && rail.left === 8;
 		});
 		await screenshot("graph-rail-sidebar-closed");
-		await page.locator('button[aria-label="Open sidebar"]').click();
+		await page.locator('button[aria-label="打开侧栏"]').click();
 		await page.waitForSelector('aside[aria-hidden="false"]');
 		evidence.assertions.push("Graph rail scrolls over its buttons and stays below the sidebar toggle when the sidebar closes");
 		await openProof();
@@ -828,7 +837,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(await page.$eval(markdownRoot("view"), root => Number(root.dataset.viewMount)), 2);
 		assert.equal(await page.$$eval(`${markdownOutput("view")} [data-plugin-ui-widget]`, nodes => nodes.length), 1);
 		assert.equal(await page.$eval(`${markdownOutput("view")} .lh-prose`, root => root.textContent), "Static plain proof.");
-		evidence.markdown.push({ label: "Home disposes formatted view and returning mounts exactly one fresh Markdown widget", viewMount: 2, rpcCount: evidence.rpc.length });
+		evidence.markdown.push({ label: "Graph navigation disposes formatted view and returning mounts exactly one fresh Markdown widget", viewMount: 2, rpcCount: evidence.rpc.length });
 		assert.equal(await page.$$eval(KNOWLEDGE_CHIP, nodes => nodes.length), 1, "Reattached view must not duplicate the picker bubble");
 		assert.equal(await page.$$eval(KNOWLEDGE_OVERLAY, nodes => nodes.length), 0);
 		await assertKnowledge("fresh view mount owns fresh picker state", [], 0);
@@ -836,7 +845,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${KNOWLEDGE_OVERLAY} [data-testid="chain-table-close"]`).click();
 		await page.waitForSelector(KNOWLEDGE_OVERLAY, { hidden: true });
 		evidence.assertions.push("Leaving an open picker disposes its full-window modal; return mounts one bubble and reopens exactly one shared overlay without changing proof-RPC counts");
-		evidence.assertions.push("Home navigation disposes view DOM; return remounts once without duplicating activation, links, roots, or SSE");
+		evidence.assertions.push("Graph navigation disposes view DOM; return remounts once without duplicating activation, links, roots, or SSE");
 		await screenshot("reattached");
 
 		evidence.stage = "public dialog-origin picker foreground";
@@ -868,7 +877,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForSelector(KNOWLEDGE_OVERLAY, { hidden: true });
 		await assertPickerOrigin("X leaves dialog draft and selected IDs untouched", dialogOrigin, [KNOWLEDGE.conclusionId], 1, false, true);
 		await screenshot("foreground-dialog-restored");
-		await page.locator(`${PICKER_DIALOG} [aria-label="Close dialog"]`).click();
+		await page.locator(`${PICKER_DIALOG} [aria-label="关闭对话框"]`).click();
 		await page.waitForFunction(selector => !document.querySelector(selector), {}, PICKER_DIALOG);
 		assert.equal(await dialogOrigin.input.evaluate(input => input.isConnected), false, "Normal dialog close must still dispose its content");
 		await dialogOrigin.input.dispose();
@@ -885,12 +894,12 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const retainedPicker = await page.$(KNOWLEDGE_OVERLAY);
 		const retainedSelection = await page.$(selectedPremise);
 		const pickerFocus = await page.evaluateHandle(() => document.activeElement);
-		// The sidebar is isolated by the picker. Use the existing global command,
-		// not a synthetic click into the inactive background.
+		// Open Settings through the existing global command while the page-origin
+		// picker remains mounted in the main pane.
 		await chord(",");
 		await page.waitForSelector('[data-testid="settings-dialog"]', { visible: true });
 		assert.equal(await page.$$eval('[data-testid="settings-dialog"]', nodes => nodes.length), 1);
-		assert.equal(await retainedPicker.evaluate(overlay => overlay.isConnected && !!overlay.closest("[inert]") && getComputedStyle(overlay).display !== "none"), true, "Fresh Settings must cover the same painted picker, not close/remount it");
+		assert.equal(await retainedPicker.evaluate(overlay => overlay.isConnected && !!overlay.closest('[inert], [aria-hidden="true"]') && getComputedStyle(overlay).display !== "none"), true, "Fresh Settings must cover the same painted picker, not close/remount it");
 		assert.equal(await retainedSelection.evaluate(input => input.isConnected && input.checked), true);
 		assert.equal(await page.$eval('[data-testid="settings-dialog"]', dialog => {
 			const bounds = dialog.getBoundingClientRect();
@@ -903,24 +912,24 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.hover('[data-testid="settings-close"]');
 		await page.waitForFunction(() => [...document.querySelectorAll('[data-slot="tooltip-content"]')].some(tooltip => {
 			const bounds = tooltip.getBoundingClientRect();
-			return tooltip.textContent === "Close (Esc)" && bounds.width > 0 && bounds.height > 0 && getComputedStyle(tooltip).visibility !== "hidden";
+			return tooltip.textContent === "关闭 (Esc)" && bounds.width > 0 && bounds.height > 0 && getComputedStyle(tooltip).visibility !== "hidden";
 		}));
 		const tooltipPaint = await page.evaluate(() => {
-			const tooltip = [...document.querySelectorAll('[data-slot="tooltip-content"]')].find(node => node.textContent === "Close (Esc)" && node.getBoundingClientRect().width > 0);
+			const tooltip = [...document.querySelectorAll('[data-slot="tooltip-content"]')].find(node => node.textContent === "关闭 (Esc)" && node.getBoundingClientRect().width > 0);
 			const bounds = tooltip.getBoundingClientRect();
 			return { text: tooltip.textContent, owned: !!tooltip.closest("[data-interaction-popup-host]"),
 				painted: tooltip.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)) };
 		});
-		assert.deepEqual(tooltipPaint, { text: "Close (Esc)", owned: true, painted: true });
+		assert.deepEqual(tooltipPaint, { text: "关闭 (Esc)", owned: true, painted: true });
 		evidence.tooltips.push(tooltipPaint);
 		await screenshot("foreground-settings-passive-tooltip");
 		await page.keyboard.press("Escape");
 		await page.waitForSelector('[data-testid="settings-dialog"]', { hidden: true });
 		await page.mouse.move(0, 0);
 		await page.waitForFunction(input => document.activeElement === input, { timeout: timeoutMs }, pickerFocus);
-		assert.equal(await retainedPicker.evaluate((overlay, selector) => overlay.isConnected && document.querySelector(selector) === overlay && !overlay.closest("[inert]"), KNOWLEDGE_OVERLAY), true);
+		assert.equal(await retainedPicker.evaluate((overlay, selector) => overlay.isConnected && document.querySelector(selector) === overlay && !overlay.closest('[inert], [aria-hidden="true"]'), KNOWLEDGE_OVERLAY), true);
 		assert.equal(await retainedSelection.evaluate(input => input.isConnected && input.checked), true, "Resuming the same picker retains the actual selection control");
-		await assertFullWindowPicker();
+		await assertPaneKnowledgePicker(page);
 		await assertKnowledge("closing fresh Settings resumes the mounted picker and its controlled selection", [KNOWLEDGE.premiseId], 1);
 		await screenshot("foreground-settings-picker-resumed");
 		evidence.foreground.push({ label: "Fresh Settings nests above the same picker and returns focus on close", pickerRetained: true, selectionRetained: true, focusRestored: true, ids: [KNOWLEDGE.premiseId] });
@@ -930,7 +939,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(`${MOUNT} [data-testid="practice-props-clear"]`).click();
 		await assertKnowledge("main selection cleared explicitly after Settings dismissal proof", [], 2);
 		await health();
-		evidence.assertions.push("Global Mod+, opens absent Settings above the same painted/inert picker; its passive tooltip paints in the owned portal and does not intercept the single Escape closing Settings; the mounted picker selection and eligible focus resume, and the next Escape closes only picker");
+		evidence.assertions.push("Global Mod+, opens absent Settings above the same painted/inert page picker; its passive tooltip paints in the owned portal and does not intercept the single Escape closing Settings; the mounted picker selection, main-pane boundary and sidebar eligibility resume, and the next Escape closes only picker");
 
 		evidence.stage = "custom Settings-origin picker foreground";
 		await openPlugins();
@@ -1003,8 +1012,8 @@ export async function verifyPluginBrowser(url, options = {}) {
 
 		evidence.stage = "shared lesson renderers with stored native history";
 		await openTranscript();
-		await page.waitForSelector('[aria-label="More plugin actions"]', { visible: true });
-		await page.locator('[aria-label="More plugin actions"]').click();
+		await page.waitForSelector('[aria-label="更多插件操作"]', { visible: true });
+		await page.locator('[aria-label="更多插件操作"]').click();
 		await page.waitForSelector('[data-testid="plugin-top-bar-menu"]', { visible: true });
 		await page.keyboard.press("ArrowDown");
 		await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem");
@@ -1057,7 +1066,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		};
 		const setConcurrency = async value => {
 			// Exercise the main-header gear deep-link, then the real Agent tab.
-			await page.locator('main button[aria-label="Plugin settings"]').click();
+			await page.locator('main button[aria-label="插件设置"]').click();
 			await page.waitForSelector('[data-testid="section-plugin-native-smoke"]', { visible: true });
 			await page.locator('[data-testid="settings-nav-agent"]').click();
 			await page.waitForSelector(CONCURRENCY_INPUT, { visible: true });
@@ -1301,7 +1310,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 			const sent = page.waitForResponse(response => new URL(response.url()).pathname === "/api/chat" && response.request().method() === "POST"
 				&& JSON.parse(response.request().postData() ?? "{}").input?.text === text);
 			await page.locator('[data-testid="composer"] [contenteditable="true"]').fill(text);
-			await page.locator('[data-testid="composer"] button[aria-label="Send"]').click();
+			await page.locator('[data-testid="composer"] button[aria-label="发送"]').click();
 			assert.equal((await sent).status(), 200, "Explicit composer request must start a genuine native teacher turn");
 		};
 		const assertPrivateQuestionBoundary = async () => {
@@ -1370,31 +1379,25 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.locator(questionEditor).fill(draftText);
 		await page.$eval(questionEditor, node => node.setSelectionRange(3, 8));
 		const editor = await page.$(questionEditor);
+		assert.ok(editor, "Question dock must retain the editor while the plugin handles plain Enter");
 		const beforeFold = await editor.evaluate(node => ({ mount: node.dataset.mount, value: node.value, start: node.selectionStart, end: node.selectionEnd, publishes: node.dataset.publishes }));
 		// Real wheel gestures exercise the existing dock fold machine, not a
 		// private expand/fold hook or fabricated keyboard/composition event.
 		await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 2250)));
-		await page.evaluate(() => {
-			window.__questionWheelProof = [];
-			window.addEventListener("wheel", event => {
-				const sample = { deltaY: event.deltaY, trusted: event.isTrusted, target: event.target?.outerHTML?.slice(0, 200) };
-				window.__questionWheelProof.push(sample); queueMicrotask(() => { sample.prevented = event.defaultPrevented; });
-			}, { capture: true });
-		});
 		const scrollMetrics = async label => {
 			const sample = await page.evaluate(() => {
 				const log = document.querySelector('[role="log"]');
 				const scrollers = [log, ...log.querySelectorAll("div")].filter(node => node.scrollHeight > node.clientHeight + 100 && /auto|scroll/.test(getComputedStyle(node).overflowY));
 				const rect = log.getBoundingClientRect();
 				const point = { x: Math.max(1, Math.min(innerWidth - 1, rect.x + 12)), y: Math.max(80, Math.min(innerHeight - 1, Math.max(0, rect.y) + 100)) };
-				return { body: { attributes: [...document.body.attributes].map(attr => [attr.name, attr.value]), style: getComputedStyle(document.body).overflow },
-					dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => ({ label: node.getAttribute("aria-label"), inert: node.inert, hidden: node.getAttribute("aria-hidden") })), wheel: window.__questionWheelProof,
+				return {
 					log: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, point,
-					hit: document.elementFromPoint(point.x, point.y)?.outerHTML.slice(0, 400),
 					scrollers: scrollers.map(node => ({ tag: node.tagName, className: node.className, top: node.scrollTop, height: node.clientHeight, scrollHeight: node.scrollHeight, overflow: getComputedStyle(node).overflowY,
 						rect: { x: node.getBoundingClientRect().x, y: node.getBoundingClientRect().y, width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height } })),
-					ancestors: (() => { const path = []; let node = document.elementFromPoint(point.x, point.y); while (node) { path.push({ tag: node.tagName, className: node.className, overflow: getComputedStyle(node).overflow, top: node.scrollTop }); node = node.parentElement; } return path; })(),
-					bar: !!document.querySelector('[data-testid="question-dock-bar"]') };
+					bar: !!document.querySelector('[data-testid="question-dock-bar"]'),
+					dock: document.querySelector('[data-testid="plugin-question-dock"]')?.textContent?.slice(0, 240) ?? null,
+					editor: !!document.querySelector('[data-smoke-question-editor]'),
+					composer: !!document.querySelector('[data-testid="composer"]') };
 			});
 			evidence.questionScroll.push({ label, ...sample }); return sample;
 		};
@@ -1419,9 +1422,9 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(await editor.evaluate(node => document.activeElement === node && node.dataset.tabs === "1"), true, "Plain Tab must invoke the current plugin editor once rather than native/global focus traversal");
 		await page.keyboard.press("Enter");
 		const expectedAnswer = draftText + "\t\n";
-		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "Unclaimed Enter edits the textarea instead of submitting");
+		assert.equal(await editor.evaluate(node => node.value), expectedAnswer, "A plugin editor that explicitly claims Enter inserts a newline without submitting");
 		const hostThinking = "Host thinking stays separate from the exact answer.";
-		await page.locator(`${questionDock} [contenteditable="true"][aria-label="Your thinking"]`).fill(hostThinking);
+		await page.locator(`${questionDock} [contenteditable="true"][aria-label="你的思考"]`).fill(hostThinking);
 		await editor.focus();
 		assert.deepEqual((await admissionCall("question-status")).counts, { requests: 1, poses: 1, reviews: 0, completed: 1 }, "Successful mixed pose must stop the native engine until the learner answers");
 		const answerResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/chat" && response.request().method() === "POST"
@@ -1481,7 +1484,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		await page.waitForSelector(`${questionEditor}:not(:disabled)`, { visible: true });
 		await page.waitForFunction(() => document.querySelector('[data-testid="dictation-toggle"]')?.disabled === true);
 		assert.equal(await page.$eval('[data-testid="dictation-toggle"]', node => node.getClientRects().length > 0), true, "Thinking-off editor without explicit appendTranscript keeps the host microphone visible but disabled");
-		assert.equal(await page.$$eval(`${questionDock} [aria-label="Your thinking"]`, nodes => nodes.length), 0, "showThinking:false never invents a host thinking field");
+		assert.equal(await page.$$eval(`${questionDock} [aria-label="你的思考"]`, nodes => nodes.length), 0, "showThinking:false never invents a host thinking field");
 		assert.equal(await page.$eval('[data-testid="reading-thinking-field"] [contenteditable="true"]', node => node.textContent), readingText, "Reveal retains the distinct host reading channel");
 		await page.locator(questionEditor).fill("unsubmitted check draft");
 		disabledQuestionEditor = await page.$(questionEditor);
@@ -1544,7 +1547,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		assert.equal(await page.$$eval('[data-testid="settings-dialog"]', nodes => nodes.length), 1, "Unloading the covered plugin dialog must not destroy global Settings");
 		evidence.markdown.push({ label: "Disable tears down simultaneously mounted formatted view/dialog Markdown without orphan widgets, Mermaid SVG, or loss of global Settings" });
 		await closeSettings();
-		await page.waitForFunction(() => document.querySelector("main")?.textContent.includes("This plugin is disabled."));
+		await page.waitForFunction(() => document.querySelector("main")?.textContent.includes("该插件已停用。"));
 		await health();
 		// These intentional negative HTTP probes run outside the page, so their
 		// expected 409s cannot mask or be confused with actual plugin console /
@@ -1576,7 +1579,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const revealFallback = await page.$('[data-testid="teach-check-reveal"]');
 		if (revealFallback && await revealFallback.evaluate(node => node.getClientRects().length > 0)) await revealFallback.click();
 		await revealFallback?.dispose();
-		await page.waitForFunction(selector => document.querySelector(selector)?.textContent.includes("Question unavailable"), {}, questionDock);
+		await page.waitForFunction(selector => document.querySelector(selector)?.textContent.includes("问题暂不可用"), {}, questionDock);
 		assert.equal(await page.$$eval(questionEditor, nodes => nodes.length), 0, "Disabling a pending type removes its editor without inventing an answer");
 		const fallbackText = await page.$eval(questionDock, node => node.textContent);
 		assert.ok(fallbackText.includes(check.input.question), "Unavailable renderer uses saved readable common question");
@@ -1590,7 +1593,7 @@ export async function verifyPluginBrowser(url, options = {}) {
 		const nativePostsBeforeDismiss = evidence.requests.filter(request => new URL(request.url).pathname === "/api/chat" && request.method === "POST").length;
 		await screenshot("question-disabled-fallback");
 		const dismissed = page.waitForResponse(response => new URL(response.url()).pathname === questionRoute + "/dismiss" && response.request().method() === "POST");
-		await page.$$eval(`${questionDock} button`, buttons => buttons.find(button => button.textContent.trim() === "Dismiss question").click());
+		await page.$$eval(`${questionDock} button`, buttons => buttons.find(button => button.textContent.trim() === "关闭问题").click());
 		assert.equal((await dismissed).status(), 200, "Unavailable question dismissal must use the host identity-bound cancellation route");
 		await page.waitForSelector(questionDock, { hidden: true });
 		await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 350)));
@@ -1713,7 +1716,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	const surface = '[data-smoke-session-surface="0"]';
 	const nativeSurface = '[data-plugin-session-surface]';
 	const composer = '[data-testid="composer"]';
-	const send = `${composer} button[aria-label="Send"]`;
+	const send = `${composer} button[aria-label="发送"]`;
 	const action = name => page.locator(`${surface} [data-smoke-session-action="${name}"]`).click();
 	const read = async id => page.evaluate(async id => {
 		const response = await fetch(`/api/chats/${id}`);
@@ -1736,7 +1739,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 		await page.waitForFunction(id => location.pathname === `/chat/${id}`, {}, id);
 	};
 	const openSurface = async () => {
-		await page.locator('[aria-label="More plugin actions"]').click();
+		await page.locator('[aria-label="更多插件操作"]').click();
 		await page.waitForSelector('[data-testid="plugin-top-bar-menu"]', { visible: true });
 		// Reuse the existing action and placements/counts. Session context alone
 		// changes its behavior: the host supplies the opaque surfaceTarget.
@@ -1765,7 +1768,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 			const response = await fetch(`/api/chats/${id}`); const record = await response.json();
 			return !record.turnInFlight;
 		}, {}, id);
-		await page.waitForSelector('main button[aria-label="Stop"]', { hidden: true });
+		await page.waitForSelector('main button[aria-label="停止"]', { hidden: true });
 	};
 	const post = (type, text) => {
 		const pending = page.waitForResponse(response => {
@@ -1822,7 +1825,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 			semanticDisplay: getComputedStyle(node.querySelector('[data-plugin-session-surface]')).display,
 			semanticBounds: box(node.querySelector('[data-plugin-session-surface]')),
 			topbar: box(document.querySelector("main header")), sidebar: box(document.querySelector("aside")),
-			visibleTitle: node.querySelector("h2")?.textContent, closeVisible: !!node.querySelector('button[aria-label="Close"]'),
+			visibleTitle: node.querySelector("h2")?.textContent, closeVisible: !!node.querySelector('button[aria-label="关闭"]'),
 			composerCovered: !!document.querySelector('[data-testid="composer"]')?.closest("[inert]") };
 	});
 	evidence.sessionExtensions.push({ label: "surface body geometry", ...regionBounds });
@@ -1846,7 +1849,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	await page.locator(`${surface} [data-smoke-session-action="close"]`).click();
 	await page.waitForSelector(surface, { hidden: true }); await parent.dispose();
 	// Visible native X independently exercises host close, not fixture disposal.
-	await openSurface(); await page.locator(`${nativeSurface} button[aria-label="Close"]`).click();
+	await openSurface(); await page.locator(`${nativeSurface} button[aria-label="关闭"]`).click();
 	await page.waitForSelector(surface, { hidden: true });
 	const failedArm = await arm(true);
 	await page.waitForFunction(selector => !document.querySelector(selector)?.disabled, {}, send);
@@ -1886,11 +1889,11 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	assert.equal(hooks(state).length, 2); assert.equal(accepted(state)[0].pending, false);
 	assertProviderImages(state.requests.at(-1), [failedArm.answer], "Image-only native user submission");
 	await release(SESSION.chatId);
-	await page.waitForSelector('main img[alt="Submitted image"]', { visible: true });
+	await page.waitForSelector('main img[alt="提交的图片"]', { visible: true });
 	const nativeUser = (await read(SESSION.chatId)).messages.find(message => message.role === "user" && Array.isArray(message.content) && message.content.some(block => block.type === "image"));
 	assert.ok(nativeUser); assert.deepEqual(nativeUser.content.filter(block => block.type === "image"), [failedArm.answer]);
 	await sendText(SESSION.chatId, SESSION.pathText);
-	assert.equal(await page.$$eval('main img[alt="Submitted image"]', nodes => nodes.length), 1, ".png attached-looking path must remain text/path, not inferred image");
+	assert.equal(await page.$$eval('main img[alt="提交的图片"]', nodes => nodes.length), 1, ".png attached-looking path must remain text/path, not inferred image");
 	const pathRecord = await read(SESSION.chatId);
 	assert.ok(pathRecord.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes(SESSION.pathText)), "Path stays native text authority");
 	evidence.sessionExtensions.push({ label: "body bounds, title/X, mounted stack, Settings/one Escape, fail-closed retained native draft then fresh image-only Submit", regionBounds, deliveredInput, events: state.events });
@@ -1904,7 +1907,7 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	await page.waitForSelector('[data-smoke-question-editor]:not(:disabled)', { visible: true });
 	const original = '  function canvasAnswer() {\n\treturn "<svg> & PNG";\n}  \n';
 	await page.locator('[data-smoke-question-editor]').fill(original);
-	await page.locator('[data-testid="plugin-question-dock"] [aria-label="Your thinking"]').fill("Separate answer thinking.");
+	await page.locator('[data-testid="plugin-question-dock"] [aria-label="你的思考"]').fill("Separate answer thinking.");
 	const answerArm = await arm(false);
 	const countBefore = hooks(await status()).length;
 	const answered = post("plugin-question-answer");
@@ -1923,11 +1926,14 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	const modelContent = JSON.stringify(state.requests.at(-1).messages);
 	assert.ok(modelContent.includes("reading") && modelContent.includes("thinking"), "Provider projection labels separate thinking channels");
 	await release(SESSION.chatId);
-	await page.waitForFunction(() => [...document.querySelectorAll('main img[alt="Submitted image"]')].length === 4);
-	const channelPlacement = await page.$$eval('main img[alt="Submitted image"]', images => images.map(image => ({ src: image.src,
-		thinkingLabel: (() => { let node = image.parentElement; while (node && node.tagName !== "MAIN") { const button = node.querySelector(':scope > button[aria-expanded]'); if (button) return button.textContent.trim(); node = node.parentElement; } return null; })() })));
-	assert.ok(channelPlacement.some(entry => entry.thinkingLabel?.includes("THINKING WHILE READING")), "Reading image has separate visible host container");
-	assert.ok(channelPlacement.some(entry => entry.thinkingLabel?.includes("YOUR THINKING")), "Question-thinking image has visible host thinking container");
+	await page.waitForFunction(() => [...document.querySelectorAll('main img[alt="提交的图片"]')].length === 4);
+	const channelPlacement = await page.$$eval('main img[alt="提交的图片"]', images => images.map(image => {
+		const block = image.closest('[data-testid="reading-thinking-block"], [data-testid="your-thinking"]');
+		const trigger = block?.querySelector(':scope > button[aria-expanded]');
+		return { src: image.src, block: block?.getAttribute("data-testid") ?? null, thinkingLabel: trigger?.textContent.trim() ?? null };
+	}));
+	assert.ok(channelPlacement.some(entry => entry.block === "reading-thinking-block" && entry.thinkingLabel?.includes("你的思考")), "Reading image has separate visible host container");
+	assert.ok(channelPlacement.some(entry => entry.block === "your-thinking" && entry.thinkingLabel?.includes("你的思考")), "Question-thinking image has visible host thinking container");
 	assert.equal(await page.$eval('[data-smoke-question-answered]', node => node.textContent), original + SESSION.codeSuffix, "Ordinary external renderer preserves transformed code verbatim while host owns images outside it");
 	evidence.sessionExtensions.push({ label: "genuine plugin JSON-string answer transform, code verbatim, three native image channels and actual adapter payload", answerInput, answerResult, channelPlacement, provider: state.requests.at(-1) });
 	await screenshot("session-native-answer-images");
@@ -1987,8 +1993,8 @@ async function verifySessionExtensions({ page, evidence, admissionCall: call, op
 	assert.ok(marker, "Image-only thinking must persist as a genuine native marker");
 	assert.deepEqual(marker.details.images, [thinkingArm.answer]);
 	await release(SESSION.practiceId);
-	await page.waitForSelector('main img[alt="Submitted image"]', { visible: true });
-	assert.equal(await page.$$eval('main img[alt="Submitted image"]', images => images.length), 1);
+	await page.waitForSelector('main img[alt="提交的图片"]', { visible: true });
+	assert.equal(await page.$$eval('main img[alt="提交的图片"]', images => images.length), 1);
 	evidence.sessionExtensions.push({ label: "real native problem → empty thinking enabled by pending refresh → native marker image → decoded provider image_url bytes", thinkingInput, marker, provider: state.requests.at(-1) });
 	await screenshot("session-practice-image-only-thinking");
 	await openProof();

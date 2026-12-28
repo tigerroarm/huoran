@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
 import assert from "node:assert/strict";
@@ -14,10 +15,11 @@ describe("plugin view host shell", () => {
 		assert.ok(html.includes("lh-wco-gutter"));
 		assert.ok(html.includes("lh-drag"));
 		assert.ok(html.includes('aria-label="打开侧栏"'));
-		assert.ok(html.includes("font-title text-3xl tracking-tight"));
+		assert.ok(html.includes("font-title text-xl leading-tight tracking-tight sm:text-2xl"));
 		assert.ok(html.includes('aria-label="插件设置"'));
 		assert.ok(html.includes("正在加载插件…"));
-		assert.ok(!html.includes("text-2xl"));
+		const { document } = parseHTML(html);
+		assert.equal(document.querySelector("[data-plugin-chrome-title]")?.classList.contains("text-2xl"), false);
 	});
 
 	it("bounds scrolling below the top bar and keeps surface overlays outside that viewport", () => {

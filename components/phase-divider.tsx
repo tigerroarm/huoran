@@ -24,11 +24,15 @@ import type { Phase3 } from "@/src/core";
  * phase; work-state is the sidebar row's spinner.
  */
 
+/** 直接问答没有探查→规划→讲解的阶段推进，顶部用独立状态替代阶段标记。 */
+export type PhaseChipPhase = Phase3 | "direct";
+
 /** Header-chip labels: the phases as the learner thinks of them. */
-const CHIP_LABEL: Record<Phase3, string> = {
+const CHIP_LABEL: Record<PhaseChipPhase, string> = {
 	probe: "探查",
 	plan: "规划",
 	teach: "讲解",
+	direct: "问答",
 };
 
 /** The header label: the phase as a quiet flat tag (owner,
@@ -38,7 +42,7 @@ const CHIP_LABEL: Record<Phase3, string> = {
  *  tooltip, not selectable, not interactive in any way — no pointer events
  *  at all, so it is part of the drag surface instead of a carved-out
  *  target. */
-export function PhaseChip({ phase }: { phase: Phase3 }) {
+export function PhaseChip({ phase }: { phase: PhaseChipPhase }) {
 	return (
 		<span
 			data-testid="phase-chip"

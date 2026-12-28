@@ -84,6 +84,8 @@ export interface CanvasNode {
 	x: number;
 	y: number;
 	label: string;
+	/** True ONLY when explicitly matched against a real learner stuck point. */
+	stuck?: boolean;
 }
 
 /** One directed edge of the DERIVED view (chains-primary, 2026-09-30):
@@ -133,6 +135,16 @@ export interface CanvasColors {
 	label: string;
 	hoverText: string;
 	clusterLightness: ClusterLightness;
+	/** Matte card fill for rounded-rectangle nodes. */
+	nodeFill?: string;
+	/** Crisp 1px hairline border for matte nodes. */
+	nodeBorder?: string;
+	/** Accent border for hover/selection state. */
+	accentBorder?: string;
+	/** Subtle semantic border when matched to real learner stuck points. */
+	stuckBorder?: string;
+	/** Subtle semantic card tint when matched to real learner stuck points. */
+	stuckFill?: string;
 }
 
 export interface CanvasData {
@@ -150,6 +162,8 @@ export interface CanvasData {
 	colors: CanvasColors;
 	/** Body font family (labels must match the app typography). */
 	fontFamily: string;
+	/** Optional selected node id for persistent crisp accent border. */
+	selectedId?: string | null;
 }
 
 export interface RendererCallbacks {
@@ -307,13 +321,15 @@ const LABEL_LINE_HEIGHT = 1.3;
  *  across a full stop (8x → 12x). */
 export const LABELS_FADE_RATIO = 0.5;
 
-const GLOW_SCALE = 1.7; // halo outer radius = node radius x this (proportional, like blurring a copy of the disc)
-const GLOW_ALPHA = 0.3; // halo opacity at the disc edge, fading outward
-const HOVER_FADE_MS = 180; // hover halo opacity fade length
+const NODE_BOX_W_SCALE = 1.45; // half-width = nodeR × this (matte rounded-rect card)
+const NODE_BOX_H_SCALE = 0.96; // half-height = nodeR × this
+const NODE_BOX_R_SCALE = 0.44; // corner radius = nodeR × this
+const EDGE_CURVE_FACTOR = 0.08; // gentle bezier curvature ratio for calm hairline edges
+const EDGE_CURVE_MAX = 18; // max perpendicular bend in world units
+const HOVER_FADE_MS = 180; // hover border opacity fade length
 const ZOOM_EASE_MS = 45; // wheel-zoom glide: exponential-ease time constant (~250ms per notch)
 
-/** Extra pickable radius (px) beyond the disc — the whole halo is
- *  hit-testable (the old flicker fix, minus the picking shader). */
+/** Extra pickable radius (px) beyond the node card. */
 const PICKING_PAD = 10;
 
 /** Click vs drag threshold: pointer travel under this many px is a click. */
@@ -552,18 +568,71 @@ function wrapLabel(context: CanvasRenderingContext2D, text: string, maxWidth: nu
 	return lines;
 }
 
-/** World-unit sizes for the label pass, derived once per geometry build. */
-interface WorldSizes {
-	nodeR: number; // node disc radius, world units
-	glowOuter: number; // hover halo outer radius, world units
-	labelSize: number; // node label font, world units
-	labelGap: number; // node edge → first label line, world units
+/** Matte rounded-rectangle card metrics derived from world node radius. */
+function nodeBoxMetrics(nodeR: number): { hw: number; hh: number; radius: number } {
+	return {
+		hw: nodeR * NODE_BOX_W_SCALE,
+		hh: nodeR * NODE_BOX_H_SCALE,
+		radius: Math.max(0.5, nodeR * NODE_BOX_R_SCALE),
+	};
 }
 
-/** The pre-wrapped node name, centered below the node in WORLD units —
- *  identical geometry at rest and on hover, so hover only changes the
- *  color, nothing jumps. Lines are wrapped once per geometry build, never
- *  per frame. */
+/** Trace a rounded rectangle into a Path2D (portable across all Canvas 2D engines). */
+function traceRoundedRect(
+	path: Path2D,
+	cx: number,
+	cy: number,
+	hw: number,
+	hh: number,
+	rawR: number,
+): void {
+	const r = Math.max(0, Math.min(rawR, hw, hh));
+	const x0 = cx - hw;
+	const y0 = cy - hh;
+	const x1 = cx + hw;
+	const y1 = cy + hh;
+	path.moveTo(x0 + r, y0);
+	path.lineTo(x1 - r, y0);
+	path.quadraticCurveTo(x1, y0, x1, y0 + r);
+	path.lineTo(x1, y1 - r);
+	path.quadraticCurveTo(x1, y1, x1 - r, y1);
+	path.lineTo(x0 + r, y1);
+	path.quadraticCurveTo(x0, y1, x0, y1 - r);
+	path.lineTo(x0, y0 + r);
+	path.quadraticCurveTo(x0, y0, x0 + r, y0);
+	path.closePath();
+}
+
+/** Point where ray from box center (cx,cy) toward (tx,ty) intersects its border. */
+function rectEdgePoint(
+	cx: number,
+	cy: number,
+	tx: number,
+	ty: number,
+	hw: number,
+	hh: number,
+): Pt {
+	const dx = tx - cx;
+	const dy = ty - cy;
+	if (dx === 0 && dy === 0) return { x: cx, y: cy };
+	const sx = Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Infinity;
+	const sy = Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Infinity;
+	const t = Math.min(sx, sy);
+	return { x: cx + dx * t, y: cy + dy * t };
+}
+
+/** World-unit sizes for the label pass, derived once per geometry build. */
+interface WorldSizes {
+	nodeR: number; // base node radius, world units
+	nodeHw: number; // rounded-rect half-width, world units
+	nodeHh: number; // rounded-rect half-height, world units
+	nodeCorner: number; // rounded-rect corner radius, world units
+	labelSize: number; // node label font, world units
+	labelGap: number; // node bottom edge → first label line, world units
+}
+
+/** The pre-wrapped node name, centered below the matte node card in WORLD units —
+ *  identical geometry at rest and on hover, so hover only changes the border/ink. */
 function drawNameLines(
 	context: CanvasRenderingContext2D,
 	x: number,
@@ -575,7 +644,7 @@ function drawNameLines(
 	context.fillStyle = color;
 	context.textAlign = "center";
 	context.textBaseline = "top";
-	const firstTop = y + world.nodeR + world.labelGap;
+	const firstTop = y + world.nodeHh + world.labelGap;
 	for (let i = 0; i < lines.length; i++) {
 		context.fillText(lines[i]!, x, firstTop + i * world.labelSize * LABEL_LINE_HEIGHT);
 	}
@@ -660,6 +729,9 @@ export class GraphCanvasRenderer {
 	private geoVersion = 0; // bump = geometry inputs changed
 	private builtVersion = -1; // version the cache was built at
 	private nodesPath: Path2D | null = null;
+	private stuckNodesPath: Path2D = new Path2D();
+	private dotsPath: Path2D = new Path2D();
+	private stuckDotsPath: Path2D = new Path2D();
 	private shaftsPath: Path2D = new Path2D();
 	private headsPath: Path2D = new Path2D();
 	private regionCanvas: HTMLCanvasElement | null = null;
@@ -675,7 +747,7 @@ export class GraphCanvasRenderer {
 	private frameCount = 0; // draw counter for the live-sim splat throttle
 	private labelLines = new Map<string, string[]>();
 	private worldLabelFont = "";
-	private world: WorldSizes = { nodeR: 0, glowOuter: 0, labelSize: 0, labelGap: 0 };
+	private world: WorldSizes = { nodeR: 0, nodeHw: 0, nodeHh: 0, nodeCorner: 0, labelSize: 0, labelGap: 0 };
 
 	constructor(
 		canvas: HTMLCanvasElement,
@@ -883,6 +955,14 @@ export class GraphCanvasRenderer {
 		if (changed) this.markDirty();
 	}
 
+	private selectedId: string | null = null;
+
+	setSelectedId(id: string | null): void {
+		if (this.selectedId === id) return;
+		this.selectedId = id;
+		this.markDirty();
+	}
+
 	setVisible(visible: ReadonlySet<string> | null): void {
 		this.visible = visible;
 		this.geoVersion++; // member visibility changes hulls + paths
@@ -1084,7 +1164,7 @@ export class GraphCanvasRenderer {
 		// nodeSize is world units now (2026-09-15): the on-screen hit radius
 		// is the disc's world radius × the camera zoom, plus the constant
 		// screen pad — the whole halo stays hit-testable.
-		const maxDist = this.settings.nodeSize * k + PICKING_PAD;
+		const maxDist = this.settings.nodeSize * NODE_BOX_W_SCALE * k + PICKING_PAD;
 		const projected: { id: string; x: number; y: number }[] = [];
 		for (const n of this.data.nodes) {
 			if (this.visible && !this.visible.has(n.id)) continue;
@@ -1249,34 +1329,41 @@ export class GraphCanvasRenderer {
 		if (!data || !settings) return;
 
 		const nodeR = settings.nodeSize;
+		const { hw, hh, radius } = nodeBoxMetrics(nodeR);
+		const dotR = Math.max(0.8, nodeR * 0.24);
 		this.worldLabelFont = `${LABEL_WEIGHT} ${settings.labelSize}px ${data.fontFamily}`;
 		this.world = {
 			nodeR,
-			glowOuter: nodeR * GLOW_SCALE,
+			nodeHw: hw,
+			nodeHh: hh,
+			nodeCorner: radius,
 			labelSize: settings.labelSize,
 			labelGap: LABEL_GAP,
 		};
 		const visible = this.visible;
 		const isVisible = (id: string) => !visible || visible.has(id);
 
-		// Node discs: one Path2D, one fill() per frame. Implication nodes
-		// are pure geometry — never a disc, never a label, never picked.
+		// Matte rounded-rectangle nodes split into neutral and real stuck-point
+		// batches so each layer paints cleanly in a single fill+stroke pass.
 		const nodesPath = new Path2D();
+		const stuckNodesPath = new Path2D();
+		const dotsPath = new Path2D();
+		const stuckDotsPath = new Path2D();
 		for (const n of data.nodes) {
 			if (!isVisible(n.id) || isImpNodeId(n.id)) continue;
-			nodesPath.moveTo(n.x + nodeR, n.y);
-			nodesPath.arc(n.x, n.y, nodeR, 0, Math.PI * 2);
+			const targetBox = n.stuck ? stuckNodesPath : nodesPath;
+			const targetDot = n.stuck ? stuckDotsPath : dotsPath;
+			traceRoundedRect(targetBox, n.x, n.y, hw, hh, radius);
+			targetDot.moveTo(n.x + dotR, n.y);
+			targetDot.arc(n.x, n.y, dotR, 0, Math.PI * 2);
 		}
 		this.nodesPath = nodesPath;
+		this.stuckNodesPath = stuckNodesPath;
+		this.dotsPath = dotsPath;
+		this.stuckDotsPath = stuckDotsPath;
 
-		// Edge shafts + arrowheads (rendering arc, owner 2026-09-30): all
-		// arrows are PLAIN single shafts — the old double-shaft glyph is
-		// gone entirely. An argument's geometry: lines INTO an implication
-		// node are HEADLESS and run all the way to the imp node's CENTER
-		// (co-premise lines converge to a point); the line OUT of it starts
-		// at the center and its arrowhead lands on the conclusion's disc
-		// edge. Single-premise arguments arrive here as ordinary
-		// proposition→proposition edges and draw exactly like any arrow.
+		// Subtle quadratic Bezier hairline edges with restrained tangent-aligned
+		// arrowheads. Implication-node convergence stays strictly preserved.
 		const arrowLen = settings.arrowLength;
 		const shafts = new Path2D();
 		const heads = new Path2D();
@@ -1285,20 +1372,45 @@ export class GraphCanvasRenderer {
 			const a = this.nodeById.get(e.from);
 			const b = this.nodeById.get(e.to);
 			if (!a || !b) continue;
+			const dx = b.x - a.x;
+			const dy = b.y - a.y;
+			const len = Math.hypot(dx, dy);
+			if (len < 1e-3) continue;
 			const intoImp = isImpNodeId(e.to);
 			const outOfImp = isImpNodeId(e.from);
-			const g = arrowGeometry(a, b, outOfImp ? 0 : nodeR, intoImp ? 0 : nodeR, arrowLen);
-			if (!g) continue;
-			shafts.moveTo(g.shaftFrom.x, g.shaftFrom.y);
+			const hash = (e.from.charCodeAt(e.from.length - 1) || 0) + (e.to.charCodeAt(e.to.length - 1) || 0);
+			const sign = hash % 2 === 0 ? 1 : -1;
+			const bend = intoImp || outOfImp
+				? 0
+				: Math.min(len * EDGE_CURVE_FACTOR, EDGE_CURVE_MAX) * sign;
+			const nx = -dy / len;
+			const ny = dx / len;
+			const ctrlX = (a.x + b.x) / 2 + nx * bend;
+			const ctrlY = (a.y + b.y) / 2 + ny * bend;
+
+			const start = outOfImp ? { x: a.x, y: a.y } : rectEdgePoint(a.x, a.y, ctrlX, ctrlY, hw, hh);
+			const tip = intoImp ? { x: b.x, y: b.y } : rectEdgePoint(b.x, b.y, ctrlX, ctrlY, hw, hh);
 			if (intoImp) {
-				// toRadius 0 put the tip AT the imp node's center: the
-				// headless shaft terminates there (no head triangle).
-				shafts.lineTo(g.tip.x, g.tip.y);
+				shafts.moveTo(start.x, start.y);
+				shafts.quadraticCurveTo(ctrlX, ctrlY, tip.x, tip.y);
 			} else {
-				shafts.lineTo(g.shaftTo.x, g.shaftTo.y);
-				heads.moveTo(g.tip.x, g.tip.y);
-				heads.lineTo(g.left.x, g.left.y);
-				heads.lineTo(g.right.x, g.right.y);
+				const tdx = tip.x - ctrlX;
+				const tdy = tip.y - ctrlY;
+				const tlen = Math.hypot(tdx, tdy);
+				if (tlen < 1e-3) continue;
+				const ux = tdx / tlen;
+				const uy = tdy / tlen;
+				const headLen = Math.min(arrowLen * 0.9, Math.max(len * 0.25, 2));
+				const halfW = headLen * 0.42;
+				const shaftEndX = tip.x - ux * headLen * 0.78;
+				const shaftEndY = tip.y - uy * headLen * 0.78;
+				const baseX = tip.x - ux * headLen;
+				const baseY = tip.y - uy * headLen;
+				shafts.moveTo(start.x, start.y);
+				shafts.quadraticCurveTo(ctrlX, ctrlY, shaftEndX, shaftEndY);
+				heads.moveTo(tip.x, tip.y);
+				heads.lineTo(baseX - uy * halfW, baseY + ux * halfW);
+				heads.lineTo(baseX + uy * halfW, baseY - ux * halfW);
 				heads.closePath();
 			}
 		}
@@ -1657,39 +1769,52 @@ export class GraphCanvasRenderer {
 		const ratio = zoomRatioOf(this.kFit, k);
 		const nodeAlpha = labelAlpha(ratio, settings.labelZoom);
 		const regionAlpha = 1 - nodeAlpha;
-		const { nodeR, glowOuter } = this.world;
+		const { nodeHw, nodeHh, nodeCorner } = this.world;
+		const nodeFill = data.colors.nodeFill ?? data.colors.node;
+		const nodeBorder = data.colors.nodeBorder ?? data.colors.edge;
+		const accentBorder = data.colors.accentBorder ?? data.colors.node;
+		const stuckBorder = data.colors.stuckBorder ?? accentBorder;
+		const stuckFill = data.colors.stuckFill ?? nodeFill;
 
-		// 1. Cluster regions: one tiny world-space bitmap blit. The upscale
-		//    blur is the region softness; adjacent cluster tints blend
-		//    source-over where they overlap (decided: multiply is invisible
-		//    on the dark background).
+		// 1. Cluster regions: one tiny world-space bitmap blit.
 		if (this.regionCanvas && this.regionRect) {
 			const { minX, minY, w, h } = this.regionRect;
 			ctx.imageSmoothingEnabled = true;
 			ctx.drawImage(this.regionCanvas, minX, minY, w, h);
 		}
 
-		// 3. Edges: shafts + arrowheads from cached paths; width constant on
-		// screen (÷ k), geometry in world units (scales with the graph).
-		// Supports shafts: a second, thinner stroke (owner, 2026-09-29) —
-		// heads share the one fill at full geometry (shaft-only ruling).
-		// A true 0-width stroke is undefined on canvas: the ratio's 0 end
-		// floors to a hairline (0.5px on screen — hiding is the toggle's).
+		// 2. Curved hairline edges + tangent-aligned arrowheads.
 		if (settings.edgeWidth > 0) {
+			ctx.save();
+			ctx.globalAlpha = 0.65;
 			ctx.strokeStyle = data.colors.edge;
 			ctx.fillStyle = data.colors.edge;
-			ctx.lineWidth = settings.edgeWidth / k;
+			ctx.lineWidth = Math.max(0.5, Math.min(settings.edgeWidth, 1.35)) / k;
 			ctx.lineCap = "round";
+			ctx.lineJoin = "round";
 			ctx.stroke(this.shaftsPath);
 			ctx.fill(this.headsPath);
+			ctx.restore();
 		}
 
-		// 4. Nodes: one cached Path2D, one fill.
-		ctx.fillStyle = data.colors.node;
+		// 3. Matte rounded-rectangle nodes: opaque card fill + crisp 1px border + focal dot.
+		ctx.lineWidth = 1 / k;
+		ctx.fillStyle = nodeFill;
+		ctx.strokeStyle = nodeBorder;
 		ctx.fill(this.nodesPath);
+		ctx.stroke(this.nodesPath);
+		ctx.fillStyle = accentBorder;
+		ctx.fill(this.dotsPath);
 
-		// 6. Node labels — one global gate, faded together. World-scaled
-		// with the graph (they grow as you zoom in, Obsidian-style).
+		// Nodes explicitly matched to real learner stuck points (weakness / misconception).
+		ctx.fillStyle = stuckFill;
+		ctx.strokeStyle = stuckBorder;
+		ctx.fill(this.stuckNodesPath);
+		ctx.stroke(this.stuckNodesPath);
+		ctx.fillStyle = stuckBorder;
+		ctx.fill(this.stuckDotsPath);
+
+		// 4. Node labels — one global gate, faded together below each matte card.
 		if (nodeAlpha > 0.01) {
 			ctx.save();
 			ctx.globalAlpha = nodeAlpha;
@@ -1702,24 +1827,31 @@ export class GraphCanvasRenderer {
 			ctx.restore();
 		}
 
-		// 7. Hover glow (topmost): halo in the node's color + the brightened
-		// name, both on the SAME fade factor. World units like everything
-		// else. Shows even when labels are zoomed out (hover is its own
-		// affordance, not a label).
+		// 5. Crisp selected node outline (1.5px matte accent border, no blur/glow).
+		const activeSelectedId = this.selectedId ?? data.selectedId;
+		if (activeSelectedId) {
+			const sel = this.nodeById.get(activeSelectedId);
+			if (sel && (!this.visible || this.visible.has(sel.id))) {
+				const selPath = new Path2D();
+				traceRoundedRect(selPath, sel.x, sel.y, nodeHw, nodeHh, nodeCorner);
+				ctx.strokeStyle = sel.stuck ? stuckBorder : accentBorder;
+				ctx.lineWidth = 1.75 / k;
+				ctx.stroke(selPath);
+			}
+		}
+
+		// 6. Matte hover affordance: crisp 1.5px accent border + brightened label (zero radial glow).
 		if (this.hoverNode && this.hoverFade > 0.02) {
 			const n = this.visible && !this.visible.has(this.hoverNode.id)
-				? null // filtered out by search — no glow on hidden nodes
+				? null
 				: this.hoverNode;
 			if (n) {
-				const glow = ctx.createRadialGradient(n.x, n.y, nodeR, n.x, n.y, glowOuter);
-				glow.addColorStop(0, rgbaFromHex(data.colors.node, GLOW_ALPHA * this.hoverFade));
-				glow.addColorStop(1, rgbaFromHex(data.colors.node, 0));
-				ctx.fillStyle = glow;
-				ctx.beginPath();
-				ctx.arc(n.x, n.y, glowOuter, 0, Math.PI * 2);
-				ctx.arc(n.x, n.y, nodeR, 0, Math.PI * 2, true);
-				ctx.fill("evenodd");
+				const hoverPath = new Path2D();
+				traceRoundedRect(hoverPath, n.x, n.y, nodeHw, nodeHh, nodeCorner);
 				ctx.save();
+				ctx.strokeStyle = rgbaFromHex(n.stuck ? stuckBorder : accentBorder, this.hoverFade);
+				ctx.lineWidth = 1.5 / k;
+				ctx.stroke(hoverPath);
 				ctx.globalAlpha = this.hoverFade;
 				ctx.font = this.worldLabelFont;
 				drawNameLines(ctx, n.x, n.y, this.labelLines.get(n.id) ?? [], this.world, data.colors.hoverText);

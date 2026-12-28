@@ -6,11 +6,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config.ts";
+import { extractBestExcerpt } from "../core/kb-search.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 
 const DIR = path.join(PATHS.data, "huoran", "note-text");
 const MAX_CHARS = 200_000;
 const SOURCE_ID = /^[A-Za-z0-9_-]+$/;
+
+export interface NoteTextMeta {
+	sourceId: string;
+	mtimeMs: number;
+	size: number;
+}
 
 function fileFor(sourceId: string): string | null {
 	if (!SOURCE_ID.test(sourceId)) return null;
@@ -34,6 +41,34 @@ export function readNoteText(sourceId: string): string | null {
 	}
 }
 
+export function statNoteText(sourceId: string): NoteTextMeta | null {
+	const file = fileFor(sourceId);
+	if (!file) return null;
+	try {
+		const stat = fs.statSync(file);
+		return { sourceId, mtimeMs: stat.mtimeMs, size: stat.size };
+	} catch {
+		return null;
+	}
+}
+
+export function listNoteTexts(): NoteTextMeta[] {
+	try {
+		const entries = fs.readdirSync(DIR, { withFileTypes: true });
+		const out: NoteTextMeta[] = [];
+		for (const entry of entries) {
+			if (!entry.isFile() || !entry.name.endsWith(".txt")) continue;
+			const sourceId = entry.name.slice(0, -4);
+			if (!SOURCE_ID.test(sourceId)) continue;
+			const meta = statNoteText(sourceId);
+			if (meta) out.push(meta);
+		}
+		return out.sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+	} catch {
+		return [];
+	}
+}
+
 export function deleteNoteText(sourceIds: Iterable<string>): void {
 	for (const sourceId of sourceIds) {
 		const file = fileFor(sourceId);
@@ -46,13 +81,7 @@ export function deleteNoteText(sourceIds: Iterable<string>): void {
 	}
 }
 
-/** 从正文里截一段包含查询词的原文，找不到就返回开头。 */
-export function noteSnippet(text: string, query: string, radius = 180): string {
-	const haystack = text.replace(/\s+/g, " ").trim();
-	if (!haystack) return "";
-	const needle = query.trim().slice(0, 40);
-	const at = needle ? haystack.toLowerCase().indexOf(needle.toLowerCase()) : -1;
-	const start = at < 0 ? 0 : Math.max(0, at - 40);
-	const snippet = haystack.slice(start, start + radius);
-	return `${start > 0 ? "…" : ""}${snippet}${start + radius < haystack.length ? "…" : ""}`;
+/** 从正文里按多词密度截出最相关的原文片段（不再退回文档开头）。 */
+export function noteSnippet(text: string, query: string, radius = 220): string {
+	return extractBestExcerpt(text, query, radius);
 }

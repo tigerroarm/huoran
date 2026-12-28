@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { NewSession } from "@/components/new-session";
 import { readSettingsRecord } from "@/src/server";
 import { slotsConfigured } from "@/src/core";
@@ -20,6 +21,8 @@ export default async function NewSessionPage({
 }: {
 	searchParams: Promise<{ mode?: string }>;
 }) {
+	// 公开示范模式下先于参数与模型配置读取重定向到 /demo。
+	redirectIfPublicDemo();
 	const { mode } = await searchParams;
 	return (
 		<NewSession

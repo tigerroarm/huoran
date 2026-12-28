@@ -66,7 +66,7 @@ export interface SideAnswerResult {
 	usage?: Usage;
 	/** How the call ended. */
 	outcome: "done" | "aborted" | "error";
-	/** The provider's failure text (outcome "error"). */
+	/** Learner-facing message for a failed side question. */
 	errorMessage?: string;
 }
 
@@ -110,6 +110,8 @@ export async function streamSideAnswer(opts: {
 	);
 	let text = "";
 	let failure: unknown;
+	const describe = (error: unknown) => opts.engine.chatError?.(error)
+		?? (error instanceof Error ? error.message : String(error));
 	const capture = createBackgroundCapture({ role: "sideQuestion", runId: opts.runId ?? randomUUID(), sourceId: opts.chatId });
 	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, "sideQuestion") : undefined;
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
@@ -138,15 +140,15 @@ export async function streamSideAnswer(opts: {
 				failure = new Error(event.error.errorMessage ?? event.reason);
 				const partial = textOf(event.error) || text;
 				if (event.reason === "aborted") return { text: partial, usage: event.error.usage, outcome: "aborted" };
-				return { text: partial, usage: event.error.usage, outcome: "error", errorMessage: event.error.errorMessage ?? "The model call failed." };
+				return { text: partial, usage: event.error.usage, outcome: "error", errorMessage: describe(event.error.errorMessage ?? "The model call failed.") };
 			}
 		}
 		failure = new Error("The model stream ended without a result.");
-		return { text, outcome: "error", errorMessage: (failure as Error).message };
+		return { text, outcome: "error", errorMessage: describe(failure) };
 	} catch (err) {
 		failure = err;
 		if (opts.signal?.aborted) return { text, outcome: "aborted" };
-		return { text, outcome: "error", errorMessage: err instanceof Error ? err.message : String(err) };
+		return { text, outcome: "error", errorMessage: describe(err) };
 	} finally {
 		capture?.finish(failure);
 	}

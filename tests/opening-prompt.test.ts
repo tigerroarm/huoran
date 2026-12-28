@@ -113,6 +113,28 @@ describe("new-session create and handover", () => {
 		assert.equal(bodies.length, 5);
 		assert.equal(readOpeningPrompt("chat_1"), undefined);
 	});
+	it("posts direct, course and practice creation bodies verbatim", async () => {
+		const starter = new SessionStarter();
+		const { bodies, fetchLike } = createFetch();
+		await starter.start({ title: "导数怎么理解", direct: true }, fetchLike);
+		await starter.start({ title: "系统学一遍导数" }, fetchLike);
+		await starter.start({ title: "练三道导数题", kind: "practice" }, fetchLike);
+		assert.deepEqual(bodies, [
+			{ title: "导数怎么理解", direct: true },
+			{ title: "系统学一遍导数" },
+			{ title: "练三道导数题", kind: "practice" },
+		]);
+
+		// 反例：同一标题从问答切到系统课时也必须创建不同的会话，不能复用旧 direct 记录。
+		const sameTitle = new SessionStarter();
+		const second = createFetch();
+		await sameTitle.start({ title: "同一标题", direct: true }, second.fetchLike);
+		await sameTitle.start({ title: "同一标题" }, second.fetchLike);
+		assert.deepEqual(second.bodies, [
+			{ title: "同一标题", direct: true },
+			{ title: "同一标题" },
+		]);
+	});
 	it("does not stash or navigate on a refused creation or invalid ID", async () => {
 		for (const response of [new Response("unavailable", { status: 503 }), Response.json({}), Response.json({ id: "../bad?prompt=leak" })]) {
 			const starter = new SessionStarter();

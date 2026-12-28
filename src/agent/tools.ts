@@ -25,12 +25,15 @@ import { findTool } from "./tools/find.ts";
 import { grepTool } from "./tools/grep.ts";
 import { createShowImageTool } from "./tools/show-image.ts";
 import { studyUiTool } from "./tools/study-ui.ts";
+import { calculateTool, CALCULATE_TOOL } from "./tools/calculate.ts";
 import { rememberLearnerTool, type RememberLearner } from "./tools/remember.ts";
 import { searchKnowledgeTool, type SearchKnowledge } from "./tools/knowledge.ts";
+import { studyPlanTool, type StudyPlan } from "./tools/study-plan.ts";
 import { healToolRecord } from "./tools/heal.ts";
 import type { GraphStore } from "../core/ports.ts";
 
 export { jobTools };
+export { calculateTool, CALCULATE_TOOL };
 export type { ProbeDoneContext } from "./tools/probe.ts";
 
 /**
@@ -270,6 +273,8 @@ export interface ProberToolContext extends ProbeDoneContext {
 	rememberLearner?: RememberLearner;
 	/** 学生自己导入的知识库；缺省时工具不注册。 */
 	searchKnowledge?: SearchKnowledge;
+	/** 仅直接答疑分支显式加入只读 study_plan，不注册进普通 probe。 */
+	studyPlan?: StudyPlan;
 	/** Creates the job record (deduped by toolCallId). */
 	jobStore: JobStore;
 	/** Fire the background runner for a freshly created job. */
@@ -404,6 +409,8 @@ export interface TeacherToolContext extends PlanToolContext {
 	rememberLearner?: RememberLearner;
 	/** 学生自己导入的知识库；缺省时工具不注册。 */
 	searchKnowledge?: SearchKnowledge;
+	/** 只读学习计划端口；缺省时工具不注册（无上下文测试与默认构造保持原样）。 */
+	studyPlan?: StudyPlan;
 	/** Job-tool wiring (sub-agent dispatch): the job store + the runner's
 	 *  spawn seam. The composition root injects both. */
 	jobStore: JobStore;
@@ -462,9 +469,12 @@ export function createTeacherTools(
 			{
 			...quizzing,
 			ask_user_question: askUserQuestionTool,
+			// 系统课教师注册 calculate；probe 与练习不自动获得该工具。
+			calculate: calculateTool,
 			study_ui: studyUiTool,
 			...(ctx.rememberLearner ? { remember_learner: rememberLearnerTool(ctx.rememberLearner) } : {}),
 			...(ctx.searchKnowledge ? { search_knowledge: searchKnowledgeTool(ctx.searchKnowledge) } : {}),
+			...(ctx.studyPlan ? { study_plan: studyPlanTool(ctx.studyPlan) } : {}),
 			// The learner-filesystem set is always-on (user-decided 2026-09,
 			// sources v1): the teacher locates and reads learner-referenced
 			// files on its own terms — nothing auto-injects. Read-only by

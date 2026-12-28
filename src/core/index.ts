@@ -41,6 +41,7 @@ export * from "./phases.ts";
 export * from "./pending.ts";
 export * from "./prompt-segments.ts";
 export * from "./math-delims.ts";
+export * from "./plain-math.ts";
 // Wave B (owner-approved 2026-09-26): the native record (LhMessage), the
 // and the input-events contract — all
 // pure logic, browser-safe.
@@ -71,6 +72,7 @@ export * from "./fuzzy.ts";
 // the user-settings record's shape/sanitizer (pure) and its fully-resolved
 // view. Browser-safe — the Wave-4 panel imports these directly.
 export * from "./settings.ts";
+export * from "./model-recommendation.ts";
 export * from "./file-access.ts";
 // themes.ts (theme wave, 2026-11-04): the 12-color theme vocabulary, the
 // presets and the theme → CSS-token adapter — pure, shared by the layout,
@@ -85,6 +87,9 @@ export * from "./dictation.ts";
 export type { ChatDeleteMode, ChatDeletionStats } from "./graph-deletion.ts";
 export * from "./settings-resolution.ts";
 export * from "./search.ts"; // search port (search wave, 2026-09-20)
+export * from "./provider-guidance.ts";
+export * from "./site.ts";
+export * from "./desktop-downloads.ts";
 export * from "./session-find.ts";
 export * from "./session-navigation.ts";
 // auth-keys.ts (auth-keys wave, 2026-09-19): the curated key catalog +
@@ -111,7 +116,19 @@ export * from "./plugin-submissions.ts";
 export type * from "./plugin-ui.ts";
 export type * from "./plugin-tree.ts";
 export * from "./plugin-agents.ts";
-// 豁然：生成式讲解画布的共享契约（纯逻辑，浏览器与服务端共用）。
+// 豁然：图文讲解的共享契约（纯逻辑，浏览器与服务端共用）。
 export * from "./study-ui.ts";
+export * from "./quiz-answer.ts";
 export * from "./learner-memory.ts";
 export * from "./handbook.ts";
+export * from "./home-dashboard.ts";
+export * from "./learning.ts";
+export * from "./learning-mastery.ts";
+export * from "./exam-agenda.ts";
+export * from "./practice-reflection.ts";
+export * from "./kb-search.ts";
+export * from "./llm-wiki.ts";
+// 学习档案、学习计划与站内学习链接共用同一套有效自然日校验（纯逻辑，浏览器与服务端共用）。
+export { validStudyDate } from "./study-stats.ts";
+// 离线报告/反馈契约仅向界面开放实际使用的类型与严格解析函数。
+export { parseCourseFeedback, parseCourseReport, type CourseFeedback, type CourseReport } from "./course-coaching.ts";

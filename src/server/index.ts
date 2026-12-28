@@ -35,6 +35,21 @@ export * from "./huoran-memory.ts";
 export * from "./huoran-handbooks.ts";
 export * from "./huoran-knowledge.ts";
 export * from "./huoran-note-text.ts";
+export * from "./huoran-wiki.ts";
+export * from "./learning-materials.ts";
+export * from "./learning-http.ts";
+export * from "./learning-exams.ts";
+export { defaultAtlasCourseId } from "./learning-service.ts";
+export * from "./learning-mastery.ts";
+export * from "./learning-reasoning.ts";
+export * from "./exam-agenda.ts";
+export * from "./practice-reflections.ts";
+export * from "./course-coaching.ts";
+export { learningConnectionPost } from "./learning-connection.ts";
+export * from "./material-outline.ts";
+export * from "./home-dashboard.ts";
+export { isPublicDemo } from "./public-demo.ts";
+export * from "./desktop-downloads.ts";
 export { isValidSegmentPath } from "../core/prompt-segments.ts";
 // The canonical segment discovery/resolution lives in the agent layer
 // (composition is an agent concern); the barrel re-exports it for the
@@ -59,6 +74,7 @@ export { runPiTurn, piTurnResponse, type PiTurnHandle, type PiTurnSpec } from ".
 export * from "./observability.ts";
 export { abortPluginWorkerActivity } from "./plugin-worker-activity.ts";
 export * from "./model-catalog.ts";
+export * from "./local-models.ts";
 export { refreshModelCatalog } from "./remote-model-catalog.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";
@@ -70,4 +86,5 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
+export { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";

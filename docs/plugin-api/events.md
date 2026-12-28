@@ -52,6 +52,7 @@ export interface ServerEvents {
     "chats-changed": Record<string, never>;
     "sources-changed": Record<string, never>;
     "subscriptions-changed": Record<string, never>;
+    "learning-changed": Record<string, never>;
     "record-changed": {
         chatId: string;
     };
@@ -85,6 +86,7 @@ export interface ServerEvents {
 - ["chats-changed"](#serverevents-chats-changed)
 - ["sources-changed"](#serverevents-sources-changed)
 - ["subscriptions-changed"](#serverevents-subscriptions-changed)
+- ["learning-changed"](#serverevents-learning-changed)
 - ["record-changed"](#serverevents-record-changed)
 - ["record-changed".chatId](#serverevents-record-changedchatid)
 - ["compaction-changed"](#serverevents-compaction-changed)
@@ -180,6 +182,16 @@ Web subscription state changed. No account or credential data on the bus.
 
 ```ts
 "subscriptions-changed": Record<string, never>;
+```
+
+### ServerEvents "learning-changed"
+
+Learning progress or course data changed and was committed.
+Notify-then-fetch: consumers refetch learning snapshots. The payload
+deliberately carries no ids, titles, question content or learner data.
+
+```ts
+"learning-changed": Record<string, never>;
 ```
 
 ### ServerEvents "record-changed"

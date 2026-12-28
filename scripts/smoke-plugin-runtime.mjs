@@ -313,12 +313,8 @@ export function mountMarkdownProof(ctx, container, signal, scope, mountCount, cu
     invalid() { handle.update({ text: invalidDiagram }); },
     race() {
       const owner = handle; clearTimeout(raceTimer); raceObserver?.disconnect();
-      const retirePending = () => {
-        if (!output.querySelector('[aria-busy="true"]')) return;
-        raceObserver.disconnect(); raceTimer = setTimeout(() => owner.update({ text: "Static latest plain proof." }), 0);
-      };
-      raceObserver = new MutationObserver(retirePending); raceObserver.observe(output, { subtree: true, childList: true, attributes: true });
-      owner.update({ text: updatedDiagram }); retirePending();
+      owner.update({ text: updatedDiagram });
+      raceTimer = setTimeout(() => owner.update({ text: "Static latest plain proof." }), 50);
     },
     abort() { clearTimeout(raceTimer); raceObserver?.disconnect(); widgetScope.abort(); handle.update({ text: formatted() }); probe(); },
     dispose() { clearTimeout(raceTimer); raceObserver?.disconnect(); handle.dispose(); handle.dispose(); handle.update({ text: formatted() }); probe(); },
@@ -365,9 +361,15 @@ export function registerQuestionProof(ctx) {
         update: apply,
         focus() { textarea.focus(); },
         handleKeyDown(key) {
-          if (key !== "Tab") return "pass";
-          textarea.setRangeText("\\t", textarea.selectionStart, textarea.selectionEnd, "end");
-          textarea.dataset.tabs = String(Number(textarea.dataset.tabs) + 1); publish(); return "handled";
+          if (key === "Tab") {
+            textarea.setRangeText("\\t", textarea.selectionStart, textarea.selectionEnd, "end");
+            textarea.dataset.tabs = String(Number(textarea.dataset.tabs) + 1); publish(); return "handled";
+          }
+          if (key === "Enter") {
+            textarea.setRangeText("\\n", textarea.selectionStart, textarea.selectionEnd, "end");
+            textarea.dataset.enters = String(Number(textarea.dataset.enters) + 1); publish(); return "handled";
+          }
+          return "pass";
         },
         // Deliberately no appendTranscript: host thinking owns predict speech;
         // revealed thinking-off check must retain a visible disabled microphone.
@@ -427,6 +429,8 @@ export function registerSessionProof(ctx) {
         onClose() { closes++; void report({ event: "surface-close", depth, ...state() }); },
         content(container, signal) {
           const root = document.createElement("section"); root.dataset.smokeSessionSurface = String(depth);
+          const heading = document.createElement("h2");
+          heading.textContent = depth ? "Nested session proof" : "Session extension proof"; root.append(heading);
           const input = document.createElement("input"); input.setAttribute("aria-label", "Surface draft " + depth); root.append(input);
           const output = document.createElement("pre"); output.dataset.smokeSessionState = "true"; root.append(output);
           container.append(root); mounts++;

@@ -22,7 +22,6 @@ import { isInteractionScopeEligible } from "../plugin-input-focus";
 import {
 	KEYBOARD_ACTIONS,
 	eventBinding,
-	formatBinding,
 	loadOverrides,
 	saveOverrides,
 	type KeyAction,
@@ -33,6 +32,7 @@ import {
 	isPluginShortcutBinding,
 	resolvePluginShortcuts,
 } from "@/src/core";
+import { useFormatBinding } from "@/components/shortcut-label";
 import { SettingsRow } from "./controls.tsx";
 import { coreShortcutBindings, pluginShortcutScopeLabel, useKeymapRevision, usePluginShortcutRows } from "../plugin-shortcuts";
 
@@ -45,6 +45,7 @@ const SCOPES: { scope: KeyScope; label: string }[] = [
 const KEYBOARD_ACTION_LABELS: Partial<Record<KeyAction, string>> = {
 	"toggle-dictation": "切换语音输入",
 	"open-settings": "打开设置",
+	"open-command-palette": "全局搜索与命令面板",
 	"open-model-picker": "选择模型",
 	"cycle-thinking": "切换思考强度",
 	"toggle-sidebar": "显示或收起侧栏",
@@ -106,6 +107,7 @@ export function nextOverrides(
 
 export function KeyboardSection() {
 	const controller = useOptionalInteractionLayers();
+	const formatLabel = useFormatBinding();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const [overrides, setOverrides] = useState<KeymapOverrides>({});
 	const [rebinding, setRebinding] = useState<KeymapAction | null>(null);
@@ -187,7 +189,7 @@ export function KeyboardSection() {
 									>
 										<span className="flex items-center gap-2">
 											<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">
-												{rebinding === def.id ? "请按下快捷键…" : effective ? formatBinding(effective) : "未绑定"}
+												{rebinding === def.id ? "请按下快捷键…" : effective ? formatLabel(effective) : "未绑定"}
 											</kbd>
 											{def.displayOnly ? null : rebinding === def.id ? (
 												<button
@@ -232,7 +234,7 @@ export function KeyboardSection() {
 				<div className="flex flex-col gap-2">{pluginRows.filter(row => row.pluginId === pluginId).map(row => <SettingsRow key={row.id} label={row.name}
 					hint={`${localizedPluginScopeLabel(row)}${row.reason ? ` · 未启用：${localizedPluginReason(row.reason)}` : ""}`} testid={`kbd-row-${row.id}`}>
 					<span className="flex items-center gap-2">
-						<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">{rebinding === row.id ? "请按下快捷键…" : row.binding ? formatBinding(row.binding) : "未绑定"}</kbd>
+						<kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-ui text-xs">{rebinding === row.id ? "请按下快捷键…" : row.binding ? formatLabel(row.binding) : "未绑定"}</kbd>
 						{rebinding === row.id ? <button type="button" onClick={() => { setRebinding(null); setRebindError(null); }} className="text-xs text-muted-foreground">取消</button> : <>
 							<button type="button" data-testid={`kbd-rebind-${row.id}`} onClick={() => beginRebind(row.id)} className="text-xs text-muted-foreground hover:underline">重新绑定</button>
 							{row.binding && <button type="button" data-testid={`kbd-clear-${row.id}`} onClick={() => { saveOverrides(nextOverrides(loadOverrides(), row.id, "")); setNonce(n => n + 1); }} className="text-xs text-muted-foreground hover:underline">清除</button>}

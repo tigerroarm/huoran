@@ -169,12 +169,15 @@ test("waitForToolCalls resolves once that many calls are pending, in arrival ord
 	const client = await connectClient(bridge);
 	t.after(() => client.close());
 
+	const firstReady = bridge.waitForToolCalls(1);
+	void client.callTool({ name: "read", arguments: { path: "a.md" }, _meta: { "claudecode/toolUseId": "call-1" } }).catch(() => {});
+	assert.deepEqual(await firstReady, [{ id: "call-1", name: "read", arguments: { path: "a.md" } }]);
+
 	let waited = false;
 	const waiting = bridge.waitForToolCalls(2).finally(() => {
 		waited = true;
 	});
 
-	void client.callTool({ name: "read", arguments: { path: "a.md" }, _meta: { "claudecode/toolUseId": "call-1" } }).catch(() => {});
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(waited, false);
 

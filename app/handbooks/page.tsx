@@ -1,3 +1,4 @@
+import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranPageHeader, HuoranPageShell } from "@/components/huoran/page-shell";
 import { HandbookStudio } from "@/components/huoran/handbook-studio";
 import { listHandbooks } from "@/src/server";
@@ -5,11 +6,13 @@ import { listHandbooks } from "@/src/server";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-	title: "智能讲义 · 豁然",
+	title: "智能讲义",
 	description: "写一个主题，生成一本能自己读、能自测、能导出的中文讲义。",
 };
 
 export default function HandbooksPage() {
+	// 公开示范模式下先于读取私有讲义列表重定向到 /demo。
+	redirectIfPublicDemo();
 	return (
 		<HuoranPageShell active="/handbooks">
 			<HuoranPageHeader

@@ -77,8 +77,11 @@ import {
 } from "../core/input-events.ts";
 import { steerDelivered } from "../core/contracts.ts";
 import type {CallUsage} from "../core/contracts.ts";
-import { learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
+import { latestLearnerQuestion, learningMemoryPrompt, rememberLearnerFact } from "./huoran-memory.ts";
 import { searchKnowledge } from "./huoran-knowledge.ts";
+import { normalizeBrowserTimeZone, studyPlan } from "./study-plan.ts";
+import { createGuardedRememberLearner } from "../agent/tools/remember.ts";
+import { createPlanMemoryTurnState, markStudyPlanPort } from "../agent/tools/study-plan.ts";
 
 /**
  * One chat turn over the server-owned native record. Framework-free (plain
@@ -213,6 +216,7 @@ export async function handleChatRequest(
 	}
 	const chatId = typeof body.chatId === "string" ? body.chatId : "";
 	if (!chatId) return Response.json({ error: "Unknown chat" }, { status: 404 });
+	const browserTimeZone = normalizeBrowserTimeZone(req.headers.get("x-huoran-time-zone"));
 	let input: TurnInput;
 	try {
 		input = parseChatInput(body.input);
@@ -222,7 +226,7 @@ export async function handleChatRequest(
 		}
 		throw err;
 	}
-	return handleChatInput(chatId, input, buildAgent, sideContext);
+	return handleChatInput(chatId, input, buildAgent, sideContext, browserTimeZone);
 }
 
 /**
@@ -235,6 +239,7 @@ export async function handleChatInput(
 	input: TurnInput,
 	buildAgent?: (opts: AgentBuildOptions & { teaching: boolean }) => TeachingAgent,
 	sideContext: Pick<SideChatService, "snapshot"> = sideChats,
+	browserTimeZone?: string,
 ): Promise<Response> {
 	await reconcilePluginQuestionCompatibility(stores.chatStore, chatId);
 	const initialRecord = stores.chatStore.getChat(chatId);
@@ -495,6 +500,31 @@ export async function handleChatInput(
 		}
 	}
 
+	// 浏览器时区只用于当次聊天的 study_plan 日期估算，不写入会话或全局状态。
+	const requestBrowserTimeZone = normalizeBrowserTimeZone(browserTimeZone);
+	// 每轮新建一次计划边界：进入 study_plan 后，本轮默认拒绝把临时预算/相对日期/档案状态写成长期目标、经历或偏好；下一轮自然恢复。
+	const planMemoryTurnState = createPlanMemoryTurnState();
+	const queryStudyPlan = markStudyPlanPort(
+		(query: Parameters<typeof studyPlan>[0]) =>
+			studyPlan(query, requestBrowserTimeZone ? { browserTimeZone: requestBrowserTimeZone } : undefined),
+		planMemoryTurnState,
+	);
+	const rememberLearner = createGuardedRememberLearner((input) => {
+		// scope 只用于本轮工具边界判断，不写入学习记忆条目。
+		const { scope: _scope, ...fact } = input;
+		const entry = rememberLearnerFact({ ...fact, sourceChatId: chatId });
+		// 旧证据胜出时，本次观察可能只进入了历史。工具不能向学生宣称当前状态已改变。
+		if (entry.pendingConflict || entry.supersededByPractice || entry.kind !== fact.kind ||
+			entry.detail !== fact.detail.replace(/\s+/g, " ").trim()) {
+			return {
+				saved: false,
+				reason: "evidence_conflict",
+				message: "未更新当前记忆。已有更可靠的记录或知识点归属不明，不能声称已保存或已掌握，也不要改名重复写入。",
+			};
+		}
+		return entry;
+	}, planMemoryTurnState);
+
 	// The input's native appends (pure; the honest 400 for an answer with no
 	// pending question call). Computed BEFORE beginTurn so a refused input
 	// leaves no liveness effects; read against the CURRENT record. Wave C:
@@ -692,6 +722,7 @@ export async function handleChatInput(
 	});
 	let pendingSideBudgetError: Error | undefined;
 	const agentOpts: AgentBuildOptions = {
+		direct: record.direct === true && record.kind !== "practice" && !teaching,
 		pluginContributions,
 		engine,
 		callPurpose,
@@ -744,7 +775,8 @@ export async function handleChatInput(
 		// point as the tool delta — the agent layer composes the system
 		// prompt fresh per turn, swapping in any enabled override segments.
 		promptSwitches: effective.agent.prompts,
-		extraSystemContext: learningMemoryPrompt(),
+		extraSystemContext: learningMemoryPrompt(latestLearnerQuestion(agentMessages)),
+		planMemoryTurnState,
 	};
 	// PRACTICE BRANCH (owner design, 2026-10-04): a kind:"practice"
 	// session builds the practitioner from turn 1 — no prober→teacher
@@ -774,7 +806,7 @@ export async function handleChatInput(
 							searchAvailable,
 						},
 						...(graphToolsEnabled(effective) ? { graph: { chatStore: stores.chatStore, graphStore: stores.graphStore } } : {}),
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
 					},
 					agentOpts,
@@ -789,8 +821,9 @@ export async function handleChatInput(
 						// The registry drop's signal (2026-09-20): no live engine
 						// = no research tool in the teacher's registry.
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
+						studyPlan: queryStudyPlan,
 					},
 					agentOpts,
 				)
@@ -805,8 +838,10 @@ export async function handleChatInput(
 						jobStore: stores.jobStore,
 						spawn: (job, input) => void jobRunner.runJob(job.id, input),
 						searchAvailable,
-						rememberLearner: (input) => rememberLearnerFact({ ...input, sourceChatId: chatId }),
+						rememberLearner,
 						searchKnowledge: (query) => searchKnowledge(query),
+						// 直接答疑读取真实学习档案排计划；普通 probe 不注入。
+						...(agentOpts.direct ? { studyPlan: queryStudyPlan } : {}),
 						// The map reader (wave 7): the prober reads the learner's
 						// knowledge graph through tools when the gate opens —
 						// graph master switch AND the agent.graphTools toggle.
@@ -864,7 +899,7 @@ export async function handleChatInput(
 			onError: (error) => {
 				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
 				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
-				console.error(`[chat ${chatId}] turn error:`, error);
+				if (engine.chatError) return engine.chatError(error);
 				return "An error occurred.";
 			},
 			onSettleError: settlementErrorText,

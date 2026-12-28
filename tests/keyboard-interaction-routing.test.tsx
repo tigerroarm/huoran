@@ -1,3 +1,4 @@
+import "./radix-dom-bootstrap.ts";
 import React, { act, useCallback, useRef } from "react";
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
