@@ -2,6 +2,8 @@
  * 学习计划的纯算法层：证据评估、日计划与 AI 教学提示。
  * 不读写存储、不依赖当前时间；同一输入必须得到同一输出。
  */
+import { glossaryOffset, queryGlossary } from "./course-terms.ts";
+import { normalizeMemoryTitle } from "./learner-memory.ts";
 import { questionEvidenceKey } from "./learning-equivalence.ts";
 import {
 	LEARNING_STAGE_LABEL,
@@ -801,8 +803,16 @@ export function sanitizeLearningPromptText(value: string, max = 120): string {
 
 /** 中文混排可省略空格，英文单词之间则保留分隔，避免把 “my Python” 拼成 “mypython”。 */
 function normalizeCourseMatchText(value: string): string {
-	return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ")
-		.replace(/(?<![a-z0-9]) | (?![a-z0-9])/gu, "");
+	return compactTitleSpaces(value.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " "));
+}
+
+function compactTitleSpaces(value: string): string {
+	return value.replace(/(?<![a-z0-9]) | (?![a-z0-9])/gu, "");
+}
+
+function normalizeTopicText(value: string): string {
+	// 课程标题兼容旧的 NFKC 规则；知识点必须像记忆一样区分 x²、x₂ 和 x2。
+	return compactTitleSpaces(normalizeMemoryTitle(value).replaceAll("’", "'"));
 }
 
 function isAsciiWordChar(char: string | undefined): boolean {
@@ -817,26 +827,11 @@ function hasIndependentCourseBoundary(text: string, start: number, end: number):
 	return true;
 }
 
-/**
- * 只在学生问题完整包含可见课程名时识别课程；重叠按最长匹配处理。
- * 单字（含英文 C）不参与包含匹配；同名多课报歧义，交由调用方要求确认。
- */
-export function resolveCourseMentions(
-	query: string,
-	courses: readonly LearningCourseSummary[],
-): { courses: LearningCourseSummary[]; ambiguousTitles: string[] } {
-	const normalizedQuery = normalizeCourseMatchText(query);
-	const grouped = new Map<string, LearningCourseSummary[]>();
-	for (const course of courses) {
-		const normalizedTitle = normalizeCourseMatchText(course.title);
-		if ([...normalizedTitle].length < 2) continue;
-		const list = grouped.get(normalizedTitle);
-		if (list) list.push(course);
-		else grouped.set(normalizedTitle, [course]);
-	}
+/** 对课程名和知识点使用同一种最长匹配。若学生另一次单独提到短标题，仍保留那一处。 */
+function mentionedTitles(normalizedQuery: string, titles: Iterable<string>): string[] {
 	type Occurrence = { normalizedTitle: string; start: number; end: number; length: number };
 	const occurrences: Occurrence[] = [];
-	for (const normalizedTitle of grouped.keys()) {
+	for (const normalizedTitle of titles) {
 		let from = 0;
 		for (;;) {
 			const start = normalizedQuery.indexOf(normalizedTitle, from);
@@ -857,16 +852,33 @@ export function resolveCourseMentions(
 		selected.push(occurrence);
 	}
 	selected.sort((a, b) => a.start - b.start);
+	return [...new Set(selected.map(item => item.normalizedTitle))];
+}
+
+/**
+ * 只在学生问题完整包含可见课程名时识别课程；重叠按最长匹配处理。
+ * 单字（含英文 C）不参与包含匹配；同名多课报歧义，交由调用方要求确认。
+ */
+export function resolveCourseMentions(
+	query: string,
+	courses: readonly LearningCourseSummary[],
+): { courses: LearningCourseSummary[]; ambiguousTitles: string[] } {
+	const normalizedQuery = normalizeCourseMatchText(query);
+	const grouped = new Map<string, LearningCourseSummary[]>();
+	for (const course of courses) {
+		const normalizedTitle = normalizeCourseMatchText(course.title);
+		if ([...normalizedTitle].length < 2) continue;
+		const list = grouped.get(normalizedTitle);
+		if (list) list.push(course);
+		else grouped.set(normalizedTitle, [course]);
+	}
 	const matched: LearningCourseSummary[] = [];
 	const ambiguousTitles: string[] = [];
-	const seenTitles = new Set<string>();
 	const seenCourseIds = new Set<string>();
-	for (const occurrence of selected) {
-		if (seenTitles.has(occurrence.normalizedTitle)) continue;
-		seenTitles.add(occurrence.normalizedTitle);
-		const group = grouped.get(occurrence.normalizedTitle) ?? [];
+	for (const title of mentionedTitles(normalizedQuery, grouped.keys())) {
+		const group = grouped.get(title) ?? [];
 		if (group.length > 1) {
-			ambiguousTitles.push(sanitizeLearningPromptText(group[0]?.title ?? occurrence.normalizedTitle));
+			ambiguousTitles.push(sanitizeLearningPromptText(group[0]?.title ?? title));
 			continue;
 		}
 		const course = group[0];
@@ -1039,8 +1051,13 @@ export function selectLearningGuidance(
 		: hasCatalog
 			? topics.filter((topic) => courseTitles.has(topic.courseId))
 			: [...topics];
-	const normalized = query.trim().toLowerCase();
-	const terms = normalized.split(/[\s,，。；;、/\\|]+/u).filter(Boolean);
+	const normalized = normalizeMemoryTitle(query);
+	// 课程名仅用来限定范围。课名本身含有某个知识点时，不能将整门课的进度提问误判为问该知识点。
+	let subject = normalizeTopicText(normalized);
+	for (const course of mentionedCourses) subject = subject.replaceAll(normalizeTopicText(course.title), " ");
+	subject = subject.trim();
+	const concepts = queryGlossary(subject);
+	const terms = subject.split(/[\s,，。；;、/\\|]+/u).filter(Boolean);
 	const maxTopics = 3;
 
 	let related: LearningTopic[];
@@ -1049,14 +1066,25 @@ export function selectLearningGuidance(
 	} else if (normalized.length === 0) {
 		related = scoped.slice(0, maxTopics);
 	} else {
+		const titles = scoped.map(topic => normalizeTopicText(topic.title));
+		const exactTitles = new Set(titles);
+		const names = new Set([...titles, ...concepts.map(pair => pair.key)].filter(title => title.length > 1));
+		const explicit = new Set(mentionedTitles(subject, names));
 		const scored = scoped.map((topic, index) => {
-			const title = topic.title.toLowerCase();
-			// 状态说明大量重复，内部 ID 也可能包含同一个字母。只允许完整 ID 定位，关键词只匹配知识点。
-			let score = normalized === topic.id.toLowerCase() || normalized === topic.courseId.toLowerCase() ? 8 : 0;
-			for (const term of terms) {
-				if (term.length > 1 && title.includes(term)) score += 4;
+			const title = titles[index]!;
+			// 一组中英词只贡献一次分数，不按共同的单字或 rule、velocity 等词段归并答题证据。
+			let score = normalized === topic.id.toLowerCase() || normalized === topic.courseId.toLowerCase() ? 12 : 0;
+			if (title && (subject === title || explicit.has(title))) score += 8;
+			for (const { key, target } of concepts) {
+				if (title === key || title === target) score = Math.max(score, 8);
+				else if (!exactTitles.has(key) && !exactTitles.has(target)
+					&& (glossaryOffset(title, key) >= 0 || glossaryOffset(title, target) >= 0)) score += 4;
 			}
-			if (title && (normalized === title || (title.length > 1 && normalized.includes(title)))) score += 4;
+			if (!explicit.size && !concepts.length) {
+				for (const term of terms) {
+					if (term.length > 1 && glossaryOffset(title, term) >= 0) score += 2;
+				}
+			}
 			return { topic, index, score };
 		}).filter((entry) => entry.score > 0)
 			.sort((a, b) => b.score - a.score || a.index - b.index);
@@ -1093,16 +1121,20 @@ export function selectLearningGuidance(
 					};
 				}
 			}
-			const groups = new Map<string, LearningTopic[]>();
+			// 双语并列表述使用同一组；一个班里有中英文两个标题仍只是一门课。
+			const groups = new Map<string, Map<string, LearningTopic>>();
 			for (const entry of scored) {
-				const key = entry.topic.title.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+				const title = normalizeTopicText(entry.topic.title);
+				const pair = concepts.find(item => item.key === title || item.target === title);
+				const key = pair ? [pair.key, pair.target].sort()[0]! : title;
 				if (!key) continue;
-				const list = groups.get(key);
-				if (list) list.push(entry.topic);
-				else groups.set(key, [entry.topic]);
+				const group = groups.get(key) ?? new Map<string, LearningTopic>();
+				group.set(entry.topic.courseId, entry.topic);
+				groups.set(key, group);
 			}
-			for (const [key, group] of groups) {
-				if (group.length < 2) continue;
+			for (const [key, coursesById] of groups) {
+				if (coursesById.size < 2) continue;
+				const group = [...coursesById.values()];
 				if (group.length > maxTopics) {
 					return {
 						courses: [],
@@ -1172,7 +1204,7 @@ export function formatLearningGuidance(selection: LearningGuidanceSelection, que
 			const label = LEARNING_STAGE_LABEL[topic.stage];
 			const counts = `作答${topic.attempts}次，独立答对${topic.independentCorrect}次`
 				+ (topic.activeErrors > 0 ? `，待订正错题${topic.activeErrors}道` : "");
-			const evidence = sanitizeLearningPromptText(topic.reason || "暂无更多证据");
+			const evidence = sanitizeLearningPromptText(topic.reason || "暂无更多证据").replace(/。$/, "");
 			const title = sanitizeLearningPromptText(topic.title);
 			const courseTitle = selection.courseTitles.get(topic.courseId);
 			const displayTitle = courseTitle ? `${courseTitle} · ${title}` : title;

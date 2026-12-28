@@ -11,7 +11,8 @@
  *   `--- Page N ---` 标记时的）真实页码，绝不编造出处。
  */
 
-import { glossaryOffset, queryGlossary, sourceGlossary, type SourceGlossary } from "./kb-glossary.ts";
+import { glossaryOffset, queryGlossary } from "./course-terms.ts";
+import { sourceGlossary, type SourceGlossary } from "./kb-glossary.ts";
 import type { MaterialReference } from "./learning.ts";
 
 export type KbDocKind = "资料" | "命题" | "维基";

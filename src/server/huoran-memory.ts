@@ -337,12 +337,12 @@ export function learningMemoryPrompt(query = ""): string {
 	const byConcept = new Map(topics.map(topic => [conceptKey(topic.id), topic.courseId]));
 	const courseOf = (entry: LearnerMemoryEntry) => entry.conceptId
 		? byConcept.get(conceptKey(entry.conceptId)) : undefined;
-	const selected = new Set(selection.courses.map(course => course.id));
+	const topicIds = new Set(selection.topics.map(topic => conceptKey(topic.id)));
 	const entries = memory.entries.filter(entry => {
 		if (selection.clarification) return isGlobalMemory(entry);
-		if (!selected.size) return true;
-		const courseId = courseOf(entry);
-		return courseId ? selected.has(courseId) : isGlobalMemory(entry);
+		if (!entry.conceptId || !courseOf(entry)) return !selection.courses.length || isGlobalMemory(entry);
+		// 明确问题只带入本轮所选知识点的课堂记录。没有相关证据时也不能从别的课补足。
+		return !query.trim() || topicIds.has(conceptKey(entry.conceptId));
 	});
 	const context = learnerMemoryContext({ ...memory, entries }, query, entry => {
 		const courseId = courseOf(entry);

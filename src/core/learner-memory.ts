@@ -11,6 +11,7 @@
  * 删除条目或清空记忆会连同 history 一起删掉，不保留隐私数据。
  */
 
+import { glossaryOffset, queryGlossary } from "./course-terms.ts";
 import type { LearningStage, LearningTopic } from "./learning.ts";
 
 export const MEMORY_VERSION = 1 as const;
@@ -886,7 +887,7 @@ const CONTEXT_KIND_PRIORITY: readonly LearnerMemoryKind[] = [
 ];
 
 const QUERY_STOP_PHRASES = /为什么|怎么样|怎么办|怎么|如何|什么|请问|请讲|讲讲|讲一下|解释一下|解释|一下|这个|那个|可以/gu;
-const CN_STOP_BIGRAMS = new Set(["为什", "什么", "怎么", "如何", "这个", "那个", "可以", "一下"]);
+const CN_STOP_BIGRAMS = new Set(["为什", "什么", "怎么", "如何", "这个", "那个", "可以", "一下", "需要"]);
 const EN_STOP_WORDS = new Set([
 	"a", "an", "the", "is", "are", "am", "be", "to", "of", "and", "or", "in", "on", "at",
 	"for", "with", "about", "how", "why", "what", "which", "who", "please", "explain", "tell", "me",
@@ -894,10 +895,7 @@ const EN_STOP_WORDS = new Set([
 
 /** 中英文词与中文二元组；用于按当前问题召回旧记忆，不做语义猜测。 */
 export function tokenizeMemoryText(input: string): string[] {
-	const cleaned = input
-		.normalize("NFKC")
-		.toLowerCase()
-		.replace(QUERY_STOP_PHRASES, " ");
+	const cleaned = normalizeMemoryTitle(input).replace(QUERY_STOP_PHRASES, " ");
 	const tokens = new Set<string>();
 	for (const run of cleaned.match(/[\p{L}\p{N}]+/gu) ?? []) {
 		if (/^[\u3400-\u9fff]+$/u.test(run)) {
@@ -917,8 +915,19 @@ export function tokenizeMemoryText(input: string): string[] {
 	return [...tokens];
 }
 
-function relevanceScore(entry: LearnerMemoryEntry, queryTokens: readonly string[]): number {
+function relevanceScore(entry: LearnerMemoryEntry, queryTokens: readonly string[], concepts: readonly string[]): number {
 	if (queryTokens.length === 0) return 0;
+	// 未挂到课程的老笔记也只按完整术语召回，不能因“法则”或“速度”两个字混入相邻概念。
+	if (concepts.length) {
+		const heading = normalizeMemoryTitle([entry.title, ...(entry.tags ?? [])].join(" ")).replaceAll("’", "'");
+		const detail = normalizeMemoryTitle(entry.detail).replaceAll("’", "'");
+		let score = 0;
+		for (const term of concepts) {
+			if (glossaryOffset(heading, term) >= 0) score += 4;
+			else if (glossaryOffset(detail, term) >= 0) score++;
+		}
+		return score;
+	}
 	const conceptTokens = new Set(tokenizeMemoryText(entry.conceptId ?? ""));
 	const strongTokens = new Set([
 		...tokenizeMemoryText(entry.title),
@@ -951,10 +960,14 @@ interface ScoredEntry {
 	score: number;
 }
 
-function selectContextEntries(memory: LearnerMemory, query: string): ScoredEntry[] {
+function selectContextEntries(memory: LearnerMemory, query: string,
+	courseForEntry?: (entry: LearnerMemoryEntry) => string | undefined): ScoredEntry[] {
 	// 模型/讲义提示词不消费被结构化练习证据推翻的旧结论。
 	const eligible = memory.entries.filter((entry) => entry.confidence >= 0.35 && isLearnerMemoryEntryCurrent(entry));
-	const queryTokens = tokenizeMemoryText(query);
+	const tokens = tokenizeMemoryText(query);
+	// 单独问一个字时仍能召回；有完整词时，不因共用“项”等一个字就引入其他公式的记忆。
+	const words = tokens.filter(token => token.length > 1);
+	const queryTokens = words.length ? words : tokens;
 	if (queryTokens.length === 0) {
 		const selected: ScoredEntry[] = [];
 		for (const kind of CONTEXT_KIND_PRIORITY) {
@@ -967,7 +980,12 @@ function selectContextEntries(memory: LearnerMemory, query: string): ScoredEntry
 		}
 		return selected;
 	}
-	const scored = eligible.map((entry) => ({ entry, score: relevanceScore(entry, queryTokens) }));
+	// 课程记录已按本轮命中的知识点编号筛选，旧笔记措辞不同也应和该知识点一起出现。
+	const concepts = [...new Set(queryGlossary(query).flatMap(pair => [pair.key, pair.target]))];
+	const scored = eligible.map(entry => ({
+		entry,
+		score: relevanceScore(entry, queryTokens, concepts) + (courseForEntry?.(entry) ? 4 : 0),
+	}));
 	const compareScored = (a: ScoredEntry, b: ScoredEntry) => {
 		if (b.score !== a.score) return b.score - a.score;
 		return compareByPriority(a.entry, b.entry);
@@ -977,18 +995,7 @@ function selectContextEntries(memory: LearnerMemory, query: string): ScoredEntry
 	const general = scored
 		.filter((item) => item.score === 0 && (item.entry.kind === "goal" || item.entry.kind === "preference"))
 		.sort(compareScored);
-	if (relevant.length > 0) return [...relevant, ...general];
-	// 当前问题没有命中任何记忆时，退回到高优先级/最近记忆，避免上下文空掉。
-	const fallback: ScoredEntry[] = [];
-	for (const kind of CONTEXT_KIND_PRIORITY) {
-		const limit = kind === "episode" ? 4 : 6;
-		const entries = scored
-			.filter((item) => item.entry.kind === kind)
-			.sort(compareScored)
-			.slice(0, limit);
-		for (const item of entries) fallback.push({ entry: item.entry, score: item.score });
-	}
-	return fallback;
+	return [...relevant, ...general];
 }
 
 function memorySourceLabel(entry: LearnerMemoryEntry): string {
@@ -1049,8 +1056,8 @@ export function learnerMemoryContext(
 	const fixedLength = [titleLine, profileLine, principles].filter(Boolean).join("\n\n").length + 100;
 	let remaining = Math.max(120, MAX_CONTEXT_BUDGET - fixedLength);
 	const linesByKind = new Map<LearnerMemoryKind, string[]>();
-	for (const { entry } of selectContextEntries({ ...memory, entries }, query)) {
-		// 课程名只用于标明出处，不改变记忆排序，并与正文共用字符预算。
+	for (const { entry } of selectContextEntries({ ...memory, entries }, query, courseForEntry)) {
+		// 课程名与正文共用字符预算。
 		const fullLine = formatContextLine(entry, courseForEntry?.(entry));
 		if (fullLine.length + 1 > remaining) {
 			if (remaining > 20) {
