@@ -1195,11 +1195,11 @@ export function CourseWorkspace({
 					{selectedCourse && selectedSummary && snapshot && (
 						<section aria-label="当前课程详情" data-testid="course-detail" className="min-w-0">
 							<div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 shadow-[var(--shadow-card)] md:p-6">
-								<div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-									<div className="min-w-0 flex-1">
+								<div className="flex flex-wrap items-start gap-4">
+									<div className="min-w-0 grow basis-72">
 										<h2
 											data-testid="course-detail-title"
-											className="break-words font-ui text-xl font-semibold text-[var(--text-primary)] md:text-2xl"
+											className="font-ui text-xl font-semibold wrap-anywhere text-balance text-[var(--text-primary)] md:text-2xl"
 										>
 											{selectedCourse.title}
 										</h2>
@@ -1214,7 +1214,7 @@ export function CourseWorkspace({
 										</p>
 									</div>
 
-									<div className="flex shrink-0 flex-wrap items-center gap-2">
+									<div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
 										{!isSelectedArchived && (
 											<>
 												<Button asChild className="min-h-11 sm:min-h-9">
@@ -1359,7 +1359,7 @@ export function CourseWorkspace({
 										<dt className="text-xs text-[var(--text-muted)]">掌握进度</dt>
 										<dd
 											data-testid="course-detail-progress"
-											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
+											className="lh-tabular text-sm font-medium text-[var(--text-primary)]"
 										>
 											{selectedSummary.masteredCount} / {selectedSummary.totalTopics} 个知识点
 										</dd>
@@ -1372,7 +1372,7 @@ export function CourseWorkspace({
 										</dt>
 										<dd
 											data-testid="course-detail-minutes"
-											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
+											className="lh-tabular text-sm font-medium text-[var(--text-primary)]"
 										>
 											{selectedCourse.minutes} 分钟 / 天
 										</dd>
@@ -1399,9 +1399,10 @@ export function CourseWorkspace({
 										<dt className="text-xs text-[var(--text-muted)]">待处理</dt>
 										<dd
 											data-testid="course-detail-pending"
-											className="lh-tabular font-mono text-sm font-medium text-[var(--text-primary)]"
+											className="lh-tabular text-sm font-medium text-[var(--text-primary)]"
 										>
-											到期 {selectedSummary.dueCount} · 未解决错题 {selectedSummary.openErrorCount}
+											<span className="whitespace-nowrap">到期 {selectedSummary.dueCount}</span>{" · "}
+											<span className="whitespace-nowrap">未解决错题 {selectedSummary.openErrorCount}</span>
 											<span className="sr-only">（未解决错题含待订正和已订正待复习）</span>
 										</dd>
 									</div>

@@ -580,7 +580,7 @@ export function MistakeCard({
 					{!referenceDisputed && (
 						<div className="border-t border-[var(--border-hairline)] pt-3">
 							<h3 className="text-sm font-semibold text-[var(--text-secondary)]">可能的原因</h3>
-							<p className="lh-prose lh-reading mt-1 text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+							<p className="lh-prose lh-reading mt-1 text-base text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
 								<PlainMathText text={attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"} />
 							</p>
 							{errorPattern && (

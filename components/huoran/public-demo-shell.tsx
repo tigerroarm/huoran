@@ -240,7 +240,7 @@ export function PublicDemoShell({
 					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
 						<a
 							href="/demo"
-							aria-label={isDownloadsPage ? "豁然 Huoran · 示范课" : "豁然 Huoran · 公开示范课"}
+							aria-label="豁然 Huoran · 公开示范课"
 							className="group inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-[var(--text-primary)] sm:min-h-9 sm:gap-2.5"
 						>
 							<span
