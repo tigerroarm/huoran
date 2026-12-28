@@ -119,7 +119,9 @@ Sources: [`electron/main.cjs`](../electron/main.cjs), [`desktop-entry.cjs`](../e
 
 The web deployment is produced from the `huoran-v1` branch by the hosting provider. Desktop publication and web deployment remain separate operations.
 
-The public [download page](https://huoran.vercel.app/demo/downloads) requests GitHub's latest stable release metadata when opened. It shows direct links only for an official `vX.Y.Z` release with all 11 expected assets, positive sizes, completed uploads and matching repository URLs. This check uses metadata. The release workflow remains responsible for verifying feeds and the macOS signing and notarization steps. The download page caches results for up to five minutes per server process. After publication, check all four download links and compare any displayed SHA-256 digests with the downloaded files. Personal instances redirect this page to the local demo without querying GitHub.
+The public [download page](https://huoran.vercel.app/demo/downloads) requests GitHub's latest stable release metadata when opened. An official `vX.Y.Z` release requires all 11 expected assets, positive sizes, completed uploads and matching repository URLs. Only when GitHub returns 404 for latest and the release list contains exclusively prereleases does the page consider a `preview-X.Y.Z` release. A preview requires exactly four installers and `SHA256SUMS.txt`, all with valid SHA-256 metadata and the same size, upload and URL checks. The page identifies it as a preview and discloses platform signing limitations.
+
+This check uses metadata. The release workflow remains responsible for verifying feeds and the macOS signing and notarization steps. The download page caches results for up to five minutes per server process. After publication, check all four download links and compare any displayed SHA-256 digests with the downloaded files. Personal instances redirect this page to the local demo without querying GitHub.
 
 ### Desktop profile continuity
 

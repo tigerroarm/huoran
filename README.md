@@ -22,7 +22,7 @@ Huoran is an open-source learning harness for AI-native education. It combines a
 
 ### 桌面客户端
 
-[下载豁然](https://huoran.vercel.app/demo/downloads)会显示正式版发布状态。macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。也可以在 [GitHub Releases](https://github.com/tigerroarm/huoran/releases) 查看发行记录。没有正式包时可以先上[网页版示范课](https://huoran.vercel.app/demo)。构建演练的安装包仅供测试。
+[下载豁然](https://huoran.vercel.app/demo/downloads) 优先显示正式版。只有预览版时，页面会标明试用限制。macOS Apple Silicon 选 DMG，Windows 10 或 11 x64 选安装程序，Linux x64 选 AppImage 或 Debian 包。预览版可在 [GitHub Releases](https://github.com/tigerroarm/huoran/releases) 验证构建来源。macOS 预览包未使用 Developer ID 签名，也未通过 Apple 公证，Windows 安装包未使用 Authenticode 签名。系统可能阻止安装，也可以直接体验[网页版示范课](https://huoran.vercel.app/demo)。
 
 桌面版会启动本机服务，把个人数据保存在系统的应用数据目录。开发者可按[桌面版构建和发布](docs/desktop-release.md)从源码启动。
 

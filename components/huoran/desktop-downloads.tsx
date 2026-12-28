@@ -118,9 +118,11 @@ function SelfHostNote() {
 function AvailableAssetRow({
 	platform,
 	asset,
+	preview,
 }: {
 	platform: PlatformDefinition;
 	asset: DesktopAsset;
+	preview: boolean;
 }) {
 	const sha256 = asset.sha256?.trim();
 	return (
@@ -158,6 +160,12 @@ function AvailableAssetRow({
 							className="self-start"
 						/>
 					</div>
+				) : null}
+				{preview && platform.key === "mac" ? (
+					<p className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-[var(--semantic-stuck)]">
+						<AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+						<span>预览版未使用 Developer ID 签名，也未通过 Apple 公证，macOS 可能阻止打开。</span>
+					</p>
 				) : null}
 				{platform.key === "windows" ? (
 					<p
@@ -211,14 +219,27 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 				<h1 className="lh-display mt-2 text-2xl text-[var(--text-primary)] sm:text-3xl">下载豁然</h1>
 				{isAvailable && displayVersion ? (
 					<p className="mt-3 max-w-xl text-base text-[var(--text-secondary)]">
-						当前正式版本{" "}
+						{release.preview ? "桌面预览版" : "当前正式版本"}{" "}
 						<span
 							className="font-medium text-[var(--text-primary)]"
 							data-testid="desktop-release-version"
 						>
 							{displayVersion}
 						</span>
-						。选择适合你电脑的安装包下载。
+						{release.preview ? (
+							<>
+								，仅供试用。
+								<a
+									className="inline-flex min-h-11 items-center gap-1 underline underline-offset-4 sm:min-h-8"
+									href={release.preview.releaseUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									发布说明与来源验证
+									<ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden="true" />
+								</a>
+							</>
+						) : "。选择适合你电脑的安装包下载。"}
 					</p>
 				) : presentation ? (
 					<p className="mt-3 flex max-w-xl items-start gap-2.5 text-base leading-relaxed text-[var(--text-secondary)]">
@@ -278,6 +299,7 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 									key={platform.key}
 									platform={platform}
 									asset={release.downloads[platform.key]}
+									preview={Boolean(release.preview)}
 								/>
 							);
 						}
