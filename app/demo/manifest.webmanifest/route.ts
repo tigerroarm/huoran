@@ -1,5 +1,6 @@
 import { isPublicDemo } from "@/src/server";
-import { SITE_NAME } from "@/src/core";
+import { SITE_DESCRIPTION, SITE_NAME } from "@/src/core";
+import { browserHomeEnabled } from "@/app/_lib/public-demo-guard";
 
 // 运行期环境决定公开/私人模式，避免构建期把公开 manifest 固化到私人部署。
 export const dynamic = "force-dynamic";
@@ -26,7 +27,10 @@ export function GET() {
 			headers: { "Cache-Control": "no-store" },
 		});
 	}
-	return new Response(JSON.stringify(PUBLIC_DEMO_MANIFEST), {
+	const manifest = browserHomeEnabled() ? {
+		...PUBLIC_DEMO_MANIFEST, id: "/", start_url: "/", scope: "/", description: SITE_DESCRIPTION,
+	} : PUBLIC_DEMO_MANIFEST;
+	return new Response(JSON.stringify(manifest), {
 		status: 200,
 		headers: {
 			"Content-Type": "application/manifest+json",

@@ -1,7 +1,8 @@
 import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranHome } from "@/components/huoran/home";
+import { BrowserWorkspace } from "@/components/huoran/web/workspace";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL, slotsConfigured } from "@/src/core";
-import { loadHomeDashboard, readSettingsRecord } from "@/src/server";
+import { isBrowserWorkspace, loadHomeDashboard, readSettingsRecord } from "@/src/server";
 
 // Dynamic: recent sessions, memory, handbooks and setup state are per-machine
 // disk state; every navigation must re-read them.
@@ -14,6 +15,10 @@ export const metadata = {
 };
 
 export default function HomePage() {
+	// 公开站首页仅渲染浏览器工作区，禁止向它传递服务器的设置、密钥和学习数据。
+	if (isBrowserWorkspace()) {
+		return <BrowserWorkspace />;
+	}
 	// 公开示范模式下先于本地设置与看板读取重定向到 /demo。
 	redirectIfPublicDemo();
 	const record = readSettingsRecord();

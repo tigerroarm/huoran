@@ -2,7 +2,7 @@
 
 **一个越教越懂你的 AI 私人老师。** 把卡住的那一步写下来，让它换个方法讲，做一道变式题，再过几天看看自己还记不记得。换模型时，课程、学习记忆和答题记录都留在你的学习空间里。
 
-[先体验一节示范课](https://huoran.vercel.app/demo) · [上手指南](docs/getting-started.md) · [下载豁然](https://huoran.vercel.app/demo/downloads) · [开发文档](docs/README.md) · [协议](LICENSE)
+[开始学习](https://huoran.vercel.app/) · [免密钥示范课](https://huoran.vercel.app/demo) · [上手指南](docs/getting-started.md) · [下载豁然](https://huoran.vercel.app/demo/downloads) · [开发文档](docs/README.md) · [协议](LICENSE)
 
 Huoran is an open-source learning harness for AI-native education. It combines a local learning record, structured lessons, practice, assessment and spaced review with the model of your choice.
 
@@ -10,9 +10,13 @@ Huoran is an open-source learning harness for AI-native education. It combines a
 
 ## 快速开始
 
+打开[豁然网页版](https://huoran.vercel.app/)，写下问题，选择「开始问答」。第一次发送时按引导连接自己的模型。也可以直接选「免密钥做题」，练习、查看错题和复习都无需连接模型。
+
+浏览器直接请求你选择的模型服务，刷新后需要重新输入密钥。课程、对话、资料和作答保存在当前浏览器，清理站点数据前请先导出学习记录。需要本机插件、完整讲义和文件管理时，请使用桌面版或自托管个人实例。
+
 ### 先体验一节课
 
-打开[为什么导数能表示瞬时速度？](https://huoran.vercel.app/demo)，拖动滑块，再试着独立做三道题。示范课无需账号或密钥。公开站点与个人数据隔离，长期学习请使用自己的实例。
+打开[为什么导数能表示瞬时速度？](https://huoran.vercel.app/demo)，拖动滑块，再试着独立做三道题。示范课无需账号或密钥。
 
 还可以[动手搭配电压和电阻](https://huoran.vercel.app/demo/lab?lesson=ohms-law)，观察电流怎样变化，或[用二分查找找一个不存在的数](https://huoran.vercel.app/demo/lab?lesson=binary-search)。两节短课都可以换一道题再试，练习结果只在当前页面保留。
 
