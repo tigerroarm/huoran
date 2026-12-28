@@ -145,7 +145,7 @@ function AvailableAssetRow({
 					</span>
 				</p>
 				{sha256 ? (
-					<div className="mt-2 flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
+					<div className="mt-2 flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-2">
 						<span className="shrink-0 text-xs font-medium text-[var(--text-muted)]">SHA-256</span>
 						<code
 							className="min-w-0 break-all font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
