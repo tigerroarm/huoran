@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
 	ArrowLeftIcon,
 	DownloadIcon,
@@ -24,6 +24,7 @@ import { PublicDemoOfflineControl } from "./public-demo-offline-control";
 import { stopPublicDemoPreload } from "./public-demo-preload";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+export const WebThemeContext = createContext<PublicDemoThemeBoots | null>(null);
 
 interface NavigationNotice {
 	kind: "home" | "blocked-private";
@@ -169,6 +170,7 @@ export function PublicDemoShell({
 
 			const href = anchor.getAttribute("href");
 			if (!href) return;
+			if (href === "/" && mainEl.querySelector("[data-web-home]")) return;
 
 			const decision = classifyPublicDemoNavigation(href, origin);
 			if (decision === "allow") {
@@ -217,7 +219,9 @@ export function PublicDemoShell({
 
 		mainEl.addEventListener("click", handleCaptureClick, true);
 		return () => mainEl.removeEventListener("click", handleCaptureClick, true);
-	}, [scrollToLessonTop]);
+	}, [scrollToLessonTop, pathname]);
+
+	if (pathname === "/") return <WebThemeContext.Provider value={themeBoots}>{children}</WebThemeContext.Provider>;
 
 	return (
 		<div

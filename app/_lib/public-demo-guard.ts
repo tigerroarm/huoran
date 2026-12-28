@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { isPublicDemo } from "@/src/server";
+export { isBrowserWorkspace as browserHomeEnabled } from "@/src/server";
 
 /** 公开示范部署下所有个人私有页面的统一重定向落点。 */
 export const PUBLIC_DEMO_REDIRECT_PATH = "/demo";
