@@ -57,7 +57,8 @@ export function BrowserWorkspace() {
 	const topic = overview.topics.find(t => t.id === q?.topicId);
 	const material = data.materials.find(m => m.id === materialId);
 	const chat = data.chats.find(c => c.id === chatId);
-	const locked = busy || reading;
+	// 服务端先输出首屏，等交互和浏览器记录都就绪后再开放操作。
+	const locked = !ready || busy || reading;
 
 	useEffect(() => {
 		function restore() {
@@ -135,7 +136,7 @@ export function BrowserWorkspace() {
 		finally { setReading(false); }
 	}
 	async function send(value: Connection | null, check = false) {
-		if (locked || !ready || (!check && !draft.trim())) return;
+		if (locked || (!check && !draft.trim())) return;
 		setError("");
 		if (!value) { setSetup("send"); return; }
 		const work = new AbortController(); controller.current = work; setBusy(true);
@@ -205,7 +206,7 @@ export function BrowserWorkspace() {
 		</div>
 		<div className="grid shrink-0 gap-1 pt-3">
 			<Button asChild variant="ghost" className="min-h-11 justify-start sm:min-h-9"><a href="/demo/downloads"><Download />下载桌面版</a></Button>
-			<Button variant="ghost" className="min-h-11 justify-start sm:min-h-9" onClick={() => {
+			<Button disabled={!ready} variant="ghost" className="min-h-11 justify-start sm:min-h-9" onClick={() => {
 				const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
 				link.download = "huoran-study.json"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 			}}><FileDown />导出学习记录</Button>
@@ -218,7 +219,7 @@ export function BrowserWorkspace() {
 		<div className="min-w-0 flex-1">
 			<header className="flex items-center justify-between gap-2 px-3 py-2 sm:px-6 sm:py-4">
 				<div className="flex min-w-0 items-center gap-2">
-					<Button size="icon-lg" variant="ghost" aria-label="学习菜单" title="学习菜单" className="size-11 min-[864px]:hidden" onClick={() => menu.current?.showModal()}><Menu /></Button>
+					<Button disabled={!ready} size="icon-lg" variant="ghost" aria-label="学习菜单" title="学习菜单" className="size-11 min-[864px]:hidden" onClick={() => menu.current?.showModal()}><Menu /></Button>
 					<strong className="font-title text-base min-[864px]:hidden">豁然</strong>
 					{chat && section === "首页" && <Button variant="ghost" className="hidden sm:inline-flex" disabled={locked} onClick={() => navigate("首页")}><ArrowLeft />首页</Button>}
 				</div>
@@ -249,7 +250,7 @@ export function BrowserWorkspace() {
 					))}
 					<div className="rounded-xl border bg-[var(--bg-canvas)] p-3 shadow-[var(--shadow-composer)] focus-within:border-[var(--border-strong)] sm:p-4" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void importFile(file); }}>
 						<div role="group" aria-label="学习方式" className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-[var(--bg-shell)] p-1">{modes.map(name => <Button key={name} aria-pressed={mode === name} disabled={locked} className="min-h-11 rounded-md sm:min-h-8" size="sm" variant={mode === name ? "outline" : "ghost"} onClick={() => setMode(name)}>{name}</Button>)}</div>
-						<textarea data-testid="home-composer-input" ref={input} value={draft} onChange={e => setDraft(e.target.value)} disabled={!ready || locked} maxLength={12000} aria-label="学习问题" placeholder={mode === "问答" ? chat ? "还有哪里没想通？" : "输入问题，或拖入题目和资料…" : mode === "系统课" ? "你想系统学习什么？写下目标和当前基础…" : "今天想练哪个知识点？"} rows={chat ? 2 : 4} className="my-3 block w-full resize-y rounded-md bg-transparent px-2 py-1 text-lg placeholder:text-[var(--text-secondary)]" onKeyDown={e => {
+						<textarea data-testid="home-composer-input" ref={input} value={draft} onChange={e => setDraft(e.target.value)} disabled={locked} maxLength={12000} aria-label="学习问题" placeholder={mode === "问答" ? chat ? "还有哪里没想通？" : "输入问题，或拖入题目和资料…" : mode === "系统课" ? "你想系统学习什么？写下目标和当前基础…" : "今天想练哪个知识点？"} rows={chat ? 2 : 4} className="my-3 block w-full resize-y rounded-md bg-transparent px-2 py-1 text-lg placeholder:text-[var(--text-secondary)]" onKeyDown={e => {
 							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void send(connection);}
 						}} />
 						{material && <button disabled={locked} className="mb-2 inline-flex min-h-11 max-w-full items-center gap-2 text-sm" onClick={() => attach("")}><span className="truncate">将发送 {material.name}{material.text.length > 20000 ? "（前 2 万字）" : ""}</span><X className="size-4 shrink-0" /></button>}
@@ -257,7 +258,7 @@ export function BrowserWorkspace() {
 						<div className="flex flex-wrap items-center gap-1">
 							<Button variant="ghost" className="min-h-11 px-2" disabled={locked} onClick={() => photo.current?.click()}><Camera />拍题</Button>
 							<Button variant="ghost" className="mr-auto min-h-11 px-2" disabled={locked} onClick={() => picker.current?.click()}><Paperclip />{reading ? "正在读取…" : "资料"}</Button>
-							{busy ? <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={stop}><Square />停止生成</Button> : <Button className="min-h-11 sm:min-h-9" disabled={!ready || !draft.trim() || reading} onClick={() => void send(connection)}>{chat && mode === "问答" ? "继续提问" : "开始" + mode}<ArrowRight /></Button>}
+							{busy ? <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={stop}><Square />停止生成</Button> : <Button className="min-h-11 sm:min-h-9" disabled={locked || !draft.trim()} onClick={() => void send(connection)}>{chat && mode === "问答" ? "继续提问" : "开始" + mode}<ArrowRight /></Button>}
 						</div>
 					</div>
 					{!chat && <>
