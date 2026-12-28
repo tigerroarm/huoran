@@ -68,13 +68,13 @@ npx electron-builder --linux --x64 --publish never # Linux
 
 ### Build provenance
 
-After all three packages pass, a separate GitHub-hosted job signs the build provenance of the installers, updater files and the four-installer `SHA256SUMS.txt` manifest with GitHub Artifact Attestations. This also runs on manual builds. Only this job can request an OIDC signing token. It neither checks out the repository nor runs the downloaded applications.
+After a successful Desktop release run, dispatch [Desktop provenance](../.github/workflows/desktop-provenance.yml) on the same commit with the build run ID. The signing workflow verifies the repository, workflow, source commit, completion and platform inventory before signing the installers, updater files and four-installer `SHA256SUMS.txt` manifest with GitHub Artifact Attestations. The isolated job can request an OIDC signing token. It neither checks out the repository nor runs the downloaded applications. It supports both rehearsals and stable builds.
 
 Verify each downloaded file using the commit targeted by the release tag and the exact workflow identity.
 
 ```sh
 gh attestation verify "$file" --repo tigerroarm/huoran \
-  --signer-workflow tigerroarm/huoran/.github/workflows/release.yml \
+  --signer-workflow tigerroarm/huoran/.github/workflows/desktop-provenance.yml \
   --source-digest "$commit" --deny-self-hosted-runners
 ```
 

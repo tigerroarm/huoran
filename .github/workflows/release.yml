@@ -3,7 +3,7 @@ name: Desktop release
 on:
   push:
     tags: ["v*"]
-  # Manual runs attest build provenance but never platform-sign or create a release.
+  # Manual runs are artifact-only, unsigned, and NEVER create a release.
   # Use this for the first Windows/Linux dress rehearsal without secrets.
   workflow_dispatch:
 
@@ -227,43 +227,7 @@ jobs:
             dist/*.blockmap
             dist/latest*.yml
 
-  # 将 OIDC 签名权限限制在独立任务内，只读取当前运行的构建产物。
-  provenance:
-    name: Sign desktop build provenance
-    needs: package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: huoran-*
-          path: packages
-          merge-multiple: true
-      - name: Check installer inventory
-        working-directory: packages
-        run: |
-          shopt -s nullglob
-          installers=(*.dmg *.exe *.AppImage *.deb)
-          for ext in dmg exe AppImage deb; do
-            files=(*."$ext")
-            [[ ${#files[@]} == 1 && -s "${files[0]}" ]]
-          done
-          sha256sum "${installers[@]}" > SHA256SUMS.txt
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: packages/*
-      - uses: actions/upload-artifact@v7
-        with:
-          name: installer-checksums
-          path: packages/SHA256SUMS.txt
-          retention-days: 7
-          if-no-files-found: error
-
-  # The draft gate before a human publishes: after ALL three packaging jobs
+  # The last gate before a human publishes: after ALL three packaging jobs
   # have uploaded, fail the run unless the tag's single draft release holds
   # exactly the 11 verified assets (4 installers + mac updater ZIP + their
   # blockmaps + 3 latest*.yml feeds) and the feeds reference those uploads
