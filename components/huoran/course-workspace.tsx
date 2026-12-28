@@ -866,7 +866,7 @@ export function CourseWorkspace({
 	return (
 		<div className="space-y-6">
 			{/* 顶部标题与操作栏：与主内容区共享同一左右对齐线 */}
-			<header className="flex flex-col gap-5 border-b border-[var(--border-hairline)] pb-6 lg:flex-row lg:items-end lg:justify-between">
+			<header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
 				<div className="min-w-0 max-w-2xl">
 					<h1 className="font-ui text-2xl font-semibold text-[var(--text-primary)] text-balance md:text-3xl">
 						课程
@@ -874,7 +874,7 @@ export function CourseWorkspace({
 					<p
 						data-testid="course-header-summary"
 						title={headerSummaryTitle}
-						className="lh-tabular mt-2 text-sm leading-relaxed text-[var(--text-secondary)]"
+						className="lh-tabular mt-1 text-sm text-pretty text-[var(--text-secondary)]"
 					>
 						{headerSummary}
 						{hasHeaderStats && (
@@ -947,13 +947,13 @@ export function CourseWorkspace({
 			</header>
 
 			{/* 同权关联学习入口：资料、讲义、地图、记忆；选中课程后地图带入课程 id */}
-			<nav aria-label="关联学习工作区" className="flex flex-wrap items-center gap-2">
+			<nav aria-label="关联学习工作区" className="grid grid-cols-2 items-center gap-x-3 sm:flex sm:flex-wrap sm:gap-4">
 				{COURSE_RELATED_LINKS.map((item) => (
 					<Link
 						key={item.key}
 						href={item.key === "atlas" ? courseAtlasHref(selectedCourse?.id) : item.href}
 						data-testid={`course-link-${item.key}`}
-						className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-9"
+						className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:min-h-9"
 					>
 						<RelatedLinkIcon linkKey={item.key} />
 						<span>{item.label}</span>
@@ -1205,7 +1205,7 @@ export function CourseWorkspace({
 										</h2>
 										<p
 											data-testid="course-detail-goal"
-											className="mt-1.5 break-words text-sm leading-relaxed text-[var(--text-secondary)]"
+											className="lh-reading mt-1 text-base text-[var(--text-secondary)]"
 										>
 											{selectedCourse.goal.trim() ||
 												(isSelectedArchived

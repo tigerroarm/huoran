@@ -740,7 +740,7 @@ export function ReviewPracticeCard({
 			)}
 
 			{/* 题干区域 */}
-			<div className="lh-prose mt-4 text-base text-[var(--text-primary)]" data-testid="practice-prompt">
+			<div className="lh-prose lh-reading mt-4 text-[var(--text-primary)]" data-testid="practice-prompt">
 				<PlainMathText text={question.prompt} />
 			</div>
 			{(question.citation || materialRef) && (
@@ -972,7 +972,7 @@ export function ReviewPracticeCard({
 							>
 								{letter}
 							</span>
-							<PlainMathText text={optionText} className="min-w-0 flex-1 leading-relaxed" />
+							<PlainMathText text={optionText} className="lh-prose lh-reading min-w-0 flex-1" />
 							{isCorrectOption && (
 								<CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-mastered)]" aria-label="正确答案" />
 							)}
@@ -1050,7 +1050,7 @@ export function ReviewPracticeCard({
 						<LightbulbIcon className="size-3.5 text-[var(--accent-primary)]" />
 						<span>分步提示</span>
 					</div>
-					<p className="mt-1.5 leading-relaxed text-[var(--text-primary)]">
+					<p className="lh-prose lh-reading mt-2 text-[var(--text-primary)]">
 						<PlainMathText text={hintText} />
 					</p>
 				</div>
@@ -1070,7 +1070,7 @@ export function ReviewPracticeCard({
 							标准答案：{formatOptionLetter(solution.answer)}
 						</span>
 					</div>
-					<p className="mt-2 leading-relaxed text-[var(--text-primary)]">
+					<p className="lh-prose lh-reading mt-2 text-[var(--text-primary)]">
 						<PlainMathText text={solution.explanation} />
 					</p>
 				</div>
@@ -1255,13 +1255,13 @@ export function ReviewPracticeCard({
 					)}
 
 					{!referenceDisputed && attempt.error && (
-						<p className="mt-3 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-error">
+						<p className="lh-prose lh-reading mt-4 text-[var(--text-primary)]" data-testid="practice-feedback-error">
 							<span className="font-semibold">可能的原因：</span>
 							<PlainMathText text={attempt.error} />
 						</p>
 					)}
 
-					<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
+					<p className="lh-prose lh-reading mt-4 text-[var(--text-primary)]" data-testid="practice-feedback-explanation">
 						<span className="font-semibold">{referenceDisputed ? "题库解析：" : "解析："}</span>
 						<PlainMathText text={attempt.explanation} />
 					</p>

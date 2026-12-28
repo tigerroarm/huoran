@@ -204,6 +204,41 @@ body {
 	line-height: var(--lh-prose-leading);
 }
 
+/* 以汉字字宽约束连续阅读。父容器继续管理图表、工具条和用户自选会话宽度。 */
+.lh-reading {
+	max-inline-size: 40em;
+	max-inline-size: 40ic;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	text-wrap: pretty;
+	text-autospace: normal;
+}
+
+.lh-reading :where(code, pre, .katex, [data-plain-math], [data-streamdown="inline-code"]) {
+	text-autospace: no-autospace;
+}
+
+.lh-reading :where(code, [data-streamdown="inline-code"]) {
+	font-size: 0.9em;
+}
+
+.lh-study-pages :where(h1, h2, h3) {
+	text-wrap: balance;
+	text-autospace: normal;
+}
+
+.lh-study-pages :where(button, a, input, textarea, summary, select):focus-visible {
+	outline: 2px solid var(--accent-primary);
+	outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-study-pages :where(button, a, input, textarea, summary, select, svg) {
+		animation: none;
+		transition: none;
+	}
+}
+
 /* Transcript width (Appearance → Transcript width; session pages). The
    setting X (rem, on <html> as --lh-transcript-max) is a DOCK-container
    width: at X the transcript's text column lines up with the edges of a

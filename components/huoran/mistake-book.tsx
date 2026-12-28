@@ -440,7 +440,7 @@ export function MistakeBook({
 		mistakesContent = (
 			<div className="space-y-4">
 			{/* 顶部工具条：搜索与状态筛选先出现，任何尺寸下都不必先穿过侧栏或卡片 */}
-			<div className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
+			<div className="space-y-3">
 				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="relative min-w-0 flex-1">
 						<SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -631,7 +631,7 @@ export function MistakeBook({
 	}
 
 	return (
-		<div className="mt-6 space-y-4">
+		<div className="mt-4 space-y-3 sm:mt-6 sm:space-y-4">
 			{viewSwitch}
 			{view === "mistakes" ? mistakesContent : null}
 			{/* 开放题回顾独立按需加载；首次打开后保留分页状态，切换回来不重置 */}

@@ -13,9 +13,18 @@ export type StudyData = {
 	courses: { id: string; createdAt: number; pack: CoursePack }[];
 	attempts: GradedAttempt[];
 	hints: Record<string, number>;
+	solutions?: Record<string, number>;
 };
 export const empty: StudyData = { chats: [], materials: [], courses: [], attempts: [], hints: {} };
 const DAY = 86400000;
+
+// 老版本只保存提示。解法单独记时，避免看过答案后被一次提示覆盖。
+function recentHelp(data: StudyData, id: string, now: number) {
+	const solution = data.solutions?.[id];
+	if (solution && now - solution < DAY) return { at: solution, assistance: "solution" as const };
+	const hint = data.hints[id];
+	if (hint && now - hint < DAY) return { at: hint, assistance: "hint" as const };
+}
 
 export function studyOverview(data: StudyData, now: number, minutes: number) {
 	const questions: Question[] = [];
@@ -43,23 +52,28 @@ export function studyOverview(data: StudyData, now: number, minutes: number) {
 	});
 	const date = new Date(now);
 	const today = new Date(now - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-	const plan = planLearning({ courses, topics, questions, attempts: data.attempts, questionKeys: keys, now, minutes, date: today });
+	const questionViews = new Map<string, NonNullable<ReturnType<typeof recentHelp>>>();
+	for (const q of questions) {
+		const help = recentHelp(data, q.id, now);
+		if (help) questionViews.set(q.id, help);
+	}
+	const plan = planLearning({ courses, topics, questions, attempts: data.attempts, questionKeys: keys, questionViews, now, minutes, date: today });
 	const mistakes = new Map<string, GradedAttempt>();
 	for (const a of data.attempts) {
 		if (!a.correct) mistakes.set(a.questionId, a);
 		else if (a.assistance === "none" && topics.find(t => t.id === a.topicId)?.stage === "mastered") mistakes.delete(a.questionId);
 	}
-	return { courses, topics, questions, plan, mistakes, keys };
+	return { courses, topics, questions, plan, mistakes, keys, now };
 }
 
 export function grade(data: StudyData, q: Question, topic: LearningTopic, choice: number, guessed: boolean, reasoning: string): GradedAttempt {
 	const at = Date.now();
 	const repeated = data.attempts.some(a => a.questionId === q.id && at - a.at < DAY);
-	const hint = at - (data.hints[q.id] ?? 0) < DAY;
+	const help = recentHelp(data, q.id, at);
 	return {
 		id: crypto.randomUUID(), at, questionId: q.id, topicId: q.topicId, choice, guessed, reasoning,
 		correct: q.answer === choice, answer: q.answer, explanation: q.explanation, error: q.errors?.[choice],
-		assistance: hint ? "hint" : repeated ? "repeat" : guessed ? "guess" : "none",
+		assistance: help?.assistance ?? (repeated ? "repeat" : guessed ? "guess" : "none"),
 		kind: isLearningReviewDue(topic, at) ? "review" : topic.independentCorrect ? "variant" : "practice",
 	};
 }

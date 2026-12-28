@@ -320,7 +320,7 @@ export function MistakeCard({
 			<div className="mt-4">
 				<p
 					data-testid={`mistake-prompt-${question.id}`}
-					className="lh-prose text-base text-[var(--text-primary)]"
+					className="lh-prose lh-reading text-[var(--text-primary)]"
 				>
 					<PlainMathText text={question.prompt} />
 				</p>
@@ -350,7 +350,7 @@ export function MistakeCard({
 							<span className="mt-0.5 w-4 shrink-0 font-mono text-xs font-semibold text-[var(--text-secondary)]">
 								{formatOptionLetter(idx)}.
 							</span>
-							<PlainMathText text={optionText} className="min-w-0 flex-1 leading-relaxed" />
+							<PlainMathText text={optionText} className="lh-prose lh-reading min-w-0 flex-1" />
 						</li>
 					))}
 				</ul>
@@ -551,7 +551,7 @@ export function MistakeCard({
 						</p>
 					)}
 					<div>
-						<h3 className="text-xs font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
+						<h3 className="text-sm font-semibold text-[var(--text-secondary)]">我的答案与思路</h3>
 						<p className="mt-1 text-[var(--text-primary)]">
 							{referenceDisputed ? "你的选择：" : "当时的选择："}
 							<span
@@ -572,15 +572,15 @@ export function MistakeCard({
 								（{attemptLabel(attempt)}）
 							</span>
 						</p>
-						<p className="mt-1 leading-relaxed text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
+						<p className="lh-prose lh-reading mt-1 text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
 							{attempt.reasoning ? `我的思路：${attempt.reasoning}` : "当时未填写思路。"}
 						</p>
 					</div>
 
 					{!referenceDisputed && (
 						<div className="border-t border-[var(--border-hairline)] pt-3">
-							<h3 className="text-xs font-semibold text-[var(--semantic-stuck)]">可能的原因</h3>
-							<p className="mt-1.5 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
+							<h3 className="text-sm font-semibold text-[var(--text-secondary)]">可能的原因</h3>
+							<p className="lh-prose lh-reading mt-1 text-[var(--text-primary)]" data-testid={`mistake-error-reason-${question.id}`}>
 								<PlainMathText text={attempt.error || "可能存在推导偏差，建议对照下方正确解法复核关键条件。"} />
 							</p>
 							{errorPattern && (
@@ -621,7 +621,7 @@ export function MistakeCard({
 								</>
 							)}
 						</p>
-						<p className="mt-2 text-base leading-relaxed text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
+						<p className="lh-prose lh-reading mt-2 text-[var(--text-primary)]" data-testid={`mistake-explanation-${question.id}`}>
 							<PlainMathText text={attempt.explanation} />
 						</p>
 						{referenceDisputed && (

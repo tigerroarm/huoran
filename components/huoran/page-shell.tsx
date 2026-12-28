@@ -106,16 +106,25 @@ export function HuoranPageShell({
 
 /** 页面标题区：小标签 + 中文衬线大标题 + 一句人话说明。 */
 export function HuoranPageHeader({
+	compact = false,
 	kicker,
 	title,
 	description,
 	actions,
 }: {
+	compact?: boolean;
 	kicker: string;
 	title: string;
 	description: string;
 	actions?: ReactNode;
 }) {
+	if (compact) return (
+		<header className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2">
+			<h1 className="font-ui text-2xl font-semibold text-balance md:text-3xl">{title}</h1>
+			{actions}
+			<p className="lh-reading col-span-full text-sm text-[var(--text-secondary)]">{description}</p>
+		</header>
+	);
 	return (
 		<div className="flex flex-col gap-6 border-b border-[var(--border-hairline)] pb-8 md:flex-row md:items-end md:justify-between">
 			<div className="max-w-[680px]">

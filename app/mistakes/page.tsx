@@ -25,6 +25,7 @@ export default async function MistakesPage({
 	return (
 		<HuoranPageShell active="/mistakes">
 			<HuoranPageHeader
+				compact
 				kicker="错题记录"
 				title="错题本"
 				description="这里收着做错的题、当时的思路和错因，可以重练或做同考点变式。"

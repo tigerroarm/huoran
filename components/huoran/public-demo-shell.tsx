@@ -232,7 +232,7 @@ export function PublicDemoShell({
 				href="#public-demo-main"
 				className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:border focus:border-[var(--border-strong)] focus:bg-[var(--bg-canvas)] focus:px-4 focus:text-sm focus:font-medium focus:text-[var(--text-primary)] focus:shadow-[var(--shadow-card)]"
 			>
-				跳至公开示范课内容
+				{isDownloadsPage ? "跳至下载内容" : "跳至公开示范课内容"}
 			</a>
 
 			<header className="border-b border-[var(--border-hairline)] bg-[var(--bg-shell)]">
@@ -240,7 +240,7 @@ export function PublicDemoShell({
 					<div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
 						<a
 							href="/demo"
-							aria-label="豁然 Huoran · 公开示范课"
+							aria-label={isDownloadsPage ? "豁然 Huoran · 示范课" : "豁然 Huoran · 公开示范课"}
 							className="group inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md text-[var(--text-primary)] sm:min-h-9 sm:gap-2.5"
 						>
 							<span
@@ -259,19 +259,21 @@ export function PublicDemoShell({
 								</span>
 							</span>
 						</a>
-						<span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--border-hairline)] md:block" />
-						<span
-							data-testid="public-demo-badge"
-							className="hidden shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] md:inline-flex"
-						>
-							公开示范课
-						</span>
+						{!isDownloadsPage && (<>
+							<span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--border-hairline)] md:block" />
+							<span
+								data-testid="public-demo-badge"
+								className="hidden shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] md:inline-flex"
+							>
+								公开示范课
+							</span>
+						</>)}
 					</div>
 
 					{/* 单一主题切换实例与站内下载入口同在首行；窄屏隐藏的次要操作在页脚保留。 */}
 					<div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
 						<PublicDemoThemeToggle themeBoots={themeBoots} />
-						<nav aria-label="公开示范课操作" className="flex items-center gap-1.5 sm:gap-2">
+						<nav aria-label={isDownloadsPage ? "下载页导航" : "公开示范课操作"} className="flex items-center gap-1.5 sm:gap-2">
 							{isDownloadsPage ? (
 								<Button
 									asChild
@@ -329,7 +331,7 @@ export function PublicDemoShell({
 				</div>
 			</header>
 
-			<section
+			{!isDownloadsPage && <section
 				aria-label="公开示范课与数据说明"
 				data-testid="public-demo-notice-strip"
 				className="border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
@@ -351,7 +353,7 @@ export function PublicDemoShell({
 						)}
 					</p>
 				</div>
-			</section>
+			</section>}
 
 			{notice && (
 				<div
@@ -396,7 +398,12 @@ export function PublicDemoShell({
 
 			<footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-shell)]">
 				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-2 text-xs text-[var(--text-muted)] sm:px-6 lg:px-8">
-					<p>豁然 Huoran</p>
+					{isDownloadsPage ? (
+						<p data-testid="public-demo-notice-strip" className="flex items-start gap-2 py-2 text-[var(--text-secondary)]">
+							<ShieldCheckIcon className="size-4 shrink-0" aria-hidden="true" />
+							<span>下载页不收集模型密钥与个人数据。桌面版的学习记录保存在本机。</span>
+						</p>
+					) : <p>豁然 Huoran</p>}
 					<div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-1">
 						{/* 离线副本控制放在既有页脚，避免增加顶部密度；下载页不展示。 */}
 						{!isDownloadsPage && <PublicDemoOfflineControl />}
