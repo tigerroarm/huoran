@@ -66,6 +66,20 @@ npx electron-builder --linux --x64 --publish never # Linux
 - **Manual dispatch:** unsigned rehearsal installers retained as workflow artifacts for seven days. No signing secrets, release creation, or publication. macOS notarization is skipped; these are not production installers.
 - **Matching `v<package.json version>` tag:** gates, one shared draft-preparation job, three OS packaging/upload jobs, then read-only draft verification. Published/ambiguous existing releases fail preparation; same-ref runs serialize rather than cancelling uploads. macOS must sign/notarize. **The workflow never publishes the draft.**
 
+### Build provenance
+
+After a successful Desktop release run, dispatch [Desktop provenance](../.github/workflows/desktop-provenance.yml) on the same commit with the build run ID. The signing workflow verifies the repository, workflow, source commit, completion and platform inventory before signing the installers, updater files and four-installer `SHA256SUMS.txt` manifest with GitHub Artifact Attestations. The isolated job can request an OIDC signing token. It neither checks out the repository nor runs the downloaded applications. It supports both rehearsals and stable builds.
+
+Verify each downloaded file using the commit targeted by the release tag and the exact workflow identity.
+
+```sh
+gh attestation verify "$file" --repo tigerroarm/huoran \
+  --signer-workflow tigerroarm/huoran/.github/workflows/desktop-provenance.yml \
+  --source-digest "$commit" --deny-self-hosted-runners
+```
+
+Provenance verifies where a file was built. macOS still requires Developer ID signing and Apple notarization for stable distribution. Windows builds have no Authenticode signature. A separately authorized public preview must be marked as a GitHub prerelease, use a `preview-` tag at the attested commit, disclose platform warnings, and omit updater feeds and blockmaps. Publish only the four installers and their manifest. Keep stable releases on the verified 11-asset path below.
+
 ### Draft verification
 
 [`scripts/verify-release.ts`](../scripts/verify-release.ts) runs after all packaging jobs. It requires one draft matched by `v<version>` or bare `<version>`, refusing zero/two matches or a published match. Bare-version matches warn because later runs could split assets across tags.
