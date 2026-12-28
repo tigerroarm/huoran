@@ -1,4 +1,4 @@
-import { expectedAssets, type ExpectedAssets } from "../../lib/desktop-release-assets.ts";
+import { expectedAssets } from "../../lib/desktop-release-assets.ts";
 import type { DesktopAsset, DesktopRelease } from "../core/desktop-downloads.ts";
 import { isPublicDemo } from "./public-demo.ts";
 
@@ -49,22 +49,24 @@ async function requestGitHubJson(fetcher: typeof fetch, url: string, signal: Abo
 	return { status: 200, body: await response.json() };
 }
 
-/** 只有公开 releases 清单为空或全部是预发布时，404 才能确认尚未发版。 */
+/** 仅在正式版不存在时检查单独的预览渠道，不将普通预发布或草稿当作可下载版本。 */
 function classifyReleaseList(body: unknown): DesktopRelease {
 	if (!Array.isArray(body)) return { status: "unavailable" };
 	if (body.length === 0) return { status: "unpublished" };
 	const onlyPrereleases = body.every((entry) =>
 		isRecord(entry) && entry.prerelease === true && (entry.draft === undefined || entry.draft === false),
 	);
-	return onlyPrereleases ? { status: "unpublished" } : { status: "unavailable" };
+	if (!onlyPrereleases) return { status: "unavailable" };
+	const preview = body.find(entry => isRecord(entry) && typeof entry.tag_name === "string" && entry.tag_name.startsWith("preview-"));
+	return preview ? classifyRelease(preview, "preview") : { status: "unpublished" };
 }
 
 function validateAssets(
 	rawAssets: unknown[],
 	tagName: string,
-	expected: ExpectedAssets,
+	files: string[],
 ): Map<string, DesktopAsset> | undefined {
-	const expectedNames = new Set(expected.files);
+	const expectedNames = new Set(files);
 	const seen = new Set<string>();
 	const byName = new Map<string, DesktopAsset>();
 	for (const raw of rawAssets) {
@@ -80,14 +82,14 @@ function validateAssets(
 		const sha256 = sha256FromDigest(digest);
 		byName.set(name, { name, size, url, ...(sha256 === undefined ? {} : { sha256 }) });
 	}
-	if (seen.size !== expected.files.length) return undefined;
-	for (const name of expected.files) {
+	if (seen.size !== files.length) return undefined;
+	for (const name of files) {
 		if (!byName.has(name)) return undefined;
 	}
 	return byName;
 }
 
-function classifyLatestRelease(body: unknown): DesktopRelease {
+function classifyRelease(body: unknown, channel: "stable" | "preview"): DesktopRelease {
 	if (!isRecord(body)) return { status: "unavailable" };
 	const { tag_name: tagName, draft, prerelease, assets, published_at: publishedAt } = body;
 	// API 顶层结构损坏属于上游不可用，不能当成“发布不完整”或“尚未发版”。
@@ -99,19 +101,28 @@ function classifyLatestRelease(body: unknown): DesktopRelease {
 	) {
 		return { status: "unavailable" };
 	}
-	// 已存在发布但不符合正式稳定版条件（草稿/预发布/非 vX.Y.Z）时归为不完整。
-	if (draft || prerelease || !FORMAL_STABLE_TAG.test(tagName)) return { status: "incomplete" };
+	const preview = channel === "preview";
+	const prefix = preview ? "preview-" : "v";
+	const version = tagName.slice(prefix.length);
+	if (draft || prerelease !== preview || !tagName.startsWith(prefix) || !FORMAL_STABLE_TAG.test(`v${version}`)) {
+		return { status: "incomplete" };
+	}
 	if (typeof publishedAt !== "string" || publishedAt.trim() === "" || Number.isNaN(Date.parse(publishedAt))) {
 		return { status: "incomplete" };
 	}
-	const version = tagName.slice(1);
 	const expected = expectedAssets(version);
-	const byName = validateAssets(assets, tagName, expected);
+	// 预览版不包含自动更新源。正式版仍须完整匹配 11 项发布清单。
+	const files = preview
+		? [expected.mac.dmg, expected.win.exe, expected.linux.appImage, expected.linux.deb, "SHA256SUMS.txt"]
+		: expected.files;
+	const byName = validateAssets(assets, tagName, files);
 	if (!byName) return { status: "incomplete" };
+	if (preview && files.some(name => !byName.get(name)?.sha256)) return { status: "incomplete" };
 	const asset = (name: string): DesktopAsset => byName.get(name)!;
 	return {
 		status: "available",
 		version,
+		...(preview ? { preview: { releaseUrl: `https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tagName}` } } : {}),
 		downloads: {
 			mac: asset(expected.mac.dmg),
 			windows: asset(expected.win.exe),
@@ -141,7 +152,7 @@ async function loadPublicDesktopRelease(
 			const list = await requestGitHubJson(fetcher, RELEASES_LIST_URL, controller.signal);
 			return list.status === 200 ? classifyReleaseList(list.body) : { status: "unavailable" };
 		}
-		return latest.status === 200 ? classifyLatestRelease(latest.body) : { status: "unavailable" };
+		return latest.status === 200 ? classifyRelease(latest.body, "stable") : { status: "unavailable" };
 	};
 	try {
 		return await Promise.race([read(), timeout]);

@@ -14,6 +14,7 @@ export type DesktopRelease =
 	| {
 		status: "available";
 		version: string;
+		preview?: { releaseUrl: string };
 		downloads: {
 			mac: DesktopAsset;
 			windows: DesktopAsset;
