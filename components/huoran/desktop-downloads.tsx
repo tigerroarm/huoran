@@ -1,5 +1,15 @@
+"use client";
+
+import Link from "next/link";
+import { useSyncExternalStore } from "react";
 import {
 	AlertCircleIcon,
+	ArrowRightIcon,
+	ChevronDownIcon,
+	GlobeIcon,
+	MonitorIcon,
+	LaptopIcon,
+	PackageIcon,
 	AlertTriangleIcon,
 	ArrowLeftIcon,
 	DownloadIcon,
@@ -9,7 +19,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyChecksumButton } from "./desktop-download-copy";
-import { PUBLIC_DEMO_SELF_HOST_URL } from "./public-demo-contract";
+import { PUBLIC_DEMO_DESKTOP_RELEASE_URL, PUBLIC_DEMO_SELF_HOST_URL } from "./public-demo-contract";
 import type { DesktopAsset, DesktopRelease } from "@/src/core";
 
 type PlatformKey = "mac" | "windows" | "appImage" | "deb";
@@ -97,17 +107,29 @@ export function formatDownloadSize(bytes: number): string {
 	return `${value.toFixed(1)} ${units[unitIndex]}`;
 }
 
+// 仅按浏览器提供的系统调整排序。无法推断芯片和 Linux 发行版，保留全部下载选项。
+function currentSystem() {
+	const platform = navigator.platform ?? "";
+	if (navigator.userAgent?.includes("Android") || navigator.userAgent?.includes("CrOS")) return null;
+	if (platform.startsWith("Mac") && !(navigator.maxTouchPoints > 1)) return "mac";
+	if (platform.startsWith("Win")) return "windows";
+	if (platform.startsWith("Linux") && platform.includes("x86_64")) return "linux";
+	return null;
+}
+
+const subscribePlatform = () => () => {};
+
 function SelfHostNote() {
 	return (
 		<p className="mt-6 text-xs leading-relaxed text-[var(--text-muted)]">
-			不想安装桌面版？也可以
+			需要独立部署？
 			<a
 				href={PUBLIC_DEMO_SELF_HOST_URL}
 				target="_blank"
 				rel="noopener noreferrer"
 				className="inline-flex min-h-11 items-center gap-1 text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline sm:min-h-8"
 			>
-				按自托管说明部署个人版
+				查看自托管指南
 				<ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden="true" />
 			</a>
 			。
@@ -119,68 +141,70 @@ function AvailableAssetRow({
 	platform,
 	asset,
 	preview,
+	primary,
 }: {
 	platform: PlatformDefinition;
 	asset: DesktopAsset;
 	preview: boolean;
+	primary: boolean;
 }) {
 	const sha256 = asset.sha256?.trim();
+	const fileInfo = <>
+		<span>{platform.detail}</span>
+		<span className="whitespace-nowrap tabular-nums" data-testid={`asset-size-${platform.key}`}>{formatDownloadSize(asset.size)}</span>
+	</>;
+	const Icon = platform.key === "mac" ? LaptopIcon : platform.key === "windows" ? MonitorIcon : PackageIcon;
 	return (
 		<li
 			data-platform={platform.key}
-			className="flex flex-col gap-4 py-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+			className="flex flex-col gap-2 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-5 sm:py-5"
 		>
-			<div className="min-w-0 flex-1">
-				<div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-					<h3 className="text-base font-medium text-[var(--text-primary)]">{platform.name}</h3>
-					<span className="text-xs text-[var(--text-muted)]">{platform.detail}</span>
-				</div>
-				<p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)]">
-					<span className="break-all font-mono text-[var(--text-secondary)]" data-testid={`asset-name-${platform.key}`}>
-						{asset.name}
-					</span>
-					<span aria-hidden="true">·</span>
-					<span className="tabular-nums" data-testid={`asset-size-${platform.key}`}>
-						{formatDownloadSize(asset.size)}
-					</span>
-				</p>
-				{sha256 ? (
-					<div className="mt-2 flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-2">
-						<span className="shrink-0 text-xs font-medium text-[var(--text-muted)]">SHA-256</span>
-						<code
-							className="min-w-0 break-all font-mono text-xs leading-relaxed text-[var(--text-secondary)]"
-							data-testid={`asset-sha256-${platform.key}`}
-						>
-							{sha256}
-						</code>
-						<CopyChecksumButton
-							value={sha256}
-							platformKey={platform.key}
-							platformName={platform.name}
-							className="self-start"
-						/>
+			<div className="flex min-w-0 flex-1 items-start gap-3">
+				<Icon className="mt-1 hidden size-5 shrink-0 text-[var(--text-secondary)] sm:block" aria-hidden="true" />
+				<div className="min-w-0 flex-1">
+					<h3 className="text-lg font-semibold">{platform.name}</h3>
+					<div className="text-sm text-[var(--text-secondary)]">
+						{sha256 ? (
+							<details className="group min-w-0">
+								<summary className="flex min-h-11 w-fit cursor-pointer list-none flex-wrap items-center gap-x-3 sm:min-h-8 [&::-webkit-details-marker]:hidden">
+									{fileInfo}
+									<span className="inline-flex items-center gap-1 group-hover:text-[var(--text-primary)]">文件校验<ChevronDownIcon aria-hidden="true" className="size-4 group-open:rotate-180" /></span>
+								</summary>
+								<div className="mb-2 space-y-2 break-all rounded-md bg-[var(--bg-canvas)] p-3 text-xs">
+									<code data-testid={`asset-name-${platform.key}`}>{asset.name}</code>
+									<p>SHA-256</p>
+									<code className="block select-all" data-testid={`asset-sha256-${platform.key}`}>{sha256}</code>
+									<CopyChecksumButton value={sha256} platformKey={platform.key} platformName={platform.name} />
+								</div>
+							</details>
+						) : (
+							<div className="flex flex-wrap items-center gap-x-3">
+								{fileInfo}
+								<code className="break-all text-xs" data-testid={`asset-name-${platform.key}`}>{asset.name}</code>
+							</div>
+						)}
 					</div>
-				) : null}
-				{preview && platform.key === "mac" ? (
-					<p className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-[var(--semantic-stuck)]">
-						<AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-						<span>预览版未使用 Developer ID 签名，也未通过 Apple 公证，macOS 可能阻止打开。</span>
-					</p>
-				) : null}
-				{platform.key === "windows" ? (
-					<p
-						className="mt-2 flex items-start gap-1.5 text-xs leading-relaxed text-[var(--semantic-stuck)]"
-						data-testid="windows-unsigned-notice"
-					>
-						<AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-						<span>Windows 安装包未签名，系统可能提示未知发布者或 SmartScreen 警告。</span>
-					</p>
-				) : null}
+					{preview && platform.key === "mac" ? (
+						<p className="mt-1 flex items-start gap-2 text-pretty text-sm text-[var(--text-secondary)]">
+							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+							<span>预览版未使用 Developer ID 签名，也未通过 Apple 公证，macOS 可能阻止打开。</span>
+						</p>
+					) : null}
+					{platform.key === "windows" ? (
+						<p
+							className="mt-1 flex items-start gap-2 text-pretty text-sm text-[var(--text-secondary)]"
+							data-testid="windows-unsigned-notice"
+						>
+							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
+							<span>Windows 安装包未签名，系统可能提示未知发布者或 SmartScreen 警告。</span>
+						</p>
+					) : null}
+				</div>
 			</div>
 			<Button
 				asChild
-				size="sm"
-				className="min-h-11 w-full shrink-0 sm:min-h-9 sm:w-auto"
+				variant={primary ? "default" : "outline"}
+				className="min-h-11 w-full shrink-0 sm:min-h-10 sm:w-40"
 			>
 				<a
 					href={asset.url}
@@ -202,7 +226,10 @@ function AvailableAssetRow({
  * - 未发布 / 检查失败 / 文件不完整时不渲染任何下载链接或假按钮；
  * - available 时才按平台展示真实下载链接、版本、大小与可复制校验值。
  */
-export function DesktopDownloadsContent({ release }: { release: DesktopRelease }) {
+export function DesktopDownloadsContent({ release, webHome = false }: { release: DesktopRelease; webHome?: boolean }) {
+	const system = useSyncExternalStore(subscribePlatform, currentSystem, () => null);
+	const matches = (item: PlatformDefinition) => system === "linux" ? item.key === "appImage" || item.key === "deb" : item.key === system;
+	const platforms = [...PLATFORMS].sort((a, b) => Number(matches(b)) - Number(matches(a)));
 	const isAvailable = release.status === "available";
 	const presentation = isAvailable ? null : getNonAvailablePresentation(release.status);
 	const displayVersion = isAvailable ? formatReleaseVersion(release.version) : null;
@@ -212,37 +239,31 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 			data-testid="desktop-downloads-page"
 			data-release-status={release.status}
 			data-version={isAvailable ? release.version : undefined}
-			className="mx-auto w-full min-w-0 max-w-3xl"
+			className="lh-study-pages mx-auto w-full min-w-0 max-w-3xl px-1 py-4 sm:py-8"
 		>
-			<header className="border-b border-[var(--border-hairline)] pb-6">
-				<p className="lh-kicker">桌面版</p>
-				<h1 className="lh-display mt-2 text-2xl text-[var(--text-primary)] sm:text-3xl">下载豁然</h1>
+			<header className="grid items-center gap-x-4 gap-y-2 sm:grid-cols-[1fr_auto]">
+				<h1 className="font-title text-2xl sm:text-3xl">下载豁然</h1>
 				{isAvailable && displayVersion ? (
-					<p className="mt-3 max-w-xl text-base text-[var(--text-secondary)]">
-						{release.preview ? "桌面预览版" : "当前正式版本"}{" "}
-						<span
-							className="font-medium text-[var(--text-primary)]"
-							data-testid="desktop-release-version"
-						>
-							{displayVersion}
+					<p className="flex flex-wrap items-center gap-x-3 text-sm text-[var(--text-secondary)] sm:col-start-1">
+						<span>
+							{release.preview ? "桌面预览版" : "当前正式版本"}{" "}
+							<span className="whitespace-nowrap font-medium text-[var(--text-primary)]" data-testid="desktop-release-version">{displayVersion}</span>
+							{release.preview ? "，仅供试用。" : "。选择适合你电脑的安装包下载。"}
 						</span>
-						{release.preview ? (
-							<>
-								，仅供试用。
-								<a
-									className="inline-flex min-h-11 items-center gap-1 underline underline-offset-4 sm:min-h-8"
-									href={release.preview.releaseUrl}
-									target="_blank"
-									rel="noopener noreferrer"
-								>
-									发布说明与来源验证
-									<ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden="true" />
-								</a>
-							</>
-						) : "。选择适合你电脑的安装包下载。"}
+						{release.preview && (
+							<a
+								className="inline-flex min-h-11 items-center gap-1 underline underline-offset-4 sm:min-h-8"
+								href={release.preview.releaseUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								发布说明与来源验证
+								<ExternalLinkIcon className="size-3.5 shrink-0" aria-hidden="true" />
+							</a>
+						)}
 					</p>
 				) : presentation ? (
-					<p className="mt-3 flex max-w-xl items-start gap-2.5 text-base leading-relaxed text-[var(--text-secondary)]">
+					<p className="flex max-w-xl items-start gap-2 text-base text-pretty leading-relaxed text-[var(--text-secondary)] sm:col-start-1">
 						<presentation.icon
 							className={`mt-1 size-4 shrink-0 ${presentation.iconClassName}`}
 							aria-hidden="true"
@@ -250,21 +271,33 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 						<span>{presentation.statusSentence}</span>
 					</p>
 				) : null}
+				{webHome && (
+					<Button asChild variant={system && isAvailable ? "outline" : "default"} className="min-h-11 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+						<Link href="/" data-web-home prefetch={false}><GlobeIcon />直接使用网页版<ArrowRightIcon /></Link>
+					</Button>
+				)}
 			</header>
 
 			{!isAvailable && presentation && (
 				<section
 					data-testid="desktop-downloads-status"
 					data-release-status={release.status}
-					className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap"
+					className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap"
 				>
-					<Button asChild className="min-h-11 sm:min-h-10">
+					{release.status === "unavailable" && (
+						<Button asChild variant="outline" className="min-h-11 sm:min-h-10">
+							<a href={PUBLIC_DEMO_DESKTOP_RELEASE_URL} target="_blank" rel="noopener noreferrer">
+								查看 GitHub 发布页<ExternalLinkIcon />
+							</a>
+						</Button>
+					)}
+					<Button asChild variant={webHome ? "ghost" : "default"} className="min-h-11 sm:min-h-10">
 						<a href="/demo" data-testid="downloads-continue-demo">
 							<ArrowLeftIcon className="size-4" aria-hidden="true" />
 							继续网页版示范课
 						</a>
 					</Button>
-					<Button asChild variant="outline" className="min-h-11 sm:min-h-10">
+					<Button asChild variant="ghost" className="min-h-11 sm:min-h-10">
 						<a
 							href={PUBLIC_DEMO_SELF_HOST_URL}
 							target="_blank"
@@ -280,24 +313,25 @@ export function DesktopDownloadsContent({ release }: { release: DesktopRelease }
 			)}
 
 			<section aria-labelledby="desktop-platforms-heading" className="mt-8">
-				<div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
+				<div className="flex flex-wrap items-baseline justify-between gap-2 pb-2">
 					<h2
 						id="desktop-platforms-heading"
 						className="font-title text-xl font-semibold text-[var(--text-primary)]"
 					>
-						{isAvailable ? "安装包" : "支持的系统与格式"}
+						{isAvailable ? "桌面安装包" : "支持的系统与格式"}
 					</h2>
 					{isAvailable ? (
 						<p className="text-xs text-[var(--text-muted)]">3 个系统 · 4 个安装包</p>
 					) : null}
 				</div>
 				<ul className="divide-y divide-[var(--border-hairline)]" data-testid="desktop-platform-list">
-					{PLATFORMS.map((platform) => {
+					{platforms.map((platform) => {
 						if (release.status === "available") {
 							return (
 								<AvailableAssetRow
 									key={platform.key}
 									platform={platform}
+									primary={matches(platform) && system !== "linux"}
 									asset={release.downloads[platform.key]}
 									preview={Boolean(release.preview)}
 								/>

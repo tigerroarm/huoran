@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, BookOpen, CalendarCheck, Camera, ClipboardList, Download, FolderOpen, GraduationCap, Home, KeyRound, Menu, Paperclip, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarCheck, Camera, ClipboardList, Download, FileDown, FolderOpen, GraduationCap, Home, KeyRound, Menu, Paperclip, Plus, Square, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PlainMathText } from "@/components/plain-math-text";
 import { parseCoursePack, type CoursePack, learningGuidance } from "@/src/core";
@@ -9,6 +9,8 @@ import { WebThemeContext } from "../public-demo-shell";
 import { readHomeImageFile } from "../opening-prompt";
 import { PublicDemoThemeToggle } from "../public-demo-theme";
 import { Connect } from "./connect";
+import { ProviderIcon } from "@/components/settings/provider-icon";
+import { FirstLesson } from "./first-lesson";
 import { empty, studyOverview, type StudyData } from "./learning";
 import { Library, Schedule, type Section } from "./library";
 import { readMaterial } from "./materials";
@@ -55,7 +57,8 @@ export function BrowserWorkspace() {
 	const topic = overview.topics.find(t => t.id === q?.topicId);
 	const material = data.materials.find(m => m.id === materialId);
 	const chat = data.chats.find(c => c.id === chatId);
-	const locked = busy || reading;
+	// 服务端先输出首屏，等交互和浏览器记录都就绪后再开放操作。
+	const locked = !ready || busy || reading;
 
 	useEffect(() => {
 		function restore() {
@@ -67,12 +70,21 @@ export function BrowserWorkspace() {
 		restore();
 		try { setDraft(sessionStorage.getItem(draftKey) ?? ""); } catch { /* 禁用存储仍可学习 */ }
 		setReady(true);
+		// 与桌面侧栏保持相同边界。仅用 CSS 隐藏打开的模态菜单会让页面继续处于不可交互状态。
+		const wide = window.matchMedia("(min-width: 864px)");
+		const closeMenu = () => { if (wide.matches) menu.current?.close(); };
+		wide.addEventListener("change", closeMenu);
 		const refresh = () => setNow(Date.now());
 		refresh();
 		window.addEventListener("focus", refresh);
 		const sync = (event: StorageEvent) => { if (event.key === storeKey || !event.key) restore(); };
 		window.addEventListener("storage", sync);
-		return () => { controller.current?.abort(); window.removeEventListener("storage", sync); window.removeEventListener("focus", refresh); };
+		return () => {
+			controller.current?.abort();
+			wide.removeEventListener("change", closeMenu);
+			window.removeEventListener("storage", sync);
+			window.removeEventListener("focus", refresh);
+		};
 	}, []);
 	useEffect(() => {
 		if (!ready) return;
@@ -124,7 +136,7 @@ export function BrowserWorkspace() {
 		finally { setReading(false); }
 	}
 	async function send(value: Connection | null, check = false) {
-		if (locked || !ready || (!check && !draft.trim())) return;
+		if (locked || (!check && !draft.trim())) return;
 		setError("");
 		if (!value) { setSetup("send"); return; }
 		const work = new AbortController(); controller.current = work; setBusy(true);
@@ -172,42 +184,53 @@ export function BrowserWorkspace() {
 			if (controller.current === work) { controller.current = null; setBusy(false); }
 		}
 	}
-	const sidebar = <div className="flex h-full min-h-0 flex-col gap-4 p-3">
-		<div className="flex items-center gap-2 px-1"><span className="grid size-8 place-items-center rounded-md border bg-[var(--bg-canvas)] font-semibold">豁</span><strong>豁然</strong><span className="font-mono text-xs text-[var(--text-muted)]">Huoran</span><Button className="ml-auto lg:hidden" variant="ghost" size="icon" aria-label="关闭菜单" onClick={() => menu.current?.close()}><X /></Button></div>
+	const sidebar = <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-3">
+		<div className="flex items-center gap-2 px-1">
+			<span className="relative grid size-8 place-items-center rounded-md border bg-[var(--bg-canvas)] font-title text-base">
+				<span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--accent-primary)]" />豁
+			</span>
+			<strong className="font-title text-lg">豁然</strong>
+			<span className="font-mono text-xs text-[var(--text-secondary)]">Huoran</span>
+			<Button className="ml-auto size-11 min-[864px]:hidden" variant="ghost" size="icon" aria-label="关闭菜单" title="关闭菜单" onClick={() => menu.current?.close()}><X /></Button>
+		</div>
 		<nav className="grid gap-1" aria-label="学习导航">
-			<Button disabled={locked} className="mb-2 min-h-11 justify-start sm:min-h-9" onClick={() => compose()}><Plus />新建学习</Button>
-			{navigation.map(([label, Icon]) => <Button key={label} variant={section === label ? "secondary" : "ghost"} disabled={locked} className="min-h-11 justify-start sm:min-h-9" onClick={() => navigate(label)}><Icon />{label}</Button>)}
+			<Button disabled={locked} variant="outline" className="mb-2 min-h-11 justify-start sm:min-h-10" onClick={() => compose()}><Plus />新建学习</Button>
+			{navigation.map(([label, Icon]) => <Button key={label} aria-current={section === label && (section !== "首页" || !chat) ? "page" : undefined} variant={section === label && (section !== "首页" || !chat) ? "secondary" : "ghost"} disabled={locked} className="min-h-11 justify-start sm:min-h-9" onClick={() => navigate(label)}><Icon />{label}</Button>)}
 		</nav>
 		<div className="min-h-0 flex-1 overflow-y-auto">
 			{!!data.chats.length && <h2 className="mb-2 px-3 text-xs text-[var(--text-muted)]">最近学习</h2>}
 			{data.chats.map(c => <div className="flex items-center" key={c.id}>
-				<button disabled={locked} className="min-h-11 min-w-0 flex-1 truncate rounded-md px-3 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { compose(); setChat(c.id); }}>{c.messages[0]?.content}</button>
-				<Button disabled={locked} size="icon-sm" variant="ghost" title="删除对话" aria-label="删除对话" onClick={() => { if (confirm("删除这段对话？")) save({ ...data, chats: data.chats.filter(item => item.id !== c.id) }); }}><Trash2 /></Button>
+				<button disabled={locked} aria-current={chatId === c.id && section === "首页" ? "page" : undefined} className="min-h-11 min-w-0 flex-1 truncate aria-current:bg-[var(--bg-elevated)] rounded-md px-3 text-left text-sm hover:bg-[var(--bg-hover)]" onClick={() => { compose(); setChat(c.id); }}>{c.messages[0]?.content}</button>
+				<Button disabled={locked} size="icon-sm" className="size-11 sm:size-8" variant="ghost" title="删除对话" aria-label="删除对话" onClick={() => { if (confirm("删除这段对话？")) save({ ...data, chats: data.chats.filter(item => item.id !== c.id) }); }}><Trash2 /></Button>
 			</div>)}
 		</div>
-		<div className="grid gap-1 border-t pt-3">
-			<Button asChild variant="ghost" className="justify-start"><a href="/demo/downloads"><Download />下载桌面版</a></Button>
-			<Button variant="ghost" className="justify-start" onClick={() => {
+		<div className="grid shrink-0 gap-1 pt-3">
+			<Button asChild variant="ghost" className="min-h-11 justify-start sm:min-h-9"><a href="/demo/downloads"><Download />下载桌面版</a></Button>
+			<Button disabled={!ready} variant="ghost" className="min-h-11 justify-start sm:min-h-9" onClick={() => {
 				const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:"application/json"}));
 				link.download = "huoran-study.json"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-			}}><Download />导出学习记录</Button>
-			{themeBoots && <PublicDemoThemeToggle themeBoots={themeBoots} />}
+			}}><FileDown />导出学习记录</Button>
+			{themeBoots && <PublicDemoThemeToggle themeBoots={themeBoots} className="mt-2 justify-self-start" />}
 		</div>
 	</div>;
-	return <div className="flex min-h-dvh bg-[var(--bg-shell)] text-[var(--text-primary)]">
-		<aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r lg:block">{sidebar}</aside>
-		<dialog ref={menu} aria-label="学习菜单" className="m-0 h-dvh max-h-dvh w-64 bg-[var(--bg-shell)] text-[var(--text-primary)] backdrop:bg-black/40 lg:hidden">{sidebar}</dialog>
+	return <div className="lh-study-pages flex min-h-dvh bg-[var(--bg-shell)] text-[var(--text-primary)]">
+		<aside className="sticky top-0 hidden h-dvh w-56 shrink-0 border-r bg-[var(--bg-elevated)] min-[864px]:block">{sidebar}</aside>
+		<dialog ref={menu} aria-label="学习菜单" className="m-0 h-dvh max-h-dvh w-64 bg-[var(--bg-shell)] text-[var(--text-primary)] backdrop:bg-black/40 min-[864px]:hidden">{sidebar}</dialog>
 		<div className="min-w-0 flex-1">
-			<header className="flex items-center justify-between gap-3 border-b px-3 py-2 sm:px-8">
-				<div className="flex items-center gap-2"><Button size="icon-lg" variant="ghost" aria-label="学习菜单" className="lg:hidden" onClick={() => menu.current?.showModal()}><Menu /></Button><strong>豁然</strong></div>
-				<Button variant="outline" disabled={locked} className="min-h-11 sm:min-h-9" onClick={() => {setError(""); setSetup("connect");}}><KeyRound />{connection ? connection.provider.name : "连接自己的模型"}</Button>
+			<header className="flex items-center justify-between gap-2 px-3 py-2 sm:px-6 sm:py-4">
+				<div className="flex min-w-0 items-center gap-2">
+					<Button disabled={!ready} size="icon-lg" variant="ghost" aria-label="学习菜单" title="学习菜单" className="size-11 min-[864px]:hidden" onClick={() => menu.current?.showModal()}><Menu /></Button>
+					<strong className="font-title text-base min-[864px]:hidden">豁然</strong>
+					{chat && section === "首页" && <Button variant="ghost" className="hidden sm:inline-flex" disabled={locked} onClick={() => navigate("首页")}><ArrowLeft />首页</Button>}
+				</div>
+				<Button variant="outline" disabled={locked} className="min-h-11 sm:min-h-9" onClick={() => {setError(""); setSetup("connect");}}>{connection ? <><ProviderIcon provider={connection.provider.id} />{connection.provider.name}</> : <><KeyRound />连接自己的模型</>}</Button>
 			</header>
-			<main className="mx-auto grid w-full max-w-3xl min-w-0 gap-6 px-4 py-8 wrap-anywhere sm:py-12">
+			<main className="mx-auto grid w-full max-w-3xl min-w-0 grid-cols-1 gap-6 px-4 py-6 wrap-anywhere sm:py-10">
 				<input hidden ref={picker} type="file" accept=".txt,.md,.markdown,.pdf" onChange={e => {const file = e.target.files?.[0]; if (file) void importFile(file); e.target.value = "";}} />
 				<input hidden ref={photo} aria-label="上传题目图片" type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => {const file = e.target.files?.[0]; if (file) void importFile(file); e.target.value = "";}} />
 				{storageError && <p role="alert">{storageError}</p>}
 				{q && topic ? <>
-					<Button variant="ghost" className="justify-self-start" onClick={() => navigate(section)}><ArrowLeft />返回{section}</Button>
+					<Button variant="ghost" className="min-h-11 justify-self-start" onClick={() => navigate(section)}><ArrowLeft />返回{section}</Button>
 					<Practice key={q.id} q={q} topic={topic} data={data} save={save} ask={compose} next={() => {
 						const candidates = overview.questions.filter(item => item.topicId === topic.id && item.id !== q.id);
 						const next = candidates.find(item => !data.attempts.some(a => a.questionId === item.id)) ?? overview.plan.find(t => t.questionId && t.questionId !== q.id);
@@ -215,38 +238,51 @@ export function BrowserWorkspace() {
 						if (id) start(id); else navigate("复习");
 					}} />
 				</> : section === "首页" ? <>
-					{!chat && <h1 className="text-center text-2xl font-semibold sm:text-3xl">{data.attempts.length ? "今天继续学点什么？" : "今天想学点什么？"}</h1>}
-					{chat?.messages.map((message,i) => <div key={i} ref={i === chat.messages.length - 1 ? response : undefined} className="min-w-0 whitespace-pre-wrap text-lg leading-relaxed"><div className="mb-2 text-sm font-semibold">{message.role === "user" ? "我" : "豁然"}</div><PlainMathText text={message.content} /></div>)}
-					<div className="rounded-xl border bg-[var(--bg-canvas)] p-3 shadow-[var(--shadow-composer)] sm:p-4" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void importFile(file); }}>
-						<div className="flex w-fit gap-1 rounded-full bg-[var(--bg-shell)] p-1">{modes.map(name => <Button key={name} aria-pressed={mode === name} disabled={locked} className="min-h-11 rounded-full sm:min-h-8" size="sm" variant={mode === name ? "outline" : "ghost"} onClick={() => setMode(name)}>{name}</Button>)}</div>
-						<textarea data-testid="home-composer-input" ref={input} value={draft} onChange={e => setDraft(e.target.value)} disabled={!ready || locked} maxLength={12000} aria-label="学习问题" placeholder={mode === "问答" ? "输入一道题或概念，也可以拖入 PDF 或笔记…" : mode === "系统课" ? "你想系统学习什么？写下目标和当前基础…" : "今天想练哪个知识点？"} className="my-3 min-h-24 w-full resize-y bg-transparent px-2 py-1 text-lg leading-relaxed" onKeyDown={e => {
+					{!chat && <h1 className="mt-4 text-center font-title text-2xl sm:mb-2 sm:mt-12 sm:text-3xl">{data.attempts.length ? "今天继续学点什么？" : "今天想学点什么？"}</h1>}
+					{chat?.messages.map((message, index) => (
+						<div key={index} ref={index === chat.messages.length - 1 ? response : undefined}
+							className={message.role === "user" ? "min-w-0 justify-self-end rounded-lg bg-[var(--bg-canvas)] px-4 py-3" : "min-w-0 scroll-mt-6"}>
+							<div className={message.role === "user" ? "sr-only" : "mb-2 flex items-center gap-2 font-title text-base"}>
+								{message.role === "user" ? "我" : "豁然"}
+							</div>
+							<div className="lh-prose lh-reading whitespace-pre-wrap"><PlainMathText text={message.content} /></div>
+						</div>
+					))}
+					<div className="rounded-xl border bg-[var(--bg-canvas)] p-3 shadow-[var(--shadow-composer)] focus-within:border-[var(--border-strong)] sm:p-4" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void importFile(file); }}>
+						<div role="group" aria-label="学习方式" className="flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-[var(--bg-shell)] p-1">{modes.map(name => <Button key={name} aria-pressed={mode === name} disabled={locked} className="min-h-11 rounded-md sm:min-h-8" size="sm" variant={mode === name ? "outline" : "ghost"} onClick={() => setMode(name)}>{name}</Button>)}</div>
+						<textarea data-testid="home-composer-input" ref={input} value={draft} onChange={e => setDraft(e.target.value)} disabled={locked} maxLength={12000} aria-label="学习问题" placeholder={mode === "问答" ? chat ? "还有哪里没想通？" : "输入问题，或拖入题目和资料…" : mode === "系统课" ? "你想系统学习什么？写下目标和当前基础…" : "今天想练哪个知识点？"} rows={chat ? 2 : 4} className="my-3 block w-full resize-y rounded-md bg-transparent px-2 py-1 text-lg placeholder:text-[var(--text-secondary)]" onKeyDown={e => {
 							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void send(connection);}
 						}} />
 						{material && <button disabled={locked} className="mb-2 inline-flex min-h-11 max-w-full items-center gap-2 text-sm" onClick={() => attach("")}><span className="truncate">将发送 {material.name}{material.text.length > 20000 ? "（前 2 万字）" : ""}</span><X className="size-4 shrink-0" /></button>}
-						{imageUrl && <button className="mb-3 flex items-center gap-2 text-sm" disabled={locked} onClick={() => setImage("")}><span className="size-14 rounded-md bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(" + imageUrl + ")" }} />将发送图片 · 需视觉模型<X className="size-4" /></button>}
+						{imageUrl && <button className="mb-3 flex min-h-11 items-center gap-2 text-sm" disabled={locked} onClick={() => setImage("")}><span className="size-14 rounded-md bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(" + imageUrl + ")" }} />将发送图片 · 需视觉模型<X className="size-4" /></button>}
 						<div className="flex flex-wrap items-center gap-1">
 							<Button variant="ghost" className="min-h-11 px-2" disabled={locked} onClick={() => photo.current?.click()}><Camera />拍题</Button>
 							<Button variant="ghost" className="mr-auto min-h-11 px-2" disabled={locked} onClick={() => picker.current?.click()}><Paperclip />{reading ? "正在读取…" : "资料"}</Button>
-							{busy ? <Button variant="outline" onClick={stop}><Square />停止生成</Button> : <Button className="min-h-11 sm:min-h-9" disabled={!ready || !draft.trim() || reading} onClick={() => void send(connection)}>{chat && mode === "问答" ? "继续提问" : "开始" + mode}<ArrowRight /></Button>}
+							{busy ? <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={stop}><Square />停止生成</Button> : <Button className="min-h-11 sm:min-h-9" disabled={locked || !draft.trim()} onClick={() => void send(connection)}>{chat && mode === "问答" ? "继续提问" : "开始" + mode}<ArrowRight /></Button>}
 						</div>
 					</div>
 					{!chat && <>
-						{overview.courses.length ? <Schedule overview={overview} start={start} minutes={minutes} setMinutes={setMinutes} /> : <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
-							<Button asChild variant="ghost" className="min-h-11"><a href="/demo" target="_blank" rel="noopener noreferrer"><BookOpen />先体验一节示范课</a></Button>
-							<Button variant="outline" className="min-h-11" disabled={locked} onClick={() => navigate("我的课程")}><GraduationCap />免密钥做题</Button>
-						</div>}
-						<p className="text-center text-sm leading-relaxed text-[var(--text-secondary)]">{connection ? "对话和作答保存在当前浏览器，提问时会发送相关学习记录和选中的资料。" : "直接写下问题，首次提问时连接自己的 API Key。学习记录保存在当前浏览器。"}</p>
+						{overview.courses.length ? <Schedule overview={overview} start={start} minutes={minutes} setMinutes={setMinutes} /> : (
+							<FirstLesson disabled={locked} practice={() => navigate("我的课程")} />
+						)}
+						<p className="text-center text-sm text-balance text-[var(--text-secondary)]">
+							<span className="block sm:inline">{connection ? "提问时，相关学习记录与选中资料将发给模型服务商。" : "首次提问需连接自己的 API Key。"}</span>学习记录保存在当前浏览器。
+						</p>
 					</>}
 				</> : <>
-					<h1 className="text-2xl font-semibold">{section}</h1>
+					<h1 className="font-title text-2xl sm:text-3xl">{section}</h1>
 					{section === "复习" && <Schedule overview={overview} start={start} minutes={minutes} setMinutes={setMinutes} />}
-					<Library section={section} data={data} overview={overview} ask={compose} start={start} add={add} attach={id => compose("", id)} upload={() => picker.current?.click()} remove={id => {
-						if (confirm("从当前浏览器删除这份资料？")) save({ ...data, materials: data.materials.filter(m => m.id !== id) });
-					}} />
+					<Library section={section} data={data} overview={overview} ask={compose} start={start} add={add}
+						viewCourses={() => navigate("我的课程")}
+						viewSolution={id => save({ ...data, solutions: { ...data.solutions, [id]: Date.now() } })}
+						attach={id => compose("", id)} upload={() => picker.current?.click()}
+						remove={id => {
+							if (confirm("从当前浏览器删除这份资料？")) save({ ...data, materials: data.materials.filter(m => m.id !== id) });
+						}} />
 				</>}
 				{error && !setup && <p role="alert" className="text-sm text-[var(--lh-error)]">{error}</p>}
 			</main>
 		</div>
-		{setup && <Connect pending={setup === "send"} current={connection} error={error} busy={busy} connect={value => void send(value, setup === "connect")} close={stop} disconnect={() => {stop(); setConnection(null);}} />}
+		{setup && <Connect pending={setup === "send"} current={connection} error={error} clearError={() => setError("")} busy={busy} connect={value => void send(value, setup === "connect")} close={stop} disconnect={() => {stop(); setConnection(null);}} />}
 	</div>;
 }

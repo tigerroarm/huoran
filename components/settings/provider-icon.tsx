@@ -24,6 +24,7 @@ const marks: Readonly<Record<string, string>> = {
 	opencode: "opencode",
 	"opencode-go": "opencode",
 	openrouter: "openrouter-color",
+	qwen: "qwen-color",
 	"qwen-token-plan": "qwen-color",
 	"qwen-token-plan-cn": "qwen-color",
 	"qwen-token-plan-individual": "qwen-color",
