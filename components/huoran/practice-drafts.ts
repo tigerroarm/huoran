@@ -9,6 +9,7 @@ export interface PracticeDraft {
 	sessionId: string;
 	choice: number | null;
 	reasoning: string;
+	guessed?: boolean;
 	at: number;
 }
 
@@ -18,6 +19,7 @@ function isDraft(item: unknown): item is PracticeDraft {
 	return typeof d.questionId === "string" && typeof d.sessionId === "string"
 		&& typeof d.at === "number" && Number.isFinite(d.at)
 		&& (d.choice === null || (typeof d.choice === "number" && Number.isSafeInteger(d.choice) && d.choice >= 0))
+		&& (d.guessed === undefined || typeof d.guessed === "boolean")
 		&& typeof d.reasoning === "string" && d.reasoning.length <= 4000;
 }
 
@@ -56,10 +58,12 @@ export function readPracticeDraft(questionId: string, sessionId: string, optionC
 	store(drafts.filter(d => d.questionId !== questionId));
 }
 
-export function savePracticeDraft(questionId: string, sessionId: string, choice: number | null, reasoning: string) {
+export function savePracticeDraft(questionId: string, sessionId: string, choice: number | null, reasoning: string, guessed = false) {
 	if (typeof window === "undefined") return;
 	const drafts = list().filter(d => d.questionId !== questionId);
-	if (choice !== null || reasoning.length > 0) drafts.push({ questionId, sessionId, choice, reasoning, at: Date.now() });
+	if (choice !== null || reasoning.length > 0 || guessed) {
+		drafts.push({ questionId, sessionId, choice, reasoning, ...(guessed && { guessed }), at: Date.now() });
+	}
 	store(drafts.slice(-MAX_DRAFTS));
 }
 

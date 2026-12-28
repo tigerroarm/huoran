@@ -93,6 +93,8 @@ await app.setPolicy({
 
 还没锁定任何答案时，可用 `exam-refresh`（SDK 为 `refreshExam(examId)`）更新试卷。服务端将新题追加在末尾，保留原来的 `examId`、题号、顺序和开始时间。题库没有变化时原样返回。已有锁定答案或已交卷时，刷新请求返回 HTTP 409 和 `code: "exam_changed"`。
 
+`answer`、`exam-save` 以及讲义和对话随堂题的作答都支持可选布尔字段 `guessed`。例如 `await app.answer(sessionId, 0, { guessed: true })`。这个标记由学生在提交前选择，锁题之后不能修改。仅查看解析时不传入。服务端依然按选项计算正误。猜测会保留 `guessed: true`，没有其他帮助时返回 `assistance: "guess"`，同时用过提示、解法或近期重做时保留对应的帮助类型。只有 `assistance: "none"` 才是独立作答。
+
 `exam-save` 和 `exam-submit` 可带上当前窗口看到的题数 `expectedQuestionCount`。SDK 分别通过 `saveExamAnswer` 的输入字段和 `submitExam` 的选项传入。题数变化时返回 HTTP 409 和 `code: "exam_changed"`。保留本地草稿，用 `exam-get` 重取试卷，核对后再提交。刷新不产生作答证据或分数，交卷前也不会显示批改结果。
 
 同一会话重复提交相同选择不会产生第二条记录。重做从新会话开始，24 小时内的同题重做不会计为独立答对。考试按锁定时刻记录证据，交卷前不返回该卷分数。`GET /api/huoran/learning/exams?courseId=…&offset=0&limit=10` 仅返回该课程已交卷的摘要。

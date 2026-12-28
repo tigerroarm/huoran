@@ -16,6 +16,7 @@ const title = z.string().trim().min(1).max(120);
 const minutes = z.number().int().min(1).max(480);
 const choice = z.number().int().min(0).max(7);
 const reasoning = z.string().trim().max(4000).optional();
+const guessed = z.boolean().optional();
 const expectedQuestionCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional();
 const goal = z.string().trim().max(2000);
 const examDate = z.union([z.iso.date(), z.literal("")]).optional();
@@ -32,22 +33,22 @@ const command = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("hint"), sessionId: id }),
 	z.strictObject({ action: z.literal("solution"), sessionId: id }),
 	z.strictObject({ action: z.literal("reference"), sessionId: id }),
-	z.strictObject({ action: z.literal("answer"), sessionId: id, choice, reasoning }),
+	z.strictObject({ action: z.literal("answer"), sessionId: id, choice, reasoning, guessed }),
 	z.strictObject({ action: z.literal("understood"), topicId: id }),
 	z.strictObject({ action: z.literal("generate"), topicId: id, variantOf: id.optional(), selfCheckAttemptId: id.optional() }),
 	z.strictObject({ action: z.literal("import"), pack: z.unknown() }),
 	z.strictObject({ action: z.literal("continue-course"), pack: z.enum(LEARNING_BUILTIN_PACKS) }),
 	z.strictObject({ action: z.literal("exam-start"), courseId: id }),
-	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning, expectedQuestionCount }),
+	z.strictObject({ action: z.literal("exam-save"), examId: id, questionId: id, choice, reasoning, guessed, expectedQuestionCount }),
 	z.strictObject({ action: z.literal("exam-submit"), examId: id, expectedQuestionCount }),
 	z.strictObject({ action: z.literal("exam-refresh"), examId: id }),
 	z.strictObject({ action: z.literal("exam-get"), examId: id, openReport: z.literal(true).optional() }),
 	z.strictObject({ action: z.literal("view-mistake"), questionId: id, section: z.enum(["solution", "history"]) }),
 ]);
 const quizRequest = z.discriminatedUnion("source", [
-	z.strictObject({ source: z.literal("handbook"), handbookId: id, chapterId: id, blockId: id, choice: choice.nullable(), reasoning }),
-	z.strictObject({ source: z.literal("chat"), chatId: id, toolCallId: id, blockIndex: z.number().int().min(0).max(11), choice: choice.nullable(), reasoning }),
-]);
+	z.strictObject({ source: z.literal("handbook"), handbookId: id, chapterId: id, blockId: id, choice: choice.nullable(), reasoning, guessed }),
+	z.strictObject({ source: z.literal("chat"), chatId: id, toolCallId: id, blockIndex: z.number().int().min(0).max(11), choice: choice.nullable(), reasoning, guessed }),
+]).refine(input => input.choice !== null || input.guessed === undefined);
 const headers = { "Cache-Control": "private, no-store" };
 
 function failure(error: unknown, storageRead = false) {
@@ -107,7 +108,7 @@ export async function learningQuizPost(request: Request) {
 		const input = quizRequest.parse(await readBoundedJson(request, 32 * 1024));
 		const quiz = resolveLearningQuiz(input);
 		if (!quiz) return Response.json({ ungraded: true }, { headers });
-		const result = withLedger(store => recordEmbeddedQuiz(store, quiz, input.choice, input.reasoning, Date.now()), true);
+		const result = withLedger(store => recordEmbeddedQuiz(store, quiz, input.choice, input.reasoning, Date.now(), input.guessed), true);
 		if (result.conflict) {
 			return Response.json({ error: "这道题已提交过，请到复习页重做原题。", questionId: result.questionId }, { status: 409, headers });
 		}

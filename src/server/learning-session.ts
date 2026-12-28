@@ -25,7 +25,7 @@ export function assertQuestionActive(question: Pick<StoredQuestion, "pausedAt">)
 export const delayedMs = LEARNING_DELAYED_REVIEW_DAYS * DAY_MS;
 
 const ASSISTANCE_PRIORITY: Record<GradedAttempt["assistance"], number> = {
-	none: 0, repeat: 1, hint: 2, solution: 3,
+	none: 0, guess: 0, repeat: 1, hint: 2, solution: 3,
 };
 
 function strongestAssistance(a: GradedAttempt["assistance"], b: GradedAttempt["assistance"]) {
@@ -77,7 +77,9 @@ function recentAssistance(store: LearningLedger, question: StoredQuestion, now: 
 	for (const attempt of attempts) {
 		if (!ids.has(attempt.questionId) || attempt.at > now || now - attempt.at >= DAY_MS) continue;
 		if (attempt.assistance === undefined) continue;
-		assistance = strongestAssistance(assistance, attempt.assistance === "none" ? "repeat" : attempt.assistance);
+		// 猜测只属于上一次作答，重做同题时仍按 24 小时规则处理。
+		const prior = attempt.assistance;
+		assistance = strongestAssistance(assistance, prior === "none" || prior === "guess" ? "repeat" : prior);
 	}
 	// 考试锁定的题还没有分数，但从另一页再做同一内容已经属于重做。
 	const courseId = store.topic(question.topicId)?.courseId;
@@ -214,9 +216,11 @@ function selectedErrorPattern(question: StoredQuestion, choice: number): string 
 	return feedback;
 }
 
+type SubmittedAnswer = Pick<Extract<LearningCommand, { action: "answer" }>, "choice" | "reasoning" | "guessed">;
+
 /** 生成一条判题记录；类别由调用方按服务端时序判定，或先写入占位类别等待统一重放。 */
 export function buildAttempt(topic: LearningTopic, session: StoredSession, question: StoredQuestion,
-	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number,
+	input: SubmittedAnswer, at: number,
 	kind: GradedAttempt["kind"]): GradedAttempt {
 	if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= question.options.length) {
 		throw new LearningError("请选择这道题中的一个选项。");
@@ -226,7 +230,8 @@ export function buildAttempt(topic: LearningTopic, session: StoredSession, quest
 	return {
 		id: session.id, topicId: topic.id, questionId: question.id, at,
 		choice: input.choice, answer: question.answer, correct,
-		assistance: session.assistance, kind,
+		assistance: input.guessed && session.assistance === "none" ? "guess" : session.assistance, kind,
+		...(input.guessed && { guessed: true }),
 		...(input.reasoning?.trim() ? { reasoning: input.reasoning.trim() } : {}),
 		explanation: question.explanation,
 		...(!correct ? {
@@ -238,7 +243,7 @@ export function buildAttempt(topic: LearningTopic, session: StoredSession, quest
 
 /** 只按作答时间此前已有的证据判定类别，不读取任何更晚的作答。 */
 export function attemptFor(topic: LearningTopic, history: GradedAttempt[], session: StoredSession, question: StoredQuestion,
-	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, at: number,
+	input: SubmittedAnswer, at: number,
 	questionKeys?: EvidenceKeys): GradedAttempt {
 	const accumulator = new LearningAccumulator(topic, questionKeys);
 	const before = history
@@ -250,7 +255,7 @@ export function attemptFor(topic: LearningTopic, history: GradedAttempt[], sessi
 
 /** 必须在同一写事务内完成判题、状态迁移和调度，网络请求在事务外执行。 */
 export function submitPractice(store: LearningLedger, session: StoredSession, question: StoredQuestion,
-	input: Pick<Extract<LearningCommand, {action:"answer"}>, "choice" | "reasoning">, now: number): GradedAttempt {
+	input: SubmittedAnswer, now: number): GradedAttempt {
 	assertQuestionActive(question);
 	const topic = required(store.topic(question.topicId), "知识点不存在。");
 	// 暂停题不再是学习证据：其它题继续作答时不能把暂停记录重新累计进掌握或排期。
@@ -306,6 +311,7 @@ export function actOnSession(store: LearningLedger,
 	if (existing) {
 		// 旧客户端重试只带选项。明确提交另一份思路时，不能把旧作答当作新思路的回执。
 		if (input.action === "answer" && existing.choice === input.choice
+			&& !!existing.guessed === !!input.guessed
 			&& (input.reasoning === undefined || (existing.reasoning ?? "") === input.reasoning.trim())) return { attempt: existing };
 		throw new LearningError("这次作答已提交，请重新开始练习。", 409, "session_closed");
 	}

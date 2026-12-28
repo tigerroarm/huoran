@@ -305,6 +305,17 @@ export function MistakeBook({
 		return [...map.values()];
 	}, [allItems, filter.courseId]);
 
+	/** 题库可能被其他窗口改动。只打开当前错题在最新快照中仍可用的同知识点练习。 */
+	const handleLocalPractice = async (question: PracticeQuestion): Promise<PracticeQuestion> => {
+		const fresh = await loadSnapshot({ silent: true });
+		if (!fresh) throw new Error("暂时无法读取题库，请重试。");
+		const id = fresh.mistakes.find(row => row.question.id === question.id)?.practiceQuestionId;
+		const next = fresh.questions.find(q => q.id === id && q.id !== question.id
+			&& q.topicId === question.topicId && q.pausedAt === undefined);
+		if (!next) throw new Error("题库已更新，暂时没有合适的同类题。可以重练原题。");
+		return next;
+	};
+
 	/** 先 generate 生成变式题，再刷新快照返回新题对象，交给 MistakeCard 自动 start。 */
 	const handleGenerateVariant = async (
 		question: PracticeQuestion,
@@ -515,6 +526,7 @@ export function MistakeBook({
 									key={item.mistake.question.id}
 									item={item}
 									onGenerateVariant={handleGenerateVariant}
+									onLocalPractice={handleLocalPractice}
 									onPracticeAnswered={handlePracticeAnswered}
 									onPinnedChange={handlePinnedChange}
 									onPauseChanged={handleQuestionPauseChanged}

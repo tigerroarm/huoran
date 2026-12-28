@@ -1450,7 +1450,7 @@ export function ReviewWorkspace({
 
 function pendingReview(attempt?: GradedAttempt) {
 	const review = parseReasoningReview(attempt?.reasoningReview);
-	if (!review || review.judgment === "sound") return null;
+	if (!review || review.judgment === "sound") return attempt?.guessed && attempt.correct ? "这题猜对了，再核对一下思路" : null;
 	if (review.judgment === "concept" && attempt?.correct) return "选项正确，思路还需核对";
 	return REASONING_REVIEW_JUDGMENT_LABEL[review.judgment];
 }
@@ -1478,7 +1478,7 @@ function RoundSummaryPanel({
 	const byKey = new Map(records.map(record => [record.itemKey, record.attempt]));
 	const latest = new Map(questions.map(question => [question.id, question]));
 	const checks: { index: number; title: string; label: string }[] = [];
-	const correct = { none: 0, hint: 0, solution: 0, repeat: 0 };
+	const correct = { none: 0, hint: 0, solution: 0, repeat: 0, guess: 0 };
 	const pending: number[] = [];
 	let paused = 0;
 	let missing = 0;
@@ -1486,7 +1486,7 @@ function RoundSummaryPanel({
 	queue.forEach((item, index) => {
 		const attempt = byKey.get(item.key);
 		if (attempt) {
-			if (attempt.correct) correct[attempt.assistance]++;
+			if (attempt.correct) correct[attempt.guessed ? "guess" : attempt.assistance]++;
 			const label = pendingReview(attempt);
 			if (label) checks.push({ index, title: item.topicTitle, label });
 		} else if (!item.question) missing++;
@@ -1502,6 +1502,7 @@ function RoundSummaryPanel({
 	].filter(Boolean).join("，");
 	const breakdown = [
 		correct.none && `无帮助选对 ${correct.none} 题`,
+		correct.guess && `猜对 ${correct.guess} 题，尚需独立验证`,
 		correct.hint && `用提示或查原文后答对 ${correct.hint} 题`,
 		correct.solution && `看解法后答对 ${correct.solution} 题`,
 		correct.repeat && `24 小时内重做后答对 ${correct.repeat} 题`,

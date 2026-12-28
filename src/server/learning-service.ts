@@ -255,7 +255,7 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 }
 
 /** 讲义与对话原题只收第一次提交，后续练习从复习页单独开题。 */
-export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, choice: number | null, reasoning: string | undefined, now: number) {
+export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, choice: number | null, reasoning: string | undefined, now: number, guessed = false) {
 	let question = store.question(quiz.stableId);
 	if (!question) {
 		const courseId = quiz.source + "_" + quiz.sourceId;
@@ -266,7 +266,7 @@ export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, ch
 	}
 	const previous = store.attempts(question.topicId).find(a => a.questionId === question.id);
 	if (previous && choice !== null) {
-		if (previous.choice === choice) return { attempt: previous };
+		if (previous.choice === choice && !!previous.guessed === guessed) return { attempt: previous };
 		// 卡片只收首答。重做必须走新的作答会话，不能把旧判分标在学生刚选的答案上。
 		return { conflict: true as const, questionId: question.id };
 	}
@@ -277,5 +277,5 @@ export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, ch
 		getHelp(store, session, question, "solution", now);
 		return { viewed: true };
 	}
-	return { attempt: submitPractice(store, session, question, { choice, reasoning }, now) };
+	return { attempt: submitPractice(store, session, question, { choice, reasoning, guessed }, now) };
 }

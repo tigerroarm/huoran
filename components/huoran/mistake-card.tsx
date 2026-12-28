@@ -13,6 +13,7 @@ import {
 	Loader2Icon,
 	PauseCircleIcon,
 	PlayIcon,
+	ShuffleIcon,
 	Repeat2Icon,
 	SparklesIcon,
 	WaypointsIcon,
@@ -25,7 +26,7 @@ import type { GradedAttempt, PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
 import { MaterialSourceLink } from "./material-source-link";
 import { readMaterialRef } from "./material-types";
-import { ASSISTANCE_LABEL, formatOptionLetter, formatTimestamp } from "./review-model";
+import { attemptLabel, formatOptionLetter, formatTimestamp } from "./review-model";
 import { ReviewPracticeCard } from "./review-practice-card";
 import {
 	REASONING_REVIEW_JUDGMENT_LABEL,
@@ -42,6 +43,7 @@ export interface MistakeCardProps {
 	item: MistakeViewItem;
 	/** 点击“生成变式”后由父组件先 POST generate 并刷新快照，返回生成的新题目供立即作答。 */
 	onGenerateVariant: (question: PracticeQuestion) => Promise<PracticeQuestion | null>;
+	onLocalPractice?: (question: PracticeQuestion) => Promise<PracticeQuestion>;
 	/** 重练或变式提交成功后通知父组件刷新错题本快照（例如自动更新“已解决”状态）。 */
 	onPracticeAnswered: (attempt: GradedAttempt) => void;
 	/**
@@ -65,6 +67,7 @@ export interface MistakeCardProps {
 export function MistakeCard({
 	item,
 	onGenerateVariant,
+	onLocalPractice,
 	onPracticeAnswered,
 	onPinnedChange,
 	onPauseChanged,
@@ -112,7 +115,7 @@ export function MistakeCard({
 
 	// 行内重练 / 变式作答状态
 	const [activePractice, setActivePractice] = useState<{
-		kind: "retry" | "variant";
+		kind: "retry" | "variant" | "local";
 		question: PracticeQuestion;
 		runKey: number;
 	} | null>(null);
@@ -123,12 +126,20 @@ export function MistakeCard({
 		);
 	};
 	const [generatingVariant, setGeneratingVariant] = useState(false);
-	const [variantError, setVariantError] = useState<string | null>(null);
+	const [loadingLocal, setLoadingLocal] = useState(false);
+	const practiceRef = useRef<HTMLDivElement>(null);
+	const preparing = generatingVariant || loadingLocal;
+	useEffect(() => {
+		if (!activePractice) return;
+		practiceRef.current?.focus({ preventScroll: true });
+		practiceRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, [activePractice]);
+	const [variantError, setVariantError] = useState<{ message: string; local: boolean } | null>(null);
 
 	const onPinnedChangeRef = useRef(onPinnedChange);
 	onPinnedChangeRef.current = onPinnedChange;
 	// 只要正在重练/看提交后反馈、生成变式，或主动展开了解法/历史，后台刷新都不得撤掉此卡片。
-	const pinned = activePractice !== null || generatingVariant || detailsOpen || historyOpen || viewing !== null || viewError !== null;
+	const pinned = activePractice !== null || preparing || detailsOpen || historyOpen || viewing !== null || viewError !== null;
 	useEffect(() => {
 		onPinnedChangeRef.current?.(question.id, pinned);
 	}, [question.id, pinned]);
@@ -177,7 +188,7 @@ export function MistakeCard({
 		}
 	};
 
-	const handleStartRetry = () => {
+	const openPractice = (kind: "retry" | "variant" | "local", selected: PracticeQuestion) => {
 		cancelPendingView();
 		setViewError(null);
 		// 进入重练前自动收起解析与历史，避免界面上方泄题
@@ -185,10 +196,24 @@ export function MistakeCard({
 		setHistoryOpen(false);
 		setVariantError(null);
 		setActivePractice((prev) => ({
-			kind: "retry",
-			question,
+			kind,
+			question: selected,
 			runKey: (prev?.runKey ?? 0) + 1,
 		}));
+	};
+
+	const handleLocalPractice = async () => {
+		if (!onLocalPractice || preparing) return;
+		setLoadingLocal(true);
+		setVariantError(null);
+		try {
+			const next = await onLocalPractice(question);
+			if (aliveRef.current) openPractice("local", next);
+		} catch (error) {
+			if (aliveRef.current) setVariantError({ local: true, message: error instanceof Error ? error.message : "暂时无法读取题库，请重试。" });
+		} finally {
+			if (aliveRef.current) setLoadingLocal(false);
+		}
 	};
 
 	const handleTriggerVariant = async () => {
@@ -196,18 +221,9 @@ export function MistakeCard({
 		setVariantError(null);
 		try {
 			const created = await onGenerateVariant(question);
-			if (!created) return;
-			cancelPendingView();
-			setViewError(null);
-			setDetailsOpen(false);
-			setHistoryOpen(false);
-			setActivePractice((prev) => ({
-				kind: "variant",
-				question: created,
-				runKey: (prev?.runKey ?? 0) + 1,
-			}));
+			if (created && aliveRef.current) openPractice("variant", created);
 		} catch (error) {
-			setVariantError(error instanceof Error ? error.message : "生成变式题失败，请稍后重试。");
+			setVariantError({ local: false, message: error instanceof Error ? error.message : "生成变式题失败，请稍后重试。" });
 		} finally {
 			setGeneratingVariant(false);
 		}
@@ -292,7 +308,7 @@ export function MistakeCard({
 					{courseTitle && (
 						<span className="text-xs text-[var(--text-muted)]">· {courseTitle}</span>
 					)}
-					{stageLabel && <StatusBadge text={stageLabel} />}
+					{stageLabel && <StatusBadge text={"知识点进度 · " + stageLabel} />}
 				</div>
 
 				<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
@@ -355,7 +371,9 @@ export function MistakeCard({
 					data-testid={`mistake-helped-note-${question.id}`}
 					className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]"
 				>
-					这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。
+					{mistake.history.some(entry => entry.guessed && entry.correct && entry.at > attempt.at)
+						? "猜对还不算订正，间隔 24 小时后再独立做一次。"
+						: "这次借助提示、解法或 24 小时内重做后答对，之后还需独立答对一次才算订正。"}
 				</p>
 			)}
 
@@ -401,17 +419,27 @@ export function MistakeCard({
 								size="sm"
 								data-testid={`mistake-retry-btn-${question.id}`}
 								className="min-h-11 sm:min-h-9"
-								onClick={handleStartRetry}
+								disabled={preparing}
+								onClick={() => openPractice("retry", question)}
 							>
 								<PlayIcon className="size-3.5" /> 立即重练
 							</Button>
+							{onLocalPractice && mistake.practiceQuestionId && activePractice?.question.id !== mistake.practiceQuestionId && (
+								<Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9"
+									data-testid={`mistake-local-btn-${question.id}`} disabled={preparing}
+									onClick={() => void handleLocalPractice()}>
+									{loadingLocal ? <Loader2Icon className="size-3.5 animate-spin" /> : <ShuffleIcon className="size-3.5" />}
+									换道题练
+								</Button>
+							)}
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
 								data-testid={`mistake-variant-btn-${question.id}`}
+								title="用当前文字模型生成一道变式题"
 								className="min-h-11 sm:min-h-9"
-								disabled={generatingVariant}
+								disabled={preparing}
 								onClick={() => void handleTriggerVariant()}
 							>
 								{generatingVariant ? (
@@ -498,10 +526,12 @@ export function MistakeCard({
 					data-testid={`mistake-variant-error-${question.id}`}
 					className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--semantic-stuck-bg)] px-3.5 py-2.5 text-sm text-[var(--semantic-stuck)]"
 				>
-					<span>{variantError}</span>
-					<Link href="/settings" className="text-xs font-medium underline underline-offset-4">
-						检查模型配置
-					</Link>
+					<span>{variantError.message}</span>
+					{!variantError.local && (
+						<Link href="/settings" className="text-xs font-medium underline underline-offset-4">
+							检查模型配置
+						</Link>
+					)}
 				</div>
 			)}
 
@@ -539,7 +569,7 @@ export function MistakeCard({
 								</>
 							)}
 							<span className="ml-2 text-xs text-[var(--text-muted)]">
-								（{ASSISTANCE_LABEL[attempt.assistance]}）
+								（{attemptLabel(attempt)}）
 							</span>
 						</p>
 						<p className="mt-1 leading-relaxed text-[var(--text-secondary)]" data-testid={`mistake-reasoning-${question.id}`}>
@@ -656,7 +686,7 @@ export function MistakeCard({
 													</span>
 												)}
 												<span className="text-[var(--text-secondary)]">{ATTEMPT_KIND_LABEL[entry.kind]}</span>
-												<span className="text-[var(--text-muted)]">· {ASSISTANCE_LABEL[entry.assistance]}</span>
+												<span className="text-[var(--text-muted)]">· {attemptLabel(entry)}</span>
 											</div>
 											<span className="lh-tabular font-mono text-[var(--text-muted)]">
 												{formatTimestamp(entry.at)}
@@ -689,12 +719,14 @@ export function MistakeCard({
 			{/* 页内重练 / 变式练习区（复用真实 start/hint/solution/answer 卡片） */}
 			{activePractice && (
 				<div
+					ref={practiceRef}
+					tabIndex={-1}
 					data-testid={`mistake-inline-practice-${question.id}`}
 					className="mt-4 border-t border-[var(--border-hairline)] pt-4"
 				>
 					<div className="mb-2 flex items-center justify-between gap-2">
 						<span className="text-xs font-semibold text-[var(--text-secondary)]">
-							{activePractice.kind === "variant" ? "变式题即时检验" : "原题立即重练"}
+							{activePractice.kind === "local" ? "同知识点 · 题库练习" : activePractice.kind === "variant" ? "变式题即时检验" : "原题立即重练"}
 						</span>
 						<Button
 							type="button"
@@ -712,7 +744,7 @@ export function MistakeCard({
 						topicTitle={topicTitle}
 						courseTitle={courseTitle}
 						stageLabel={stageLabel}
-						taskLabel={activePractice.kind === "variant" ? "变式练习" : "错题重练"}
+						taskLabel={activePractice.kind === "local" ? "同类题" : activePractice.kind === "variant" ? "变式练习" : "错题重练"}
 						onAnswered={(nextAttempt) => onPracticeAnswered(nextAttempt)}
 						onContinue={() => setActivePractice(null)}
 						continueLabel="完成并收起"

@@ -37,9 +37,10 @@ import {
 } from "./material-types";
 import { isSessionClosedConflict, sendLearningCommand } from "./review-api";
 import { clearPracticeDraft, readPracticeDraft, savePracticeDraft } from "./practice-drafts";
+import { GuessCheckbox } from "./guess-checkbox";
 import { ReviewPausedNotice } from "./review-paused-notice";
 import {
-	ASSISTANCE_LABEL,
+	attemptLabel,
 	QUESTION_SOURCE_LABEL,
 	formatOptionLetter,
 } from "./review-model";
@@ -123,7 +124,7 @@ export interface ReviewPracticeCardProps {
  * 单题真实作答卡片：完整串联 start -> (可选 hint / solution) -> answer。
  * 关键约束：
  * 1. 已有题目直接调用后端 start/answer，零密钥可答；
- * 2. 提交 answer 时只传 sessionId、choice、可选 reasoning，绝不伪造分数或掌握状态；
+ * 2. 提交 answer 时只传会话、选项、可选思路与猜测标记，绝不伪造分数或掌握状态；
  * 3. 提交成功后立即锁定选项与思路，防止改答；
  * 4. 模拟考试模式下不展示提示、解法与即时对错，直到整场交卷后才揭晓解析。
  */
@@ -157,6 +158,7 @@ export function ReviewPracticeCard({
 		lockedAttempt ? lockedAttempt.choice : null,
 	);
 	const [reasoning, setReasoning] = useState<string>(lockedAttempt?.reasoning ?? "");
+	const [guessed, setGuessed] = useState(!!lockedAttempt?.guessed);
 	const [draftRestored, setDraftRestored] = useState(false);
 	const [priorHelp, setPriorHelp] = useState<GradedAttempt["assistance"]>("none");
 
@@ -304,6 +306,7 @@ export function ReviewPracticeCard({
 						if (draft) {
 							setSelectedChoice(draft.choice);
 							setReasoning(draft.reasoning);
+							setGuessed(!!draft.guessed);
 							setDraftRestored(true);
 						}
 					}
@@ -379,6 +382,7 @@ export function ReviewPracticeCard({
 	useEffect(() => {
 		setSelectedChoice(lockedAttempt ? lockedAttempt.choice : null);
 		setReasoning(lockedAttempt?.reasoning ?? "");
+		setGuessed(!!lockedAttempt?.guessed);
 		setDraftRestored(false);
 		setPriorHelp("none");
 		setHintText(null);
@@ -619,6 +623,7 @@ export function ReviewPracticeCard({
 					action: "answer",
 					sessionId,
 					choice: selectedChoice,
+					...(guessed && { guessed }),
 					...(trimmedReasoning ? { reasoning: trimmedReasoning } : {}),
 				},
 				fetchImpl,
@@ -682,9 +687,7 @@ export function ReviewPracticeCard({
 			? "solution"
 			: attempt?.assistance === "hint" || usedHintRef.current
 				? "hint"
-				: attempt?.assistance === "repeat"
-					? "repeat"
-					: "none";
+				: attempt?.assistance ?? "none";
 	const nextButtonText = continueLabel ?? (hasNext ? "继续下一题" : "查看本轮小结");
 
 	return (
@@ -938,7 +941,7 @@ export function ReviewPracticeCard({
 							onClick={() => {
 								if (!locked) {
 									setSelectedChoice(index);
-									if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, index, reasoning);
+									if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, index, reasoning, guessed);
 									setActionError(null);
 								}
 							}}
@@ -998,13 +1001,19 @@ export function ReviewPracticeCard({
 					maxLength={4000}
 					onChange={(event) => {
 						setReasoning(event.target.value);
-						if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, selectedChoice, event.target.value);
+						if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, selectedChoice, event.target.value, guessed);
 					}}
 					placeholder="比如：我先排除了 A，因为题干条件限制了取值范围…"
 					rows={2}
 					className="min-h-16 text-sm"
 				/>
-				{!locked && !examMode && sessionId && (selectedChoice !== null || reasoning) && (
+				{!locked && (
+					<GuessCheckbox checked={guessed} disabled={submitting || starting || paused} onChange={checked => {
+						setGuessed(checked);
+						if (sessionId && !examMode) savePracticeDraft(question.id, sessionId, selectedChoice, reasoning, checked);
+					}} />
+				)}
+				{!locked && !examMode && sessionId && (selectedChoice !== null || reasoning || guessed) && (
 					<div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs text-[var(--text-secondary)]">
 						<span role="status" data-testid="practice-draft-status">
 							{draftRestored ? "已恢复本题草稿，尚未提交" : "草稿仅在当前标签页暂存"}
@@ -1015,6 +1024,7 @@ export function ReviewPracticeCard({
 								clearPracticeDraft(question.id, sessionId);
 								setSelectedChoice(null);
 								setReasoning("");
+								setGuessed(false);
 								setDraftRestored(false);
 								firstOptionRef.current?.focus();
 							}}>
@@ -1195,7 +1205,7 @@ export function ReviewPracticeCard({
 							<>
 								<CheckCircle2Icon className="size-4 text-[var(--semantic-mastered)]" />
 								<span className="text-[var(--semantic-mastered)]">
-									{conceptNeedsCheck
+									{attempt.guessed ? "猜对了，再试一道确认一下" : conceptNeedsCheck
 										? "选项正确，思路还需核对"
 										: effectiveAssistance === "solution"
 											? "看过解法后答对"
@@ -1221,7 +1231,7 @@ export function ReviewPracticeCard({
 								，题库答案：{" "}
 								<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
 								<span className="text-[var(--text-muted)]">
-									{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
+									{" "}· {attemptLabel(attempt, effectiveAssistance)}
 								</span>
 							</p>
 							<p
@@ -1238,7 +1248,7 @@ export function ReviewPracticeCard({
 							，正确答案是{" "}
 							<span className="font-mono font-semibold text-[var(--text-primary)]">{formatOptionLetter(attempt.answer)}</span>
 							<span className="text-[var(--text-muted)]">
-								{" "}· {ASSISTANCE_LABEL[effectiveAssistance]}
+								{" "}· {attemptLabel(attempt, effectiveAssistance)}
 								{attempt.correct && effectiveAssistance !== "none" ? "（不计为独立通过）" : ""}
 							</span>
 						</p>
