@@ -267,35 +267,6 @@ export const studyUiTool: AgentTool<typeof studyUiInputSchema> = {
 			],
 			actions: [{ label: "换个数量", prompt: "再放进一本小说，占比会怎样变？先给我一个提示。" }],
 		}) +
-		"\n```\n\n" +
-		"示例 1（交互图解 + 公式 + 对比）：\n" +
-		"```json\n" +
-		JSON.stringify({
-			title: "为什么导数表示瞬时速度",
-			subtitle: "拖动 Δt，亲眼看割线逼近切线",
-			summary: "固定时刻 t，让非零时间间隔趋近 0。如果平均速度趋近同一个有限值，这个极限就是 t 时刻的瞬时速度。",
-			blocks: [
-				{ type: "explorer", title: "拖动滑块看逼近", preset: "secant-tangent", caption: "把 Δt 调小一次，比较割线和切线的斜率。" },
-				{ type: "formula", title: "定义式", formula: "v(t)=\\lim_{\\Delta t\\to 0}\\frac{s(t+\\Delta t)-s(t)}{\\Delta t}=s'(t)", note: "极限给出的就是那一瞬间的斜率。" },
-				{ type: "compare", leftTitle: "平均速度", leftItems: ["对应一段时间 Δt", "几何上是割线斜率"], rightTitle: "瞬时速度", rightItems: ["对应一个时刻 t₀", "几何上是切线斜率"] },
-			],
-			actions: [
-				{ label: "换个例子", prompt: "用一个地铁刹车或手机充电的例子再讲一遍导数。" },
-				{ label: "出一道题", prompt: "出一道判断平均速度和瞬时速度的题，先别给答案。" },
-			],
-		}, null, 2) +
-		"\n```\n\n" +
-		"示例 2（流程图 + 比例条 + 类比）：\n" +
-		"```json\n" +
-		JSON.stringify({
-			title: "Self-Attention 怎么决定重点看谁",
-			subtitle: "打分 → 缩放 → 归一化 → 加权求和",
-			blocks: [
-				{ type: "diagram", title: "计算流程", diagram: "graph LR\n  Q[\"Query 找什么\"] --> S[\"点积打分 Q·Kᵀ\"]\n  K[\"Key 有什么\"] --> S\n  S --> N[\"除以 √d_k 再 Softmax\"]\n  N --> O[\"按权重汇总 Value\"]" },
-				{ type: "bars", title: "一个查询向量经过缩放和 Softmax 后的示例权重", unit: "%", bars: [{ label: "当前词（主语）", value: 46, max: 100, tone: "accent" }, { label: "动词", value: 32, max: 100, tone: "mastered" }, { label: "其余词", value: 22, max: 100, tone: "muted" }] },
-				{ type: "callout", tone: "analogy", title: "生活类比", body: "像在图书馆找书：Query 是你手里的主题词，Key 是每本书的索引标签，Value 是书里的正文。" },
-			],
-		}, null, 2) +
 		"\n```",
 	parameters: studyUiInputSchema,
 	prepareArguments: ((args: unknown) => {

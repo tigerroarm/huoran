@@ -1,8 +1,9 @@
 import { redirectIfPublicDemo } from "@/app/_lib/public-demo-guard";
 import { HuoranHome } from "@/components/huoran/home";
+import { HuoranLanding } from "@/components/huoran/landing";
 import { BrowserWorkspace } from "@/components/huoran/web/workspace";
 import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL, slotsConfigured } from "@/src/core";
-import { isBrowserWorkspace, loadHomeDashboard, readSettingsRecord } from "@/src/server";
+import { isBrowserWorkspace, isPublicSite, loadHomeDashboard, readSettingsRecord } from "@/src/server";
 
 // Dynamic: recent sessions, memory, handbooks and setup state are per-machine
 // disk state; every navigation must re-read them.
@@ -15,7 +16,12 @@ export const metadata = {
 };
 
 export default function HomePage() {
-	// 公开站首页仅渲染浏览器工作区，禁止向它传递服务器的设置、密钥和学习数据。
+	// 公开官网（Vercel）根路径显示落地页：纯静态公开内容，
+	// 不读服务器的设置、密钥和学习数据，主推下载桌面版。
+	if (isPublicSite()) {
+		return <HuoranLanding />;
+	}
+	// 自托管浏览器工作区首页仅渲染工作区，禁止向它传递服务器的设置、密钥和学习数据。
 	if (isBrowserWorkspace()) {
 		return <BrowserWorkspace />;
 	}

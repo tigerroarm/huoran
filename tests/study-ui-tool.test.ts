@@ -39,7 +39,7 @@ describe("study_ui 工具的结构化输入约束", () => {
 	it("说明中的合法 JSON 示例都通过现有 prepareArguments 与 schema 校验", () => {
 		const examples = [...studyUiTool.description.matchAll(/```json\n([\s\S]*?)\n```/g)]
 			.map((match) => JSON.parse(match[1]!) as unknown);
-		assert.ok(examples.length >= 3, "应包含最小合法用例及原有示例");
+		assert.ok(examples.length >= 1, "应包含至少一个最小合法用例");
 		for (const example of examples) {
 			const validated = prepareAndValidate(example);
 			assert.ok(Array.isArray(validated.blocks));
