@@ -186,8 +186,8 @@ function AvailableAssetRow({
 					</div>
 					{preview && platform.key === "mac" ? (
 						<p className="mt-1 flex items-start gap-2 text-pretty text-sm text-[var(--text-secondary)]">
-							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
-							<span>预览版未使用 Developer ID 签名，也未通过 Apple 公证，macOS 可能阻止打开。</span>
+							<InfoIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+							<span>首次打开若被系统拦下：打开「系统设置 → 隐私与安全性」，在下方点「仍要打开」即可。</span>
 						</p>
 					) : null}
 					{platform.key === "windows" ? (
@@ -195,8 +195,8 @@ function AvailableAssetRow({
 							className="mt-1 flex items-start gap-2 text-pretty text-sm text-[var(--text-secondary)]"
 							data-testid="windows-unsigned-notice"
 						>
-							<AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-[var(--semantic-stuck)]" aria-hidden="true" />
-							<span>Windows 安装包未签名，系统可能提示未知发布者或 SmartScreen 警告。</span>
+							<InfoIcon className="mt-0.5 size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+							<span>首次运行若弹出提示：点「更多信息 → 仍要运行」即可。</span>
 						</p>
 					) : null}
 				</div>
