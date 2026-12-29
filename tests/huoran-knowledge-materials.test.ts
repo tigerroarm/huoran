@@ -92,6 +92,23 @@ describe("学习资料进入 BM25 检索", () => {
 		assert.match(pdfHit.excerpt ?? "", /Lenz law flux change/);
 	});
 
+	it("模型提示不把资料名命中的无关正文当作原文证据", async () => {
+		const titleOnly = await addMaterial("CausalMaskEvidence.md", "# CausalMaskEvidence\n\nBirds sing in the forest.");
+		const relevant = await addMaterial("CausalMaskEvidence.md", "# CausalMaskEvidence\n\nCausalMaskEvidence prevents attention to future tokens.");
+		try {
+			const prompt = knowledgePrompt("CausalMaskEvidence");
+			assert.match(prompt, /source-metadata/);
+			assert.match(prompt, /source-text/);
+			assert.match(prompt, /prevents attention to future tokens/);
+			assert.doesNotMatch(prompt, /Birds sing in the forest/);
+			assert.ok(prompt.includes(relevant.id));
+			assert.ok(prompt.includes(titleOnly.id));
+		} finally {
+			deleteLearningMaterial(titleOnly.id);
+			deleteLearningMaterial(relevant.id);
+		}
+	});
+
 	it("新增、重复查询与删除都保持缓存一致，无需手工失效", async () => {
 		const material = await addMaterial("缓存测试.md", "# 缓存测试\n\n## 量子纠缠\n\n量子纠缠描述两个粒子的关联状态。");
 		const first = searchKnowledge("量子纠缠描述", 5, { sourceId: material.id });

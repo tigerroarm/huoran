@@ -293,6 +293,7 @@ describe("Agent search_knowledge 工具：输出真实引用与空结果兜底",
 		const tool = searchKnowledgeTool((query) => [
 			{
 				id: "src_em#s1",
+				matchLine: 8,
 				title: "02-electromagnetic-induction.md · 楞次定律",
 				statement: "口诀是增反减同。",
 				excerpt: "感应电流的磁场总是要阻碍引起感应电流的磁通量的变化，口诀是「增反减同」。",
@@ -322,6 +323,33 @@ describe("Agent search_knowledge 工具：输出真实引用与空结果兜底",
 		assert.equal(results[0]?.page, undefined);
 		const related = payload.relatedConcepts as Array<Record<string, unknown>>;
 		assert.equal(related[0]?.slug, "c-12345678");
+	});
+
+	it("同名资料按来源区分，只有正文命中可作为原文证据", async () => {
+		const index = createKbIndex({ sources: [
+			{ sourceId: "title-only", filePath: "/synthetic/a/causal-mask.md", text: "# Chapter 1\n\nThe sky is blue and birds sing." },
+			{ sourceId: "real-a", filePath: "/synthetic/b/causal-mask.md", text: "# Chapter 1\n\nA causal mask prevents attention to future tokens." },
+			{ sourceId: "real-b", filePath: "/synthetic/c/causal-mask.md", text: "# Chapter 1\n\nA causal mask uses absolute positions." },
+		], propositions: [{ id: "p1", name: "causal mask", statement: "A causal mask learning summary." }],
+		wikiPages: [{ slug: "w1", title: "causal mask", summary: "Causal mask concept." }] });
+		const hits = searchKbIndex(index, "causal mask", { limit: 10 });
+		const titleHit = hits.find(hit => hit.sourceId === "title-only")!;
+		assert.ok(titleHit, "资料名仍应可检索");
+		assert.equal(titleHit.matchLine, undefined);
+		assert.match(titleHit.excerpt ?? "", /birds sing/, "保留原有客户端预览");
+		const response = await searchKnowledgeTool(() => hits).execute("call", { query: "causal mask" });
+		const payload = response.details as { results: Record<string, unknown>[]; note: string };
+		const bySource = (id: string) => payload.results.find(r => r.sourceId === id);
+		assert.equal(bySource("real-a")?.evidence, "source-text");
+		assert.equal(bySource("real-b")?.evidence, "source-text");
+		assert.notEqual(bySource("real-a")?.id, bySource("real-b")?.id);
+		assert.equal(bySource("title-only")?.evidence, "source-metadata");
+		assert.equal(bySource("title-only")?.excerpt, undefined);
+		assert.equal(bySource("title-only")?.statement, undefined);
+		assert.equal(payload.results.find(r => r.kind === "命题")?.evidence, "derived");
+		assert.equal(payload.results.find(r => r.kind === "维基")?.evidence, "derived");
+		assert.doesNotMatch(JSON.stringify(payload), /birds sing|\/synthetic\//);
+		assert.match(payload.note, /不能当作原文/);
 	});
 
 	it("查无结果时给出诚实的兜底提示", async () => {
