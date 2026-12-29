@@ -247,6 +247,26 @@ test("provider 402/401/403/429 映射为 quota/auth/rate_limit，持久化安全
 	);
 });
 
+test("上下文超限提示缩小范围并保存已完成章节，不泄露服务商原文", async () => {
+	configureModel();
+	clearUsage();
+	const record = writeHandbook(makeRecord("hb_context01", 1, 3));
+	fetchImpl = () => httpError(400, { error: {
+		type: "exceed_context_size_error",
+		message: "Prompt exceeds the available context size. SECRET_CONTEXT_BODY",
+		n_prompt_tokens: 16708,
+		n_ctx: 16384,
+	} });
+	const failed = await generateNextChapter(record.id);
+	assert.equal(failed?.record.status, "failed");
+	assert.equal(failed?.record.failure?.code, "too_large");
+	assert.match(failed?.record.failure?.message ?? "", /缩小范围/);
+	assert.equal(failed?.record.chapters.length, 1);
+	const raw = fs.readFileSync(path.join(dataDir, "huoran", "handbooks", `${record.id}.json`), "utf8");
+	assert.doesNotMatch(raw, /SECRET_CONTEXT_BODY|exceed_context_size_error|16708|16384/);
+	assert.equal(readUsageRows().length, 1);
+});
+
 test("网络异常与流式 error 事件分别归类且失败后章节保留", async () => {
 	configureModel();
 	const networkRecord = writeHandbook(makeRecord("hb_network01", 1, 3));

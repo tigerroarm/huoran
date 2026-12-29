@@ -60,7 +60,7 @@ const FAILURE_MESSAGES: Record<HandbookFailureCode, string> = {
 	rate_limit: MODEL_FAILURE_MESSAGES.rate_limit,
 	network: MODEL_FAILURE_MESSAGES.network,
 	stream_error: "模型流式响应中断或报错，请重试。",
-	too_large: "模型返回的内容过长，已停止生成，请重试。",
+	too_large: MODEL_FAILURE_MESSAGES.too_large,
 	invalid_output: "模型返回的内容格式不完整或无法解析，请重试。",
 	provider_error: MODEL_FAILURE_MESSAGES.provider_error,
 };

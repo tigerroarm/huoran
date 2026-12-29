@@ -12,7 +12,7 @@ export const MODEL_FAILURE_MESSAGES: Record<ModelFailureCode, string> = {
 	rate_limit: "模型服务请求过于频繁，请稍后重试。",
 	network: "连接模型服务失败，请检查网络后重试。",
 	stream_error: "模型响应中断，请稍后重试。",
-	too_large: "模型返回的内容过长，请缩小范围后重试。",
+	too_large: "模型请求或返回内容超过长度限制，请缩小范围后重试；如上下文不足，可换用支持更长上下文的模型。",
 	provider_error: "模型服务暂时不可用，请稍后重试。",
 };
 
@@ -76,7 +76,8 @@ const QUOTA_MESSAGE = /\binsufficient[_ ]quota\b|\bquota[_ ]exceeded\b|\bexceede
 const AUTH_MESSAGE = /\bunauthorized\b|\binvalid api key\b|\bincorrect api key\b|\bauthentication (?:failed|error)\b|\bforbidden\b|\bpermission denied\b|认证失败|密钥无效|未授权/i;
 const RATE_MESSAGE = /\brate[ _-]?limit(?:ed|ing)?\b|\btoo many requests\b|\bthrottl(?:ed|ing)\b|请求过于频繁|触发限流/i;
 const TIMEOUT_MESSAGE = /\btimed? ?out\b|\btimeout\b|\betimedout\b|超时/i;
-const TOO_LARGE_MESSAGE = /\b(?:payload|request entity|response|output) too large\b|\btoo large\b|\bmaximum context length\b|内容过长|超出.*长度/i;
+const TOO_LARGE_CODE_PATTERNS = ["exceed_context_size_error", "context_length_exceeded", "request_too_large"];
+const TOO_LARGE_MESSAGE = /\b(?:payload|request entity|response|output) too large\b|\btoo large\b|\bmaximum context length\b|\bexceeds the available context size\b|"type"\s*:\s*"exceed_context_size_error"|内容过长|超出.*长度/i;
 const NETWORK_MESSAGE = /\bfetch failed\b|\beconnrefused\b|\beconnreset\b|\benotfound\b|\beai_again\b|\bnetwork error\b|\bconnection (?:refused|reset|closed|error)\b|\bsocket hang up\b|\bgetaddrinfo\b|\bclient network socket disconnected\b|\btls\b|\bcertificate\b|网络(?:异常|错误|连接失败)|连接.*(?:失败|断开)/i;
 
 function errorRecord(value: unknown): Record<string, unknown> | null {
@@ -210,7 +211,7 @@ function classifyFailureCode(input: {
 	if (hasCodeSignal(codes, RATE_CODE_PATTERNS) || RATE_MESSAGE.test(message)) return "rate_limit";
 	if (hasCodeSignal(codes, TIMEOUT_CODE_PATTERNS) || TIMEOUT_MESSAGE.test(message)) return "timeout";
 	if (hasCodeSignal(codes, NETWORK_CODE_PATTERNS) || NETWORK_MESSAGE.test(message)) return "network";
-	if (TOO_LARGE_MESSAGE.test(message)) return "too_large";
+	if (hasCodeSignal(codes, TOO_LARGE_CODE_PATTERNS) || TOO_LARGE_MESSAGE.test(message)) return "too_large";
 	if (input.streamEvent && status === undefined) return "stream_error";
 	return "provider_error";
 }
