@@ -1,7 +1,7 @@
 /**
  * 公开下载页与公开课入口回归：
  * - 四状态区分：未发布 / 检查失败 / 文件不完整不渲染假下载或假按钮，available 才展示真实链接与元数据；
- * - 版本、文件大小、可选 SHA-256 可复制及 Windows 未签名提醒；
+ * - 版本、文件大小、可选 SHA-256 可复制及 Windows 首次运行放行指引；
  * - 服务端页面个人环境先 redirect("/demo") 且不联网，公开站经服务端 barrel 获取发布信息；
  * - 边界：页面函数只从 @/src/server 读取，组件类型只从 @/src/core 导入；
  * - 复用公开 shell 时下载页顶部回到示范课且不指回本页，入口普通锚点不预取；
@@ -252,7 +252,7 @@ describe("公开下载页四状态与诚实下载约束", () => {
 		}
 	});
 
-	it("available 才展示四个真实下载链接、版本、大小、可选校验值与 Windows 未签名提醒", () => {
+	it("available 才展示四个真实下载链接、版本、大小、可选校验值与 Windows 首次运行放行指引", () => {
 		const html = renderPageMarkup(AVAILABLE_RELEASE);
 		const doc = parseHTML(html).document;
 		const root = doc.querySelector("[data-testid='desktop-downloads-page']")!;
@@ -301,11 +301,11 @@ describe("公开下载页四状态与诚实下载约束", () => {
 		assert.equal(doc.querySelector("[data-testid='asset-sha256-deb']"), null);
 		assert.equal(doc.querySelector("[data-testid='copy-checksum-deb']"), null);
 
-		// Windows 未签名提醒明确可见；不得宣称 macOS 包已签名或已公证。
+		// Windows 首次运行放行指引明确可见；不得宣称 macOS 包已签名或已公证。
 		const windowsNotice = doc.querySelector("[data-testid='windows-unsigned-notice']");
 		assert.ok(windowsNotice);
-		assert.match(windowsNotice.textContent ?? "", /未签名/);
-		assert.match(windowsNotice.textContent ?? "", /SmartScreen/);
+		assert.match(windowsNotice.textContent ?? "", /仍要运行/);
+		assert.match(windowsNotice.textContent ?? "", /更多信息/);
 		assert.doesNotMatch(html, /已签名|公证|notariz/i);
 		const macRowText = doc.querySelector("[data-platform='mac']")?.textContent ?? "";
 		assert.doesNotMatch(macRowText, /签名|公证/);
