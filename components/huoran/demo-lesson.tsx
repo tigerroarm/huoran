@@ -583,7 +583,7 @@ export function DemoLesson({
 								小车在 t = 1 s 那一刻的速度是多少？
 							</h2>
 							<p className="lh-prose lh-reading text-[var(--text-secondary)]">
-								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒），这里的 s 是相对起点的位置。三个整秒时刻的位置：
+								小车从静止出发，位置满足 <span className="font-mono whitespace-nowrap text-[var(--text-primary)]">s(t) = t²</span>（米、秒），这里的 s 是相对起点的位置。三个整秒时刻的位置：
 							</p>
 							<div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-center font-mono text-xs lh-tabular">
 								{TIME_SNAPSHOTS.map((snap) => (
@@ -603,14 +603,14 @@ export function DemoLesson({
 								))}
 							</div>
 							<p className="lh-prose lh-reading text-[var(--text-secondary)]">
-								在 <span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 到{" "}
-								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，位移{" "}
-								<span className="font-mono text-[var(--text-primary)]">Δs = 4 − 1 = 3 m</span>，平均速度{" "}
-								<span className="font-mono text-[var(--text-primary)]">Δs / Δt = 3 m/s</span>。那么在{" "}
-								<span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 这一瞬间，仪表盘显示的瞬时速度最接近哪一项？
+								在 <span className="font-mono whitespace-nowrap text-[var(--text-primary)]">t = 1 s</span> 到{" "}
+								<span className="font-mono whitespace-nowrap text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，位移{" "}
+								<span className="font-mono whitespace-nowrap text-[var(--text-primary)]">Δs = 4 − 1 = 3 m</span>，平均速度{" "}
+								<span className="font-mono whitespace-nowrap text-[var(--text-primary)]">Δs / Δt = 3 m/s</span>。那么在{" "}
+								<span className="font-mono whitespace-nowrap text-[var(--text-primary)]">t = 1 s</span> 这一瞬间，仪表盘显示的瞬时速度最接近哪一项？
 							</p>
 
-							<div role="radiogroup" aria-label="瞬时速度预测选项" className="space-y-1.5">
+							<div role="radiogroup" aria-label="瞬时速度预测选项" className="grid gap-2 md:grid-cols-2">
 								{DEMO_PREDICTION_OPTIONS.map((option) => {
 									const active = state.predictionId === option.id;
 									return (
