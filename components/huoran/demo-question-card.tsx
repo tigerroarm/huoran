@@ -84,7 +84,7 @@ export function DemoQuestionCard({
 			data-testid={`${testIdPrefix}-card`}
 			data-outcome={outcome}
 			data-locked={attempt.submitted ? "true" : "false"}
-			className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 sm:p-4"
+			className="space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 sm:p-6"
 		>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex flex-wrap items-center gap-2">
@@ -106,7 +106,7 @@ export function DemoQuestionCard({
 				)}
 			</div>
 
-			<p className="text-base font-medium leading-relaxed text-[var(--text-primary)]">{question.stem}</p>
+			<p className="lh-prose lh-reading font-medium text-[var(--text-primary)]">{question.stem}</p>
 
 			<div role="radiogroup" aria-label={`${indexLabel}选项`} className="space-y-1.5">
 				{question.options.map((option) => {
@@ -125,7 +125,7 @@ export function DemoQuestionCard({
 							data-testid={`${testIdPrefix}-option-${option.id}`}
 							onClick={() => onSelect(option.id)}
 							className={cn(
-								"flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-sm leading-normal transition-colors disabled:cursor-default",
+								"flex min-h-11 w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-base transition-colors disabled:cursor-default",
 								showCorrectMark && "border-[var(--semantic-mastered)] bg-[var(--semantic-mastered-bg)] text-[var(--text-primary)]",
 								showWrongMark && "border-destructive/60 bg-destructive/10 text-[var(--text-primary)]",
 								!attempt.submitted && selected && "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--text-primary)]",

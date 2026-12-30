@@ -77,6 +77,12 @@
 - 首页标题 32px（较窄时 24px），模态标题 24px、阶段小标题 20px，实际界面用无衬线，不默认强制中宋/西文 CMU 混排。保留学习标题的衬线开关、Source Sans 3 作为已捆绑阅读字体、所有用户明确配置的字体/字重/阅读字号。代码仍是 JetBrains Mono，等宽技术文字遇到汉字明确回退至捆绑 Noto Sans SC，避免无系统中文字体时出现方框。中文状态文案用正常界面字体，数字对齐用 tabular-nums，不把整段文案误设为等宽。字体调整不改阅读行高、图表语义或用户输入。
 - 用真实渲染的中文与 Latin 混排检查，不仅看 CSS。生产 smoke 通过 Chromium 实际使用字体的 glyph 信息断言 DeepSeek 使用 Geist，中文入口与首页状态/概览说明使用 Noto Sans SC；记录实际像素与字重。默认选现代无衬线，纸墨感由留白、色彩、内容层次传达，而不是 everywhere 宋体。
 
+### 公开官网与示范课的阅读层级（SIP 参考）
+
+用户提供的 [SIP 细品](https://sip.qiaomu.ai/en/)（[官网源](https://github.com/joeseesun/sip-website/blob/e5e5b696a54cbe99c4aa7038448f91bba5d04ae6/src/journey.css)、[桌面端字体策略](https://github.com/joeseesun/sip/blob/9787d43fb8deceb2ab0f810b44197b943cf57bd3/src/utils/uiTypography.ts)、[阅读器](https://github.com/joeseesun/sip/blob/9787d43fb8deceb2ab0f810b44197b943cf57bd3/src/components/ArticleReader.tsx)）实渲染采用现代系统无衬线、大标题与紧凑标题行高、宽松正文、稳定的版心与留白。借鉴这种层级而非复刻吉祥物、品牌色、渐变或官网布局。豁然官网标题采用实际随应用加载的 Geist / Noto Sans SC，700 字重、1.16/1.28 标题行高；纸墨配色和标志保留，中文强调不使用模拟斜体。标题与正文有明确的尺寸差、正文约 40ic（英文依现有版心），同一阅读段落自动处理混排。
+
+公开与私人复用的示范课采用项目既有 32/24/16 字阶；说明正文使用 `.lh-prose.lh-reading`、默认 1.72 行高、约 40ic，交互控件和图表保持现有可用区域。题目选项保留清楚的主次文字，内容分组采用 12/24px 节奏，不通过颜色和卡片装饰制造层级。用户已有阅读字体、字号与浅深主题均继续生效。 SIP 桌面端把操作界面、阅读正文、AI 对话排版分开，主题独立于字体；其安静阅读模式随字号调整版心。豁然保留既有用户选择，不直接引入对方的原生组件、字体资产、主题配置或 API。以后需要调整长讲解密度时，应在共享阅读层提供可选的排版配置，并对公式、图表、长文滚动与断点恢复作真实验收。
+
 ### 中文阅读排版补充
 
 参考用户提供的 [Cuvii：字体排版](https://cuvii.dev/notes/zh/typography/) 与 [W3C 中文排版需求](https://www.w3.org/TR/clreq/)。以版心和阅读节奏建立层级，不靠每段分割线：

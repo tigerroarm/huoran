@@ -514,20 +514,20 @@ export function DemoLesson({
 
 			<main
 				className={cn(
-					"mx-auto w-full max-w-4xl space-y-4",
+					"mx-auto w-full max-w-4xl space-y-5",
 					showHeader ? "px-4 py-5 sm:px-6 sm:py-7" : "py-0",
 				)}
 			>
 				{/* 顶部标题与阶段导航：公开外壳已提供内边距、模式说明只在上层出现一次。 */}
-				<section className="space-y-2.5 border-b border-[var(--border-hairline)] pb-3">
-					<h1 className="lh-display text-xl font-semibold text-[var(--text-primary)] sm:text-2xl">
+				<section className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
+					<h1 className="font-title text-2xl text-balance text-[var(--text-primary)] sm:text-3xl">
 						{DEMO_LESSON_TITLE}
 					</h1>
-					<p className="hidden max-w-2xl text-sm leading-snug text-[var(--text-secondary)] sm:block">
+					<p className="lh-prose lh-reading hidden text-[var(--text-secondary)] sm:block">
 						{DEMO_LESSON_SUBTITLE}
 					</p>
 
-					<nav aria-label="示范课步骤" className="grid grid-cols-4 gap-1 sm:gap-2">
+					<nav aria-label="示范课步骤" className="mt-4 grid grid-cols-4 gap-1 sm:gap-2">
 						{DEMO_STEPS.map((step, index) => {
 							const active = state.currentStep === step;
 							const completed =
@@ -577,12 +577,12 @@ export function DemoLesson({
 				{/* 步骤 1：引导预测 */}
 				{state.currentStep === "predict" && (
 					<section data-testid="demo-stage-predict" aria-labelledby="demo-predict-heading" className="space-y-4">
-						<div className={cn(SURFACE_CARD, "space-y-2.5 p-3.5 sm:p-5")}>
+						<div className={cn(SURFACE_CARD, "space-y-3 p-4 sm:p-6")}>
 							<p className="text-xs font-medium text-[var(--text-muted)]">第 1 步 · 先凭直觉预测</p>
-							<h2 id="demo-predict-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
+							<h2 id="demo-predict-heading" className="font-title text-xl text-balance text-[var(--text-primary)] sm:text-2xl">
 								小车在 t = 1 s 那一刻的速度是多少？
 							</h2>
-							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:text-base sm:leading-relaxed">
+							<p className="lh-prose lh-reading text-[var(--text-secondary)]">
 								小车从静止出发，位置满足 <span className="font-mono text-[var(--text-primary)]">s(t) = t²</span>（米、秒），这里的 s 是相对起点的位置。三个整秒时刻的位置：
 							</p>
 							<div className="grid grid-cols-3 divide-x divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-center font-mono text-xs lh-tabular">
@@ -602,7 +602,7 @@ export function DemoLesson({
 									</div>
 								))}
 							</div>
-							<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
+							<p className="lh-prose lh-reading text-[var(--text-secondary)]">
 								在 <span className="font-mono text-[var(--text-primary)]">t = 1 s</span> 到{" "}
 								<span className="font-mono text-[var(--text-primary)]">t = 2 s</span> 这 1 秒内，位移{" "}
 								<span className="font-mono text-[var(--text-primary)]">Δs = 4 − 1 = 3 m</span>，平均速度{" "}
@@ -641,8 +641,8 @@ export function DemoLesson({
 												{option.letter}
 											</span>
 											<span className="min-w-0 flex-1 space-y-0.5">
-												<span className="block text-sm font-medium text-[var(--text-primary)]">{option.label}</span>
-												{option.detail && <span className="block text-xs text-[var(--text-secondary)]">{option.detail}</span>}
+												<span className="block text-base font-medium text-[var(--text-primary)]">{option.label}</span>
+												{option.detail && <span className="block text-sm text-[var(--text-secondary)]">{option.detail}</span>}
 											</span>
 										</button>
 									);
@@ -667,12 +667,12 @@ export function DemoLesson({
 					<section data-testid="demo-stage-explore" aria-labelledby="demo-explore-heading" className="space-y-3">
 						<div className="space-y-1.5">
 							<p className="text-xs font-medium text-[var(--text-muted)]">第 2 步 · 拖动观察平均速度与割线</p>
-							<h2 id="demo-explore-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
+							<h2 id="demo-explore-heading" className="font-title text-xl text-balance text-[var(--text-primary)] sm:text-2xl">
 								{selectedPrediction
 									? "对照刚才的预测，拖动滑块或点「逼近」验证"
 									: "拖动滑块或点「逼近」观察平均速度与割线变化"}
 							</h2>
-							<p data-testid="demo-explore-prompt" className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
+							<p data-testid="demo-explore-prompt" className="lh-prose lh-reading text-[var(--text-secondary)]">
 								{selectedPrediction
 									? "把 Δt 从 1.00 s 拖向 0.05 s，或点「逼近」自动收敛；边拖边看你刚才的预测是否被支持。"
 									: "把 Δt 从 1.00 s 拖向 0.05 s，或点「逼近」自动收敛；注意平均速度的数值和割线的变化。"}
@@ -762,10 +762,10 @@ export function DemoLesson({
 						<div className="flex flex-wrap items-end justify-between gap-2">
 							<div className="space-y-1">
 								<p className="text-xs font-medium text-[var(--text-muted)]">第 3 步 · 概念与同类题练习</p>
-								<h2 id="demo-practice-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
+								<h2 id="demo-practice-heading" className="font-title text-xl text-balance text-[var(--text-primary)] sm:text-2xl">
 									独立完成 {DEMO_PRACTICE_QUESTIONS.length} 道小题
 								</h2>
-								<p className="text-sm leading-snug text-[var(--text-secondary)] sm:leading-relaxed">
+								<p className="lh-prose lh-reading text-[var(--text-secondary)]">
 									每题提交后立即批改并锁定。卡住时可以看提示或参考答案，但这道题不算独立答对。
 								</p>
 							</div>
@@ -840,7 +840,7 @@ export function DemoLesson({
 								)}
 								<div className="min-w-0 flex-1 space-y-1">
 									<p className="text-xs font-medium text-[var(--text-muted)]">这次练习</p>
-									<h2 id="demo-summary-heading" className="text-lg font-semibold leading-snug text-[var(--text-primary)] sm:text-xl">
+									<h2 id="demo-summary-heading" className="font-title text-xl text-balance text-[var(--text-primary)] sm:text-2xl">
 										{summary.headline}
 									</h2>
 									<p className="text-sm leading-relaxed text-[var(--text-secondary)]">{summary.detail}</p>
