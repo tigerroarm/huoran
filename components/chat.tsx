@@ -123,6 +123,9 @@ import {
 	malformedQuestionsOf,
 	dismissedAnswer,
 	endsInFailedTurn,
+	failedResponseAtEnd,
+	classifyModelFailure,
+	MODEL_FAILURE_MESSAGES,
 	findPendingToolCall,
 	phaseAt3,
 	phaseTimeline,
@@ -1316,6 +1319,12 @@ export function Chat({
 	// "error" too: a dropped stream leaves the model there, and send()
 	// recovers from it. Later compaction requires new input instead.
 	const retryable = !pluginOwnsDock && (status === "ready" || status === "error") && !busy && !compacting && endsInFailedTurn(nativeMessages);
+	// Current provider failures are already reduced to safe messages. Match
+	// the displayed error to the failed response before recognizing older
+	// records; never show the upstream error body for a context limit.
+	const failedResponse = failedResponseAtEnd(nativeMessages);
+	const contextLimit = !!error && error.message === failedResponse?.errorMessage
+		&& (error.message === MODEL_FAILURE_MESSAGES.too_large || classifyModelFailure(error.message) === "too_large");
 	const retryFailedTurn = () => retryFailedResponse(send, draftRef);
 	const sendAllowed = !pluginOwnsDock && reconciliation === "ready" && !pending && !activeProblem && !compacting && !submissionRunner.occupied;
 	const owedContinuation = needsContinuation(canonicalMessages);
@@ -2223,19 +2232,26 @@ export function Chat({
 								>
 									<div className="flex min-w-0 flex-1 items-start gap-2">
 										<AlertCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
-										<span className="min-w-0 flex-1 wrap-anywhere">出了点问题：{error.message}</span>
+										<span className="min-w-0 flex-1 wrap-anywhere">出了点问题：{contextLimit ? MODEL_FAILURE_MESSAGES.too_large : error.message}</span>
 									</div>
 									{retryable && (
-										<Button
-											type="button"
-											variant="outline"
-											size="xs"
-											data-testid="retry-failed-turn"
-											onClick={retryFailedTurn}
-											className="min-h-11 min-w-11 shrink-0 self-end px-3 sm:self-center md:min-h-0 md:min-w-0 md:px-2"
-										>
-											重试
-										</Button>
+										<div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+											{contextLimit && (
+												<Button type="button" variant="outline" size="xs" onClick={openModelPicker}>
+													选择更长上下文的模型
+												</Button>
+											)}
+											<Button
+												type="button"
+												variant="outline"
+												size="xs"
+												data-testid="retry-failed-turn"
+												onClick={retryFailedTurn}
+												className="min-h-11 min-w-11 shrink-0 self-end px-3 sm:self-center md:min-h-0 md:min-w-0 md:px-2"
+											>
+												重试
+											</Button>
+										</div>
 									)}
 								</div>
 							)}
