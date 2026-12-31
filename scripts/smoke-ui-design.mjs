@@ -249,7 +249,7 @@ async function verifyLandingCopy() {
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.$eval("#why", node => node.scrollIntoView({ block: "start" }));
 	await settleStudyPage();
-	assert.equal(await page.$("#why .rung").then(rows => rows.length), 4);
+	assert.equal(await page.evaluate(() => document.querySelectorAll("#why .rung").length), 4);
 	await page.screenshot({ path: path.join(out, "copy-landing-mastery.png") });
 	await page.click("#replay");
 	await page.waitForFunction(() => document.querySelector("#opts")?.closest(".msg")?.classList.contains("pending") === false);
@@ -268,11 +268,12 @@ async function verifyBrowserConnectCopy() {
 	const response = await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
 	assert.equal(response?.status(), 200, "lightweight workspace root");
 	const label = "连接自己的模型";
-	await page.waitForFunction(text => [...document.querySelectorAll("button")].some(button => button.innerText.trim() === text && !button.disabled), {}, label);
-	const connect = await page.$eval("button", (buttons, text) => buttons.findIndex(button => button.innerText.trim() === text), label);
-	assert.notEqual(connect, -1);
-	const button = (await page.$("button"))[connect];
+	const connect = await page.waitForFunction(text =>
+		[...document.querySelectorAll("button")].find(button => button.innerText.trim() === text && !button.disabled) || false, {}, label);
+	const button = connect.asElement();
+	assert.ok(button, "actual model-connect button is available");
 	await button.click();
+	await connect.dispose();
 	await page.waitForSelector("dialog[open][aria-labelledby='connect-title']", { visible: true });
 	const connectDialog = "dialog[open][aria-labelledby='connect-title']";
 	await page.waitForFunction(selector => {
