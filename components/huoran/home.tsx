@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { joinDictation, useDictation } from "@/components/dictation";
+import { useLocalVoiceStatus } from "@/components/local-voice-client";
 import { useRouter } from "next/navigation";
 import {
 	useCallback,
@@ -159,6 +161,10 @@ export function HuoranHome({
 	// 语音能力默认不可用，探测到浏览器原生识别后才展示入口：
 	// local = 可在本机识别；network = 录音会发往浏览器厂商的在线服务，须先由用户主动同意。
 	const [voiceCapability, setVoiceCapability] = useState<VoiceCapability>("unavailable");
+	const { status: localVoiceStatus } = useLocalVoiceStatus();
+	const localMic = !!localVoiceStatus && localVoiceStatus.mode !== "cloud";
+	const localDictation = useDictation({ append: spoken => setTopic(previous => joinDictation(previous, spoken)), destination: "explicit", localOnly: true, disabled: !localMic || busy });
+
 	const [networkVoiceAsk, setNetworkVoiceAsk] = useState(false);
 	const [networkVoiceConsented, setNetworkVoiceConsented] = useState(false);
 	const [listening, setListening] = useState(false);
@@ -759,6 +765,7 @@ export function HuoranHome({
 
 	const onMicClick = () => {
 		setMicNotice(null);
+		if (localMic) { localDictation.toggle(); return; }
 		if (voiceCapability === "unavailable") return;
 
 		if (listening && recognitionRef.current) {
@@ -784,6 +791,7 @@ export function HuoranHome({
 	};
 
 	const start = async (presetTopic?: string) => {
+		if (localDictation.active) return;
 		const text = (presetTopic ?? topic).trim();
 		if ((!text && images.length === 0) || busy) return;
 		if (presetTopic !== undefined) {
@@ -851,7 +859,8 @@ export function HuoranHome({
 	// 首次访问只说明数据归属，不渲染空“暂无/尚无”统计占位；云模型会收到发送内容。
 	const firstRunSummaryText = "对话与学习记录保存在当前学习空间；使用云模型时，发送的内容会传给模型服务。";
 
-	const voiceLabel = voiceCapability === "network" ? "联网语音输入" : "语音输入";
+	const voiceLabel = localMic ? "离线听写" : voiceCapability === "network" ? "联网语音输入" : "语音输入";
+	const voiceActive = localMic ? localDictation.active : listening;
 	const submitLabel = mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答";
 
 	// 三种首页状态共用的输入反馈区；联网语音同意提示紧贴输入框，未同意前不会开始录音。
@@ -888,9 +897,9 @@ export function HuoranHome({
 					</div>
 				</div>
 			)}
-			{micNotice && (
+			{(micNotice || (localMic && localDictation.error)) && (
 				<p role="status" className="mt-2 px-1 text-sm text-[var(--text-secondary)]">
-					{micNotice}
+					{localMic ? localDictation.error ?? micNotice : micNotice}
 				</p>
 			)}
 			{importingMaterialName && (
@@ -1101,32 +1110,33 @@ export function HuoranHome({
 						</Link>
 					</Button>
 
-					{voiceCapability !== "unavailable" && (
+					{(localMic || voiceCapability !== "unavailable") && (
 						<Button
 							type="button"
 							variant="ghost"
 							size="sm"
 							onClick={onMicClick}
-							aria-label={listening ? "停止语音输入" : voiceLabel}
-							aria-pressed={listening}
+							aria-label={voiceActive ? "停止语音输入" : voiceLabel}
+							aria-pressed={voiceActive}
+							disabled={localMic && localDictation.phase === "stopping"}
 							title={
-								listening
+								voiceActive
 									? "停止语音输入"
-									: voiceCapability === "local"
+									: localMic || voiceCapability === "local"
 										? `${voiceLabel} · 在本机识别，录音不外发`
 										: `${voiceLabel} · 录音会发送到浏览器的在线语音服务`
 							}
 							data-testid="home-voice-button"
-							data-voice-mode={voiceCapability}
+							data-voice-mode={localMic ? "offline-tinyasr" : voiceCapability}
 							className={cn(
 								"min-h-11 min-w-11 px-2 sm:min-h-8 sm:min-w-0 sm:px-2.5",
-								listening
+								voiceActive
 									? "text-[var(--accent-primary)]"
 									: "text-[var(--text-secondary)]",
 							)}
 						>
-							{listening ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-							<span className="hidden @xl:inline">{listening ? "正在听写…" : voiceLabel}</span>
+							{voiceActive ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
+							<span className="hidden @xl:inline">{localMic && localDictation.phase === "stopping" ? "正在识别…" : voiceActive ? "正在听写…" : voiceLabel}</span>
 						</Button>
 					)}
 				</div>
@@ -1135,7 +1145,7 @@ export function HuoranHome({
 					type="button"
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
-					disabled={busy || (!topic.trim() && images.length === 0)}
+					disabled={busy || localDictation.active || (!topic.trim() && images.length === 0)}
 					aria-label={submitLabel}
 					title={submitLabel}
 					className="ml-auto min-h-11 min-w-11 shrink-0 px-2 sm:min-h-9 @xl:px-4"

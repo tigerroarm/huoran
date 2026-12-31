@@ -7,6 +7,7 @@ import { Hint } from "@/components/ui/hint";
 import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
 import { setDictationActive } from "@/components/dictation-state";
+import { createLocalAsrRun, localVoiceSupported, readLocalVoiceStatus, useLocalVoiceStatus, type LocalAsrRun } from "@/components/local-voice-client";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
 export { isDictationActive } from "@/components/dictation-state";
 
@@ -349,11 +350,13 @@ export type Dictation = {
  * Explicit plugin controllers never claim the primary target or finisher;
  * their asynchronous transcript delivery is part of finishing.
  */
-export function useDictation({ append, destination = "primary", disabled = false }: {
+export function useDictation({ append, destination = "primary", disabled = false, localOnly = false }: {
 	append: (text: string) => void;
 	/** Explicit destinations never register or consult the core primary target. */
 	destination?: "primary" | "explicit";
 	disabled?: boolean;
+	/** Board/home dictation must never silently use the cloud service. */
+	localOnly?: boolean;
 }): Dictation {
 	const primary = destination === "primary";
 	const owner = useRef(Symbol("dictation")).current;
@@ -387,6 +390,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// the per-run nodes disconnect on teardown; the socket is recreated per
 	// run; the AudioContext is app-lifetime (mitigation C).
 	const wsRef = useRef<WebSocket | null>(null);
+	const localRunRef = useRef<LocalAsrRun | null>(null);
+	const cloudRunRef = useRef(false);
+	const localStopRef = useRef<(() => void) | null>(null);
 	const streamRef = useRef<MediaStream | null>(null);
 	/** Per-run graph nodes — the CONTEXT outlives runs (mitigation C). */
 	const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -417,12 +423,15 @@ export function useDictation({ append, destination = "primary", disabled = false
 	}, []);
 
 	/** Full teardown of one run's machinery. Idempotent; generation-guarded by callers. */
-	const cleanup = useCallback((warmNext = true) => {
+	const cleanup = useCallback((warmNext = true, terminalError?: Error) => {
+		const warmCloud = warmNext && cloudRunRef.current;
+		cloudRunRef.current = false;
+		localRunRef.current?.cancel(); localRunRef.current = null; localStopRef.current = null;
 		const endGen = ++genRef.current;
 		let appended: unknown;
 		// A second cleanup (cancel/dispose) cannot turn an unfinished async
 		// append into a successful finish: that would send the old draft.
-		let failure: { error: unknown } | null = appendPendingRef.current
+		let failure: { error: unknown } | null = terminalError ? { error: terminalError } : appendPendingRef.current
 			? { error: new DOMException("语音转写内容未能写入，已取消", "AbortError") }
 			: null;
 		appendPendingRef.current = false;
@@ -467,7 +476,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 				if (failed) waiter.reject(failed.error);
 				else waiter.resolve();
 			}
-			if (warmNext) warmTokens.refresh();
+			if (warmCloud) warmTokens.refresh();
 		};
 		if (appended && typeof (appended as PromiseLike<unknown>).then === "function") {
 			appendPendingRef.current = true;
@@ -561,9 +570,27 @@ export function useDictation({ append, destination = "primary", disabled = false
 		bufferRef.current = []; // fresh run, fresh buffer (round 2)
 		pendingRef.current = []; // fresh run, fresh queue (mitigation A)
 		const gen = ++genRef.current;
-		let language: DictationLanguage;
+		let localMode: "asr-zh" | "asr-en" | null = null;
 		try {
-			language = await getLanguage();
+			if (localVoiceSupported()) {
+				const status = await readLocalVoiceStatus();
+				if (status.mode !== "cloud") {
+					if (!status.packs[status.mode].installed) throw new Error("请先在设置中下载离线语音包。");
+					localMode = status.mode;
+				}
+			}
+			if (localOnly && !localMode) throw new Error("请先在设置中选择离线听写。");
+		} catch (e) {
+			if (gen !== genRef.current) return;
+			cleanup(false, e instanceof Error ? e : new Error("离线语音设置不可用"));
+			return;
+		}
+		if (gen !== genRef.current) return;
+		cloudRunRef.current = !localMode;
+		if (localMode) localRunRef.current = createLocalAsrRun(localMode);
+		let language: DictationLanguage = "en";
+		try {
+			if (!localMode) language = await getLanguage();
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : "没能获取语音输入的语言设置");
@@ -578,8 +605,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// the token runs concurrently with it. 127.0.0.1 is a secure
 		// context, so getUserMedia works without TLS; macOS TCC prompts on
 		// first use.
-		const tokenPromise = warmTokens.mint();
-		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
+		const tokenPromise = localMode ? null : warmTokens.mint();
+		tokenPromise?.catch(() => {}); // surfaced below; no unhandled rejection
 		const micPromise = navigator.mediaDevices.getUserMedia({
 			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 		});
@@ -598,10 +625,47 @@ export function useDictation({ append, destination = "primary", disabled = false
 			await module;
 			if (ctx.state === "suspended") await ctx.resume();
 			if (gen !== genRef.current) return;
+			if (localMode && ctx.sampleRate !== 16000) throw new Error("当前设备无法提供 16kHz 本机录音。");
 
 			const worklet = new AudioWorkletNode(ctx, "pcm-capture");
 			workletRef.current = worklet;
-			worklet.port.onmessage = (e) => {
+			if (localMode) {
+				const run = localRunRef.current!;
+				let finishing = false;
+				const finishLocal = () => {
+					if (finishing || gen !== genRef.current) return;
+					finishing = true;
+					if (safetyRef.current) { clearTimeout(safetyRef.current); safetyRef.current = null; }
+					worklet.disconnect(); workletRef.current = null;
+					void run.finish().then(text => {
+						if (gen !== genRef.current) return;
+						if (text.trim()) bufferRef.current.push(text.trim());
+						else setError("没有识别到语音，请再说一次。");
+						cleanup(false);
+					}, error => {
+						if (gen === genRef.current) cleanup(false, error instanceof Error ? error : new Error("本机识别失败"));
+					});
+				};
+				localStopRef.current = () => {
+					// Stop mic first, then ask the worklet for its final partial frame.
+					for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+					streamRef.current = null; sourceRef.current?.disconnect(); sourceRef.current = null;
+					if (safetyRef.current) clearTimeout(safetyRef.current);
+					safetyRef.current = setTimeout(finishLocal, 250);
+					worklet.port.postMessage({ type: "flush" });
+				};
+				worklet.port.onmessage = (e) => {
+					if (gen !== genRef.current || finishing) return;
+					const msg = e.data as { type: string; rms?: number; buffer?: ArrayBuffer };
+					if (msg.type === "level") levelRef.current = msg.rms ?? 0;
+					else if (msg.type === "audio" && msg.buffer && !run.append(msg.buffer)) {
+						setPhase("stopping"); localStopRef.current?.();
+					} else if (msg.type === "flushed") finishLocal();
+				};
+				safetyRef.current = setTimeout(() => {
+					if (gen === genRef.current) { setPhase("stopping"); localStopRef.current?.(); }
+				}, 60000);
+			} else worklet.port.onmessage = (e) => {
 				if (gen !== genRef.current) return;
 				const msg = e.data as { type: string; rms?: number; buffer?: ArrayBuffer };
 				if (msg.type === "level") {
@@ -636,9 +700,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 			return;
 		}
 		if (gen !== genRef.current) return;
+		if (localMode) { setPhase("recording"); return; }
 		let token: string;
 		try {
-			token = await tokenPromise;
+			token = await tokenPromise!;
 		} catch (e) {
 			if (gen !== genRef.current) return;
 			setError(e instanceof Error ? e.message : "语音服务暂时不可用");
@@ -649,12 +714,14 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// Mitigation B: the handshake fires the moment the graph is live,
 		// overlapping any remaining token wait — mic-gated, never before it.
 		openSocket(gen, token, language);
-	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase]);
+	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase, localOnly]);
 
 	const stop = useCallback(() => {
 		const gen = genRef.current;
 		if (phaseRef.current !== "recording" && phaseRef.current !== "connecting") return;
 		setPhase("stopping");
+		if (localStopRef.current) { localStopRef.current(); return; }
+		if (localRunRef.current) { cleanup(false, new Error("录音尚未启动，请重试。")); return; }
 
 		// Mic dies FIRST — no more audio enqueues (dictate pattern). The
 		// per-run nodes die with it; the AudioContext stays (mitigation C).
@@ -689,7 +756,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 		// buffer makes that flush a no-op. Also kills a "stopping" run: the
 		// flush already underway is abandoned (its timer is cleared inside).
 		bufferRef.current = [];
-		cleanup();
+		if (localRunRef.current && phaseRef.current === "stopping") cleanup(false, new Error("离线听写已取消"));
+		else cleanup();
 	}, [cleanup]);
 
 	const finishCurrent = useCallback((): Promise<void> => {
@@ -731,9 +799,13 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// cancels the actual recording owner rather than the focused widget.
 	useEffect(() => {
 		let cancelled = false;
-		void probeDictationAvailable().then((available) => {
-			if (!cancelled && available) warmTokens.refresh();
-		});
+		if (!localOnly) void (async () => {
+			if (localVoiceSupported()) {
+				try { if ((await readLocalVoiceStatus()).mode !== "cloud") return; }
+				catch { return; } // unknown preference: never warm a remote service
+			}
+			if (!cancelled && await probeDictationAvailable()) warmTokens.refresh();
+		})();
 		return () => {
 			cancelled = true;
 			// Navigation cancels capture: invalidate every pending await before
@@ -741,7 +813,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 			bufferRef.current = [];
 			cleanup(false);
 		};
-	}, [cleanup]);
+	}, [cleanup, localOnly]);
 	useEffect(() => registerController(owner, { primary, toggle, cancel }), [owner, primary, toggle, cancel]);
 
 	return {
@@ -775,6 +847,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 export function DictationBar({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
 	const { phase, error, levelRef, toggle, active, clearError, blocked } = dictation;
 	const { open: openSettings } = useSettingsDialog();
+	const { status: voiceStatus } = useLocalVoiceStatus();
+	const local = !!voiceStatus && voiceStatus.mode !== "cloud";
 	/** The keyless click (zero-keys wave, owner dictation trio): the errored
 	 *  idle button deep-links Settings → Keys → the Deepgram row and clears
 	 *  the error — the surface is clean when the user returns. Any other
@@ -825,7 +899,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 		return (
 			<Hint
 				// The error line truncates in the button; its tooltip reveals it.
-				label={error ?? "语音输入"}
+				label={error ?? (local ? "离线听写（录音不外发）" : "语音输入")}
 				action={error ? undefined : "toggle-dictation"}
 				side="top"
 			>
@@ -845,7 +919,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 					className="flex h-7 w-auto shrink-0 items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
 				>
 					<MicIcon className="size-3.5" />
-					<span className="max-w-full truncate">{error ?? "语音输入"}</span>
+					<span className="max-w-full truncate">{error ?? (local ? "离线听写" : "语音输入")}</span>
 				</button>
 			</Hint>
 		);
