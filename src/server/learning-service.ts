@@ -10,7 +10,7 @@ import { addPracticeQuestion, continueBuiltinCourse, createLearningCourse, empty
 import { assertGeneratedMaterialCurrent, generatePracticeQuestion, validMaterialReference } from "./learning-generation.ts";
 import { getExam, refreshExam, saveExamAnswer, startExam, submitExam } from "./learning-exam.ts";
 import { materialRevision, readLearningMaterial } from "./learning-materials.ts";
-import { actOnSession, assertQuestionActive, getHelp, LearningError, recordReference, replayTopic, required, startPractice, submitPractice, viewMistake } from "./learning-session.ts";
+import { actOnSession, assertQuestionActive, getHelp, LearningError, recordReference, recordRequestedHint, replayTopic, required, startPractice, submitPractice, viewMistake } from "./learning-session.ts";
 import type { StoredQuestion } from "../store/learning.ts";
 import type { ResolvedQuiz } from "./learning-quiz.ts";
 
@@ -255,7 +255,7 @@ export async function runLearningCommand(input: LearningCommand, signal: AbortSi
 }
 
 /** 讲义与对话原题只收第一次提交，后续练习从复习页单独开题。 */
-export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, choice: number | null, reasoning: string | undefined, now: number, guessed = false) {
+export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, choice: number | null, reasoning: string | undefined, now: number, guessed = false, hintRequested = false) {
 	let question = store.question(quiz.stableId);
 	if (!question) {
 		const courseId = quiz.source + "_" + quiz.sourceId;
@@ -274,7 +274,8 @@ export function recordEmbeddedQuiz(store: LearningLedger, quiz: ResolvedQuiz, ch
 	assertQuestionActive(question);
 	const session = startPractice(store, question, now);
 	if (choice === null) {
-		getHelp(store, session, question, "solution", now);
+		if (hintRequested) recordRequestedHint(store, session, question, now);
+		else getHelp(store, session, question, "solution", now);
 		return { viewed: true };
 	}
 	return { attempt: submitPractice(store, session, question, { choice, reasoning, guessed }, now) };

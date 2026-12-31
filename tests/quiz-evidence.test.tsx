@@ -1182,3 +1182,133 @@ describe("HandbookReader chapter generation control", () => {
 		}
 	});
 });
+
+describe("StudyUiCard interactive whiteboard", () => {
+	it("steps through the existing lesson, sends one scoped request, retains refusal drafts, and marks a consulted retell", async () => {
+		const dom = await mountInDom({
+			pathname: "/chat/chat_whiteboard",
+			fetchImpl: async (_input, init) => {
+				const body=JSON.parse(String(init?.body??"{}"));
+				assert.equal(body.hintRequested,true);
+				assert.equal(body.choice,null);
+				return Response.json({viewed:true});
+			},
+		});
+		const sent: string[] = [];
+		let accept = false;
+		let resolveSubmission: ((accepted: boolean) => void) | undefined;
+		const lesson = makeStudyUiPart({
+			blocks: [
+				{ type: "explain", title: "链式法则", body: "每层的局部导数相乘。" },
+				{ type: "quiz", question: "梯度何时变小？", options: ["条件甲", "条件乙"], answer: "B", explanation: "HIDDEN_ANSWER" },
+			],
+		});
+		try {
+			await dom.render(
+				<ChatActionsContext.Provider value={{
+					chatId: "chat_whiteboard",
+					syncFromServer: async () => {},
+					sendText: () => { assert.fail("unexpected legacy submit"); },
+					submitArtifactText: async (text, beforeSend) => {
+						if (beforeSend && !await beforeSend()) return false;
+						sent.push(text);
+						if (accept) return true;
+						return new Promise<boolean>(resolve => { resolveSubmission = resolve; });
+					},
+					openSetup: () => {},
+				}}>
+					<StudyUiCard part={lesson} />
+				</ChatActionsContext.Provider>,
+			);
+			const boardModule = (index: number) => dom.rootEl.querySelector(`[data-board-module="${index}"]`)!;
+			await click(findButton(dom.rootEl,/进入板书/));
+			assert.ok(!boardModule(0).classList.contains("hidden"));
+			assert.ok(boardModule(1).classList.contains("hidden"));
+			await click(findButton(dom.rootEl,/下一页/));
+			assert.ok(boardModule(0).classList.contains("hidden"));
+			assert.ok(!boardModule(1).classList.contains("hidden"));
+			assert.equal(sent.length,0);
+			await click(findButton(dom.rootEl,/问本页/));
+			const send = findButton(dom.rootEl,/请导师讲一下/);
+			await click(send);
+			await click(send);
+			assert.equal(sent.length,1);
+			assert.match(sent[0]!,/"module":2/);
+			assert.doesNotMatch(sent[0]!,/HIDDEN_ANSWER|"answer"/);
+			await act(async () => resolveSubmission?.(false));
+			assert.match(dom.rootEl.textContent ?? "",/未确认发送成功/);
+			assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'));
+			accept = true;
+			await click(findButton(dom.rootEl,/请导师讲一下/));
+			assert.equal(sent.length,2);
+			assert.equal(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'),null);
+			await click(findButton(dom.rootEl,/我来讲一遍/));
+			assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-retell"]'));
+			assert.ok(boardModule(0).parentElement?.parentElement?.classList.contains("hidden"));
+			assert.equal(findButton(dom.rootEl,/请导师反馈/).disabled,true);
+			await click(findButton(dom.rootEl,/回看板书/));
+			await click(findButton(dom.rootEl,/我来讲一遍/));
+			assert.match(dom.rootEl.textContent ?? "",/已回看板书/);
+			assert.equal(sent.length,2);
+		} finally { await dom.cleanup(); }
+	});
+});
+
+describe("whiteboard assistance delivery gate", () => {
+	it("refuses to dispatch a graded quiz hint when the authoritative learning record write fails", async () => {
+		const dom=await mountInDom({pathname:"/chat/chat_whiteboard_hint_failure",fetchImpl:async (_input,init)=>{
+			assert.equal(JSON.parse(String(init?.body)).hintRequested,true);
+			return Response.json({error:"fixture storage failure"},{status:500});
+		}});
+		let modelDispatches=0;
+		try {
+			await dom.render(<ChatActionsContext.Provider value={{chatId:"chat_whiteboard_hint_failure",syncFromServer:async()=>{},sendText:()=>{},openSetup:()=>{},
+				submitArtifactText:async(_text,beforeSend)=>{if(beforeSend&&!await beforeSend())return false;modelDispatches++;return true;}
+			}}><StudyUiCard part={makeStudyUiPart({blocks:[{type:"quiz",question:"该选哪一项？",options:["甲","乙"],answer:"B"}]})}/></ChatActionsContext.Provider>);
+			await click(findButton(dom.rootEl,/进入板书/));await click(findButton(dom.rootEl,/问本页/));await click(findButton(dom.rootEl,/请导师讲一下/));
+			assert.equal(modelDispatches,0);
+			assert.match(dom.rootEl.textContent??"",/求助未能登记/);
+			assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'));
+		}finally{await dom.cleanup();}
+	});
+});
+
+describe("whiteboard optional local narration", () => {
+	it("does not speak automatically, uses local matching voice, pauses/resumes and cancels on page change", async () => {
+		const dom = await mountInDom({fetchImpl:async()=>Response.json({})});
+		const spoken: Array<{text:string;voice?:{localService:boolean}}> = [];
+		const calls:string[] = [];
+		const local = {localService:true,lang:"zh-CN"};
+		const remote = {localService:false,lang:"zh-CN"};
+		const synth = {
+			getVoices:()=>[remote,local],
+			addEventListener:()=>{}, removeEventListener:()=>{},
+			speak:(utterance:{text:string;voice?:{localService:boolean}})=>{spoken.push(utterance);calls.push("speak");},
+			pause:()=>calls.push("pause"), resume:()=>calls.push("resume"), cancel:()=>calls.push("cancel"),
+		};
+		class TestUtterance {
+			voice?: {localService:boolean};
+			lang?:string;
+			constructor(readonly text:string) {}
+		}
+		const descriptor = Object.getOwnPropertyDescriptor(globalThis,"SpeechSynthesisUtterance");
+		Object.defineProperty(globalThis,"SpeechSynthesisUtterance",{configurable:true,writable:true,value:TestUtterance});
+		Object.defineProperty(window,"speechSynthesis",{configurable:true,value:synth});
+		try {
+			const {WhiteboardNarration}=await import("../components/artifacts/whiteboard-narration.tsx");
+			await dom.render(<WhiteboardNarration key="a" block={{type:"quiz",question:"什么是导数？",options:["甲","乙"],answer:"B",explanation:"HIDDEN_SOLUTION"}} />);
+			assert.equal(spoken.length,0);
+			await click(findButton(dom.rootEl,/朗读/));
+			assert.equal(spoken.length,1); assert.equal(spoken[0]!.voice?.localService,true);
+			assert.doesNotMatch(spoken[0]!.text,/HIDDEN_SOLUTION/);
+			await click(findButton(dom.rootEl,/暂停/)); await click(findButton(dom.rootEl,/继续/));
+			await dom.render(<WhiteboardNarration key="b" block={{type:"explain",body:"新的板书"}} />);
+			assert.deepEqual(calls,["speak","pause","resume","cancel"]);
+			assert.equal(spoken.length,1);
+		} finally {
+			await dom.cleanup();
+			if (descriptor) Object.defineProperty(globalThis,"SpeechSynthesisUtterance",descriptor);
+			else Reflect.deleteProperty(globalThis,"SpeechSynthesisUtterance");
+		}
+	});
+});

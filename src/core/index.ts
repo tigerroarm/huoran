@@ -137,3 +137,5 @@ export * from "./llm-wiki.ts";
 export { validStudyDate } from "./study-stats.ts";
 // 离线报告/反馈契约仅向界面开放实际使用的类型与严格解析函数。
 export { parseCourseFeedback, parseCourseReport, type CourseFeedback, type CourseReport } from "./course-coaching.ts";
+
+export * from "./whiteboard-lesson.ts";
