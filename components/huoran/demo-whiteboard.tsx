@@ -51,7 +51,7 @@ const DisplacementFigure = memo(function DisplacementFigure({ step }: { step: nu
 	</svg>;
 });
 
-export function DemoWhiteboard({ publicMode = true, publicSite = false }: { publicMode?: boolean; publicSite?: boolean }) {
+export function DemoWhiteboard({ publicMode = true, publicSite = false, webHome = false }: { publicMode?: boolean; publicSite?: boolean; webHome?: boolean }) {
 	const [step, setStep] = useState(0);
 	const [drawing, setDrawing] = useState(false);
 	const [mark, setMark] = useState<BoardRegion | null>(null);
@@ -146,7 +146,7 @@ export function DemoWhiteboard({ publicMode = true, publicSite = false }: { publ
 	return <div data-testid="public-whiteboard" data-ready={ready} className={cn("mx-auto w-full max-w-6xl", publicMode ? "py-1" : "px-4 py-4 sm:px-6 sm:py-5 lg:px-8")}>
 		<header className="mb-4 flex items-start justify-between gap-3">
 			<div className="min-w-0">
-				<p className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-muted)]">微积分 · 运动学{publicSite && <><span aria-hidden="true">·</span><a href="/" data-web-home className="underline underline-offset-4">返回官网</a></>}</p>
+				<p className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-muted)]">微积分 · 运动学{(publicSite || webHome) && <><span aria-hidden="true">·</span><a href="/" data-web-home className="underline underline-offset-4">{publicSite ? "返回官网" : "回到学习首页"}</a></>}</p>
 				<h1 className="font-title text-2xl font-semibold leading-tight sm:text-3xl">由位移求瞬时速度</h1>
 				<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">圈选题图、公式，逐页推导。完成一道变式题，再用自己的话复述。</p>
 			</div>

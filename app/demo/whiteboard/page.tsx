@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { DemoWhiteboard } from "@/components/huoran/demo-whiteboard";
-import { isPublicDemo, isPublicSite } from "@/src/server";
+import { isBrowserWorkspace, isPublicDemo, isPublicSite } from "@/src/server";
 
 export const metadata: Metadata = {
 	title: "白板讲题：由位移求瞬时速度",
@@ -8,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function DemoWhiteboardPage() {
-	return <DemoWhiteboard publicMode={isPublicDemo()} publicSite={isPublicSite()} />;
+	return <DemoWhiteboard publicMode={isPublicDemo()} publicSite={isPublicSite()} webHome={isBrowserWorkspace()} />;
 }

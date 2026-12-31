@@ -43,6 +43,15 @@ describe("public whiteboard fixed lesson", () => {
 		assert.equal(RETELL_POINTS.length,3);
 		assert.match(RETELL_POINTS[1].feedback,/不能直接等于 0/);
 	});
+	it("only exposes the correct return destination for the host mode", () => {
+		const pure = parseHTML(renderToStaticMarkup(<DemoWhiteboard />)).document;
+		assert.equal(pure.querySelector('a[href="/"]'),null);
+		const official = parseHTML(renderToStaticMarkup(<DemoWhiteboard publicSite webHome />)).document;
+		assert.equal(official.querySelector('a[data-web-home][href="/"]')?.textContent,"返回官网");
+		const own = parseHTML(renderToStaticMarkup(<DemoWhiteboard webHome />)).document;
+		assert.equal(own.querySelector('a[data-web-home][href="/"]')?.textContent,"回到学习首页");
+	});
+
 	it("renders actual accessible KaTeX and an original SVG, without customer-data inputs or external links", () => {
 		const doc = parseHTML(renderToStaticMarkup(<DemoWhiteboard />)).document;
 		assert.ok(doc.querySelector('[data-testid="board-math"] .katex-mathml math'));

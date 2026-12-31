@@ -511,6 +511,18 @@ async function verifyPublicWhiteboard() {
 		await other.click();
 		await page.waitForFunction(()=>location.pathname==="/demo"&&document.body.innerText.includes("导数"));
 		publicCopyResults.push({route:"public-whiteboard",legacyCourseRetained:true});
+		const lab = await page.goto(origin+"/demo/lab",{waitUntil:"domcontentloaded",timeout:120_000});
+		assert.equal(lab?.status(),200,"legacy public lab");
+		await page.waitForFunction(()=>document.body.innerText.includes("欧姆定律"));
+		await page.goto(origin+"/demo/whiteboard",{waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+		const home = await page.waitForSelector(board+' a[data-web-home][href="/"]',{visible:true});
+		assert.ok(home);
+		assert.equal(await home.evaluate(el=>el.textContent),"返回官网");
+		await home.click();
+		await page.waitForFunction(()=>location.pathname==="/"&&document.querySelector(".huoran-landing h1")?.textContent?.includes("学懂一个知识点"));
+		assert.deepEqual(requests,[],"legacy and public whiteboard entry navigation must stay API-free");
+		publicCopyResults.push({route:"public-whiteboard",legacyLabRetained:true,navigatedTo:"public-landing"});
 	} finally { page.off("request", monitor); }
 }
 
@@ -642,6 +654,16 @@ async function verifyBrowserConnectCopy() {
 	await page.keyboard.press("Escape");
 	await page.waitForSelector(connectDialog, { hidden: true });
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	const ownBoardResponse = await page.goto(origin + "/demo/whiteboard", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(ownBoardResponse?.status(),200,"self-hosted whiteboard");
+	await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+	const ownBoardEntry = await page.waitForSelector('[data-testid="public-whiteboard"] a[data-web-home][href="/"]',{visible:true});
+	assert.ok(ownBoardEntry);
+	assert.equal(await ownBoardEntry.evaluate(el=>el.textContent),"回到学习首页");
+	await ownBoardEntry.click();
+	await page.waitForFunction(()=>location.pathname==="/" && document.querySelector("h1")?.textContent?.includes("今天想学点什么"));
+	publicCopyResults.push({route:"selfhost-whiteboard",navigatedTo:"/"});
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
 	assert.equal(downloadsResponse?.status(), 200, "self-hosted downloads");
 	const webLink = await page.waitForSelector('[data-web-home][href="/"]', { visible: true });
@@ -697,6 +719,13 @@ try {
 	if (!dev) {
 		await verifyLandingCopy();
 		await verifyBrowserConnectCopy();
+		await restartForCopy({ LH_PUBLIC_DEMO: "1" });
+		const pureBoardResponse = await page.goto(origin+"/demo/whiteboard",{waitUntil:"domcontentloaded",timeout:120_000});
+		assert.equal(pureBoardResponse?.status(),200,"standalone public whiteboard");
+		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+		assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length),0);
+		assert.ok(await page.$('[data-testid="public-whiteboard"] a[href="/demo"]'));
+		publicCopyResults.push({route:"standalone-public-whiteboard",noFalseRoot:true});
 	}
 	assert.deepEqual(pageErrors, []);
 	assert.deepEqual(blocked, [], "no model or credential writes");
