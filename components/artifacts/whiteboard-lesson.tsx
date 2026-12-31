@@ -5,6 +5,8 @@ import { ArrowLeftIcon, ArrowRightIcon, BookOpenIcon, CircleHelpIcon, Highlighte
 import { boardBlockLabel, boardRegion, regionsIntersect, whiteboardQuestionPrompt, whiteboardRetellPrompt, WHITEBOARD_INPUT_LIMIT, type BoardRegion, type StudyUiSpec } from "@/src/core";
 import { WhiteboardNarration } from "@/components/artifacts/whiteboard-narration";
 import { Button } from "@/components/ui/button";
+import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
+import { useLocalVoiceStatus } from "@/components/local-voice-client";
 import { cn } from "@/lib/utils";
 
 type Point = { x: number; y: number };
@@ -49,6 +51,14 @@ function textAtRegion(container: HTMLElement, region: BoardRegion): string {
 	return excerpts.join(" ").slice(0, 1200);
 }
 
+function BoardVoiceInput({ append, onActive, disabled }: { append: (text: string) => void; onActive: (active: boolean) => void; disabled: boolean }) {
+	const dictation = useDictation({ append, destination: "explicit", localOnly: true, disabled });
+	useEffect(() => { onActive(dictation.active); return () => onActive(false); }, [dictation.active, onActive]);
+	return <div className="flex flex-wrap items-center gap-2"><DictationBar dictation={dictation} disabled={disabled} />
+		{dictation.active && <Button type="button" size="sm" variant="ghost" onClick={dictation.cancel}>取消录音</Button>}
+	</div>;
+}
+
 export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, fullWidth, submit, recordQuizHint }: Props) {
 	const [mode, setMode] = useState<"article" | "board" | "retell">("article");
 	const [step, setStep] = useState(0);
@@ -63,6 +73,9 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 	const [retellStarted, setRetellStarted] = useState(false);
 	const [sending, setSending] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [voiceActive, setVoiceActive] = useState(false);
+	const { status: voiceStatus } = useLocalVoiceStatus();
+	const localMic = !!voiceStatus && voiceStatus.mode !== "cloud" && voiceStatus.packs[voiceStatus.mode].installed;
 	const inFlight = useRef(false);
 	const board = useRef<HTMLDivElement>(null);
 	const start = useRef<Point | null>(null);
@@ -194,7 +207,7 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 		setMark(range); setSelection({ blockIndex: current, excerpt, mark: range }); setNotice("");
 	}
 	async function send(prompt: string | null, kind: "question" | "retell") {
-		if (!prompt || !submit || inFlight.current) return;
+		if (!prompt || !submit || inFlight.current || voiceActive) return;
 		inFlight.current = true; setSending(true); setNotice("");
 		try {
 			const selectedBlock = selection ? spec.blocks[selection.blockIndex] : undefined;
@@ -289,7 +302,9 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 				{spec.blocks[selection.blockIndex]?.type === "quiz" && (spec.blocks[selection.blockIndex]?.options?.length ?? 0) >= 2 && <p className="text-xs text-[var(--semantic-stuck)]">发送前会登记求助；登记后本题不再计为独立作答，即使本次导师回答失败。</p>}
 				{selection.excerpt && <p className="max-h-24 overflow-auto break-words border-l-2 border-[var(--accent-primary)] pl-3 text-sm text-[var(--text-secondary)]">{selection.excerpt}</p>}
 				<textarea ref={questionInput} aria-label="板书疑问" className="min-h-20 w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" value={question} maxLength={WHITEBOARD_INPUT_LIMIT} onChange={event => setQuestion(event.target.value)} placeholder="哪里没懂？不填也可以让导师解释这处。" disabled={sending} />
-				<div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-[var(--text-muted)]">仅发送板书定位和你的问题，不上传屏幕截图。</p><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || sending} onClick={() => void send(whiteboardQuestionPrompt(spec, { ...selection, question }), "question")}>{sending ? "正在发送…" : "请导师讲一下"}</Button></div>
+				{localMic && <BoardVoiceInput key={`question-${selection.blockIndex}`} disabled={sending} onActive={setVoiceActive}
+					append={spoken => setQuestions(previous => ({ ...previous, [selection.blockIndex]: joinDictation(previous[selection.blockIndex] ?? "", spoken).slice(0, WHITEBOARD_INPUT_LIMIT) }))} />}
+				<div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-[var(--text-muted)]">仅发送板书定位和你的问题，不上传屏幕截图。</p><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || sending || voiceActive} onClick={() => void send(whiteboardQuestionPrompt(spec, { ...selection, question }), "question")}>{sending ? "正在发送…" : "请导师讲一下"}</Button></div>
 			</div>}
 			{mode === "board" && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-4 py-4 sm:px-6">
 				<div className="flex items-center gap-2">
@@ -303,7 +318,8 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 				<div className="space-y-2"><h4 className="text-xl font-semibold">不用照着答案，把原理讲给导师听。</h4><p className="text-sm leading-relaxed text-[var(--text-secondary)]">板书已经收起。用自己的话说清楚它为什么成立、有什么条件，以及换一个例子时会发生什么。</p></div>
 				{consultedBoard && <p className="text-xs text-[var(--semantic-stuck)]">已回看板书，这次按有帮助的练习处理。</p>}
 				<textarea ref={retellInput} aria-label="我的复述" className="min-h-36 w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-base outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" placeholder="假设导师没学过，你会怎么向他解释？" maxLength={WHITEBOARD_INPUT_LIMIT} value={retell} disabled={sending} onChange={event => setRetell(event.target.value)} />
-				<div className="flex flex-wrap items-center justify-between gap-3"><Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" disabled={sending} onClick={() => enterBoard()}><ArrowLeftIcon />回看板书</Button><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || !retell.trim() || sending} onClick={() => void send(whiteboardRetellPrompt(spec, retell, consultedBoard), "retell")}>{sending ? "正在发送…" : "请导师反馈"}</Button></div>
+				{localMic && <BoardVoiceInput key="retell" disabled={sending} onActive={setVoiceActive} append={spoken => setRetell(previous => joinDictation(previous, spoken).slice(0, WHITEBOARD_INPUT_LIMIT))} />}
+				<div className="flex flex-wrap items-center justify-between gap-3"><Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" disabled={sending} onClick={() => enterBoard()}><ArrowLeftIcon />回看板书</Button><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || !retell.trim() || sending || voiceActive} onClick={() => void send(whiteboardRetellPrompt(spec, retell, consultedBoard), "retell")}>{sending ? "正在发送…" : "请导师反馈"}</Button></div>
 				<p className="text-xs leading-relaxed text-[var(--text-muted)]">复述是一次学习练习。导师会指出误解和遗漏，再出一道迁移题；不会直接算作已掌握。</p>
 			</section>}
 			{notice && <p role="status" className="border-t border-[var(--border-hairline)] px-4 py-3 text-sm text-[var(--text-secondary)] sm:px-6">{notice}</p>}

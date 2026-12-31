@@ -45,6 +45,7 @@ import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
+import { LocalVoiceSetting } from "@/components/settings/local-voice-setting";
 import { DictationLanguageSetting } from "@/components/dictation-language";
 
 /** One pi-ai provider with plain API-key auth (the Platform seam —
@@ -632,6 +633,8 @@ export function KeysSection({
 					</div>
 				</details>
 			</SettingsGroup>
+
+			<LocalVoiceSetting />
 
 			{(["Dictation", "Search"] as const).map((group) => <SettingsGroup key={group} label={group === "Dictation" ? "语音输入" : "搜索"} testid={group === "Dictation" ? "group-dictation" : "group-search"}>
 				{group === "Dictation" && toolRows.filter((status) => status.id === "DEEPGRAM_API_KEY").map((status) => (
