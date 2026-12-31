@@ -28,6 +28,7 @@ import type { ArtifactPartProps, StudyUiBlock, StudyUiSpec } from "@/src/core";
 import { normalizeStudyUi } from "@/src/core";
 import { HostMarkdown } from "@/components/host-markdown";
 import { ChatActionsContext } from "@/components/chat";
+import { WhiteboardLesson } from "@/components/artifacts/whiteboard-lesson";
 import { ExplorerWidget } from "@/components/artifacts/explorer-widget";
 import {
 	MISTAKES_ENTRY_HREF,
@@ -36,6 +37,7 @@ import {
 	formatOptionLabel,
 	resolveOfflineOptionIndex,
 	resolveRealChatId,
+	submitQuizEvidence,
 	useQuizEvidenceController,
 } from "@/components/huoran/quiz-evidence";
 import { GuessCheckbox } from "@/components/huoran/guess-checkbox";
@@ -891,13 +893,26 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 	if (part.state !== "output-available") return null;
 	const chatId = resolveRealChatId(actions?.chatId, routerPathname ?? browserPathname);
 	const spec: StudyUiSpec = normalizeStudyUi(part.output, "图文讲解");
-	const hasSplit = spec.layout === "split";
 	return (
 		<article
 			data-testid="study-ui-card"
 			className="lh-study-ui mx-auto my-5 w-full max-w-[50rem] overflow-hidden rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
 		>
-			<header className="border-b border-[var(--border-hairline)] px-6 pb-5 pt-6 sm:px-8">
+			<WhiteboardLesson
+				key={`${chatId ?? "offline"}:${part.toolCallId}`}
+				spec={spec}
+				stateKey={chatId ? `${chatId}:${part.toolCallId}` : undefined}
+				submit={actions?.submitArtifactText}
+				recordQuizHint={async index => {
+					const target = buildChatQuizTarget(chatId, part.toolCallId, index);
+					if (!target) return false;
+					const outcome = await submitQuizEvidence({ ...target, choice: null, hintRequested: true });
+					// An ungraded response may mean a temporary source-read failure.
+					return outcome.status === "viewed";
+				}}
+				fullWidth={index => FULL_WIDTH_TYPES.has(spec.blocks[index]!.type) || spec.blocks[index]!.type === "callout"}
+				renderBlock={index => renderBlock(spec.blocks[index]!, index, { chatId, toolCallId: part.toolCallId })}
+				header={<header className="border-b border-[var(--border-hairline)] px-6 pb-5 pt-6 sm:px-8">
 				<div className="flex items-center gap-2 font-ui text-[12px] font-medium text-[var(--text-muted)] lh-tabular">
 					<span className="size-2 rounded-full bg-[var(--accent-primary)]" />
 					<span>图文讲解</span>
@@ -924,11 +939,8 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 						))}
 					</div>
 				)}
-			</header>
-			<div className={cn("grid gap-4 p-4 sm:p-6", hasSplit && "sm:grid-cols-2")}>
-				{spec.blocks.map((block, index) => renderBlock(block, index, { chatId, toolCallId: part.toolCallId }))}
-			</div>
-			{spec.actions && spec.actions.length > 0 && (
+			</header>}
+			footer={spec.actions && spec.actions.length > 0 && (
 				<footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-6 py-4 sm:px-8">
 					<span className="mr-1 text-[12px] font-medium text-[var(--text-muted)]">接着问</span>
 					{spec.actions.map((action, index) => (
@@ -941,6 +953,7 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 					))}
 				</footer>
 			)}
+			/>
 		</article>
 	);
 }

@@ -463,6 +463,40 @@ describe("resolveLearningQuiz 对话 study_ui 来源", () => {
 		assert.equal(fs.existsSync(learningFile()), true);
 	});
 
+	it("白板主动求助先登记 hint，后续答对不能写成独立证据，非法同时提交被拒绝", async () => {
+		const { learningQuizPost } = await import("../src/server/learning-http.ts");
+		const chatId = "chat_board_hint";
+		writeChatFile({ id: chatId, messages: chatMessages({details:{title:"测试白板提示", blocks:[{type:"quiz",question:"三层局部导数连乘是什么？",options:["加法","乘法"],answer:"B",explanation:"链式法则"}]}}) });
+		const target = {source:"chat",chatId,toolCallId:"call_study_ui_1",blockIndex:0};
+		const post = (extra:Record<string,unknown>) => learningQuizPost(new Request("http://localhost/api/huoran/learning/quiz",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...target,...extra})}));
+		assert.equal((await post({choice:1,hintRequested:true})).status,400);
+		const hint = await post({choice:null,hintRequested:true});
+		assert.equal(hint.status,200); assert.deepEqual(await hint.json(),{viewed:true});
+		const grade=await post({choice:1,reasoning:"刚获得导师提示"});
+		assert.equal(grade.status,200);
+		const result=await grade.json(); assert.equal(result.attempt.correct,true);assert.equal(result.attempt.assistance,"hint");
+	});
+	it("白板求助必须能读取真实题目；源恢复后重新登记才允许提示", async () => {
+		const { learningQuizPost } = await import("../src/server/learning-http.ts");
+		const { learningFile } = await import("../src/store/learning.ts");
+		const chatId = "chat_whiteboard_unreadable";
+		const target = {source:"chat",chatId,toolCallId:"call_study_ui_1",blockIndex:0};
+		const post = (extra:Record<string,unknown>) => learningQuizPost(new Request("http://localhost/api/huoran/learning/quiz",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...target,...extra})}));
+		const before = fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null;
+		fs.mkdirSync(CHAT_DIR, {recursive:true});
+		fs.writeFileSync(path.join(CHAT_DIR, chatId + ".json"), "{broken");
+		const rejected = await post({choice:null,hintRequested:true});
+		assert.equal(rejected.status,409);
+		assert.match((await rejected.json()).error,/无法确认/);
+		assert.deepEqual(fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null, before);
+		writeChatFile({id:chatId,messages:chatMessages({details:{blocks:[{type:"quiz",question:"什么是导数？",options:["甲","乙"],answer:"B"}]}})});
+		const hint = await post({choice:null,hintRequested:true});
+		assert.equal(hint.status,200);
+		assert.deepEqual(await hint.json(),{viewed:true});
+		const answer = await post({choice:1});
+		assert.equal(answer.status,200);
+		assert.equal((await answer.json()).attempt.assistance,"hint");
+	});
 	it("无选项的参考自查题可查看但不参与真实自动判分，学习档案不变", async () => {
 		const { learningQuizPost } = await import("../src/server/learning-http.ts");
 		const { learningFile } = await import("../src/store/learning.ts");

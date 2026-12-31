@@ -33,7 +33,7 @@ export type QuizEvidenceTarget = HandbookQuizTarget | ChatQuizTarget;
 
 export type QuizEvidenceRequest =
 	| (HandbookQuizTarget & { choice: number | null; reasoning?: string; guessed?: boolean })
-	| (ChatQuizTarget & { choice: number | null; reasoning?: string; guessed?: boolean });
+	| (ChatQuizTarget & { choice: number | null; reasoning?: string; guessed?: boolean; hintRequested?: true });
 
 export type QuizEvidenceOutcome =
 	| { status: "graded"; attempt: GradedAttempt }
@@ -202,7 +202,8 @@ export function isGradedAttempt(value: unknown): value is GradedAttempt {
 }
 
 /**
- * 提交选择题作答或“未选先看解析（choice: null）”到真实证据接口。
+ * 提交选择题作答或显式求助（choice: null）到真实证据接口。
+ * 白板请求导师提示额外带 hintRequested:true，由服务端登记提示。
  */
 export async function submitQuizEvidence(
 	payload: QuizEvidenceRequest,

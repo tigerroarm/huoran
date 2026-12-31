@@ -187,6 +187,13 @@ function trackHelp(store: LearningLedger, session: StoredSession, action: "hint"
 	store.saveSession({ ...session, started: now, assistance, viewed: true, viewedKind: assistance, viewedAt });
 }
 
+/** Explicit external tutor hint request: no canned hint is returned, but
+ * subsequent answers must not claim independent mastery. */
+export function recordRequestedHint(store: LearningLedger, session: StoredSession, question: StoredQuestion, now: number): void {
+	assertQuestionActive(question);
+	trackHelp(store, session, "hint", now);
+}
+
 export function getHelp(store: LearningLedger, session: StoredSession, question: StoredQuestion, action: "hint" | "solution", now: number): LearningResult {
 	assertQuestionActive(question);
 	if (action === "hint" && !question.hint) throw new LearningError("本题暂时没有提示。");

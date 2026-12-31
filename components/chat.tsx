@@ -183,6 +183,8 @@ export const ChatActionsContext = createContext<{
 	syncFromServer: () => Promise<void>;
 	/** Send a user message into the session (demo error-fix loop, W6). */
 	sendText: (text: string) => void;
+	/** Artifact drafts are explicit, text-only submissions, not the composer’s pending attachments. */
+	submitArtifactText?: (text: string, beforeSend?: () => Promise<boolean>) => Promise<boolean>;
 	/** Opens the model setup dialog (BYOK, 2026-09-22): refused job cards
 	 *  deep-link into the same SetupDialog the send interception uses. */
 	openSetup: () => void;
@@ -932,8 +934,9 @@ export function Chat({
 	const prepareText = (
 		supplied?: string,
 		openingAccepted?: () => void,
-		beforePost?: (captured: string) => boolean,
+		beforePost?: (captured: string) => boolean | Promise<boolean>,
 		suppliedImages?: readonly { type: "image"; data: string; mimeType: string }[],
+		artifactOwnsDraft = false,
 	) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
@@ -947,10 +950,13 @@ export function Chat({
 		}, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("请输入内容或添加图片。你写的内容已保留。");
-			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
-			draftRef.current = captured;
-			draftImagesRef.current = prepared.content.images.map((image) => ({ ...image }));
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) { applyText(""); setImages([]); } openingAccepted?.(); attempt.accepted(); };
+			if (beforePost && !await beforePost(captured)) { attempt.cancel(); return false; }
+			attempt.check();
+			// A whiteboard keeps its own scoped draft on refusal; do not
+			// duplicate the prompt into an unrelated composer or clear its images.
+			draftRef.current = artifactOwnsDraft ? null : captured;
+			draftImagesRef.current = artifactOwnsDraft ? [] : prepared.content.images.map((image) => ({ ...image }));
+			const accepted = () => { if (!artifactOwnsDraft && composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) { applyText(""); setImages([]); } openingAccepted?.(); attempt.accepted(); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
 			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
@@ -1838,6 +1844,7 @@ export function Chat({
 				chatId,
 				syncFromServer,
 				sendText: (t: string) => { void prepareText(t); },
+				submitArtifactText: (t: string, beforeSend?: () => Promise<boolean>) => prepareText(t, undefined, beforeSend ? () => beforeSend() : undefined, [], true),
 				openSetup: () => setSetupOpen(true),
 			}}
 		>
