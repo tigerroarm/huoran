@@ -139,3 +139,5 @@ export { validStudyDate } from "./study-stats.ts";
 export { parseCourseFeedback, parseCourseReport, type CourseFeedback, type CourseReport } from "./course-coaching.ts";
 
 export * from "./whiteboard-lesson.ts";
+
+export * from "./local-voice.ts";

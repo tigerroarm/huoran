@@ -1035,7 +1035,7 @@ export function MemoryBoard({
 				<div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
 					<div>
 						<h2 className="font-title text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-							学习记忆
+							记忆列表
 						</h2>
 						<p className="mt-1.5 text-[13.5px] text-[var(--text-secondary)]">
 							{filteredEntries.length > 0 ? (

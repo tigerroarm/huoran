@@ -238,7 +238,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						</li>
 					</ol>
 					<p className="lh-tabular mt-5 border-t border-[var(--border-hairline)] pt-4 font-mono text-[12px] text-[var(--text-muted)]">
-						{handbooks.length > 0 ? `当前共有 ${handbooks.length} 本讲义` : "还没有讲义，从上方输入主题开始"}
+						{handbooks.length > 0 ? `当前共有 ${handbooks.length} 本讲义` : "暂无讲义"}
 					</p>
 				</aside>
 			</section>

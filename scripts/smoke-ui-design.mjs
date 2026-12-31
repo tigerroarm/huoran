@@ -29,7 +29,7 @@ await new Promise(resolve => listen.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
 const env = { ...process.env, HOME: home, NODE_ENV: dev ? "development" : "production", LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, "auth.json"), LH_IGNORE_ENV_KEYS: "1", NEXT_TELEMETRY_DISABLED: "1" };
 let server, browser, page, logs = "";
-const results = [], copyResults = [], pageErrors = [], blocked = [], external = [];
+const results = [], copyResults = [], publicCopyResults = [], pageErrors = [], blocked = [], external = [];
 const grid = '[data-testid="setup-provider-grid"]';
 const dialog = '[data-testid="setup-dialog"]';
 const cta = '[data-testid="setup-cta-keys"]';
@@ -164,14 +164,134 @@ async function verifyStudyCopy(mode) {
 			document.documentElement.classList.contains(theme), {}, title, copy, mode);
 		for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [860, 800]]) {
 			await page.setViewport({ width, height, deviceScaleFactor: 1 });
-			await settle();
-			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, route + " must fit " + width);
+			await settleStudyPage();
+			const geometry = await page.evaluate(() => {
+				const heading = document.querySelector("h1");
+				const rect = heading.getBoundingClientRect();
+				const hit = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
+				return {
+					horizontalOverflow: document.documentElement.scrollWidth > innerWidth + 1,
+					headingFits: rect.left >= 0 && rect.right <= innerWidth + 1 && rect.top >= 0 && rect.bottom <= innerHeight,
+					headingUncovered: Boolean(hit && heading.contains(hit)),
+				};
+			});
+			assert.deepEqual(geometry, { horizontalOverflow: false, headingFits: true, headingUncovered: true }, route + " must fit without covering its heading at " + width);
 			await page.screenshot({ path: path.join(out, `${mode}-${width}-copy-${route.slice(1)}.png`) });
-			copyResults.push({ mode, width, height, route, copyVisible: true });
+			copyResults.push({ mode, width, height, route, copyVisible: true, ...geometry });
 		}
 	}
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+}
+
+// A resize across 864px starts the sidebar transition after React observes
+// the new width. Two animation frames alone are not enough for a screenshot.
+async function settleStudyPage() {
+	await settle();
+	await page.evaluate(async () => {
+		const running = document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity);
+		await Promise.race([
+			Promise.allSettled(running.map(a => a.finished)),
+			new Promise(resolve => setTimeout(resolve, 1500)),
+		]);
+	});
+	await settle();
+}
+
+// Subsequent modes reuse the exact production build, while all writable data
+// remains in the same test home. The original private-workspace gates run first.
+async function restartForCopy(extraEnv) {
+	if (server?.exitCode === null) {
+		const exited = once(server, "exit");
+		server.kill("SIGTERM");
+		const timeout = setTimeout(() => server.kill("SIGKILL"), 5000);
+		await exited;
+		clearTimeout(timeout);
+	}
+	logs = "";
+	server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+		cwd: root, env: { ...env, VERCEL: "", VERCEL_ENV: "", LH_WEB_WORKSPACE: "", LH_PUBLIC_DEMO: "", ...extraEnv },
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	server.stdout.on("data", d => logs += d);
+	server.stderr.on("data", d => logs += d);
+	const deadline = Date.now() + 120_000;
+	for (;;) {
+		if (server.exitCode !== null) throw new Error("Server exited: " + logs.slice(-3000));
+		try { if ((await fetch(origin + "/")).ok) return; } catch {}
+		if (Date.now() > deadline) throw new Error("Server unavailable: " + logs.slice(-3000));
+		await new Promise(resolve => setTimeout(resolve, 500));
+	}
+}
+
+async function verifyLandingCopy() {
+	await restartForCopy({ VERCEL: "1" });
+	await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+	const response = await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(response?.status(), 200, "public root");
+	await page.waitForFunction(() => {
+		const h = document.querySelector(".huoran-landing h1");
+		return h?.innerText.includes("学懂一个知识点") && h.innerText.includes("再独立做一道题");
+	});
+	for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [860, 800]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		await page.evaluate(() => window.scrollTo(0, 0));
+		await settleStudyPage();
+		assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+		const heroFits = await page.$eval(".huoran-landing h1", h => {
+			const r = h.getBoundingClientRect();
+			return r.left >= 0 && r.right <= innerWidth + 1;
+		});
+		assert.equal(heroFits, true, "landing hero must fit at " + width);
+		await page.screenshot({ path: path.join(out, "copy-landing-" + width + ".png") });
+		publicCopyResults.push({ route: "public-root", width, height, heroFits: true });
+	}
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	await page.$eval("#why", node => node.scrollIntoView({ block: "start" }));
+	await settleStudyPage();
+	assert.equal(await page.$("#why .rung").then(rows => rows.length), 4);
+	await page.screenshot({ path: path.join(out, "copy-landing-mastery.png") });
+	await page.click("#replay");
+	await page.waitForFunction(() => document.querySelector("#opts")?.closest(".msg")?.classList.contains("pending") === false);
+	await page.click("#opts .opt[data-hint]");
+	await page.waitForFunction(() => document.querySelector("#feedback")?.classList.contains("show"));
+	await page.click("#opts .opt[data-correct]");
+	await page.waitForFunction(() => document.querySelector("#recNote")?.textContent === "提示后答对，还不算学会" &&
+		document.querySelector("#recordMsg")?.classList.contains("show"));
+	await page.screenshot({ path: path.join(out, "copy-landing-quiz.png") });
+	publicCopyResults.push({ route: "public-root", demo: "wrong-then-correct", distinctHintRecord: true });
+}
+
+async function verifyBrowserConnectCopy() {
+	await restartForCopy({ LH_WEB_WORKSPACE: "1" });
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	const response = await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(response?.status(), 200, "lightweight workspace root");
+	const label = "连接自己的模型";
+	await page.waitForFunction(text => [...document.querySelectorAll("button")].some(button => button.innerText.trim() === text && !button.disabled), {}, label);
+	const connect = await page.$eval("button", (buttons, text) => buttons.findIndex(button => button.innerText.trim() === text), label);
+	assert.notEqual(connect, -1);
+	const button = (await page.$("button"))[connect];
+	await button.click();
+	await page.waitForSelector("dialog[open][aria-labelledby='connect-title']", { visible: true });
+	const connectDialog = "dialog[open][aria-labelledby='connect-title']";
+	await page.waitForFunction(selector => {
+		const dialog = document.querySelector(selector);
+		return dialog?.innerText.includes("稍后连接") && dialog?.innerText.includes("打开免密钥示范课");
+	}, {}, connectDialog);
+	for (const [width, height] of [[1440, 900], [860, 800]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		await settleStudyPage();
+		const fits = await page.$eval(connectDialog, d => {
+			const r = d.getBoundingClientRect();
+			return r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1;
+		});
+		assert.equal(fits, true, "connect dialog fits at " + width);
+		await page.screenshot({ path: path.join(out, "copy-web-connect-" + width + ".png") });
+		publicCopyResults.push({ route: "browser-connect", width, height, fits, noKeyEntered: true });
+	}
+	await page.keyboard.press("Escape");
+	await page.waitForSelector(connectDialog, { hidden: true });
 }
 
 try {
@@ -215,15 +335,19 @@ try {
 	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
 	await page.screenshot({ path: path.join(out, "dark-860-setup.png") });
 	await closeSetup();
+	if (!dev) {
+		await verifyLandingCopy();
+		await verifyBrowserConnectCopy();
+	}
 	assert.deepEqual(pageErrors, []);
 	assert.deepEqual(blocked, [], "no model or credential writes");
 	assert.deepEqual(external, [], "no external resource calls");
-	console.log(JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, narrowDesktop: "pass", out }, null, 2));
+	console.log(JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, publicCopyResults, narrowDesktop: "pass", out }, null, 2));
 } catch (error) {
 	if (page) await page.screenshot({ path: path.join(out, "failure.png") }).catch(() => {});
 	throw error;
 } finally {
-	fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, pageErrors, blocked, external }, null, 2));
+	fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, publicCopyResults, pageErrors, blocked, external }, null, 2));
 	await browser?.close();
 	if (server?.exitCode === null) {
 		const exited = once(server, "exit");

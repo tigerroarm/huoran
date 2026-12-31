@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import Link from "next/link";
 import {
 	AlertCircleIcon,
@@ -18,6 +18,7 @@ import {
 	TrendingUpIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { StudySelectionMarker } from "@/components/ui/study-motion";
 import { cn } from "@/lib/utils";
 import {
 	isLearningReviewDue,
@@ -82,6 +83,7 @@ export function CourseTopicList({
 	onJumpToTopic: (topic: LearningTopic) => void;
 }) {
 	const [filter, setFilter] = useState<TopicFilter>("all");
+	const filterLayoutId = useId();
 
 	const allTopicsById = useMemo(
 		() => new Map(allTopics.map((topic) => [topic.id, topic])),
@@ -165,7 +167,7 @@ export function CourseTopicList({
 					<div
 						role="group"
 						aria-label="筛选知识点状态"
-						className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
+						className="isolate inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
 					>
 						{(
 							[
@@ -183,14 +185,15 @@ export function CourseTopicList({
 									title={tab.key === "attention" ? "包含待订正错题或已到期复习的知识点" : undefined}
 									onClick={() => setFilter(tab.key)}
 									className={cn(
-										"inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-8",
+										"relative inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8",
 										active
-											? "bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+											? "text-[var(--text-primary)]"
 											: "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
 									)}
 								>
-									<span>{tab.label}</span>
-									<span className="lh-tabular font-mono text-[var(--text-muted)]">{tab.count}</span>
+									{active && <StudySelectionMarker layoutId={filterLayoutId} className="shadow-[var(--shadow-card)]" />}
+									<span className="relative z-10">{tab.label}</span>
+									<span className="relative z-10 lh-tabular font-mono text-[var(--text-muted)]">{tab.count}</span>
 								</button>
 							);
 						})}

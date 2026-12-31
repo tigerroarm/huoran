@@ -89,3 +89,6 @@ npm run dev
 本项目基于 [LearnHarness](https://github.com/amosblomqvist/learnharness) 改造，协议是 [AGPL-3.0-only](LICENSE)。项目保留了上游的插件体系、学习数据格式和部分贡献者成果。
 
 能力设计参考了 [DeepTutor](https://github.com/HKUDS/DeepTutor)，没有使用它的代码或 Python 运行时。图标来自 [Lucide](https://lucide.dev)，公式渲染使用 [KaTeX](https://katex.org)。
+
+
+[离线语音安装与隐私说明](docs/local-voice.md)
