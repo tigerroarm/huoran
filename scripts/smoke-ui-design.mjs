@@ -224,6 +224,42 @@ async function restartForCopy(extraEnv) {
 	}
 }
 
+// CSS.getPlatformFontsForNode reports actual glyphs rendered by a leaf.
+// KaTeX's .katex-html wrapper has no direct text and can return an empty array.
+async function verifyMathGlyphFonts(selector) {
+	const count = await page.$eval(selector, block => {
+		const leaves = [...block.querySelectorAll(".katex-html span.mathnormal")].filter(span =>
+			span.childElementCount === 0 && /[A-Za-z]/.test(span.textContent || "") &&
+			span.getBoundingClientRect().width > 0 && span.getBoundingClientRect().height > 0);
+		for (const leaf of leaves.slice(0, 12)) leaf.setAttribute("data-math-font-probe", "true");
+		return Math.min(leaves.length, 12);
+	});
+	assert.ok(count > 0, selector + ": visible math glyphs are present");
+	const cdp = await page.createCDPSession();
+	const families = new Set();
+	try {
+		await cdp.send("DOM.enable");
+		await cdp.send("CSS.enable");
+		const { root: document } = await cdp.send("DOM.getDocument");
+		const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: document.nodeId, selector: selector + " [data-math-font-probe]" });
+		assert.equal(nodeIds.length, count);
+		for (const nodeId of nodeIds) {
+			const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+			const actual = fonts.filter(font => font.glyphCount > 0);
+			if (!actual.length) continue;
+			assert.ok(actual.some(font => /KaTeX/i.test(font.familyName) && font.isCustomFont), selector + ": " + JSON.stringify(actual));
+			for (const font of actual) families.add(font.familyName);
+		}
+		assert.ok(families.size > 0, selector + ": actual KaTeX webfont glyphs were inspected");
+		return [...families];
+	} finally {
+		await cdp.detach();
+		await page.$eval(selector, block => {
+			for (const node of block.querySelectorAll("[data-math-font-probe]")) node.removeAttribute("data-math-font-probe");
+		});
+	}
+}
+
 async function verifyAcademicMath() {
 	const blocks = ["scaled-attention", "variance", "attention-head", "multi-head"];
 	await page.waitForFunction(() => document.querySelector(".lesson-card")?.closest(".msg")?.classList.contains("pending") === false);
@@ -263,14 +299,15 @@ async function verifyAcademicMath() {
 		assert.equal(math.errors, 0);
 		assert.ok(math.inlineMath > 10);
 		assert.equal(math.pageFits, true);
+		const mathFonts = [];
 		for (const id of blocks) {
 			const selector = '[data-math-block="' + id + '"]';
 			await page.$eval(selector, node => node.scrollIntoView({ block: "center", behavior: "instant" }));
 			await settleStudyPage();
-			await verifyGlyphFonts([[selector + " .katex-html", /KaTeX/i, true]]);
+			mathFonts.push({ id, families: await verifyMathGlyphFonts(selector) });
 			await page.screenshot({ path: path.join(out, "copy-landing-math-" + id + "-" + width + ".png") });
 		}
-		publicCopyResults.push({ route: "public-math", width, height, ...math, mathFont: true });
+		publicCopyResults.push({ route: "public-math", width, height, ...math, mathFont: true, mathFonts });
 	}
 }
 
