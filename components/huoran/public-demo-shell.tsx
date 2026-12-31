@@ -64,6 +64,7 @@ export function PublicDemoShell({
 	const isDownloadsPage = normalizedPath === PUBLIC_DEMO_DOWNLOADS_PATH;
 	// 仅公开 /demo/lab 短课页将顶部告知统一为免密钥不存档说明，避免与短课内部重复，原 /demo 与下载页保持不变。
 	const isLabPage = normalizedPath === "/demo/lab";
+	const isBoardPage = normalizedPath === "/demo/whiteboard";
 
 	// React 子组件已恢复并消费各自意图；外壳挂载时卸载首屏预加载监听并清空状态。
 	useIsomorphicLayoutEffect(() => {
@@ -339,7 +340,9 @@ export function PublicDemoShell({
 				<div className="mx-auto flex w-full max-w-6xl items-center gap-2 px-3 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)] sm:px-6 lg:px-8">
 					<ShieldCheckIcon className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
 					<p className="min-w-0 flex-1 text-pretty">
-						{isLabPage ? (
+						{isBoardPage ? (
+							<>固定例题 · 本页不调用模型、不保存练习记录</>
+						) : isLabPage ? (
 							<>
 								<span className="font-medium text-[var(--text-primary)]">免密钥体验</span>
 								{" · 本页练习不存档，不计入个人掌握"}
@@ -406,7 +409,7 @@ export function PublicDemoShell({
 					) : <p>豁然 Huoran</p>}
 					<div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-1">
 						{/* 离线副本控制放在既有页脚，避免增加顶部密度；下载页不展示。 */}
-						{!isDownloadsPage && <PublicDemoOfflineControl />}
+						{!isDownloadsPage && !isBoardPage && <PublicDemoOfflineControl />}
 						<div className="flex flex-wrap items-center gap-x-4">
 							<a
 								href={PUBLIC_DEMO_DESKTOP_RELEASE_URL}

@@ -57,10 +57,12 @@ describe("public landing copy", () => {
 		assert.equal(document.querySelectorAll('a[href="/"]').length, 0);
 		assert.equal(document.querySelectorAll('a[href="/demo"]').length, 1);
 		assert.equal(document.querySelector(".hero-note a")?.getAttribute("href"), "/demo");
-		assert.equal(document.querySelector(".hero-note a")?.textContent, "课程示例");
+		assert.equal(document.querySelector(".hero-note a")?.textContent, "其他课程示例");
 		const guide = "https://github.com/tigerroarm/huoran/blob/HEAD/docs/deploy.md";
 		assert.ok(document.querySelector('header .hero-cta a[href="/demo/downloads"]'));
-		assert.ok(document.querySelector('header .hero-cta a[href="' + guide + '"]'));
+		assert.ok(document.querySelector('header .hero-note a[href="' + guide + '"]'));
+		assert.equal(document.querySelectorAll('a[href="/demo/whiteboard"]').length, 1);
+		assert.ok(document.querySelector('header .hero-cta a.btn-primary[href="/demo/whiteboard"]')?.textContent?.includes("体验白板讲题"));
 		assert.ok(document.querySelector('footer a[href="' + guide + '"]'));
 		assert.ok(document.querySelector('#download .dl-note a[href="' + guide + '"]'));
 		assert.equal(document.querySelectorAll("#lessons, .free-grid, .free-card, .final").length, 0);

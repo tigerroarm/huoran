@@ -23,6 +23,7 @@ import {
 	type PublicDemoOfflineApi,
 } from "../components/huoran/public-demo-offline-control.tsx";
 import { PublicDemoShell } from "../components/huoran/public-demo-shell.tsx";
+import { PUBLIC_DEMO_OFFLINE_PAGES } from "../components/huoran/public-demo-offline.ts";
 import { publicDemoThemeBoot } from "../components/huoran/public-demo-boot.tsx";
 import type { PublicDemoThemeBoots } from "../components/huoran/public-demo-contract.ts";
 import { GET as getPublicDemoManifest } from "../app/demo/manifest.webmanifest/route.ts";
@@ -567,7 +568,7 @@ describe("PublicDemoOfflineControl 状态机与无障碍交互", () => {
 });
 
 describe("公开示范课外壳的离线入口与断网真实导航", () => {
-	it("离线控制只挂在公开外壳页脚且下载页隐藏；品牌返回 /demo 使用普通锚点无 Next 预取", () => {
+	it("离线控制只挂在公开外壳页脚且下载、新白板页隐藏；品牌返回 /demo 使用普通锚点无 Next 预取", () => {
 		const shell = read("components/huoran/public-demo-shell.tsx");
 		const layout = read("app/layout.tsx");
 		assert.doesNotMatch(shell, /from\s+["']next\/link["']/, "公开外壳不得再使用 Next Link 触发预取或 RSC 导航");
@@ -578,7 +579,7 @@ describe("公开示范课外壳的离线入口与断网真实导航", () => {
 		assert.ok(footerStart > 0 && footerEnd > footerStart);
 		const footer = shell.slice(footerStart, footerEnd);
 		assert.match(footer, /<PublicDemoOfflineControl\b/);
-		assert.match(footer, /\{!isDownloadsPage\s*&&\s*<PublicDemoOfflineControl\s*\/>\}/, "下载页不显示离线控制");
+		assert.match(footer, /\{!isDownloadsPage\s*&&\s*!isBoardPage\s*&&\s*<PublicDemoOfflineControl\s*\/>\}/, "下载及尚未加入缓存的新白板页不显示离线控制");
 		assert.equal(layout.includes("PublicDemoOfflineControl"), false, "私人/公开根布局不直接挂载离线控制，仅公开外壳内嵌");
 	});
 
@@ -697,18 +698,27 @@ describe("公开示范课外壳的离线入口与断网真实导航", () => {
 		}
 	});
 
-	it("下载页路径不挂载离线控制（源码条件与路径常量保持同一判定）", () => {
+	it("下载与新白板路径不挂载离线控制，旧三课白名单保持完整", () => {
 		const shell = read("components/huoran/public-demo-shell.tsx");
 		assert.match(shell, /const isDownloadsPage = normalizedPath === PUBLIC_DEMO_DOWNLOADS_PATH/);
-		assert.match(shell, /\{!isDownloadsPage\s*&&\s*<PublicDemoOfflineControl\s*\/>\}/);
-		const downloadsHtml = renderToStaticMarkup(
-			<PathnameContext.Provider value="/demo/downloads">
-				<PublicDemoShell themeBoots={THEME_BOOTS}>
-					<div>下载正文</div>
-				</PublicDemoShell>
-			</PathnameContext.Provider>,
-		);
-		assert.equal(downloadsHtml.includes("public-demo-offline-control"), false);
+		assert.match(shell, /\{!isDownloadsPage\s*&&\s*!isBoardPage\s*&&\s*<PublicDemoOfflineControl\s*\/>\}/);
+		assert.match(shell, /const isBoardPage = normalizedPath === "\/demo\/whiteboard"/);
+		for (const route of ["/demo/downloads","/demo/whiteboard"]) {
+			const html = renderToStaticMarkup(
+				<PathnameContext.Provider value={route}>
+					<PublicDemoShell themeBoots={THEME_BOOTS}>
+						<div>公开正文</div>
+					</PublicDemoShell>
+				</PathnameContext.Provider>,
+			);
+			assert.equal(html.includes("public-demo-offline-control"), false, route);
+		}
+		// Old lesson paths and accepted queries remain unchanged; the new
+		// interactive board and downloads are not promised for offline caching.
+		assert.deepEqual(PUBLIC_DEMO_OFFLINE_PAGES, [
+			"/demo", "/demo?step=predict", "/demo?step=explore", "/demo?step=practice", "/demo?step=summary",
+			"/demo/lab", "/demo/lab?lesson=ohms-law", "/demo/lab?lesson=binary-search",
+		]);
 	});
 });
 

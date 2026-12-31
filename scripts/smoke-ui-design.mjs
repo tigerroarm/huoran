@@ -326,6 +326,209 @@ async function verifyAcademicMath() {
 	}
 }
 
+
+async function verifyPublicWhiteboard() {
+	const requests = [];
+	const monitor = request => {
+		if (request.url().includes("/api/")) requests.push(request.method() + " " + new URL(request.url()).pathname);
+	};
+	page.on("request", monitor);
+	try {
+		await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+		const entry = await page.waitForSelector('header .hero-cta a[href="/demo/whiteboard"]', { visible: true });
+		assert.ok(entry);
+		await entry.click();
+		await page.waitForFunction(() => location.pathname === "/demo/whiteboard" && document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		const board = '[data-testid="public-whiteboard"]';
+		assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null,"new online-only whiteboard does not offer an offline cache");
+		const mark = '[data-testid="board-mark"]';
+		const surface = '[data-testid="demo-board-surface"]';
+		const math = '[data-testid="board-math"]';
+		const btn = id => '[data-testid="' + id + '"]';
+		const click = async id => {
+			await page.click(btn(id));
+			await settleStudyPage();
+		};
+		const noOverflow = async () => {
+			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+			assert.equal(await page.$eval(board, el => el.scrollWidth <= el.clientWidth + 1), true);
+		};
+		const verifyMath = async () => {
+			assert.equal(await page.$eval(math, el => Boolean(el.querySelector(".katex-mathml math") && el.querySelector(".katex-html") && !el.querySelector(".katex-error"))), true);
+			assert.ok((await verifyMathGlyphFonts(math)).some(font => /KaTeX/i.test(font)));
+		};
+		async function draw(target, small = false, touch = false) {
+			await page.click(mark);
+			let selector = target === "empty" ? surface : '[data-board-target="' + target + '"]';
+			await page.$eval(selector, el => el.scrollIntoView({block:"center",behavior:"instant"}));
+			await settleStudyPage();
+			const box = await (await page.$(selector)).boundingBox();
+			assert.ok(box);
+			let x1, y1, x2, y2;
+			if (target === "empty") {
+				x1 = box.x + 4; y1 = box.y + 4; x2 = x1 + (small ? 2 : 14); y2 = y1 + (small ? 2 : 14);
+			} else {
+				x1 = box.x + box.width * .2; y1 = box.y + box.height * .15;
+				x2 = box.x + box.width * .8; y2 = box.y + box.height * .85;
+			}
+			if (touch) {
+				const client = await page.createCDPSession();
+				try {
+					await client.send("Input.dispatchTouchEvent", { type:"touchStart", touchPoints:[{x:x1,y:y1}] });
+					await client.send("Input.dispatchTouchEvent", { type:"touchMove", touchPoints:[{x:x2,y:y2}] });
+					await client.send("Input.dispatchTouchEvent", { type:"touchEnd", touchPoints:[] });
+				} finally { await client.detach(); }
+			} else {
+				await page.mouse.move(x1,y1); await page.mouse.down();
+				await page.mouse.move(x2,y2,{steps:5}); await page.mouse.up();
+			}
+			await settleStudyPage();
+		}
+		for (const theme of ["light","dark"]) {
+			await page.click('[data-public-demo-theme="'+theme+'"]');
+			await page.waitForFunction(m=>document.documentElement.classList.contains(m),{},theme);
+			await settleStudyPage();
+			for (const [width,height] of [[1280,800],[1440,900],[1920,1080],[860,800],[390,844]]) {
+				await page.setViewport({width,height,deviceScaleFactor:1});
+				await page.evaluate(()=>window.scrollTo(0,0));
+				await settleStudyPage();
+				await noOverflow(); await verifyMath();
+				const visual = await page.evaluate(() => {
+					const glyphs = document.querySelector('[data-testid="board-math"] .katex-html')?.getBoundingClientRect();
+					const labels = [...document.querySelectorAll("[data-board-axis]")].map(el=>el.getBoundingClientRect());
+					const ticks = [...document.querySelectorAll("[data-board-tick]")].map(el=>el.getBoundingClientRect());
+					const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+					return {
+						visibleMath: Boolean(glyphs && glyphs.height>0 && glyphs.top>=0 && glyphs.bottom<=innerHeight+1),
+						axisLabelsSeparate: labels.length===2 && ticks.length===9 && labels.every(a=>ticks.every(b=>!overlaps(a,b))),
+						singleHomeEntry: document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length===1,
+					};
+				});
+				assert.equal(visual.visibleMath,true,"main formula must be visible on the initial viewport at "+width);
+				assert.equal(visual.axisLabelsSeparate,true,"axis labels overlap tick glyphs at "+width);
+				assert.equal(visual.singleHomeEntry,true,"public whiteboard has one truthful return link");
+				await page.screenshot({path:path.join(out,"public-whiteboard-board-"+(theme==="dark"?"dark-":"")+width+".png")});
+				publicCopyResults.push({route:"public-whiteboard",theme,width,mathml:true,mathFont:true,pageFits:true,...visual});
+			}
+		}
+		await page.click('[data-public-demo-theme="light"]');
+		await page.waitForFunction(()=>document.documentElement.classList.contains("light"));
+		await settleStudyPage();
+		await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
+		await page.click(mark);
+		await page.keyboard.press("Escape");
+		assert.equal(await page.$eval(mark,el=>el.getAttribute("aria-pressed")),"false");
+		await draw("empty", true);
+		assert.match(await page.$eval(btn("board-notice"),el=>el.textContent), /拖出一个圆圈/);
+		await draw("empty");
+		assert.match(await page.$eval(btn("board-notice"),el=>el.textContent), /未圈到题图或公式/);
+		await draw("formula");
+		assert.equal(await page.$eval(btn("board-feedback"),el=>el.dataset.target),"formula");
+		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/位移函数/);
+		await page.screenshot({path:path.join(out,"public-whiteboard-circle-formula.png")});
+		await click("board-step-1");
+		await verifyMath();
+		await draw("figure");
+		assert.equal(await page.$eval(btn("board-feedback"),el=>el.dataset.target),"figure");
+		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/割线斜率/);
+		const annotation = await page.evaluate(() => {
+			const circle = document.querySelector('[data-testid="board-circle"]');
+			const curve = document.querySelector('[data-testid="board-curve"]');
+			return circle && curve && {circle: getComputedStyle(circle).stroke, curve: getComputedStyle(curve).stroke, dash: getComputedStyle(circle).strokeDasharray};
+		});
+		assert.ok(annotation && annotation.circle !== annotation.curve && annotation.dash !== "none", "annotation must be visibly distinct from the graph");
+		publicCopyResults.push({route:"public-whiteboard",annotationDistinct:true});
+		await page.screenshot({path:path.join(out,"public-whiteboard-circle-figure.png")});
+		await click("board-step-2");
+		await verifyMath();
+		await page.focus(btn("board-ask-formula"));
+		await page.keyboard.press("Enter");
+		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/先约去/);
+		await page.screenshot({path:path.join(out,"public-whiteboard-derivation.png")});
+		// Mobile pointer events: draw on the actual figure using touch, no synthetic click substitution.
+		await page.setViewport({width:390,height:844,deviceScaleFactor:1,hasTouch:true});
+		// Puppeteer reloads when a device-emulation property changes. Re-enter
+		// the exact lesson step in the new document before testing touch.
+		await page.reload({waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		assert.equal(await page.$eval(btn("board-step-0"),el=>el.getAttribute("aria-current")),"step");
+		assert.equal(await page.$(btn("board-feedback")),null);
+		await click("board-step-1");
+		await click("board-step-2");
+		assert.equal(await page.$eval(btn("board-step-2"),el=>el.getAttribute("aria-current")),"step");
+		await draw("figure",false,true);
+		assert.equal(await page.$eval(btn("board-feedback"),el=>el.dataset.target),"figure");
+		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/切线斜率/);
+		await noOverflow();
+		await page.$eval(btn("board-feedback"),el=>el.scrollIntoView({block:"center"}));
+		await page.screenshot({path:path.join(out,"public-whiteboard-touch-feedback-390.png")});
+		publicCopyResults.push({route:"public-whiteboard",selection:"mouse+touch+keyboard",emptyAndTinyRejected:true,correctPageContext:true});
+		await page.setViewport({width:1440,height:900,deviceScaleFactor:1,hasTouch:false});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		await click("board-stage-practice");
+		assert.equal(await page.$eval(btn("board-submit"),el=>el.disabled),true);
+		await click("board-option-2"); await click("board-submit");
+		assert.match(await page.$eval(btn("board-quiz-feedback"),el=>el.textContent),/再想一步/);
+		assert.equal(await page.$eval(btn("board-option-4"),el=>el.disabled),true);
+		await click("board-retry"); await click("board-hint");
+		await click("board-hint"); await click("board-option-4"); await click("board-submit");
+		assert.match(await page.$eval(btn("board-quiz-feedback"),el=>el.textContent),/参考提示或前次尝试后答对/);
+		await page.screenshot({path:path.join(out,"public-whiteboard-practice-assisted.png")});
+		await click("board-stage-retell");
+		assert.equal(await page.$eval(btn("board-retell-check"),el=>el.disabled),true);
+		await page.type(btn("board-retell"),"位移差除以时间差。");
+		await click("board-retell-difference"); await click("board-retell-check");
+		assert.match(await page.$eval(btn("board-retell-result"),el=>el.textContent),/分母不能直接等于 0/);
+		assert.match(await page.$eval(btn("board-retell-result"),el=>el.textContent),/切线的斜率/);
+		await page.screenshot({path:path.join(out,"public-whiteboard-retell.png")});
+		await click("board-retell-limit"); await click("board-retell-slope"); await click("board-retell-check");
+		assert.match(await page.$eval(btn("board-retell-result"),el=>el.textContent),/已勾选全部三个要点/);
+		await click("board-restart"); await click("board-stage-practice");
+		await click("board-option-4"); await click("board-submit");
+		assert.match(await page.$eval(btn("board-quiz-feedback"),el=>el.textContent),/独立答对/);
+		await click("board-stage-retell");
+		assert.equal(await page.$eval(btn("board-retell"),el=>el.value),"");
+		await page.setViewport({width:390,height:844,deviceScaleFactor:1});
+		await settleStudyPage(); await noOverflow();
+		assert.equal(await page.$eval(board,el=>[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length>0).every(b=>b.getBoundingClientRect().height>=44)),true,"retell actions provide 44px mobile touch targets");
+		await page.screenshot({path:path.join(out,"public-whiteboard-retell-390.png")});
+		await page.type(btn("board-retell"),"临时复述，不保存。");
+		await page.reload({waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		assert.equal(await page.$eval(btn("board-step-0"),el=>el.getAttribute("aria-current")),"step");
+		await click("board-stage-retell");
+		assert.equal(await page.$eval(btn("board-retell"),el=>el.value),"");
+		await click("board-stage-practice");
+		assert.equal(await page.$eval(btn("board-submit"),el=>el.disabled),true);
+		assert.equal(await page.$(btn("board-quiz-feedback")),null);
+		await click("board-option-2"); await click("board-submit");
+		assert.equal(await page.$eval(board,el=>[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length>0).every(b=>b.getBoundingClientRect().height>=44)),true,"practice actions provide 44px mobile touch targets");
+		await page.screenshot({path:path.join(out,"public-whiteboard-practice-390.png")});
+		publicCopyResults.push({route:"public-whiteboard",mobileTouchTargets:true});
+		assert.deepEqual(requests, [], "public whiteboard must not contact a model or any private API");
+		publicCopyResults.push({route:"public-whiteboard",practice:"wrong-hint-retry-independent",retell:"targeted-self-check",restart:true,reloadClearsDemo:true,apiRequests:requests.length});
+		const other = await page.waitForSelector(board + ' a[href="/demo"]',{visible:true});
+		assert.ok(other);
+		await other.click();
+		await page.waitForFunction(()=>location.pathname==="/demo"&&document.body.innerText.includes("导数"));
+		assert.ok(await page.waitForSelector('[data-testid="public-demo-offline-control"]',{visible:true}),"legacy /demo still has its offline control");
+		publicCopyResults.push({route:"public-whiteboard",legacyCourseRetained:true});
+		const lab = await page.goto(origin+"/demo/lab",{waitUntil:"domcontentloaded",timeout:120_000});
+		assert.equal(lab?.status(),200,"legacy public lab");
+		await page.waitForFunction(()=>document.body.innerText.includes("欧姆定律"));
+		assert.ok(await page.waitForSelector('[data-testid="public-demo-offline-control"]',{visible:true}),"legacy /demo/lab still has its offline control");
+		await page.goto(origin+"/demo/whiteboard",{waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+		const home = await page.waitForSelector(board+' a[data-web-home][href="/"]',{visible:true});
+		assert.ok(home);
+		assert.equal(await home.evaluate(el=>el.textContent),"返回官网");
+		await home.click();
+		await page.waitForFunction(()=>location.pathname==="/"&&document.querySelector(".huoran-landing h1")?.textContent?.includes("学懂一个知识点"));
+		assert.deepEqual(requests,[],"legacy and public whiteboard entry navigation must stay API-free");
+		publicCopyResults.push({route:"public-whiteboard",legacyLabRetained:true,legacyOfflineControlsRetained:true,navigatedTo:"public-landing"});
+	} finally { page.off("request", monitor); }
+}
+
 async function verifyLandingCopy() {
 	await restartForCopy({ VERCEL: "1" });
 	await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -400,6 +603,7 @@ async function verifyLandingCopy() {
 	await example.click();
 	await page.waitForFunction(() => location.pathname === "/demo" && document.body.innerText.includes("导数"));
 	publicCopyResults.push({ route: "landing-example", navigatedTo: "/demo" });
+	await verifyPublicWhiteboard();
 	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
 	const downloadEntry = await page.waitForSelector('header .hero-cta a[href="/demo/downloads"]', { visible: true });
 	assert.ok(downloadEntry);
@@ -408,6 +612,7 @@ async function verifyLandingCopy() {
 		downloadEntry.click(),
 	]);
 	assert.equal(downloadsResponse?.status(), 200, "public downloads");
+	assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null,"downloads do not offer offline lesson controls");
 	const demoCta = await page.waitForFunction(() =>
 		document.querySelector('[data-web-home][href="/demo"]') ||
 		document.querySelector('[data-testid="downloads-continue-demo"][href="/demo"]') || false);
@@ -452,6 +657,16 @@ async function verifyBrowserConnectCopy() {
 	}
 	await page.keyboard.press("Escape");
 	await page.waitForSelector(connectDialog, { hidden: true });
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	const ownBoardResponse = await page.goto(origin + "/demo/whiteboard", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(ownBoardResponse?.status(),200,"self-hosted whiteboard");
+	await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+	const ownBoardEntry = await page.waitForSelector('[data-testid="public-whiteboard"] a[data-web-home][href="/"]',{visible:true});
+	assert.ok(ownBoardEntry);
+	assert.equal(await ownBoardEntry.evaluate(el=>el.textContent),"回到学习首页");
+	await ownBoardEntry.click();
+	await page.waitForFunction(()=>location.pathname==="/" && document.querySelector("h1")?.textContent?.includes("今天想学点什么"));
+	publicCopyResults.push({route:"selfhost-whiteboard",navigatedTo:"/"});
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
 	assert.equal(downloadsResponse?.status(), 200, "self-hosted downloads");
@@ -508,6 +723,14 @@ try {
 	if (!dev) {
 		await verifyLandingCopy();
 		await verifyBrowserConnectCopy();
+		await restartForCopy({ LH_PUBLIC_DEMO: "1" });
+		const pureBoardResponse = await page.goto(origin+"/demo/whiteboard",{waitUntil:"domcontentloaded",timeout:120_000});
+		assert.equal(pureBoardResponse?.status(),200,"standalone public whiteboard");
+		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
+		assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length),0);
+		assert.ok(await page.$('[data-testid="public-whiteboard"] a[href="/demo"]'));
+		assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null);
+		publicCopyResults.push({route:"standalone-public-whiteboard",noFalseRoot:true});
 	}
 	assert.deepEqual(pageErrors, []);
 	assert.deepEqual(blocked, [], "no model or credential writes");
