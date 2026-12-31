@@ -29,7 +29,7 @@ await new Promise(resolve => listen.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
 const env = { ...process.env, HOME: home, NODE_ENV: dev ? "development" : "production", LH_DATA_DIR: data, LH_AUTH_FILE: path.join(home, "auth.json"), LH_IGNORE_ENV_KEYS: "1", NEXT_TELEMETRY_DISABLED: "1" };
 let server, browser, page, logs = "";
-const results = [], pageErrors = [], blocked = [], external = [];
+const results = [], copyResults = [], pageErrors = [], blocked = [], external = [];
 const grid = '[data-testid="setup-provider-grid"]';
 const dialog = '[data-testid="setup-dialog"]';
 const cta = '[data-testid="setup-cta-keys"]';
@@ -146,6 +146,34 @@ async function verifyGrid(mode, width, height) {
 	results.push({ mode, width, height, providerRows: rows.length, rowHeight: rows[0].h, rowWidth: rows[0].w });
 }
 
+// The copy pass affects real task pages, not only the home composer. Reuse
+// this isolated production server; verify the new context/empty-state guidance
+// and capture each responsive desktop layout without making any model request.
+async function verifyStudyCopy(mode) {
+	const routes = [
+		{ route: "/handbooks", title: "生成学习讲义", copy: "在上方输入主题，生成第一本讲义。" },
+		{ route: "/memory", title: "学习记忆", copy: "可以手动添加卡点，也可以回工作台提问" },
+		{ route: "/materials", title: "学习资料", copy: "按目录、页码或行号查看原文" },
+	];
+	for (const { route, title, copy } of routes) {
+		const response = await page.goto(origin + route, { waitUntil: "domcontentloaded", timeout: 120_000 });
+		assert.equal(response?.status(), 200, route);
+		await page.waitForFunction((heading, content, theme) =>
+			document.querySelector("h1")?.textContent?.trim() === heading &&
+			document.body.innerText.includes(content) &&
+			document.documentElement.classList.contains(theme), {}, title, copy, mode);
+		for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [860, 800]]) {
+			await page.setViewport({ width, height, deviceScaleFactor: 1 });
+			await settle();
+			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, route + " must fit " + width);
+			await page.screenshot({ path: path.join(out, `${mode}-${width}-copy-${route.slice(1)}.png`) });
+			copyResults.push({ mode, width, height, route, copyVisible: true });
+		}
+	}
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+}
+
 try {
 	if (!dev && !fs.existsSync(path.join(root, ".next", "BUILD_ID"))) throw new Error("Run npm run build first.");
 	server = spawn(process.execPath, ["node_modules/next/dist/bin/next", dev ? "dev" : "start", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -178,6 +206,7 @@ try {
 			await settle();
 			await verifyGrid(mode, width, height);
 		}
+		await verifyStudyCopy(mode);
 	}
 	// Desktop resize safety, not a second mobile-first layout project.
 	await page.setViewport({ width: 860, height: 800, deviceScaleFactor: 1 });
@@ -189,12 +218,12 @@ try {
 	assert.deepEqual(pageErrors, []);
 	assert.deepEqual(blocked, [], "no model or credential writes");
 	assert.deepEqual(external, [], "no external resource calls");
-	console.log(JSON.stringify({ mode: dev ? "development" : "production", results, narrowDesktop: "pass", out }, null, 2));
+	console.log(JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, narrowDesktop: "pass", out }, null, 2));
 } catch (error) {
 	if (page) await page.screenshot({ path: path.join(out, "failure.png") }).catch(() => {});
 	throw error;
 } finally {
-	fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ mode: dev ? "development" : "production", results, pageErrors, blocked, external }, null, 2));
+	fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ mode: dev ? "development" : "production", results, copyResults, pageErrors, blocked, external }, null, 2));
 	await browser?.close();
 	if (server?.exitCode === null) {
 		const exited = once(server, "exit");
