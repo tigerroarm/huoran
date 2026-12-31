@@ -13,6 +13,7 @@ type Point = { x: number; y: number };
 type Selection = { blockIndex: number; excerpt?: string; mark?: BoardRegion };
 type Props = {
 	stateKey?: string;
+	initialMode?: "article" | "board";
 	spec: StudyUiSpec;
 	header: ReactNode;
 	footer: ReactNode;
@@ -59,8 +60,8 @@ function BoardVoiceInput({ append, onActive, disabled }: { append: (text: string
 	</div>;
 }
 
-export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, fullWidth, submit, recordQuizHint }: Props) {
-	const [mode, setMode] = useState<"article" | "board" | "retell">("article");
+export function WhiteboardLesson({ stateKey, initialMode = "article", spec, header, footer, renderBlock, fullWidth, submit, recordQuizHint }: Props) {
+	const [mode, setMode] = useState<"article" | "board" | "retell">(initialMode);
 	const [step, setStep] = useState(0);
 	const [drawing, setDrawing] = useState(false);
 	const [mark, setMark] = useState<BoardRegion | null>(null);
@@ -84,6 +85,7 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 	const questionInput = useRef<HTMLTextAreaElement>(null);
 	const questionPanel = useRef<HTMLDivElement>(null);
 	const retellInput = useRef<HTMLTextAreaElement>(null);
+	const previousMode = useRef(initialMode as "article" | "board" | "retell");
 
 	const count = spec.blocks.length;
 	const current = Math.min(step, Math.max(0, count - 1));
@@ -126,7 +128,7 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 		if (!stateKey || !storageReady) return;
 		try {
 			const key = "lh.whiteboard." + stateKey;
-			if (mode === "article" && current === 0 && !retellStarted && !retell && !Object.values(questions).some(Boolean)) {
+			if (mode === initialMode && current === 0 && !retellStarted && !retell && !Object.values(questions).some(Boolean)) {
 				sessionStorage.removeItem(key);
 				return;
 			}
@@ -134,7 +136,7 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 				...(selection ? { selection: { blockIndex: selection.blockIndex, excerpt: selection.excerpt } } : {}),
 			}));
 		} catch { /* quota or private window */ }
-	}, [stateKey, storageReady, count, mode, current, retell, retellStarted, consultedBoard, questions, selection]);
+	}, [stateKey, storageReady, count, mode, initialMode, current, retell, retellStarted, consultedBoard, questions, selection]);
 
 	function resetSelection() {
 		setDrawing(false); setMark(null); setSelection(null); setSelectedText("");
@@ -153,6 +155,8 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 		resetSelection(); setStep(next); setNotice("");
 	}
 	useEffect(() => {
+		if (previousMode.current === mode) return;
+		previousMode.current = mode;
 		if (mode === "retell") retellInput.current?.focus();
 		else if (mode === "board") markButton.current?.focus({ preventScroll: true });
 	}, [mode]);

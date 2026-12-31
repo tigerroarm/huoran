@@ -41,3 +41,18 @@ describe("LiveToolCard (the working-state grammar)", () => {
 		assert.match(html, /<pre[^>]*>…<\/pre>/);
 	});
 });
+
+it("streaming study_ui renders safe math and not raw model quiz data", () => {
+	const html = renderToStaticMarkup(<LiveToolCard part={part("study_ui", {
+		blocks: [
+			{type:"formula", formula:"q^T k", note:"先求点积"},
+			{type:"quiz", question:"检查题", answer:"SECRET_ANS"},
+			{type:"explain", body:"SECRET_UNFINISHED"},
+		],
+		actions:[{label:"SECRET_ACTION"}],
+	}) as never} />);
+	assert.match(html, /data-testid="live-whiteboard"/);
+	assert.match(html, /data-testid="live-whiteboard-step"/);
+	assert.match(html, /<math/);
+	assert.doesNotMatch(html, /SECRET_ANS|SECRET_UNFINISHED|SECRET_ACTION|输入（生成中）/);
+});

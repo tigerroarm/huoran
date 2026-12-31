@@ -890,6 +890,9 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 			setBrowserPathname(window.location?.pathname ?? null);
 		}
 	}, [routerPathname]);
+	if (part.state === "output-error" && actions?.whiteboard) {
+		return <div role="status" data-testid="whiteboard-output-error" className="mx-auto my-3 w-full max-w-2xl rounded-lg border border-[var(--border-hairline)] p-3 text-sm text-[var(--text-secondary)]">这次板书未能生成。已收到的文字讲解仍可阅读，可以继续提问。</div>;
+	}
 	if (part.state !== "output-available") return null;
 	const chatId = resolveRealChatId(actions?.chatId, routerPathname ?? browserPathname);
 	const spec: StudyUiSpec = normalizeStudyUi(part.output, "图文讲解");
@@ -901,6 +904,7 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 			<WhiteboardLesson
 				key={`${chatId ?? "offline"}:${part.toolCallId}`}
 				spec={spec}
+				initialMode={actions?.whiteboard ? "board" : "article"}
 				stateKey={chatId ? `${chatId}:${part.toolCallId}` : undefined}
 				submit={actions?.submitArtifactText}
 				recordQuizHint={async index => {

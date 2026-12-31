@@ -1797,15 +1797,15 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("defaults to 问答 with three compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
+	it("defaults to 问答 with four compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
 		await withMountedHome(
 			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
 			async ({ document }) => {
 				const group = document.querySelector('[role="radiogroup"][aria-label="学习方式"]');
 				assert.ok(group);
 				const options = [...group.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
-				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "系统课", "刷题"]);
-				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false"]);
+				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "白板讲题", "系统课", "刷题"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false", "false"]);
 				assert.ok(
 					options.every((el) => el.className.includes("min-h-11") && el.className.includes("whitespace-nowrap")),
 					"mode options keep 44px targets and unwrapped labels",
@@ -1828,13 +1828,19 @@ describe("HuoranHome three-state UI", () => {
 				await act(async () => {
 					options[1]!.click();
 				});
-				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false", "false"]);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始白板讲题");
+				assert.ok(document.querySelector('[data-testid="home-whiteboard-camera"]'));
+				assert.equal(document.querySelector('[data-testid="question-camera"]'), null, "camera never opens on mode selection");
+				await act(async () => { options[2]!.click(); });
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "false", "true", "false"]);
 				assert.equal(input.value, draft);
 				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始学习");
 				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.course.includes(text)));
 
 				await act(async () => {
-					options[2]!.click();
+					options[3]!.click();
 				});
 				assert.equal(input.value, draft);
 				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始刷题");
@@ -1848,9 +1854,10 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("posts the exact creation body for 问答, 系统课 and 刷题 submissions", async () => {
+	it("posts the exact creation body for 问答, 白板讲题, 系统课 and 刷题 submissions", async () => {
 		const cases = [
 			{ label: "问答", pool: STARTER_SUGGESTIONS.teach },
+			{ label: "白板讲题", pool: STARTER_SUGGESTIONS.teach },
 			{ label: "系统课", pool: STARTER_SUGGESTIONS.course },
 			{ label: "刷题", pool: STARTER_SUGGESTIONS.practice },
 		] as const;
@@ -1883,6 +1890,8 @@ describe("HuoranHome three-state UI", () => {
 					const expected =
 						item.label === "问答"
 							? { title, direct: true }
+							: item.label === "白板讲题"
+							? { title, direct: true, whiteboard: true }
 							: item.label === "系统课"
 								? { title }
 								: { title, kind: "practice" };
@@ -1891,6 +1900,109 @@ describe("HuoranHome three-state UI", () => {
 				},
 			);
 		}
+	});
+
+	it("whiteboard keeps a picture and question when strong is text-only even if a visual slot is configured", async () => {
+		const catalog = readyCatalog();
+		catalog.models[0]!.input = ["text"];
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog, initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, chatCreationBodies }) => {
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				assert.ok(mode);
+				await act(async () => { mode.click(); });
+				assert.equal(mode.getAttribute("aria-checked"), "true");
+				const hint = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { hint.click(); });
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				await dropHomeFiles(window, document, [new File([new Uint8Array([137,80,78,71])], "题图.png", { type: "image/png" })]);
+				await flush();
+				assert.match(document.querySelector('[data-testid="home-whiteboard-image-source"]')?.textContent ?? "", /主力模型不支持读图/);
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.deepEqual(chatCreationBodies, []);
+				assert.ok(document.querySelector('[data-testid="setup-dialog"]'));
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 1);
+			},
+		);
+	});
+
+	it("whiteboard blocks both button and Enter while an image is being read, then hands it off intact", async () => {
+		const catalog = readyCatalog();
+		catalog.models[0]!.input = ["text", "image"];
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog, initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, chatCreationBodies }) => {
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				await act(async () => { mode.click(); });
+				const hint = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { hint.click(); });
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				const bytes = new Uint8Array([137,80,78,71]);
+				const file = new File([bytes], "慢速题图.png", { type: "image/png" });
+				let release!: (bytes: ArrayBuffer) => void;
+				Object.defineProperty(file, "arrayBuffer", { value: () => new Promise<ArrayBuffer>(resolve => { release = resolve; }) });
+				await dropHomeFiles(window, document, [file]);
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				assert.equal(submit.disabled, true);
+				await act(async () => {
+					submit.click();
+					// Linkedom lacks legacy attachEvent; React selects its input-event polyfill in this test DOM.
+					Object.assign(input, { attachEvent() {}, detachEvent() {} });
+					input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+					input.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter", keyCode: 13 }));
+				});
+				assert.deepEqual(chatCreationBodies, []);
+				await act(async () => { release(bytes.buffer); });
+				await flush();
+				assert.equal(submit.disabled, false);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 1);
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.deepEqual(chatCreationBodies, [{ title: draft, direct: true, whiteboard: true }]);
+				const stored = JSON.parse(globalThis.sessionStorage.getItem("lh.openingImages.chat_home_1") ?? "[]");
+				assert.equal(stored.length, 1);
+				assert.equal(stored[0].data, Buffer.from(bytes).toString("base64"));
+			},
+		);
+	});
+
+	it("whiteboard requests camera permission only on click and stops a stream resolved after closing", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document, flush, chatCreationBodies }) => {
+				let resolveStream!: (stream: unknown) => void;
+				let stopCount = 0;
+				const calls: MediaStreamConstraints[] = [];
+				Object.assign(globalThis.navigator, { mediaDevices: {
+					getUserMedia(options: MediaStreamConstraints) {
+						calls.push(options);
+						return new Promise(resolve => { resolveStream = resolve; });
+					},
+				} });
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				await act(async () => { mode.click(); });
+				assert.equal(calls.length, 0);
+				const open = document.querySelector('[data-testid="home-whiteboard-camera"]') as HTMLButtonElement;
+				await act(async () => { open.click(); });
+				assert.equal(calls.length, 1);
+				assert.equal(calls[0]?.audio, false);
+				assert.deepEqual(calls[0]?.video, { facingMode: { ideal: "environment" } });
+				const close = document.querySelector('[aria-label="关闭相机"]') as HTMLButtonElement;
+				await act(async () => { close.click(); });
+				assert.equal(document.querySelector('[data-testid="question-camera"]'), null);
+				await act(async () => { resolveStream({ getTracks: () => [{ stop: () => { stopCount++; } }] }); });
+				await flush();
+				assert.equal(stopCount, 1);
+				assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+				assert.deepEqual(chatCreationBodies, []);
+			},
+		);
 	});
 
 	it("offline creation failure keeps the draft, explains reconnect/delivery, and manual retry still works", async () => {

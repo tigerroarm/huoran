@@ -104,6 +104,15 @@ jobs:
           else
             echo "No voice engine changes; current offline voice unit gates still run."
           fi
+      - name: Huoran multimodal whiteboard student journey
+        if: matrix.platform == 'linux-x64'
+        run: |
+          if git diff --name-only HEAD^1 HEAD | grep -Eq '^(components/huoran/(home|question-camera)|components/(chat|setup-cta|start-session)\.tsx?|components/artifacts/(live-tool-card|study-ui-card|whiteboard-lesson)|src/(agent/teacher-agent|core/whiteboard-lesson|server/chat-handler)|app/(chat/|api/chats/)|scripts/smoke-whiteboard-multimodal)'; then
+            if [ ! -f "${{ runner.temp }}/huoran-voice/microphone.wav" ]; then
+              node --import tsx scripts/prepare-local-voice-smoke.mjs "${{ runner.temp }}/huoran-voice"
+            fi
+            node scripts/smoke-whiteboard-multimodal.mjs --cache "${{ runner.temp }}/huoran-voice/models" --wav "${{ runner.temp }}/huoran-voice/microphone.wav" --out "${{ runner.temp }}/huoran-ui-design/multimodal"
+          fi
       - name: Huoran study motion and confirmed review progress
         if: matrix.platform == 'linux-x64'
         run: node scripts/smoke-study-motion.mjs --out "${{ runner.temp }}/huoran-ui-design/study-motion"

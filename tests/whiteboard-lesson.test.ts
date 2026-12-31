@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { boardNarrationText, boardBlockLabel, boardRegion, regionsIntersect, whiteboardQuestionPrompt, whiteboardRetellPrompt, WHITEBOARD_INPUT_LIMIT } from "../src/core/whiteboard-lesson.ts";
+import { boardNarrationText, streamedBoardSteps, boardBlockLabel, boardRegion, regionsIntersect, whiteboardQuestionPrompt, whiteboardRetellPrompt, whiteboardTranscriptText, WHITEBOARD_INPUT_LIMIT } from "../src/core/whiteboard-lesson.ts";
 import { normalizeStudyUi } from "../src/core/study-ui.ts";
 
 const spec = normalizeStudyUi({
@@ -51,6 +51,18 @@ describe("whiteboard prompt and geometry", () => {
 		assert.ok(!prompt.includes("乙".repeat(WHITEBOARD_INPUT_LIMIT+1)));
 		assert.equal(boardBlockLabel(spec.blocks[1]!,1),"公式 2");
 	});
+	it("projects only exact generated whiteboard wrappers to the learner's original message", () => {
+		const question = "为什么相乘？\n第二行是我的公式。";
+		const prompt = whiteboardQuestionPrompt(spec,{blockIndex:0,excerpt:"局部导数",question})!;
+		assert.deepEqual(whiteboardTranscriptText(prompt), {label:"板书追问 · 第 1 页 · 链式法则",body:question});
+		assert.match(prompt, /"excerpt":"局部导数"/); // persisted/provider context is unmodified
+		const retell = "这是我的解释。\n局部导数依次传递。";
+		assert.deepEqual(whiteboardTranscriptText(whiteboardRetellPrompt(spec,retell,true)!), {label:"我的复述 · 已回看板书",body:retell});
+		assert.deepEqual(whiteboardTranscriptText(whiteboardRetellPrompt(spec,retell,false)!), {label:"我的复述",body:retell});
+		for (const ordinary of [question,"我在复述这节课。",prompt.replace('"module":1','"module":"1"'),prompt+"多一句",prompt.replace("板书定位信息","我的笔记"),prompt.replace('"type":"explain"','"type":"explain","unrecognized":"ordinary input"')]) {
+			assert.equal(whiteboardTranscriptText(ordinary), null, "ordinary/malformed input must remain verbatim");
+		}
+	});
 	it("reads only safe visible material aloud", () => {
 		assert.match(boardNarrationText(spec.blocks[0]!), /局部导数/);
 		assert.doesNotMatch(boardNarrationText(spec.blocks[2]!), /SECRET_QUIZ_ANSWER/);
@@ -65,5 +77,25 @@ describe("whiteboard prompt and geometry", () => {
 		assert.match(independent,/一道新的迁移问题，不提供答案/);
 		assert.doesNotMatch(independent,/SECRET_QUIZ_ANSWER|SECRET_FLASHCARD_BACK/);
 		assert.match(whiteboardRetellPrompt(spec,"我的解释",true)!,/回看过板书，因此这次不是独立复述/);
+	});
+});
+
+describe("streamed board proof", () => {
+	it("only displays a completed explanatory prefix, never partial or assessment payloads", () => {
+		assert.deepEqual(streamedBoardSteps({ blocks: [{type:"explain", body:"PARTIAL"}] }), []);
+		const steps = streamedBoardSteps({blocks: [
+			{type:"explain", title:"题面", body:"求导"},
+			{type:"formula", formula:"f'(x)=2x", note:"局部导数"},
+			{type:"quiz", question:"测验", answer:"HIDDEN", explanation:"HIDDEN"},
+			{type:"explain",body:"AFTER_ASSESSMENT"},
+			{type:"explain",body:"PARTIAL"}
+		]});
+		assert.equal(steps.length, 2);
+		assert.match(JSON.stringify(steps), /求导/);
+		assert.match(JSON.stringify(steps), /2x/);
+		assert.doesNotMatch(JSON.stringify(steps), /HIDDEN|AFTER_ASSESSMENT|PARTIAL|answer/);
+		assert.deepEqual(streamedBoardSteps({blocks:[{type:"explain",body:"HIDDEN", answer:"bad"},{type:"explain",body:"unfinished"}]}), []);
+		assert.deepEqual(streamedBoardSteps({blocks:"garbled"}), []);
+		assert.deepEqual(streamedBoardSteps({blocks:[{type:{toString:null},body:"UNSAFE"},{type:"explain",body:"unfinished"}]}), []);
 	});
 });
