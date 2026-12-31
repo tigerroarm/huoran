@@ -243,13 +243,22 @@ async function verifyLandingCopy() {
 			return r.left >= 0 && r.right <= innerWidth + 1;
 		});
 		assert.equal(heroFits, true, "landing hero must fit at " + width);
+		const navbarSingleLine = await page.$eval(".huoran-landing nav", nav => {
+			return [...nav.querySelectorAll(".brand .zh, .nav-links a")].filter(el => el.getClientRects().length > 0 && getComputedStyle(el).display !== "none").every(el => {
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size === 1;
+			});
+		});
+		assert.equal(navbarSingleLine, true, "public brand and visible nav labels must not wrap at " + width);
 		await page.screenshot({ path: path.join(out, "copy-landing-" + width + ".png") });
-		publicCopyResults.push({ route: "public-root", width, height, heroFits: true });
+		publicCopyResults.push({ route: "public-root", width, height, heroFits: true, navbarSingleLine });
 	}
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.$eval("#why", node => node.scrollIntoView({ block: "start" }));
 	await settleStudyPage();
 	assert.equal(await page.evaluate(() => document.querySelectorAll("#why .rung").length), 4);
+	await verifyGlyphFonts([[ "#why .rung .step", /Noto Sans (?:SC|CJK SC)/, false ]]);
 	await page.screenshot({ path: path.join(out, "copy-landing-mastery.png") });
 	await page.click("#replay");
 	await page.waitForFunction(() => document.querySelector("#opts")?.closest(".msg")?.classList.contains("pending") === false);
@@ -260,6 +269,20 @@ async function verifyLandingCopy() {
 		document.querySelector("#recordMsg")?.classList.contains("show"));
 	await page.screenshot({ path: path.join(out, "copy-landing-quiz.png") });
 	publicCopyResults.push({ route: "public-root", demo: "wrong-then-correct", distinctHintRecord: true });
+
+	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(downloadsResponse?.status(), 200, "public downloads");
+	const demoCta = await page.waitForFunction(() =>
+		document.querySelector('[data-web-home][href="/demo"]') ||
+		document.querySelector('[data-testid="downloads-continue-demo"][href="/demo"]') || false);
+	const demoAnchor = demoCta.asElement();
+	assert.ok(demoAnchor, "public downloads link must point to the actual demo");
+	await settleStudyPage();
+	await page.screenshot({ path: path.join(out, "copy-public-downloads-1440.png") });
+	await demoAnchor.click();
+	await demoCta.dispose();
+	await page.waitForFunction(() => location.pathname === "/demo" && document.body.innerText.includes("导数"));
+	publicCopyResults.push({ route: "public-downloads", navigatedTo: "/demo" });
 }
 
 async function verifyBrowserConnectCopy() {
@@ -293,6 +316,16 @@ async function verifyBrowserConnectCopy() {
 	}
 	await page.keyboard.press("Escape");
 	await page.waitForSelector(connectDialog, { hidden: true });
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(downloadsResponse?.status(), 200, "self-hosted downloads");
+	const webLink = await page.waitForSelector('[data-web-home][href="/"]', { visible: true });
+	assert.ok(webLink, "self-hosted downloads must still return to the real workspace");
+	await settleStudyPage();
+	await page.screenshot({ path: path.join(out, "copy-selfhost-downloads-1440.png") });
+	await webLink.click();
+	await page.waitForFunction(() => location.pathname === "/" && document.querySelector("h1")?.textContent?.includes("今天想学点什么"));
+	publicCopyResults.push({ route: "selfhost-downloads", navigatedTo: "/" });
 }
 
 try {

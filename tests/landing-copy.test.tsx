@@ -24,6 +24,14 @@ describe("public landing copy", () => {
 		assert.equal(options[2]?.getAttribute("data-correct"), "1");
 		assert.equal(options.filter(option => option.hasAttribute("data-hint")).length, 3);
 	});
+	it("sends public visitors to the demo or the self-hosting guide instead of looping to the landing page", () => {
+		assert.equal(document.querySelectorAll('a[href="/"]').length, 0);
+		assert.equal(document.querySelector(".hero-note a")?.getAttribute("href"), "/demo");
+		const guide = "https://github.com/tigerroarm/huoran/blob/HEAD/docs/deploy.md";
+		assert.equal(document.querySelector("#free .free-card:not(.hot) a.btn")?.getAttribute("href"), guide);
+		assert.ok(document.querySelector(`footer a[href="${guide}"]`));
+		assert.ok(document.querySelector(`#download .dl-note a[href="${guide}"]`));
+	});
 	it("keeps platform download links, demos and model verification reminders", () => {
 		assert.equal(document.querySelectorAll("#download .dl-card a[href='/demo/downloads']").length, 3);
 		assert.equal(document.querySelectorAll("#lessons a.lesson[href='/demo']").length, 3);

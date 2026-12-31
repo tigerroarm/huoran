@@ -4,7 +4,7 @@
 
 ## 公开示范课与个人数据
 
-Vercel 默认以[浏览器学习工作区](https://huoran.vercel.app/)为首页，其他服务器可设置 `LH_WEB_WORKSPACE=1`。用户的浏览器直接向所选服务商发送请求，密钥只在页面内存中使用，学习记录存入浏览器。请使用 HTTPS。[/demo](https://huoran.vercel.app/demo) 仍提供免密钥示范课。两种公开模式都拒绝服务端个人工作区 API 请求，请勿向公开实例挂载私人资料或模型密钥。
+Vercel 默认以[公开官网](https://huoran.vercel.app/)为首页，[/demo](https://huoran.vercel.app/demo) 提供免密钥示范课。若需要轻量浏览器学习工作区，在非 Vercel 的自托管服务设置 `LH_WEB_WORKSPACE=1`，访问自己的服务地址。该模式下浏览器直接向所选服务商发送请求，密钥只在页面内存中使用，学习记录存入浏览器。请使用 HTTPS。官网公开模式和轻量模式都拒绝服务端个人工作区 API 请求，请勿向公开实例挂载私人资料或模型密钥。
 
 公开示范课页脚提供自愿离线保存。用户点击后，浏览器才注册 `/demo/sw.js`（范围 `/demo`），并把三节课的公开页面与同源静态资源保存到本机；`/demo/manifest.webmanifest` 提供添加到主屏幕的入口。私人部署不输出这个清单，也不会提供上述 Service Worker 路由。离线缓存不包含 API、个人页面或学习数据。若 CDN 改写了资源路径或加入未知查询参数，需要重新验证保存、断网打开和清除流程。
 
@@ -67,7 +67,7 @@ location / {
 | `HOSTNAME` | `0.0.0.0` | 监听地址 |
 | `NEXT_PUBLIC_SITE_URL` | `http://localhost:3000` | 对外域名，用于 Open Graph 图片等绝对地址；上线时记得改成真实域名 |
 | `LH_ALLOWED_HOSTS` | 空 | 用域名访问时必填。逗号分隔，例如 `huoran.example.com`；不填时 API 只接受 localhost 和 IP |
-| `LH_WEB_WORKSPACE` | 空 | 设为 `1` 启用浏览器学习工作区。Vercel 部署会自动启用 |
+| `LH_WEB_WORKSPACE` | 空 | 非 Vercel 自托管服务设为 `1` 启用轻量浏览器学习工作区；Vercel 首页显示公开官网 |
 | `LH_PUBLIC_DEMO` | 空 | 未启用浏览器学习工作区时，设为 `1` 只提供公开示范课 |
 | `LH_DEMO_SEED` | 空 | 设为 `1` 时，首次启动会把 `demo-data/` 里的示例聊天、记忆和讲义复制到数据目录。只适合演示站 |
 
