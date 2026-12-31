@@ -1908,8 +1908,10 @@ describe("HuoranHome three-state UI", () => {
 		await withMountedHome(
 			{ dashboard: emptyDashboard(), catalog, initialConfigured: true, nativeSpeech: false },
 			async ({ document, window, flush, chatCreationBodies }) => {
-				const modes = [...document.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
-				await act(async () => { modes[1]!.click(); });
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				assert.ok(mode);
+				await act(async () => { mode.click(); });
+				assert.equal(mode.getAttribute("aria-checked"), "true");
 				const hint = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
 				await act(async () => { hint.click(); });
 				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;

@@ -111,7 +111,7 @@ try{
  const hydrated=page.waitForResponse(r=>r.url()===origin+"/api/models"&&r.ok(),{timeout:120000});
  const homeResponse=await page.goto(origin+"/",{waitUntil:"domcontentloaded",timeout:120000});
  assert.equal(homeResponse?.status(),200);await hydrated;
- console.log("HOME: private workbench HTTP 200, live catalog fetched");await page.waitForSelector(input,{visible:true});await page.waitForSelector('[role="radiogroup"] button:nth-child(2)',{visible:true});await page.click('[role="radiogroup"] button:nth-child(2)');await page.waitForSelector(camera,{visible:true});console.log("BOARD_MODE");
+ console.log("HOME: private workbench HTTP 200, live catalog fetched");await page.waitForSelector(input,{visible:true});await page.waitForSelector('[role="radiogroup"][aria-label="学习方式"] button:nth-child(2)',{visible:true});await page.click('[role="radiogroup"][aria-label="学习方式"] button:nth-child(2)');await page.waitForSelector(camera,{visible:true});console.log("BOARD_MODE");
  assert.equal(await page.evaluate(()=>window.__media.length),0);
  // Explicit permission denial offers a real upload fallback; then native fake
  // camera opens, closes, and captures actual frames into a local image.
