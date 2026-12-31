@@ -985,7 +985,7 @@ export function MemoryBoard({
 
 				<section className="px-1">
 					<p className="text-[13px] leading-6 text-[var(--text-secondary)]">
-						记忆会跟着你走，但不会替你做判断。每条都能改、能删；模型和讲义只读当前有效记忆。
+						每条学习记忆都可以修改或删除。模型和讲义只使用当前有效的记忆。
 						{actionError && (
 							<span role="alert" className="mt-2 block text-[var(--semantic-stuck)]">{actionError}</span>
 						)}
@@ -1035,7 +1035,7 @@ export function MemoryBoard({
 				<div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
 					<div>
 						<h2 className="font-title text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-							它记住的事
+							记忆列表
 						</h2>
 						<p className="mt-1.5 text-[13.5px] text-[var(--text-secondary)]">
 							{filteredEntries.length > 0 ? (
@@ -1242,7 +1242,7 @@ export function MemoryBoard({
 									还没有记忆
 								</p>
 								<p className="mx-auto mt-2.5 max-w-[380px] text-base leading-6 text-[var(--text-secondary)]">
-									去工作台问一道真正卡住你的题。说过一次“这里没懂”，下次它就会先补这里。
+									可以手动添加卡点，也可以回工作台提问，让豁然记录学习中遇到的困难。
 								</p>
 							</div>
 						) : null

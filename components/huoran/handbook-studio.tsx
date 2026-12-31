@@ -221,16 +221,16 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 
 				<aside className="rounded-[14px] bg-[var(--bg-elevated)] p-5">
 					<h2 className="font-title text-[17px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-						讲义怎么长出来
+						讲义生成流程
 					</h2>
 					<ol className="mt-4 space-y-3 text-[13.5px] leading-6 text-[var(--text-secondary)]">
 						<li className="flex gap-2.5">
 							<span className="lh-tabular font-mono text-[12px] font-medium text-[var(--accent-primary)]">01</span>
-							<span>先排目录：五到七章，只解决具体困惑。</span>
+							<span>先生成五到七章目录，围绕输入的主题展开。</span>
 						</li>
 						<li className="flex gap-2.5">
 							<span className="lh-tabular font-mono text-[12px] font-medium text-[var(--accent-primary)]">02</span>
-							<span>一章一章写，每章落盘，中途退出也能接着来。</span>
+							<span>逐章生成并保存，退出后可以手动继续。</span>
 						</li>
 						<li className="flex gap-2.5">
 							<span className="lh-tabular font-mono text-[12px] font-medium text-[var(--accent-primary)]">03</span>
@@ -238,7 +238,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 						</li>
 					</ol>
 					<p className="lh-tabular mt-5 border-t border-[var(--border-hairline)] pt-4 font-mono text-[12px] text-[var(--text-muted)]">
-						{handbooks.length > 0 ? `当前共有 ${handbooks.length} 本讲义` : "还没有讲义，从上方输入主题开始"}
+						{handbooks.length > 0 ? `当前共有 ${handbooks.length} 本讲义` : "暂无讲义"}
 					</p>
 				</aside>
 			</section>
@@ -269,7 +269,7 @@ export function HandbookStudio({ initial }: { initial: HandbookSummary[] }) {
 				{handbooks.length === 0 ? (
 					<div className="mt-6 rounded-[14px] bg-[var(--bg-elevated)] px-6 py-16 text-center">
 						<BookOpenIcon className="mx-auto size-5 text-[var(--text-muted)]" />
-						<p className="mt-3 text-[14.5px] text-[var(--text-secondary)]">第一本讲义，会从你刚写的那句话开始。</p>
+						<p className="mt-3 text-[14.5px] text-[var(--text-secondary)]">在上方输入主题，生成第一本讲义。</p>
 					</div>
 				) : (
 					<div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
