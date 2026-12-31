@@ -39,7 +39,7 @@ const lesson={title:"链式法则：逐层求导",layout:"focus",blocks:[
  {type:"explain",title:"逐层代入",body:"y=4；dy/dx=4；dL/dy=3y²=48。相乘得到 192。"},
  {type:"quiz",question:"如果 x=1，结果是多少？",options:["6","12"],answer:"A",explanation:"SECRET_MULTIMODAL_ANSWER"}
 ]};
-const requests=[],wirePaths=[],errors=[],external=[];let browser,app,logs="",providerFailure;
+const requests=[],wirePaths=[],errors=[],external=[];let browser,page,app,logs="",providerFailure;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const provider=http.createServer((req,res)=>{
  wirePaths.push(req.method+" "+req.url);
@@ -76,14 +76,24 @@ const config={version:1,customProvider:{baseUrl,authMode:"keyless",credentialBin
 const socket=net.createServer();socket.listen(0,"127.0.0.1");await once(socket,"listening");
 const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));const origin="http://127.0.0.1:"+port;
 try{
- app=spawn(process.execPath,["node_modules/next/dist/bin/next","start","--hostname","127.0.0.1","--port",String(port)],{cwd:root,env:{PATH:process.env.PATH,HOME:home,LH_DATA_DIR:data,LH_AUTH_FILE:auth,LH_IGNORE_ENV_KEYS:"1",LH_PUBLIC_DEMO:"0",NODE_ENV:"production",NEXT_TELEMETRY_DISABLED:"1"},stdio:["ignore","pipe","pipe"]});
+ app=spawn(process.execPath,["node_modules/next/dist/bin/next","start","--hostname","127.0.0.1","--port",String(port)],{cwd:root,env:{PATH:process.env.PATH,HOME:home,LH_DATA_DIR:data,LH_AUTH_FILE:auth,LH_IGNORE_ENV_KEYS:"1",LH_PUBLIC_DEMO:"0",LH_WEB_WORKSPACE:"",VERCEL:"",VERCEL_ENV:"",NODE_ENV:"production",NEXT_TELEMETRY_DISABLED:"1"},stdio:["ignore","pipe","pipe"]});
  for(const stream of [app.stdout,app.stderr])stream.on("data",c=>{logs=(logs+c).slice(-24000)});
  const deadline=Date.now()+180000;
  while(true){if(app.exitCode!==null||Date.now()>deadline)throw Error("app unavailable");try{if((await fetch(origin+"/api/models",{signal:AbortSignal.timeout(3000)})).ok)break}catch{}await sleep(250);}
  browser=await puppeteer.launch({headless:true,userDataDir:path.join(home,"browser"),...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:"chrome"}),args:["--no-sandbox","--disable-dev-shm-usage","--disable-background-networking","--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream","--use-file-for-fake-audio-capture="+path.resolve(arg("--wav")),"--use-file-for-fake-video-capture="+y4m,"--autoplay-policy=no-user-gesture-required"]});
- const page=await browser.newPage();page.setViewport({width:1440,height:900});page.setDefaultTimeout(60000);
+ page=await browser.newPage();await page.setViewport({width:1440,height:900});page.setDefaultTimeout(120000);
  page.on("pageerror",e=>errors.push(e.message));await page.setRequestInterception(true);
- page.on("request",req=>{const url=req.url();if(url.startsWith(origin+"/")||url.startsWith("data:")||url.startsWith("blob:"))req.continue().catch(()=>{});else {external.push(new URL(url).origin);req.abort().catch(()=>{});}});
+ page.on("request",async req=>{
+  const url=new URL(req.url());
+  try{
+   if(url.protocol==="data:"||url.protocol==="blob:")return await req.continue();
+   if(url.origin!==origin){external.push(url.origin);return await req.abort();}
+   // Existing voice/whiteboard smoke also suppresses the unrelated idle SSE
+   // subscription, not /api/chat or /api/chats or any inference endpoint.
+   if(url.pathname==="/api/events")return await req.respond({status:204});
+   return await req.continue();
+  }catch{}
+ });
  await page.evaluateOnNewDocument(()=>{
   window.__media=[];window.__denyCamera=false;
   const native=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -98,20 +108,23 @@ try{
  const input=testid("home-composer-input"),submit=testid("home-composer-submit"),camera=testid("home-whiteboard-camera"),preview=testid("question-camera"),capture=testid("question-camera-capture"),setup=testid("setup-dialog"),images=testid("home-composer-images");
  const imageCount=n=>page.waitForFunction((sel,n)=>document.querySelectorAll(sel+" img").length===n,{},images,n);
  const tracksEnded=()=>page.waitForFunction(()=>window.__media.filter(m=>m.video).every(m=>m.tracks.every(t=>t.readyState==="ended")));
- await page.goto(origin+"/",{waitUntil:"domcontentloaded"});await page.waitForSelector(input,{visible:true});await click("白板讲题");
+ const hydrated=page.waitForResponse(r=>r.url()===origin+"/api/models"&&r.ok(),{timeout:120000});
+ const homeResponse=await page.goto(origin+"/",{waitUntil:"domcontentloaded",timeout:120000});
+ assert.equal(homeResponse?.status(),200);await hydrated;
+ console.log("HOME: private workbench HTTP 200, live catalog fetched");await page.waitForSelector(input,{visible:true});await page.waitForSelector('[role="radiogroup"] button:nth-child(2)',{visible:true});await page.click('[role="radiogroup"] button:nth-child(2)');await page.waitForSelector(camera,{visible:true});console.log("BOARD_MODE");
  assert.equal(await page.evaluate(()=>window.__media.length),0);
  // Explicit permission denial offers a real upload fallback; then native fake
  // camera opens, closes, and captures actual frames into a local image.
  await page.evaluate(()=>window.__denyCamera=true);await page.click(camera);
- await page.waitForFunction(()=>document.querySelector('[data-testid="question-camera"] [role="alert"]')?.textContent.includes("或关闭后上传题图"));await click("关闭相机");await page.evaluate(()=>window.__denyCamera=false);
- await page.click(camera);await page.waitForSelector(capture,{visible:true});await page.waitForFunction(sel=>document.querySelector(sel)&&!document.querySelector(sel).disabled,{},capture);await screenshot("camera-preview");await click("关闭相机");await tracksEnded();
- await page.click(camera);await page.waitForSelector(capture,{visible:true});await page.waitForFunction(sel=>document.querySelector(sel)&&!document.querySelector(sel).disabled,{},capture);await page.click(capture);await page.waitForSelector(preview,{hidden:true});await imageCount(1);await tracksEnded();
+ await page.waitForFunction(()=>document.querySelector('[data-testid="question-camera"] [role="alert"]')?.textContent.includes("或关闭后上传题图"));await page.click('[aria-label="关闭相机"]');await page.waitForSelector(preview,{hidden:true});await page.evaluate(()=>window.__denyCamera=false);console.log("DENIAL_OK");
+ await page.click(camera);await page.waitForSelector(capture,{visible:true});await page.waitForFunction(sel=>document.querySelector(sel)&&!document.querySelector(sel).disabled,{},capture);await screenshot("camera-preview");await page.click('[aria-label="关闭相机"]');await page.waitForSelector(preview,{hidden:true});await tracksEnded();console.log("CAMERA_CANCEL_OK");
+ await page.click(camera);await page.waitForSelector(capture,{visible:true});await page.waitForFunction(sel=>document.querySelector(sel)&&!document.querySelector(sel).disabled,{},capture);await page.click(capture);await page.waitForSelector(preview,{hidden:true});await imageCount(1);await tracksEnded();console.log("CAMERA_CAPTURE_OK");
  assert.ok(await page.evaluate(()=>window.__media.filter(m=>m.video).length>=2&&window.__media.filter(m=>m.video).every(m=>!m.audio)));
- const file=await page.$('input[accept="image/png,image/jpeg,image/webp,image/gif"]');await file.uploadFile(png);await imageCount(2);
+ const file=await page.$('input[accept="image/png,image/jpeg,image/webp,image/gif"]');await file.uploadFile(png);await imageCount(2);console.log("UPLOAD_OK");
  const mic=testid("home-voice-button")+'[data-voice-mode="offline-tinyasr"]';
  await page.waitForSelector(mic,{visible:true});await page.click(mic);await sleep(7000);await page.click(mic);
  await page.waitForFunction(sel=>/梯度/.test(document.querySelector(sel)?.value)&&/导数/.test(document.querySelector(sel)?.value),{},input);
- const draft=await page.$eval(input,e=>e.value);await screenshot("multimodal-draft");assert.equal(requests.length,0);
+ console.log("ASR_OK");const draft=await page.$eval(input,e=>e.value);await screenshot("multimodal-draft");assert.equal(requests.length,0);
  // No model: the explicit start must preserve the actual captured draft.
  await page.click(submit);await page.waitForSelector(setup,{visible:true});assert.equal(requests.length,0);await page.click(testid("setup-close"));await page.waitForSelector(setup,{hidden:true});
  assert.equal(await page.$eval(input,e=>e.value),draft);await imageCount(2);assert.equal(fs.readdirSync(path.join(data,"chats")).filter(f=>f.endsWith(".json")).length,0);
@@ -135,7 +148,16 @@ try{
  }
  const first=await settled("已在板书逐步推导");assert.equal(first.whiteboard,true);assert.equal(requests.length,2);assert.ok(requests[0].voice&&requests[0].whiteboard&&requests[0].images.length===2);assert.ok(requests[0].images.every(i=>i?.startsWith("data:image/")));
  await page.waitForFunction(()=>document.querySelector('[data-testid="whiteboard-lesson"] button')&&document.body.innerText.includes("问本页"));await screenshot("whiteboard-open");
- await click("问本页");await page.type('textarea[aria-label="板书疑问"]',"为什么这里的局部导数相乘？");await click("请导师讲一下");await settled("每层对输入变化的比例依次传递");
+ await click("下一页");
+ await click("圈一下");
+ const mark=await page.waitForSelector(testid("whiteboard-mark"),{visible:true});
+ await mark.scrollIntoView();
+ const box=await mark.boundingBox();assert.ok(box&&box.width>20&&box.height>20);
+ await page.mouse.move(box.x+box.width*0.15,box.y+box.height*0.15);await page.mouse.down();
+ await page.mouse.move(box.x+box.width*0.85,box.y+box.height*0.85,{steps:12});await page.mouse.up();
+ await page.waitForFunction(()=>document.querySelector('[data-testid="whiteboard-ask"]')?.textContent.includes("圈选答疑"));
+ await screenshot("formula-circle");
+ await page.type('textarea[aria-label="板书疑问"]',"为什么这里的局部导数相乘？");await click("请导师讲一下");await settled("每层对输入变化的比例依次传递");
  await click("我来讲一遍");await page.type('textarea[aria-label="我的复述"]',"我理解成两个局部导数相加。");await click("请导师反馈");const record=await settled("取 x=1 时重新求导");
  assert.equal(requests.length,4);assert.ok(requests[2].question&&requests[3].retell);assert.ok(JSON.stringify(record.messages).includes("迁移题"));
  await page.waitForFunction(()=>document.body.innerText.includes("复述中局部导数相加"));await screenshot("multimodal-feedback");
@@ -143,5 +165,5 @@ try{
  for(const width of [864,1280,1920]){await page.setViewport({width,height:900});await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth+1);await screenshot("board-"+width);}
  const ledger=path.join(data,"huoran","learning.sqlite");if(fs.existsSync(ledger)){const db=new DatabaseSync(ledger,{readOnly:true});try{assert.equal(Number(db.prepare("SELECT count(*) AS n FROM attempts").get().n),0)}finally{db.close()}}
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);console.log(JSON.stringify({realCamera:true,localAsr:true,combinedImages:2,noKeyPreserved:true,textModelPreserved:true,requests:requests.length,streamedBoard:true,learningAttempts:0,provider:"loopback protocol fixture, not an LLM",errors}));
-}catch(e){console.error(e,JSON.stringify({wirePaths,requests,errors,external}),logs.slice(-3500));if(browser){try{const p=(await browser.pages()).at(-1);await p.screenshot({path:path.join(out,"failure.png")})}catch{}}throw e;}
+}catch(e){console.error(e,JSON.stringify({wirePaths,requests,errors,external}),logs.slice(-3500));if(page){try{await Promise.race([page.screenshot({path:path.join(out,"failure.png")}),sleep(3000)])}catch(err){console.error("SCREENSHOT",err.message)}}throw e;}
 finally{await browser?.close().catch(()=>{});if(app&&app.exitCode===null){app.kill("SIGTERM");const timer=setTimeout(()=>app.kill("SIGKILL"),4000);await once(app,"exit").catch(()=>{});clearTimeout(timer)}provider.closeAllConnections();await new Promise(resolve=>provider.close(resolve));fs.rmSync(home,{recursive:true,force:true});}

@@ -1902,6 +1902,32 @@ describe("HuoranHome three-state UI", () => {
 		}
 	});
 
+	it("whiteboard keeps a picture and question when strong is text-only even if a visual slot is configured", async () => {
+		const catalog = readyCatalog();
+		catalog.models[0]!.input = ["text"];
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog, initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, chatCreationBodies }) => {
+				const modes = [...document.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+				await act(async () => { modes[1]!.click(); });
+				const hint = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { hint.click(); });
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				await dropHomeFiles(window, document, [new File([new Uint8Array([137,80,78,71])], "题图.png", { type: "image/png" })]);
+				await flush();
+				assert.match(document.querySelector('[data-testid="home-whiteboard-image-source"]')?.textContent ?? "", /主力模型不支持读图/);
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.deepEqual(chatCreationBodies, []);
+				assert.ok(document.querySelector('[data-testid="setup-dialog"]'));
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 1);
+			},
+		);
+	});
+
 	it("offline creation failure keeps the draft, explains reconnect/delivery, and manual retry still works", async () => {
 		let attempts = 0;
 		await withMountedHome(
