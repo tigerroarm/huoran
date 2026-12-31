@@ -77,10 +77,10 @@ async function verifyGlyphFonts(cases) {
 	await cdp.send("CSS.enable");
 	try {
 		const { root: document } = await cdp.send("DOM.getDocument");
-		for (const [selector, expected, requireCustom] of cases) {
+		for (const [selector, expected, requireCustom, minGlyphs = 1] of cases) {
 			const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: document.nodeId, selector });
 			const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-			assert.ok(fonts.some(font => expected.test(font.familyName) && font.glyphCount > 0 && (!requireCustom || font.isCustomFont)), `${selector}: ${JSON.stringify(fonts)}`);
+			assert.ok(fonts.filter(font => expected.test(font.familyName) && (!requireCustom || font.isCustomFont)).reduce((count, font) => count + font.glyphCount, 0) >= minGlyphs, `${selector}: ${JSON.stringify(fonts)}`);
 		}
 	} finally { await cdp.detach(); }
 }
@@ -224,6 +224,108 @@ async function restartForCopy(extraEnv) {
 	}
 }
 
+// CSS.getPlatformFontsForNode reports actual glyphs rendered by a leaf.
+// KaTeX's .katex-html wrapper has no direct text and can return an empty array.
+async function verifyMathGlyphFonts(selector) {
+	const count = await page.$eval(selector, block => {
+		const leaves = [...block.querySelectorAll(".katex-html span.mathnormal")].filter(span =>
+			span.childElementCount === 0 && /[A-Za-z]/.test(span.textContent || "") &&
+			span.getBoundingClientRect().width > 0 && span.getBoundingClientRect().height > 0);
+		for (const leaf of leaves.slice(0, 12)) leaf.setAttribute("data-math-font-probe", "true");
+		return Math.min(leaves.length, 12);
+	});
+	assert.ok(count > 0, selector + ": visible math glyphs are present");
+	const cdp = await page.createCDPSession();
+	const families = new Set();
+	try {
+		await cdp.send("DOM.enable");
+		await cdp.send("CSS.enable");
+		const { root: document } = await cdp.send("DOM.getDocument");
+		const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: document.nodeId, selector: selector + " [data-math-font-probe]" });
+		assert.equal(nodeIds.length, count);
+		for (const nodeId of nodeIds) {
+			const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+			const actual = fonts.filter(font => font.glyphCount > 0);
+			if (!actual.length) continue;
+			assert.ok(actual.some(font => /KaTeX/i.test(font.familyName) && font.isCustomFont), selector + ": " + JSON.stringify(actual));
+			for (const font of actual) families.add(font.familyName);
+		}
+		assert.ok(families.size > 0, selector + ": actual KaTeX webfont glyphs were inspected");
+		return [...families];
+	} finally {
+		await cdp.detach();
+		await page.$eval(selector, block => {
+			for (const node of block.querySelectorAll("[data-math-font-probe]")) node.removeAttribute("data-math-font-probe");
+		});
+	}
+}
+
+async function verifyAcademicMath() {
+	const blocks = ["scaled-attention", "variance", "attention-head", "multi-head"];
+	await page.waitForFunction(() => document.querySelector(".lesson-card")?.closest(".msg")?.classList.contains("pending") === false);
+	for (const [width, height] of [[1440, 900], [860, 800], [390, 844]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		await settleStudyPage();
+		const math = await page.evaluate(ids => {
+			const lesson = document.querySelector(".lesson-card");
+			const visibleText = lesson.cloneNode(true);
+			visibleText.querySelectorAll(".katex-mathml").forEach(node => node.remove());
+			const rawTexVisible = /\\(?:frac|sqrt|operatorname|begin)|\{\{math:/.test(visibleText.textContent || "");
+			const displays = ids.map(id => {
+				const block = lesson.querySelector('[data-math-block="' + id + '"]');
+				const rendered = block?.querySelector(".katex-display .katex");
+				const display = block?.querySelector(".katex-display");
+				const blockRect = block?.getBoundingClientRect();
+				const displayRect = display?.getBoundingClientRect();
+				const displayOverflows = Boolean(display && display.scrollWidth > display.clientWidth + 1);
+				let localScrollWorks = false;
+				if (displayOverflows && /^(?:auto|scroll)$/.test(getComputedStyle(display).overflowX)) {
+					display.scrollLeft = display.scrollWidth;
+					localScrollWorks = display.scrollLeft > 0;
+					display.scrollLeft = 0;
+				}
+				return {
+					id,
+					mathml: Boolean(block?.querySelector(".katex-mathml math")),
+					html: Boolean(rendered?.querySelector(".katex-html")),
+					containerFits: Boolean(blockRect && displayRect &&
+						blockRect.left >= 0 && blockRect.right <= innerWidth + 1 &&
+						displayRect.left >= blockRect.left && displayRect.right <= blockRect.right + 1),
+					localScrollWorks,
+					fits: Boolean(block && display && rendered &&
+						block.scrollWidth <= block.clientWidth + 1 &&
+						display.scrollWidth <= display.clientWidth + 1 &&
+						rendered.getBoundingClientRect().width <= display.clientWidth + 1),
+				};
+			});
+			return {
+				displays,
+				rawTexVisible,
+				errors: lesson.querySelectorAll(".katex-error").length,
+				inlineMath: lesson.querySelectorAll("p .katex-mathml math").length,
+				inlineContained: [...lesson.querySelectorAll("p > .katex")].every(node => node.scrollWidth <= node.clientWidth + 2),
+				pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
+			};
+		}, blocks);
+		assert.equal(math.displays.length, 4);
+		assert.ok(math.displays.every(block => block.mathml && block.html && block.containerFits && (block.fits || (width === 390 && block.localScrollWorks))), JSON.stringify(math));
+		assert.equal(math.inlineContained, true, "inline equations must fit without spilling into text");
+		assert.equal(math.rawTexVisible, false, "raw TeX must never appear in the teaching page");
+		assert.equal(math.errors, 0);
+		assert.ok(math.inlineMath > 10);
+		assert.equal(math.pageFits, true);
+		const mathFonts = [];
+		for (const id of blocks) {
+			const selector = '[data-math-block="' + id + '"]';
+			await page.$eval(selector, node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+			await settleStudyPage();
+			mathFonts.push({ id, families: await verifyMathGlyphFonts(selector) });
+			await page.screenshot({ path: path.join(out, "copy-landing-math-" + id + "-" + width + ".png") });
+		}
+		publicCopyResults.push({ route: "public-math", width, height, ...math, mathFont: true, mathFonts });
+	}
+}
+
 async function verifyLandingCopy() {
 	await restartForCopy({ VERCEL: "1" });
 	await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -243,14 +345,45 @@ async function verifyLandingCopy() {
 			return r.left >= 0 && r.right <= innerWidth + 1;
 		});
 		assert.equal(heroFits, true, "landing hero must fit at " + width);
+		const navbarSingleLine = await page.$eval(".huoran-landing nav", nav => {
+			return [...nav.querySelectorAll(".brand .zh, .nav-links a")].filter(el => el.getClientRects().length > 0 && getComputedStyle(el).display !== "none").every(el => {
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size === 1;
+			});
+		});
+		assert.equal(navbarSingleLine, true, "public brand and visible nav labels must not wrap at " + width);
 		await page.screenshot({ path: path.join(out, "copy-landing-" + width + ".png") });
-		publicCopyResults.push({ route: "public-root", width, height, heroFits: true });
+		publicCopyResults.push({ route: "public-root", width, height, heroFits: true, navbarSingleLine });
 	}
+	// Enter the real interactive example before measuring fonts and math boxes.
+	await page.click("#replay");
+	await page.$eval(".lesson-card", node => node.scrollIntoView({ block: "start", behavior: "instant" }));
+	await verifyAcademicMath();
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.$eval("#why", node => node.scrollIntoView({ block: "start" }));
 	await settleStudyPage();
 	assert.equal(await page.evaluate(() => document.querySelectorAll("#why .rung").length), 4);
+	await verifyGlyphFonts([[ "#why .rung .step", /Noto Sans (?:SC|CJK SC)/, false ]]);
 	await page.screenshot({ path: path.join(out, "copy-landing-mastery.png") });
+	for (const [width, height] of [[1440, 900], [860, 800]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		const downloadBlock = await page.waitForSelector("#download", { visible: true });
+		assert.ok(downloadBlock);
+		await downloadBlock.scrollIntoView();
+		await settleStudyPage();
+		assert.equal(await page.evaluate(() => document.querySelectorAll("#lessons, .free-grid, .free-card, .final").length), 0);
+		// Mixed Latin/Chinese installer metadata used to render visible tofu in this panel.
+		assert.equal(await page.$eval('#download .dl-card[data-os="win"] .dl-spec', node => node.textContent), "Windows 10 / 11 x64 · 安装程序");
+		assert.equal(await page.$eval('#download .dl-card[data-os="linux"] .dl-spec', node => node.textContent), "x64 · AppImage / Debian 包");
+		await verifyGlyphFonts([
+			['#download .dl-card[data-os="win"] .dl-spec', /Noto Sans (?:SC|CJK SC)/, false, 4],
+			['#download .dl-card[data-os="linux"] .dl-spec', /Noto Sans (?:SC|CJK SC)/, false, 1],
+		]);
+		publicCopyResults.push({ route: "landing-download-font", width, installerMetadataCjk: true });
+		await downloadBlock.screenshot({ path: path.join(out, "copy-landing-start-" + width + ".png") });
+	}
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.click("#replay");
 	await page.waitForFunction(() => document.querySelector("#opts")?.closest(".msg")?.classList.contains("pending") === false);
 	await page.click("#opts .opt[data-hint]");
@@ -260,6 +393,32 @@ async function verifyLandingCopy() {
 		document.querySelector("#recordMsg")?.classList.contains("show"));
 	await page.screenshot({ path: path.join(out, "copy-landing-quiz.png") });
 	publicCopyResults.push({ route: "public-root", demo: "wrong-then-correct", distinctHintRecord: true });
+
+	assert.equal(await page.evaluate(() => document.querySelectorAll('.huoran-landing a[href="/demo"]').length), 1);
+	const example = await page.waitForSelector('.hero-note a[href="/demo"]', { visible: true });
+	assert.ok(example);
+	await example.click();
+	await page.waitForFunction(() => location.pathname === "/demo" && document.body.innerText.includes("导数"));
+	publicCopyResults.push({ route: "landing-example", navigatedTo: "/demo" });
+	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+	const downloadEntry = await page.waitForSelector('header .hero-cta a[href="/demo/downloads"]', { visible: true });
+	assert.ok(downloadEntry);
+	const [downloadsResponse] = await Promise.all([
+		page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 120_000 }),
+		downloadEntry.click(),
+	]);
+	assert.equal(downloadsResponse?.status(), 200, "public downloads");
+	const demoCta = await page.waitForFunction(() =>
+		document.querySelector('[data-web-home][href="/demo"]') ||
+		document.querySelector('[data-testid="downloads-continue-demo"][href="/demo"]') || false);
+	const demoAnchor = demoCta.asElement();
+	assert.ok(demoAnchor, "public downloads link must point to the actual demo");
+	await settleStudyPage();
+	await page.screenshot({ path: path.join(out, "copy-public-downloads-1440.png") });
+	await demoAnchor.click();
+	await demoCta.dispose();
+	await page.waitForFunction(() => location.pathname === "/demo" && document.body.innerText.includes("导数"));
+	publicCopyResults.push({ route: "public-downloads", navigatedTo: "/demo" });
 }
 
 async function verifyBrowserConnectCopy() {
@@ -293,6 +452,16 @@ async function verifyBrowserConnectCopy() {
 	}
 	await page.keyboard.press("Escape");
 	await page.waitForSelector(connectDialog, { hidden: true });
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(downloadsResponse?.status(), 200, "self-hosted downloads");
+	const webLink = await page.waitForSelector('[data-web-home][href="/"]', { visible: true });
+	assert.ok(webLink, "self-hosted downloads must still return to the real workspace");
+	await settleStudyPage();
+	await page.screenshot({ path: path.join(out, "copy-selfhost-downloads-1440.png") });
+	await webLink.click();
+	await page.waitForFunction(() => location.pathname === "/" && document.querySelector("h1")?.textContent?.includes("今天想学点什么"));
+	publicCopyResults.push({ route: "selfhost-downloads", navigatedTo: "/" });
 }
 
 try {

@@ -252,6 +252,19 @@ describe("公开下载页四状态与诚实下载约束", () => {
 		}
 	});
 
+	it("公开官网下载页指向免密钥示范，自托管保持返回真实工作区", () => {
+		for (const release of [AVAILABLE_RELEASE, { status: "unavailable" as const }]) {
+			const publicDoc = parseHTML(renderToStaticMarkup(<DesktopDownloadsContent release={release} webHome publicSite />)).document;
+			const publicEntry = publicDoc.querySelector("[data-web-home]") ?? publicDoc.querySelector("[data-testid='downloads-continue-demo']");
+			assert.equal(publicEntry?.getAttribute("href"), "/demo");
+			assert.equal(publicEntry?.textContent?.trim(), "课程示例");
+			assert.equal(publicDoc.querySelectorAll("header a[href='/']").length, 0);
+			const privateDoc = parseHTML(renderToStaticMarkup(<DesktopDownloadsContent release={release} webHome />)).document;
+			assert.equal(privateDoc.querySelector("[data-web-home]")?.getAttribute("href"), "/");
+			assert.match(privateDoc.querySelector("[data-web-home]")?.textContent ?? "", /直接使用网页版/);
+		}
+	});
+
 	it("available 才展示四个真实下载链接、版本、大小、可选校验值与 Windows 首次运行放行指引", () => {
 		const html = renderPageMarkup(AVAILABLE_RELEASE);
 		const doc = parseHTML(html).document;

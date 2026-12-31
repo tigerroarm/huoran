@@ -226,11 +226,13 @@ function AvailableAssetRow({
  * - 未发布 / 检查失败 / 文件不完整时不渲染任何下载链接或假按钮；
  * - available 时才按平台展示真实下载链接、版本、大小与可复制校验值。
  */
-export function DesktopDownloadsContent({ release, webHome = false }: { release: DesktopRelease; webHome?: boolean }) {
+export function DesktopDownloadsContent({ release, webHome = false, publicSite = false }: { release: DesktopRelease; webHome?: boolean; publicSite?: boolean }) {
 	const system = useSyncExternalStore(subscribePlatform, currentSystem, () => null);
 	const matches = (item: PlatformDefinition) => system === "linux" ? item.key === "appImage" || item.key === "deb" : item.key === system;
 	const platforms = [...PLATFORMS].sort((a, b) => Number(matches(b)) - Number(matches(a)));
 	const isAvailable = release.status === "available";
+	// The public root is a landing page, not a model-connected workspace.
+	const showHomeEntry = webHome && (!publicSite || isAvailable);
 	const presentation = isAvailable ? null : getNonAvailablePresentation(release.status);
 	const displayVersion = isAvailable ? formatReleaseVersion(release.version) : null;
 
@@ -271,9 +273,9 @@ export function DesktopDownloadsContent({ release, webHome = false }: { release:
 						<span>{presentation.statusSentence}</span>
 					</p>
 				) : null}
-				{webHome && (
-					<Button asChild variant={system && isAvailable ? "outline" : "default"} className="min-h-11 sm:col-start-2 sm:row-span-2 sm:row-start-1">
-						<Link href="/" data-web-home prefetch={false}><GlobeIcon />直接使用网页版<ArrowRightIcon /></Link>
+				{showHomeEntry && (
+					<Button asChild variant={publicSite ? "ghost" : system && isAvailable ? "outline" : "default"} className="min-h-11 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+						<Link href={publicSite ? "/demo" : "/"} data-web-home prefetch={false}><GlobeIcon />{publicSite ? "课程示例" : "直接使用网页版"}<ArrowRightIcon /></Link>
 					</Button>
 				)}
 			</header>
@@ -291,10 +293,10 @@ export function DesktopDownloadsContent({ release, webHome = false }: { release:
 							</a>
 						</Button>
 					)}
-					<Button asChild variant={webHome ? "ghost" : "default"} className="min-h-11 sm:min-h-10">
+					<Button asChild variant={publicSite || showHomeEntry ? "ghost" : "default"} className="min-h-11 sm:min-h-10">
 						<a href="/demo" data-testid="downloads-continue-demo">
 							<ArrowLeftIcon className="size-4" aria-hidden="true" />
-							继续网页版示范课
+							{publicSite ? "课程示例" : "继续网页版示范课"}
 						</a>
 					</Button>
 					<Button asChild variant="ghost" className="min-h-11 sm:min-h-10">
