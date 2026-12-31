@@ -893,7 +893,11 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		// 查看小结并触发“错题复做”
 		await click('[data-testid="practice-continue-btn"]');
 		assert.ok(document.querySelector('[data-testid="review-round-summary"]'));
+		const completedTrack = roundProgress();
+		assert.equal(completedTrack?.getAttribute("aria-valuenow"), "2");
 		await click('[data-testid="summary-redo-wrong-btn"]');
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "0");
+		assert.notEqual(roundProgress(), completedTrack, "新轮使用独立进度线，不借用上一轮的视觉进度");
 		assert.match(document.querySelector("aside h2")?.textContent ?? "", /重做错题/);
 		assert.match(document.querySelector('[data-testid="queue-item-0"]')?.textContent ?? "", /2 分钟/);
 		const starts = commands.filter((c) => c.action === "start");

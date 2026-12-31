@@ -1386,7 +1386,7 @@ export function ReviewWorkspace({
 								{completedRecords.length}/{queue.length}
 							</span>
 						</div>
-						<StudyCompletionTrack completed={completedRecords.length} total={queue.length} label="本轮复习完成进度" />
+						<StudyCompletionTrack key={currentRoundId} completed={completedRecords.length} total={queue.length} label="本轮复习完成进度" />
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">

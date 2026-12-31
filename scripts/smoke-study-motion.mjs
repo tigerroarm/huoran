@@ -240,6 +240,36 @@ try {
 	}
 	await screenshot("dark-1440-review-confirmed");
 	if (!baseline) {
+		// Finish the real round with one intentionally wrong answer, then
+		// start its redo. The new round must not animate backwards from
+		// the previous round's 100% visual progress.
+		const priorPrompt = await page.$eval('[data-testid="practice-prompt"]', el=>el.textContent);
+		await page.click('[data-testid="practice-continue-btn"]');
+		await page.waitForFunction(prompt => {
+			const option = document.querySelector('[data-testid="practice-option-1"]');
+			return option && !option.disabled && document.querySelector('[data-testid="practice-prompt"]')?.textContent !== prompt;
+		}, {}, priorPrompt);
+		await page.click('[data-testid="practice-option-1"]');
+		const secondSaved = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === "POST" && JSON.parse(r.request().postData()).action === "answer" && r.ok());
+		await page.click('[data-testid="practice-submit-btn"]');
+		await secondSaved;
+		await page.waitForFunction(sel => {
+			const el = document.querySelector(sel);
+			return el?.getAttribute("aria-valuenow") === el?.getAttribute("aria-valuemax") && el?.getAttribute("aria-valuenow") === "2";
+		}, {}, track);
+		await page.click('[data-testid="practice-continue-btn"]');
+		await page.waitForSelector('[data-testid="summary-redo-wrong-btn"]', {visible:true});
+		await settle();
+		await page.evaluate(sel => { window.previousRoundTrack = document.querySelector(sel); }, track);
+		await page.click('[data-testid="summary-redo-wrong-btn"]');
+		await page.waitForFunction(sel => {
+			const el = document.querySelector(sel);
+			return el && el !== window.previousRoundTrack && el.getAttribute("aria-valuenow") === "0";
+		}, {}, track);
+		const newRoundFill = await page.$eval(track, el => el.firstElementChild.getBoundingClientRect().width/el.getBoundingClientRect().width);
+		assert.equal(newRoundFill, 0, "new round starts with an empty fill, not an animation backwards from the previous one");
+		results.push({newRoundFill});
+		await screenshot("dark-1440-review-redo-reset");
 		await openCourse(courseId);
 		await page.emulateMediaFeatures([{name:"prefers-reduced-motion",value:"reduce"}]);
 		await page.waitForSelector(`${courseFilter} [data-study-selection-marker="static"]`);
