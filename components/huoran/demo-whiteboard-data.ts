@@ -1,4 +1,4 @@
-import { regionsIntersect, type BoardRegion } from "../../src/core/whiteboard-lesson.ts";
+import { regionsIntersect, type BoardRegion } from "@/src/core";
 
 export type BoardTarget = "figure" | "formula";
 export const BOARD_STEPS = [

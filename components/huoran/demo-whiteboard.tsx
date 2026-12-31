@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CircleHelpIcon, HighlighterIcon, RotateCcwIcon } from "lucide-react";
 import katex from "katex";
-import { boardRegion, type BoardRegion } from "../../src/core/whiteboard-lesson";
+import { boardRegion, type BoardRegion } from "@/src/core";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -67,7 +67,7 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 	const board = useRef<HTMLDivElement>(null);
 	const start = useRef<Point | null>(null);
 	const pointer = useRef<number | null>(null);
-	const current = BOARD_STEPS[step];
+	const current = BOARD_STEPS[step] ?? BOARD_STEPS[0];
 
 	useEffect(() => { setReady(true); }, []);
 	useEffect(() => {
