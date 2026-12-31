@@ -383,28 +383,36 @@ async function verifyPublicWhiteboard() {
 			}
 			await settleStudyPage();
 		}
-		for (const [width,height] of [[1440,900],[860,800],[390,844]]) {
-			await page.setViewport({width,height,deviceScaleFactor:1});
-			await page.evaluate(()=>window.scrollTo(0,0));
+		for (const theme of ["light","dark"]) {
+			await page.click('[data-public-demo-theme="'+theme+'"]');
+			await page.waitForFunction(m=>document.documentElement.classList.contains(m),{},theme);
 			await settleStudyPage();
-			await noOverflow(); await verifyMath();
-			const visual = await page.evaluate(() => {
-				const glyphs = document.querySelector('[data-testid="board-math"] .katex-html')?.getBoundingClientRect();
-				const labels = [...document.querySelectorAll("[data-board-axis]")].map(el=>el.getBoundingClientRect());
-				const ticks = [...document.querySelectorAll("[data-board-tick]")].map(el=>el.getBoundingClientRect());
-				const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-				return {
-					visibleMath: Boolean(glyphs && glyphs.height>0 && glyphs.top>=0 && glyphs.bottom<=innerHeight+1),
-					axisLabelsSeparate: labels.length===2 && ticks.length===9 && labels.every(a=>ticks.every(b=>!overlaps(a,b))),
-					singleHomeEntry: document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length===1,
-				};
-			});
-			assert.equal(visual.visibleMath,true,"main formula must be visible on the initial viewport at "+width);
-			assert.equal(visual.axisLabelsSeparate,true,"axis labels overlap tick glyphs at "+width);
-			assert.equal(visual.singleHomeEntry,true,"public whiteboard has one truthful return link");
-			await page.screenshot({path:path.join(out,"public-whiteboard-board-"+width+".png")});
-			publicCopyResults.push({route:"public-whiteboard",width,mathml:true,mathFont:true,pageFits:true,...visual});
+			for (const [width,height] of [[1280,800],[1440,900],[1920,1080],[860,800],[390,844]]) {
+				await page.setViewport({width,height,deviceScaleFactor:1});
+				await page.evaluate(()=>window.scrollTo(0,0));
+				await settleStudyPage();
+				await noOverflow(); await verifyMath();
+				const visual = await page.evaluate(() => {
+					const glyphs = document.querySelector('[data-testid="board-math"] .katex-html')?.getBoundingClientRect();
+					const labels = [...document.querySelectorAll("[data-board-axis]")].map(el=>el.getBoundingClientRect());
+					const ticks = [...document.querySelectorAll("[data-board-tick]")].map(el=>el.getBoundingClientRect());
+					const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+					return {
+						visibleMath: Boolean(glyphs && glyphs.height>0 && glyphs.top>=0 && glyphs.bottom<=innerHeight+1),
+						axisLabelsSeparate: labels.length===2 && ticks.length===9 && labels.every(a=>ticks.every(b=>!overlaps(a,b))),
+						singleHomeEntry: document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length===1,
+					};
+				});
+				assert.equal(visual.visibleMath,true,"main formula must be visible on the initial viewport at "+width);
+				assert.equal(visual.axisLabelsSeparate,true,"axis labels overlap tick glyphs at "+width);
+				assert.equal(visual.singleHomeEntry,true,"public whiteboard has one truthful return link");
+				await page.screenshot({path:path.join(out,"public-whiteboard-board-"+(theme==="dark"?"dark-":"")+width+".png")});
+				publicCopyResults.push({route:"public-whiteboard",theme,width,mathml:true,mathFont:true,pageFits:true,...visual});
+			}
 		}
+		await page.click('[data-public-demo-theme="light"]');
+		await page.waitForFunction(()=>document.documentElement.classList.contains("light"));
+		await settleStudyPage();
 		await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
 		await page.click(mark);
 		await page.keyboard.press("Escape");

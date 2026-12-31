@@ -167,13 +167,13 @@ export function DemoWhiteboard({ publicMode = true, publicSite = false }: { publ
 				<div ref={board} data-testid="demo-board-surface" className="relative px-4 py-4 sm:px-6 sm:py-5">
 					<h2 className="mb-2 font-title text-xl font-semibold">{current.title}</h2>
 					<p className="text-sm leading-6 text-[var(--text-secondary)]">{current.caption}</p>
+					<div data-board-target="formula" className="mt-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
+						<DemoMath source={current.formula} />
+					</div>
 					<figure className="mx-auto mt-3 max-w-md" data-board-target="figure">
 						<DisplacementFigure step={step} />
 						<figcaption className="text-center text-xs text-[var(--text-muted)]">{step===0?"位移–时间曲线":step===1?"h = 0.5 s 时的割线":"P 点切线"}</figcaption>
 					</figure>
-					<div data-board-target="formula" className="mt-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
-						<DemoMath source={current.formula} />
-					</div>
 					<svg data-testid="board-selection-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none" className={cn("absolute inset-0 h-full w-full",drawing?"cursor-crosshair touch-none":"pointer-events-none")} onPointerDown={begin} onPointerMove={move} onPointerUp={end} onPointerCancel={resetMark} onLostPointerCapture={()=>{if(pointer.current!==null)resetMark();}}>
 						{mark && <ellipse data-testid="board-circle" cx={(mark.left+mark.right)*50} cy={(mark.top+mark.bottom)*50} rx={(mark.right-mark.left)*50} ry={(mark.bottom-mark.top)*50} stroke="var(--lh-warning)" fill="none" strokeWidth="2.5" strokeDasharray="6 3" vectorEffect="non-scaling-stroke" />}
 					</svg>
