@@ -45,7 +45,20 @@ async function mountInDom(options: {
 		configurable: true,
 		value: { pathname, href: `http://localhost:3000${pathname}` },
 	});
+	// Each mounted DOM represents a separate browser tab. Node 26 has
+	// process-global Web Storage by default; using it here leaks drafts
+	// and progress across otherwise independent fixtures.
+	const storage = new Map<string, string>();
+	const sessionStorage: Storage = {
+		get length() { return storage.size; },
+		clear: () => storage.clear(),
+		getItem: key => storage.get(String(key)) ?? null,
+		key: index => [...storage.keys()][index] ?? null,
+		removeItem: key => { storage.delete(String(key)); },
+		setItem: (key, value) => { storage.set(String(key), String(value)); },
+	};
 	const globals: Record<string, unknown> = {
+		sessionStorage,
 		window: dom.window,
 		self: dom.window,
 		document: dom.document,
@@ -1270,6 +1283,9 @@ describe("whiteboard assistance delivery gate", () => {
 				assert.equal(modelDispatches,0);
 				assert.match(dom.rootEl.textContent??"",/求助未能登记/);
 				assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'));
+				const saved = JSON.parse(sessionStorage.getItem("lh.whiteboard.chat_whiteboard_hint_failure:tc_study_1") ?? "null");
+				assert.equal(saved?.mode, "board");
+				assert.equal(saved?.selection?.blockIndex, 0);
 			}finally{await dom.cleanup();}
 		});
 	}
