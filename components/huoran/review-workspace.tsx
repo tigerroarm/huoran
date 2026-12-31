@@ -16,6 +16,7 @@ import {
 	XCircleIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { StudyCompletionTrack, StudySelectionMarker } from "@/components/ui/study-motion";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { validStudyDate, type GradedAttempt, type PracticeQuestion } from "@/src/core";
 import { cn } from "@/lib/utils";
@@ -123,6 +124,7 @@ export function ReviewWorkspace({
 	const [agendaRefreshKey, setAgendaRefreshKey] = useState(0);
 	const [agendaOpen, setAgendaOpen] = useState(false);
 	const agendaPanelId = useId();
+	const durationLayoutId = useId();
 
 	const [activeIndex, setActiveIndex] = useState<number>(0);
 	const activeIndexRef = useRef(activeIndex);
@@ -1098,7 +1100,7 @@ export function ReviewWorkspace({
 							<ClockIcon className="size-3.5" />
 							<span className="hidden sm:inline">时长</span>
 						</span>
-						<div className="flex min-w-0 flex-1 items-center gap-0.5 md:flex-initial">
+						<div className="isolate flex min-w-0 flex-1 items-center gap-0.5 md:flex-initial">
 							{durationOptions.map((preset) => {
 								const active = minutes === preset;
 								return (
@@ -1109,14 +1111,15 @@ export function ReviewWorkspace({
 										aria-label={`${preset} 分钟`}
 										data-testid={`minutes-${preset}`}
 										className={cn(
-											"lh-tabular inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8 sm:px-2.5 md:flex-initial",
+											"relative lh-tabular inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:min-h-8 sm:px-2.5 md:flex-initial",
 											active
-												? "bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+												? "text-[var(--text-primary)]"
 												: "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]",
 										)}
 										onClick={() => void handleSelectMinutes(preset)}
 									>
-										{preset}分
+										{active && <StudySelectionMarker layoutId={durationLayoutId} className="ring-1 ring-[var(--border-strong)]" />}
+									<span className="relative z-10">{preset}分</span>
 									</button>
 								);
 							})}
@@ -1379,10 +1382,11 @@ export function ReviewWorkspace({
 							<h2 className="font-ui text-sm font-semibold text-[var(--text-primary)]">
 								{queueHeading}
 							</h2>
-							<span className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
+							<span aria-hidden={queue.length > 0 || undefined} className="lh-tabular font-mono text-xs text-[var(--text-muted)]">
 								{completedRecords.length}/{queue.length}
 							</span>
 						</div>
+						<StudyCompletionTrack completed={completedRecords.length} total={queue.length} label="本轮复习完成进度" />
 
 						{queue.length === 0 ? (
 							<p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">

@@ -91,6 +91,9 @@ jobs:
         run: |
           node scripts/smoke-whiteboard-lesson.mjs --out "${{ runner.temp }}/huoran-ui-design/whiteboard"
           node scripts/smoke-whiteboard-provider.mjs --out "${{ runner.temp }}/huoran-ui-design/whiteboard"
+      - name: Huoran study motion and confirmed review progress
+        if: matrix.platform == 'linux-x64'
+        run: node scripts/smoke-study-motion.mjs --out "${{ runner.temp }}/huoran-ui-design/study-motion"
       - name: Upload desktop design evidence
         if: always() && matrix.platform == 'linux-x64'
         uses: actions/upload-artifact@v7

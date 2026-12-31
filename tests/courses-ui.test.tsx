@@ -835,6 +835,10 @@ describe("CourseWorkspace UI interactions", () => {
 			(el) => el.textContent?.includes("待处理"),
 		) as HTMLButtonElement | undefined;
 		assert.ok(attentionTab);
+		const markerSelector = "[data-study-selection-marker]";
+		assert.equal(document.querySelectorAll(markerSelector).length, 1);
+		assert.equal(document.querySelector(markerSelector)?.parentElement?.getAttribute("aria-pressed"), "true");
+		assert.equal(attentionTab.querySelector(markerSelector), null);
 		assert.equal(attentionTab.textContent?.replace(/\s+/g, ""), "待处理2");
 		assert.equal(
 			attentionTab.getAttribute("title"),
@@ -844,6 +848,9 @@ describe("CourseWorkspace UI interactions", () => {
 			attentionTab.click();
 			await flush();
 		});
+		assert.equal(attentionTab.getAttribute("aria-pressed"), "true");
+		assert.equal(attentionTab.querySelector(markerSelector)?.getAttribute("aria-hidden"), "true");
+		assert.equal(document.querySelectorAll(markerSelector).length, 1);
 		assert.ok(queryTestId("course-topic-row-due-transfer"));
 		assert.ok(queryTestId("course-topic-row-guided-error"));
 		assert.equal(queryTestId("course-topic-row-guided-short"), null);
