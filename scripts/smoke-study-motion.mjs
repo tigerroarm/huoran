@@ -65,15 +65,28 @@ async function selectedGroup(group) {
 	return page.$eval(group, (el, marker) => {
 		const active = el.querySelector('[aria-pressed="true"]');
 		const surface = el.querySelector(marker);
-		const box = rect => ({x:rect.x, y:rect.y, w:rect.width, h:rect.height});
-		return { active: active?.textContent, buttons: [...el.querySelectorAll("button")].map(b => box(b.getBoundingClientRect())),
-			marker: surface ? { ...box(surface.getBoundingClientRect()), mode: surface.getAttribute("data-study-selection-marker"), pointer: getComputedStyle(surface).pointerEvents, decorative: surface.getAttribute("aria-hidden") } : null };
+		// Normalize to the scrolling content's coordinate system. A native
+		// click in the 860px window can scroll the off-screen filter into
+		// view and its shorter filtered list can then clamp scrollTop.
+		// Neither is a displacement of the segment hit areas or text.
+		const box = node => {
+			const rect = node.getBoundingClientRect();
+			let x = rect.x + window.scrollX, y = rect.y + window.scrollY;
+			for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+				x += parent.scrollLeft; y += parent.scrollTop;
+			}
+			return {x, y, w:rect.width, h:rect.height};
+		};
+		return { active: active?.textContent, buttons: [...el.querySelectorAll("button")].map(box),
+			marker: surface ? { ...box(surface), mode: surface.getAttribute("data-study-selection-marker"), pointer: getComputedStyle(surface).pointerEvents, decorative: surface.getAttribute("aria-hidden") } : null };
 	}, marker);
 }
 async function sampleClick(group, index, expectMotion, useKeyboard = false) {
+	const target = `${group} button:nth-of-type(${index + 1})`;
+	await page.$eval(target, el => el.scrollIntoView({block:"center", inline:"nearest", behavior:"instant"}));
+	await settle();
 	const before = await selectedGroup(group);
 	assert.ok(before.active);
-	const target = `${group} button:nth-of-type(${index + 1})`;
 	// Sample the actual moving marker each animation frame rather than
 	// presume successful motion from the presence of a library or CSS class.
 	// Use the actual focused button for keyboard sampling.
@@ -191,12 +204,40 @@ try {
 	await openReview(courseId);
 	if (!baseline) assert.equal(await page.$eval(track, el => el.getAttribute("aria-valuenow")), "0");
 	await page.click('[data-testid="practice-option-0"]');
-	if (!baseline) assert.equal(await page.$eval(track, el => el.getAttribute("aria-valuenow")), "0");
+	if (!baseline) {
+		assert.equal(await page.$eval(track, el => el.getAttribute("aria-valuenow")), "0");
+		await page.evaluate(sel => {
+			window.studyTrackFrames = [];
+			window.studyTrackDone = false;
+			const observer = new MutationObserver(() => {
+				const node = document.querySelector(sel);
+				if (node?.getAttribute("aria-valuenow") !== "1") return;
+				observer.disconnect();
+				const start = performance.now();
+				const sample = () => {
+					const el = document.querySelector(sel);
+					const fraction = el.firstElementChild.getBoundingClientRect().width / el.getBoundingClientRect().width;
+					window.studyTrackFrames.push({t:performance.now()-start, fraction, actual:Number(el.getAttribute("aria-valuenow"))/Number(el.getAttribute("aria-valuemax"))});
+					if (performance.now()-start < 300) requestAnimationFrame(sample);
+					else window.studyTrackDone = true;
+				};
+				requestAnimationFrame(sample);
+			});
+			observer.observe(document.querySelector(sel), {attributes:true, attributeFilter:["aria-valuenow"]});
+		}, track);
+	}
 	const saved = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === "POST" && JSON.parse(r.request().postData()).action === "answer" && r.ok());
 	await page.click('[data-testid="practice-submit-btn"]');
 	await saved;
 	await page.waitForSelector('[data-testid="practice-feedback"]', {visible:true});
-	if (!baseline) await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-valuenow") === "1", {}, track);
+	if (!baseline) {
+		await page.waitForFunction(sel => document.querySelector(sel)?.getAttribute("aria-valuenow") === "1" && window.studyTrackDone, {}, track);
+		const frames = await page.evaluate(() => window.studyTrackFrames);
+		const last = frames.at(-1);
+		assert.ok(frames.some(f => f.fraction > .01 && f.fraction < f.actual-.01), "expected genuine fill interpolation after confirmed submission: " + JSON.stringify(frames));
+		assert.ok(Math.abs(last.fraction-last.actual) < .01, "fill correctly reaches authoritative progress");
+		results.push({confirmedTrack:frames});
+	}
 	await screenshot("dark-1440-review-confirmed");
 	if (!baseline) {
 		await openCourse(courseId);
