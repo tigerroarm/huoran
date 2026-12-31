@@ -695,6 +695,81 @@ describe("HandbookReader quiz evidence integration", () => {
 });
 
 describe("StudyUiCard quiz evidence integration", () => {
+	it("keeps a reference-only quiz answer hidden until the learner requests it, without grading", async () => {
+		const tree = <StudyUiCard part={makeStudyUiPart({
+			blocks: [{ type: "quiz", question: "2+2?", answer: "4（参考数值）", explanation: "计算过程：两个二相加。" }],
+		})} />;
+		const { renderToString } = await import("react-dom/server");
+		const ssr = renderToString(tree);
+		assert.match(ssr, /本题为自查，不计入学习证据/);
+		assert.doesNotMatch(ssr, /4（参考数值）|计算过程|提交作答/);
+		for (const pathname of ["/chat/new", "/chat/chat_reference_only"]) {
+			const calls: unknown[] = [];
+			const dom = await mountInDom({
+				pathname,
+				fetchImpl: async (_input, init) => {
+					calls.push(JSON.parse(String(init?.body ?? "{}")));
+					return Response.json({ ungraded: true });
+				},
+			});
+			try {
+				await dom.render(tree);
+				const initial = dom.rootEl.textContent ?? "";
+				assert.match(initial, /2\+2\?/);
+				assert.match(initial, /本题为自查，不计入学习证据/);
+				assert.doesNotMatch(initial, /4（参考数值）|计算过程|提交作答/);
+				assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-block"] button[aria-pressed]'), null);
+				assert.deepEqual(calls, []);
+				await click(findButton(dom.rootEl, /先看解析/));
+				assert.match(dom.rootEl.textContent ?? "", /参考答案：4（参考数值）/);
+				assert.match(dom.rootEl.textContent ?? "", /计算过程：两个二相加/);
+				assert.doesNotMatch(dom.rootEl.textContent ?? "", /已记录查看解析|提交作答/);
+				assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+				assert.deepEqual(calls, pathname === "/chat/new" ? [] : [
+					{ source: "chat", chatId: "chat_reference_only", toolCallId: "tc_study_1", blockIndex: 0, choice: null },
+				]);
+			} finally {
+				await dom.cleanup();
+			}
+		}
+	});
+
+	it("degrades conflicting legacy choices without exposing explanation before explicit click or presenting a grading button", async () => {
+		const calls: unknown[] = [];
+		const dom = await mountInDom({
+			pathname: "/chat/chat_conflicting_quiz",
+			fetchImpl: async (_input, init) => {
+				calls.push(JSON.parse(String(init?.body ?? "{}")));
+				return Response.json({ ungraded: true });
+			},
+		});
+		try {
+			await dom.render(<StudyUiCard part={makeStudyUiPart({
+				blocks: [
+					{ type: "explain", body: "已有正文保留。" },
+					{ type: "quiz", question: "中点小于目标去哪边？", options: [
+						JSON.stringify({ label: "右半段", value: "B" }),
+						JSON.stringify({ label: "左半段", value: "A" }),
+					], answer: "B", explanation: "独立解析：应排除左半段。" },
+				],
+			})} />);
+			const initial = dom.rootEl.textContent ?? "";
+			assert.match(initial, /已有正文保留/);
+			assert.match(initial, /中点小于目标去哪边/);
+			assert.match(initial, /本题没有可判分的选项，不计入学习证据/);
+			assert.doesNotMatch(initial, /独立解析|参考答案：|提交作答|value/);
+			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-block"] button[aria-pressed]'), null);
+			assert.deepEqual(calls, []);
+			await click(findButton(dom.rootEl, /先看解析/));
+			assert.match(dom.rootEl.textContent ?? "", /独立解析：应排除左半段/);
+			assert.doesNotMatch(dom.rootEl.textContent ?? "", /参考答案：|已记录查看解析/);
+			assert.equal(dom.rootEl.querySelector('[data-testid="study-ui-quiz-feedback-badge"]'), null);
+			assert.deepEqual(calls, [{ source: "chat", chatId: "chat_conflicting_quiz", toolCallId: "tc_study_1", blockIndex: 1, choice: null }]);
+		} finally {
+			await dom.cleanup();
+		}
+	});
+
 	it("submits chat quiz with real chatId from ChatActionsContext, 0-based blockIndex and choice, and no answer", async () => {
 		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 		const dom = await mountInDom({

@@ -452,7 +452,10 @@ function QuizBlock({
 		: block.answer;
 	const resolvedExplanation = quiz.attempt !== null
 		? (quiz.attempt.explanation || block.explanation)
-		: block.explanation;
+		: !hasOptions
+			? [...new Set([block.body === block.question ? undefined : block.body, block.explanation, block.note]
+				.filter((text): text is string => Boolean(text)))].join("\n\n") || undefined
+			: block.explanation;
 	const hasAnyReference = Boolean(resolvedAnswerText || resolvedExplanation);
 	const actionRetry = quiz.retryAction?.surface === "actions" ? quiz.retryAction : null;
 	const alertRetry = quiz.retryAction?.surface === "alert" ? quiz.retryAction : null;
@@ -521,6 +524,11 @@ function QuizBlock({
 					) : null}
 				</div>
 
+				{!hasOptions && (
+					<p role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
+						{block.answer ? "本题为自查，不计入学习证据。" : "本题没有可判分的选项，不计入学习证据。"}
+					</p>
+				)}
 				{hasOptions && (
 					<div className="mt-4 space-y-2" role="group" aria-label="检查题选项">
 						{rawOptions.map((option, index) => {

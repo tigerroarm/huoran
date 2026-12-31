@@ -418,6 +418,76 @@ describe("resolveLearningQuiz 对话 study_ui 来源", () => {
 		);
 	});
 
+	it("无损解码历史 quiz；位置/旧别名冲突和空选项不产生真实学习证据", async () => {
+		const { learningQuizPost } = await import("../src/server/learning-http.ts");
+		const { learningFile } = await import("../src/store/learning.ts");
+		const encoded = (label: string, value: string) => JSON.stringify({ label, value });
+		const question = "二分查找中点小于目标，去哪一边？";
+		const fixture = (suffix: string, options: unknown[], answer: string) => {
+			const id = `chat_quiz_legacy_${suffix}`;
+			writeChatFile({
+				id,
+				messages: chatMessages({
+					details: { title: "二分查找", blocks: [{ type: "quiz", question, options, answer }] },
+				}),
+			});
+			return { source: "chat", chatId: id, toolCallId: "call_study_ui_1", blockIndex: 0 };
+		};
+		const post = (target: ReturnType<typeof fixture>, choice: number) => learningQuizPost(new Request(
+			"http://localhost/api/huoran/learning/quiz", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...target, choice, reasoning: "自行推理", guessed: false }),
+			},
+		));
+		const before = fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null;
+		const invalid = [
+			fixture("empty", ["", "右半段", "左半段"], "B"),
+			fixture("conflict", [encoded("右半段", "b"), encoded("左半段", "a")], "B"),
+			fixture("duplicate", [encoded("右半段", "right"), encoded("左半段", "right")], "right"),
+		];
+		for (const target of invalid) {
+			assert.equal(resolveLearningQuiz(target), null);
+			const response = await post(target, 1);
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), { ungraded: true });
+		}
+		assert.deepEqual(fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null, before);
+		const valid = fixture("valid", [encoded("右半段", "right"), encoded("左半段", "left")], "right");
+		assert.deepEqual(resolveLearningQuiz(valid)?.question, { prompt: question, options: ["右半段", "左半段"], answer: 0, explanation: "" });
+		const response = await post(valid, 0);
+		assert.equal(response.status, 200);
+		const result = await response.json();
+		assert.equal(result.attempt.correct, true);
+		assert.equal(result.attempt.choice, 0);
+		assert.equal(fs.existsSync(learningFile()), true);
+	});
+
+	it("无选项的参考自查题可查看但不参与真实自动判分，学习档案不变", async () => {
+		const { learningQuizPost } = await import("../src/server/learning-http.ts");
+		const { learningFile } = await import("../src/store/learning.ts");
+		const chatId = "chat_reference_only";
+		writeChatFile({
+			id: chatId,
+			messages: chatMessages({
+				details: { blocks: [{ type: "quiz", question: "2+2?", answer: "4", explanation: "两个二相加。" }] },
+			}),
+		});
+		const target = { source: "chat", chatId, toolCallId: "call_study_ui_1", blockIndex: 0 };
+		assert.equal(resolveLearningQuiz(target), null);
+		const before = fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null;
+		for (const choice of [null, 0]) {
+			const response = await learningQuizPost(new Request("http://localhost/api/huoran/learning/quiz", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...target, choice }),
+			}));
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), { ungraded: true });
+		}
+		assert.deepEqual(fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null, before);
+	});
+
 	it("失败结果、悬空调用、非 study_ui 工具与非法块下标均返回 null", () => {
 		const errorChat = "chat_quiz_error";
 		writeChatFile({ id: errorChat, messages: chatMessages({ isError: true }) });
