@@ -30,11 +30,11 @@ const DisplacementFigure = memo(function DisplacementFigure({ step }: { step: nu
 		</g>
 		<g stroke="currentColor" strokeWidth="1.5" fill="none"><path d="M60 38V218H395" /><path d="M56 46L60 38L64 46M387 214L395 218L387 222" /></g>
 		<g fill="currentColor" fontSize="13">
-			<text x="17" y="45">s (m)</text><text x="389" y="239">t (s)</text>
-			{[0, 1, 2, 3, 4].map(v => <text key={v} x="49" y={222-42*v} textAnchor="end">{v}</text>)}
-			{[0.5, 1, 1.5, 2].map(v => <text key={v} x={60+160*v} y="239" textAnchor="middle">{v}</text>)}
+			<text data-board-axis="s" x="60" y="27" textAnchor="middle">s (m)</text><text data-board-axis="t" x="405" y="205" textAnchor="end">t (s)</text>
+			{[0, 1, 2, 3, 4].map(v => <text data-board-tick="s" key={v} x="49" y={222-42*v} textAnchor="end">{v}</text>)}
+			{[0.5, 1, 1.5, 2].map(v => <text data-board-tick="t" key={v} x={60+160*v} y="239" textAnchor="middle">{v}</text>)}
 		</g>
-		<path d="M60 218 Q220 218 380 50" fill="none" stroke="var(--accent-primary)" strokeWidth="2.5" />
+		<path data-testid="board-curve" d="M60 218 Q220 218 380 50" fill="none" stroke="var(--accent-primary)" strokeWidth="2.5" />
 		<path d="M220 176V218M60 176H220" fill="none" stroke="currentColor" strokeDasharray="4 4" opacity=".6" />
 		{step === 1 && <g stroke="var(--text-primary)" fill="none">
 			<path d="M220 176L300 123.5" strokeWidth="2" strokeDasharray="4 3" />
@@ -51,7 +51,7 @@ const DisplacementFigure = memo(function DisplacementFigure({ step }: { step: nu
 	</svg>;
 });
 
-export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) {
+export function DemoWhiteboard({ publicMode = true, publicSite = false }: { publicMode?: boolean; publicSite?: boolean }) {
 	const [step, setStep] = useState(0);
 	const [drawing, setDrawing] = useState(false);
 	const [mark, setMark] = useState<BoardRegion | null>(null);
@@ -143,20 +143,20 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 	}
 	const feedback = boardAnswerFeedback(quiz);
 
-	return <div data-testid="public-whiteboard" data-ready={ready} className={cn("mx-auto w-full max-w-6xl py-4 sm:py-5", !publicMode && "px-4 sm:px-6 lg:px-8")}>
-		<header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+	return <div data-testid="public-whiteboard" data-ready={ready} className={cn("mx-auto w-full max-w-6xl", publicMode ? "py-1" : "px-4 py-4 sm:px-6 sm:py-5 lg:px-8")}>
+		<header className="mb-4 flex items-start justify-between gap-3">
 			<div className="min-w-0">
-				<p className="mb-2 text-xs font-medium text-[var(--text-muted)]">微积分 · 运动学</p>
+				<p className="mb-2 flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-muted)]">微积分 · 运动学{publicSite && <><span aria-hidden="true">·</span><a href="/" data-web-home className="underline underline-offset-4">返回官网</a></>}</p>
 				<h1 className="font-title text-2xl font-semibold leading-tight sm:text-3xl">由位移求瞬时速度</h1>
 				<p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">圈选题图、公式，逐页推导。完成一道变式题，再用自己的话复述。</p>
 			</div>
-			<Button type="button" variant="ghost" size="sm" className="min-h-11" data-testid="board-restart" onClick={restart} disabled={!ready}><RotateCcwIcon aria-hidden="true" />重新开始</Button>
+			<Button type="button" variant="ghost" size="sm" className="min-h-11 shrink-0" data-testid="board-restart" aria-label="重新开始" title="重新开始" onClick={restart} disabled={!ready}><RotateCcwIcon aria-hidden="true" /><span className="hidden sm:inline">重新开始</span></Button>
 		</header>
-		<nav aria-label="板书进度" className="mb-5 flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] pb-3">
-			{stepLabels.map((label,i) => <Button key={label} type="button" variant={mode==="board"&&step===i ? "default" : "ghost"} size="sm" className="min-h-11 sm:min-h-9" data-testid={"board-step-"+i} aria-current={mode==="board"&&step===i ? "step" : undefined} onClick={() => go(i)} disabled={!ready}>{i+1} {label}</Button>)}
-			<ArrowRightIcon className="size-4 text-[var(--text-muted)]" aria-hidden="true" />
-			<Button type="button" variant={mode==="practice"?"default":"ghost"} size="sm" className="min-h-11 sm:min-h-9" onClick={() => setStage("practice")} data-testid="board-stage-practice" aria-current={mode==="practice"?"step":undefined} disabled={!ready}>4 检查题</Button>
-			<Button type="button" variant={mode==="retell"?"default":"ghost"} size="sm" className="min-h-11 sm:min-h-9" onClick={() => setStage("retell")} data-testid="board-stage-retell" aria-current={mode==="retell"?"step":undefined} disabled={!ready}>5 复述</Button>
+		<nav aria-label="板书进度" className="mb-4 flex flex-wrap items-center gap-1 border-b border-[var(--border-hairline)] pb-2 sm:gap-2">
+			{stepLabels.map((label,i) => <Button key={label} type="button" variant={mode==="board"&&step===i ? "default" : "ghost"} size="sm" className="min-h-11 px-2 sm:min-h-9 sm:px-3" data-testid={"board-step-"+i} aria-current={mode==="board"&&step===i ? "step" : undefined} onClick={() => go(i)} disabled={!ready}>{i+1} {label}</Button>)}
+			<ArrowRightIcon className="hidden size-4 text-[var(--text-muted)] sm:block" aria-hidden="true" />
+			<Button type="button" variant={mode==="practice"?"default":"ghost"} size="sm" className="min-h-11 px-2 sm:min-h-9 sm:px-3" onClick={() => setStage("practice")} data-testid="board-stage-practice" aria-current={mode==="practice"?"step":undefined} disabled={!ready}>4 检查题</Button>
+			<Button type="button" variant={mode==="retell"?"default":"ghost"} size="sm" className="min-h-11 px-2 sm:min-h-9 sm:px-3" onClick={() => setStage("retell")} data-testid="board-stage-retell" aria-current={mode==="retell"?"step":undefined} disabled={!ready}>5 复述</Button>
 		</nav>
 		{mode==="board" && <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
 			<article className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]" onKeyDown={event=>{if(event.key==="Escape")resetMark();}}>
@@ -164,18 +164,18 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 					<p className="text-xs font-medium text-[var(--text-muted)]">板书 {step+1} / {BOARD_STEPS.length}</p>
 					<Button type="button" variant={drawing?"default":"outline"} size="sm" className="min-h-11 sm:min-h-9" aria-pressed={drawing} disabled={!ready} data-testid="board-mark" onClick={() => { if(drawing) resetMark(); else { resetMark(); setDrawing(true); setNotice("在题图或公式上拖出一个圆圈。"); } }}><HighlighterIcon aria-hidden="true" />{drawing?"取消圈选":"圈选提问"}</Button>
 				</div>
-				<div ref={board} data-testid="demo-board-surface" className="relative px-5 py-5 sm:px-8 sm:py-6">
+				<div ref={board} data-testid="demo-board-surface" className="relative px-4 py-4 sm:px-6 sm:py-5">
 					<h2 className="mb-2 font-title text-xl font-semibold">{current.title}</h2>
 					<p className="text-sm leading-6 text-[var(--text-secondary)]">{current.caption}</p>
-					<figure className="mx-auto mt-5 max-w-lg" data-board-target="figure">
+					<figure className="mx-auto mt-3 max-w-md" data-board-target="figure">
 						<DisplacementFigure step={step} />
 						<figcaption className="text-center text-xs text-[var(--text-muted)]">{step===0?"位移–时间曲线":step===1?"h = 0.5 s 时的割线":"P 点切线"}</figcaption>
 					</figure>
-					<div data-board-target="formula" className="mt-5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-3">
+					<div data-board-target="formula" className="mt-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2">
 						<DemoMath source={current.formula} />
 					</div>
 					<svg data-testid="board-selection-overlay" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none" className={cn("absolute inset-0 h-full w-full",drawing?"cursor-crosshair touch-none":"pointer-events-none")} onPointerDown={begin} onPointerMove={move} onPointerUp={end} onPointerCancel={resetMark} onLostPointerCapture={()=>{if(pointer.current!==null)resetMark();}}>
-						{mark && <ellipse cx={(mark.left+mark.right)*50} cy={(mark.top+mark.bottom)*50} rx={(mark.right-mark.left)*50} ry={(mark.bottom-mark.top)*50} stroke="var(--accent-primary)" fill="none" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />}
+						{mark && <ellipse data-testid="board-circle" cx={(mark.left+mark.right)*50} cy={(mark.top+mark.bottom)*50} rx={(mark.right-mark.left)*50} ry={(mark.bottom-mark.top)*50} stroke="var(--lh-warning)" fill="none" strokeWidth="2.5" strokeDasharray="6 3" vectorEffect="non-scaling-stroke" />}
 					</svg>
 				</div>
 				<div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-4 py-3 sm:px-6">
@@ -206,15 +206,15 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 				{BOARD_OPTIONS.map(option=><Button type="button" key={option.value} variant="outline" className={cn("min-h-11 justify-start",quiz.selected===option.value&&"border-[var(--accent-primary)] bg-[var(--bg-elevated)]")} aria-pressed={quiz.selected===option.value} data-testid={"board-option-"+option.value} disabled={!ready||quiz.submitted} onClick={()=>setQuiz(state=>chooseBoardAnswer(state,option.value))}>{option.label}</Button>)}
 			</div>
 			<div className="mt-4 flex flex-wrap gap-2">
-				<Button type="button" disabled={quiz.selected===null||quiz.submitted||!ready} data-testid="board-submit" onClick={()=>setQuiz(submitBoardAnswer)}>提交答案</Button>
-				<Button type="button" variant="ghost" disabled={quiz.submitted||!ready} data-testid="board-hint" aria-expanded={hintOpen} onClick={()=>{setQuiz(requestBoardHint);setHintOpen(value=>!value);}}>{hintOpen?"收起提示":"看提示"}</Button>
-				{quiz.submitted&&<Button type="button" variant="outline" data-testid="board-retry" onClick={()=>{setQuiz(retryBoardAnswer);setHintOpen(false);}}>重做本题</Button>}
+				<Button type="button" className="min-h-11 sm:min-h-9" disabled={quiz.selected===null||quiz.submitted||!ready} data-testid="board-submit" onClick={()=>setQuiz(submitBoardAnswer)}>提交答案</Button>
+				<Button type="button" variant="ghost" className="min-h-11 sm:min-h-9" disabled={quiz.submitted||!ready} data-testid="board-hint" aria-expanded={hintOpen} onClick={()=>{setQuiz(requestBoardHint);setHintOpen(value=>!value);}}>{hintOpen?"收起提示":"看提示"}</Button>
+				{quiz.submitted&&<Button type="button" variant="outline" className="min-h-11 sm:min-h-9" data-testid="board-retry" onClick={()=>{setQuiz(retryBoardAnswer);setHintOpen(false);}}>重做本题</Button>}
 			</div>
 			{hintOpen&&!quiz.submitted&&<p className="mt-3 text-sm leading-6 text-[var(--text-secondary)]">先对位移函数求导，再代入题目给出的时刻。</p>}
 			{feedback&&<p role="status" data-testid="board-quiz-feedback" className="mt-4 border-l-2 border-[var(--accent-primary)] pl-3 text-sm leading-7">{feedback}</p>}
 			<div className="mt-6 flex flex-wrap justify-between gap-2 border-t border-[var(--border-hairline)] pt-4">
-				<Button type="button" variant="ghost" onClick={()=>go(2)}><ArrowLeftIcon aria-hidden="true"/>回看推导</Button>
-				<Button type="button" onClick={()=>setStage("retell")}>试着复述<ArrowRightIcon aria-hidden="true"/></Button>
+				<Button type="button" variant="ghost" className="min-h-11 sm:min-h-9" onClick={()=>go(2)}><ArrowLeftIcon aria-hidden="true"/>回看推导</Button>
+				<Button type="button" className="min-h-11 sm:min-h-9" onClick={()=>setStage("retell")}>试着复述<ArrowRightIcon aria-hidden="true"/></Button>
 			</div>
 		</section>}
 		{mode==="retell"&&<section className="mx-auto max-w-2xl rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 sm:p-8">
@@ -225,13 +225,13 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 			<div className="my-3 grid gap-1">
 				{RETELL_POINTS.map(item=><label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm"><input type="checkbox" checked={points.includes(item.id)} onChange={event=>{setPoints(previous=>event.target.checked?[...previous,item.id]:previous.filter(id=>id!==item.id));setChecked(false);}} data-testid={"board-retell-"+item.id}/>{item.title}</label>)}
 			</div>
-			<div className="flex flex-wrap items-center gap-3"><Button type="button" disabled={!retell.trim()} onClick={()=>setChecked(true)} data-testid="board-retell-check"><CheckIcon aria-hidden="true"/>对照检查</Button><span className="text-xs text-[var(--text-muted)]">自评，不自动批改文字。</span></div>
+			<div className="flex flex-wrap items-center gap-3"><Button type="button" className="min-h-11 sm:min-h-9" disabled={!retell.trim()} onClick={()=>setChecked(true)} data-testid="board-retell-check"><CheckIcon aria-hidden="true"/>对照检查</Button><span className="text-xs text-[var(--text-muted)]">自评，不自动批改文字。</span></div>
 			{checked&&<div data-testid="board-retell-result" role="status" className="mt-5 border-t border-[var(--border-hairline)] pt-4 text-sm leading-7">
 				<p className="font-medium">{points.length===3?"已勾选全部三个要点，请再确认推导是否连贯。":"可以补充以下要点："}</p>
 				{RETELL_POINTS.filter(item=>!points.includes(item.id)).map(item=><p key={item.id} className="mt-2">• {item.feedback}</p>)}
 				<p className="mt-3 text-xs text-[var(--text-muted)]">本次文字与自评只留在当前页面，不计入长期掌握。</p>
 			</div>}
-			<Button type="button" variant="ghost" className="mt-5" onClick={()=>go(0)}><ArrowLeftIcon aria-hidden="true"/>回看板书</Button>
+			<Button type="button" variant="ghost" className="mt-5 min-h-11 sm:min-h-9" onClick={()=>go(0)}><ArrowLeftIcon aria-hidden="true"/>回看板书</Button>
 		</section>}
 		<footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4 text-xs leading-6 text-[var(--text-muted)]">
 			<p className="max-w-xl">本例的文字与判分在浏览器内完成。自己的题图、语音问答请使用完整学习工作区。</p>

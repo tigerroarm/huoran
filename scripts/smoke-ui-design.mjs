@@ -388,8 +388,22 @@ async function verifyPublicWhiteboard() {
 			await page.evaluate(()=>window.scrollTo(0,0));
 			await settleStudyPage();
 			await noOverflow(); await verifyMath();
+			const visual = await page.evaluate(() => {
+				const glyphs = document.querySelector('[data-testid="board-math"] .katex-html')?.getBoundingClientRect();
+				const labels = [...document.querySelectorAll("[data-board-axis]")].map(el=>el.getBoundingClientRect());
+				const ticks = [...document.querySelectorAll("[data-board-tick]")].map(el=>el.getBoundingClientRect());
+				const overlaps = (a,b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+				return {
+					visibleMath: Boolean(glyphs && glyphs.height>0 && glyphs.top>=0 && glyphs.bottom<=innerHeight+1),
+					axisLabelsSeparate: labels.length===2 && ticks.length===9 && labels.every(a=>ticks.every(b=>!overlaps(a,b))),
+					singleHomeEntry: document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length===1,
+				};
+			});
+			assert.equal(visual.visibleMath,true,"main formula must be visible on the initial viewport at "+width);
+			assert.equal(visual.axisLabelsSeparate,true,"axis labels overlap tick glyphs at "+width);
+			assert.equal(visual.singleHomeEntry,true,"public whiteboard has one truthful return link");
 			await page.screenshot({path:path.join(out,"public-whiteboard-board-"+width+".png")});
-			publicCopyResults.push({route:"public-whiteboard",width,mathml:true,mathFont:true,pageFits:true});
+			publicCopyResults.push({route:"public-whiteboard",width,mathml:true,mathFont:true,pageFits:true,...visual});
 		}
 		await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
 		await page.click(mark);
@@ -408,6 +422,13 @@ async function verifyPublicWhiteboard() {
 		await draw("figure");
 		assert.equal(await page.$eval(btn("board-feedback"),el=>el.dataset.target),"figure");
 		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/割线斜率/);
+		const annotation = await page.evaluate(() => {
+			const circle = document.querySelector('[data-testid="board-circle"]');
+			const curve = document.querySelector('[data-testid="board-curve"]');
+			return circle && curve && {circle: getComputedStyle(circle).stroke, curve: getComputedStyle(curve).stroke, dash: getComputedStyle(circle).strokeDasharray};
+		});
+		assert.ok(annotation && annotation.circle !== annotation.curve && annotation.dash !== "none", "annotation must be visibly distinct from the graph");
+		publicCopyResults.push({route:"public-whiteboard",annotationDistinct:true});
 		await page.screenshot({path:path.join(out,"public-whiteboard-circle-figure.png")});
 		await click("board-step-2");
 		await verifyMath();
@@ -460,6 +481,7 @@ async function verifyPublicWhiteboard() {
 		assert.equal(await page.$eval(btn("board-retell"),el=>el.value),"");
 		await page.setViewport({width:390,height:844,deviceScaleFactor:1});
 		await settleStudyPage(); await noOverflow();
+		assert.equal(await page.$eval(board,el=>[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length>0).every(b=>b.getBoundingClientRect().height>=44)),true,"retell actions provide 44px mobile touch targets");
 		await page.screenshot({path:path.join(out,"public-whiteboard-retell-390.png")});
 		await page.type(btn("board-retell"),"临时复述，不保存。");
 		await page.reload({waitUntil:"domcontentloaded",timeout:120_000});
@@ -470,6 +492,10 @@ async function verifyPublicWhiteboard() {
 		await click("board-stage-practice");
 		assert.equal(await page.$eval(btn("board-submit"),el=>el.disabled),true);
 		assert.equal(await page.$(btn("board-quiz-feedback")),null);
+		await click("board-option-2"); await click("board-submit");
+		assert.equal(await page.$eval(board,el=>[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length>0).every(b=>b.getBoundingClientRect().height>=44)),true,"practice actions provide 44px mobile touch targets");
+		await page.screenshot({path:path.join(out,"public-whiteboard-practice-390.png")});
+		publicCopyResults.push({route:"public-whiteboard",mobileTouchTargets:true});
 		assert.deepEqual(requests, [], "public whiteboard must not contact a model or any private API");
 		publicCopyResults.push({route:"public-whiteboard",practice:"wrong-hint-retry-independent",retell:"targeted-self-check",restart:true,reloadClearsDemo:true,apiRequests:requests.length});
 		const other = await page.waitForSelector(board + ' a[href="/demo"]',{visible:true});

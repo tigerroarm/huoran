@@ -20,7 +20,7 @@ export const BOARD_STEPS = [
 		title: "取极限，得到瞬时速度",
 		formula: String.raw`v(1)=\lim_{h\to0}(2+h)=2\,\mathrm{m/s}`,
 		caption: "当 h 趋近于 0 时，平均速度趋近于 2 m/s。对可导函数，导数给出瞬时速度。",
-		figureNote: "割线的极限是 P 点的切线，图中切线斜率为 2。函数曲线上的位置并不是速度坐标。",
+		figureNote: "割线的极限是 P 点的切线，图中切线斜率为 2。纵坐标表示位移，速度由切线斜率读出。",
 		formulaNote: "极限只依赖 h 趋近 0 时的函数值。先约去 h，再令 h 趋近 0，避免直接把分母代成 0。",
 	},
 ] as const;
