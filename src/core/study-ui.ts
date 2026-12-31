@@ -7,6 +7,7 @@
  */
 
 import { secantRange } from "../../lib/secant-range.ts";
+import { collectQuizAnswerCandidates, resolveQuizAnswerIndex } from "./quiz-answer.ts";
 
 export const STUDY_UI_TOOL = "study_ui";
 
@@ -143,6 +144,97 @@ function stringList(value: unknown, limit = MAX_ITEMS): string[] | undefined {
 		.filter((entry): entry is string => entry !== undefined)
 		.slice(0, limit);
 	return out.length > 0 ? out : undefined;
+}
+
+type LegacyQuizChoice = { kind: "plain" } | { kind: "invalid" } | {
+	kind: "choice";
+	label: string;
+	alias: string;
+};
+
+/** Only the known legacy {label,value} shape is a choice. Other JSON can
+ * itself be legitimate option text (e.g. a programming exercise). */
+function legacyQuizChoice(value: unknown): LegacyQuizChoice {
+	let candidate = value;
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!trimmed.startsWith("{")) return { kind: "plain" };
+		if (trimmed.length > 12000) return /^\{\s*"(?:label|value)"\s*:/.test(trimmed)
+			? { kind: "invalid" } : { kind: "plain" };
+		try {
+			candidate = JSON.parse(trimmed) as unknown;
+		} catch {
+			return /^\{\s*"(?:label|value)"\s*:/.test(trimmed)
+				? { kind: "invalid" }
+				: { kind: "plain" };
+		}
+	}
+	const fields = record(candidate);
+	if (!fields || (!Object.hasOwn(fields, "label") && !Object.hasOwn(fields, "value"))) return { kind: "plain" };
+	if (Object.keys(fields).length !== 2 || !Object.hasOwn(fields, "label") || !Object.hasOwn(fields, "value")) {
+		return { kind: "invalid" };
+	}
+	const label = typeof fields.label === "string" ? fields.label.trim() : "";
+	const alias = typeof fields.value === "string" ? fields.value.trim() : "";
+	if (!label || label.length > 1200 || !alias || alias.length > 1600) return { kind: "invalid" };
+	return { kind: "choice", label, alias };
+}
+
+/** Keep the block index, question and explanation, but remove every
+ * grading field when normalization would move an option or choose an
+ * ambiguous key. The reader's existing no-options quiz path exposes an
+ * explanation only when the learner explicitly requests it. */
+function quizWithoutGrading(block: StudyUiBlock): StudyUiBlock {
+	return {
+		...block,
+		question: block.question ?? block.body ?? block.title ?? "这道检查题的题面不完整。",
+		options: undefined,
+		answer: undefined,
+	};
+}
+
+function normalizeQuiz(rawOptions: unknown, rawAnswer: unknown, block: StudyUiBlock): StudyUiBlock {
+	const source = typeof rawOptions === "string"
+		? rawOptions.split(/\r?\n|；|;/)
+		: Array.isArray(rawOptions) ? rawOptions : undefined;
+	if (!block.question || !source || source.length < 2 || source.length > MAX_ITEMS
+		|| (typeof rawAnswer === "string" && rawAnswer.trim().length > 1600)) {
+		return quizWithoutGrading(block);
+	}
+	const choices = source.map(legacyQuizChoice);
+	if (choices.some((choice) => choice.kind !== "plain")) {
+		if (!choices.every((choice) => choice.kind === "choice")) return quizWithoutGrading(block);
+		if (choices.some((choice) => legacyQuizChoice(choice.label).kind !== "plain")) return quizWithoutGrading(block);
+		const options = choices.map((choice, index) => ({
+			label: String.fromCharCode(65 + index),
+			text: choice.label,
+		}));
+		const aliases = choices.map((choice) => ({ label: choice.alias, text: choice.label }));
+		// The old value field is not proof that an answer like "B" was an
+		// alias rather than the displayed second option. Collect both sets
+		// of interpretations and demand one unique index across them.
+		const aliasMatches = collectQuizAnswerCandidates(block.answer, aliases);
+		const positionMatches = collectQuizAnswerCandidates(block.answer, options);
+		if (!aliasMatches || !positionMatches) return quizWithoutGrading(block);
+		const matched = new Set([...aliasMatches, ...positionMatches]);
+		if (matched.size !== 1) return quizWithoutGrading(block);
+		const index = [...matched][0]!;
+		const answerText = options[index]!.text;
+		// The stored normalized result must still resolve to the same choice
+		// when the client or the authoritative server normalizes it again.
+		if (resolveQuizAnswerIndex(answerText, options) !== index) return quizWithoutGrading(block);
+		return { ...block, options: options.map((option) => option.text), answer: answerText };
+	}
+
+	// Never let a filtered blank/non-string choice, or truncated text,
+	// reassign the meaning of an answer such as "B" to another position.
+	if (source.some((option) => typeof option !== "string" || !option.trim() || option.trim().length > 1200)
+		|| block.options?.length !== source.length) {
+		return quizWithoutGrading(block);
+	}
+	// Well-formed plain-text quizzes already use the shared server and
+	// offline resolver, including an explicit answerless/ungraded fallback.
+	return block;
 }
 
 function rows(value: unknown): string[][] | undefined {
@@ -330,6 +422,8 @@ function normalizeBlock(value: unknown): StudyUiBlock | undefined {
 		answer: text(item.answer, 1600),
 		explanation: text(item.explanation, 2400),
 	};
+
+	if (type === "quiz") return normalizeQuiz(item.options, item.answer, block);
 
 	// 弱模型常见退化：只给 title，不给内容。这里不丢弃它，而是把
 	// title 当作正文，让图文讲解至少保留信息。

@@ -73,10 +73,13 @@ function numericIndex(token: string, optionCount: number): number | null {
 	return value - 1;
 }
 
-export function resolveQuizAnswerIndex(answer: unknown, options: readonly QuizAnswerOption[]): number | null {
-	if (typeof answer !== "string") return null;
+/** Collect all supported interpretations; null means the options themselves
+ * are invalid. Empty means there is no match. Used when a legacy choice
+ * carries both its own alias and a separately displayed positional label. */
+export function collectQuizAnswerCandidates(answer: unknown, options: readonly QuizAnswerOption[]): number[] | null {
+	if (typeof answer !== "string") return [];
 	const raw = normalizeText(answer);
-	if (!raw) return null;
+	if (!raw) return [];
 	const normalizedOptions = normalizeOptions(options);
 	if (!normalizedOptions) return null;
 
@@ -139,5 +142,10 @@ export function resolveQuizAnswerIndex(answer: unknown, options: readonly QuizAn
 		addText(prefixed);
 	}
 
-	return candidates.size === 1 ? [...candidates][0]! : null;
+	return [...candidates];
+}
+
+export function resolveQuizAnswerIndex(answer: unknown, options: readonly QuizAnswerOption[]): number | null {
+	const candidates = collectQuizAnswerCandidates(answer, options);
+	return candidates?.length === 1 ? candidates[0]! : null;
 }
