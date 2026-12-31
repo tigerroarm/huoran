@@ -907,7 +907,8 @@ export function StudyUiCard({ part }: ArtifactPartProps) {
 					const target = buildChatQuizTarget(chatId, part.toolCallId, index);
 					if (!target) return false;
 					const outcome = await submitQuizEvidence({ ...target, choice: null, hintRequested: true });
-					return outcome.status === "viewed" || outcome.status === "ungraded";
+					// An ungraded response may mean a temporary source-read failure.
+					return outcome.status === "viewed";
 				}}
 				fullWidth={index => FULL_WIDTH_TYPES.has(spec.blocks[index]!.type) || spec.blocks[index]!.type === "callout"}
 				renderBlock={index => renderBlock(spec.blocks[index]!, index, { chatId, toolCallId: part.toolCallId })}

@@ -62,10 +62,10 @@ export function WhiteboardNarration({ block }: { block: StudyUiBlock }) {
 	}
 	if (!available) return null;
 	return <div className="flex items-center gap-1">
-		<Button size="sm" variant="ghost" onClick={play} aria-label={status === "playing" ? "暂停朗读" : status === "paused" ? "继续朗读" : "本机朗读"}>
+		<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" onClick={play} aria-label={status === "playing" ? "暂停朗读" : status === "paused" ? "继续朗读" : "本机朗读"}>
 			{status === "playing" ? <PauseIcon /> : status === "paused" ? <PlayIcon /> : <Volume2Icon />}
 			{status === "playing" ? "暂停" : status === "paused" ? "继续" : "朗读"}
 		</Button>
-		{status !== "idle" && <Button size="icon-sm" variant="ghost" onClick={stop} aria-label="停止朗读"><SquareIcon /></Button>}
+		{status !== "idle" && <Button type="button" className="min-h-11 sm:min-h-8" size="icon-sm" variant="ghost" onClick={stop} aria-label="停止朗读"><SquareIcon /></Button>}
 	</div>;
 }

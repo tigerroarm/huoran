@@ -1255,22 +1255,24 @@ describe("StudyUiCard interactive whiteboard", () => {
 });
 
 describe("whiteboard assistance delivery gate", () => {
-	it("refuses to dispatch a graded quiz hint when the authoritative learning record write fails", async () => {
-		const dom=await mountInDom({pathname:"/chat/chat_whiteboard_hint_failure",fetchImpl:async (_input,init)=>{
-			assert.equal(JSON.parse(String(init?.body)).hintRequested,true);
-			return Response.json({error:"fixture storage failure"},{status:500});
-		}});
-		let modelDispatches=0;
-		try {
-			await dom.render(<ChatActionsContext.Provider value={{chatId:"chat_whiteboard_hint_failure",syncFromServer:async()=>{},sendText:()=>{},openSetup:()=>{},
-				submitArtifactText:async(_text,beforeSend)=>{if(beforeSend&&!await beforeSend())return false;modelDispatches++;return true;}
-			}}><StudyUiCard part={makeStudyUiPart({blocks:[{type:"quiz",question:"该选哪一项？",options:["甲","乙"],answer:"B"}]})}/></ChatActionsContext.Provider>);
-			await click(findButton(dom.rootEl,/进入板书/));await click(findButton(dom.rootEl,/问本页/));await click(findButton(dom.rootEl,/请导师讲一下/));
-			assert.equal(modelDispatches,0);
-			assert.match(dom.rootEl.textContent??"",/求助未能登记/);
-			assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'));
-		}finally{await dom.cleanup();}
-	});
+	for (const failure of [500, 409, 200]) {
+		it(`refuses to dispatch a graded quiz hint without confirmed evidence (HTTP ${failure})`, async () => {
+			const dom=await mountInDom({pathname:"/chat/chat_whiteboard_hint_failure",fetchImpl:async (_input,init)=>{
+				assert.equal(JSON.parse(String(init?.body)).hintRequested,true);
+				return failure === 200 ? Response.json({ungraded:true}) : Response.json({error:"fixture storage failure"},{status:failure});
+			}});
+			let modelDispatches=0;
+			try {
+				await dom.render(<ChatActionsContext.Provider value={{chatId:"chat_whiteboard_hint_failure",syncFromServer:async()=>{},sendText:()=>{},openSetup:()=>{},
+					submitArtifactText:async(_text,beforeSend)=>{if(beforeSend&&!await beforeSend())return false;modelDispatches++;return true;}
+				}}><StudyUiCard part={makeStudyUiPart({blocks:[{type:"quiz",question:"该选哪一项？",options:["甲","乙"],answer:"B"}]})}/></ChatActionsContext.Provider>);
+				await click(findButton(dom.rootEl,/进入板书/));await click(findButton(dom.rootEl,/问本页/));await click(findButton(dom.rootEl,/请导师讲一下/));
+				assert.equal(modelDispatches,0);
+				assert.match(dom.rootEl.textContent??"",/求助未能登记/);
+				assert.ok(dom.rootEl.querySelector('[data-testid="whiteboard-ask"]'));
+			}finally{await dom.cleanup();}
+		});
+	}
 });
 
 describe("whiteboard optional local narration", () => {

@@ -108,7 +108,16 @@ export async function learningQuizPost(request: Request) {
 		if (isPublicDemo()) throw new LearningError("公开示范课不连接个人工作区。", 403);
 		const input = quizRequest.parse(await readBoundedJson(request, 32 * 1024));
 		const quiz = resolveLearningQuiz(input);
-		if (!quiz) return Response.json({ ungraded: true }, { headers });
+		if (!quiz) {
+			// Unlike ordinary offline viewing, a requested tutor hint must
+			// have durable evidence before model dispatch. Missing/invalid
+			// source data cannot distinguish unsupported from temporarily
+			// unreadable; reject both rather than allow untracked assistance.
+			if (input.source === "chat" && input.hintRequested) {
+				throw new LearningError("暂时无法确认这道题并登记求助，请核对原题后重试。", 409);
+			}
+			return Response.json({ ungraded: true }, { headers });
+		}
 		const result = withLedger(store => recordEmbeddedQuiz(store, quiz, input.choice, input.reasoning, Date.now(), input.guessed, input.source === "chat" && input.hintRequested === true), true);
 		if (result.conflict) {
 			return Response.json({ error: "这道题已提交过，请到复习页重做原题。", questionId: result.questionId }, { status: 409, headers });

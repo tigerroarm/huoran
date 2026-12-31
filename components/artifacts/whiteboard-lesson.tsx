@@ -235,23 +235,23 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 			{count > 0 && <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3 sm:px-6">
 				{mode === "article" ? <>
 					<div className="min-w-0"><p className="text-sm font-medium">白板课堂</p><p className="text-xs text-[var(--text-muted)]">逐页讲解，遇到卡点圈出来。</p></div>
-					<Button size="sm" variant="outline" onClick={() => enterBoard()}><PresentationIcon />进入板书</Button>
+					<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="outline" onClick={() => enterBoard()}><PresentationIcon />进入板书</Button>
 				</> : <>
 					<div className="flex min-w-0 flex-1 items-center gap-2 text-sm text-[var(--text-secondary)]"><PresentationIcon className="size-4 shrink-0" /><span className="shrink-0">{mode === "retell" ? "学生复述" : `板书 · ${current + 1} / ${count}`}</span>{mode === "board" && currentBlock && <span className="min-w-0 truncate border-l border-[var(--border-hairline)] pl-2 text-[var(--text-muted)]">{boardBlockLabel(currentBlock, current)}</span>}</div>
 					<div className="flex flex-wrap items-center gap-2">
 						{mode === "board" && currentBlock && <>
 							<WhiteboardNarration key={current} block={currentBlock} />
-							<Button ref={markButton} size="sm" variant={drawing ? "secondary" : "outline"} aria-pressed={drawing} disabled={sending} onClick={() => {
+							<Button type="button" className="min-h-11 sm:min-h-8" ref={markButton} size="sm" variant={drawing ? "secondary" : "outline"} aria-pressed={drawing} disabled={sending} onClick={() => {
 								setSelection(null); setMark(null); setDrawing(!drawing); setNotice("");
 							}}><HighlighterIcon />{drawing ? "取消圈选" : "圈一下"}</Button>
-							<Button size="sm" variant="outline" disabled={sending} onClick={() => {
+							<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="outline" disabled={sending} onClick={() => {
 								setDrawing(false); setMark(null); setSelection({ blockIndex: current }); setNotice("");
 							}}><CircleHelpIcon />问本页</Button>
-							{selectedText && <Button size="sm" variant="outline" onMouseDown={event => event.preventDefault()} disabled={sending} onClick={() => {
+							{selectedText && <Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="outline" onMouseDown={event => event.preventDefault()} disabled={sending} onClick={() => {
 								setSelection({ blockIndex: current, excerpt: selectedText }); setDrawing(false); setMark(null); setNotice("");
 							}}><MessageSquareIcon />引用选中文字</Button>}
 						</>}
-						<Button size="sm" variant="ghost" disabled={sending} onClick={() => {
+						<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" disabled={sending} onClick={() => {
 							if (retellStarted) setConsultedBoard(true);
 							resetSelection(); setMode("article"); setNotice("");
 						}}><BookOpenIcon />完整讲解</Button>
@@ -284,26 +284,26 @@ export function WhiteboardLesson({ stateKey, spec, header, footer, renderBlock, 
 			{mode === "board" && selection && <div ref={questionPanel} className="mx-4 mb-4 flex flex-col gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 sm:mx-6" data-testid="whiteboard-ask">
 				<div className="flex items-start justify-between gap-3">
 					<div className="min-w-0"><p className="text-sm font-semibold">{selection.mark ? "圈选答疑" : "针对板书提问"}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">第 {selection.blockIndex + 1} 页 · {boardBlockLabel(spec.blocks[selection.blockIndex]!, selection.blockIndex)}</p></div>
-					<Button size="icon-sm" variant="ghost" aria-label="关闭答疑" disabled={sending} onClick={() => { resetSelection(); markButton.current?.focus(); }}><XIcon /></Button>
+					<Button type="button" className="min-h-11 sm:min-h-8" size="icon-sm" variant="ghost" aria-label="关闭答疑" disabled={sending} onClick={() => { resetSelection(); markButton.current?.focus(); }}><XIcon /></Button>
 				</div>
 				{spec.blocks[selection.blockIndex]?.type === "quiz" && (spec.blocks[selection.blockIndex]?.options?.length ?? 0) >= 2 && <p className="text-xs text-[var(--semantic-stuck)]">发送前会登记求助；登记后本题不再计为独立作答，即使本次导师回答失败。</p>}
 				{selection.excerpt && <p className="max-h-24 overflow-auto break-words border-l-2 border-[var(--accent-primary)] pl-3 text-sm text-[var(--text-secondary)]">{selection.excerpt}</p>}
 				<textarea ref={questionInput} aria-label="板书疑问" className="min-h-20 w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" value={question} maxLength={WHITEBOARD_INPUT_LIMIT} onChange={event => setQuestion(event.target.value)} placeholder="哪里没懂？不填也可以让导师解释这处。" disabled={sending} />
-				<div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-[var(--text-muted)]">仅发送板书定位和你的问题，不上传屏幕截图。</p><Button size="sm" disabled={!submit || sending} onClick={() => void send(whiteboardQuestionPrompt(spec, { ...selection, question }), "question")}>{sending ? "正在发送…" : "请导师讲一下"}</Button></div>
+				<div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-[var(--text-muted)]">仅发送板书定位和你的问题，不上传屏幕截图。</p><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || sending} onClick={() => void send(whiteboardQuestionPrompt(spec, { ...selection, question }), "question")}>{sending ? "正在发送…" : "请导师讲一下"}</Button></div>
 			</div>}
 			{mode === "board" && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-4 py-4 sm:px-6">
 				<div className="flex items-center gap-2">
-					<Button size="sm" variant="outline" disabled={current === 0 || sending} onClick={() => goTo(current - 1)}><ArrowLeftIcon />上一页</Button>
-					<Button size="sm" variant="outline" disabled={current + 1 >= count || sending} onClick={() => goTo(current + 1)}>下一页<ArrowRightIcon /></Button>
+					<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="outline" disabled={current === 0 || sending} onClick={() => goTo(current - 1)}><ArrowLeftIcon />上一页</Button>
+					<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="outline" disabled={current + 1 >= count || sending} onClick={() => goTo(current + 1)}>下一页<ArrowRightIcon /></Button>
 				</div>
-				<div className="flex items-center gap-1" aria-label="板书页码">{spec.blocks.map((_, index) => <button key={index} type="button" aria-label={`第 ${index + 1} 页`} aria-current={index === current ? "step" : undefined} disabled={sending} onClick={() => goTo(index)} className={cn("size-6 rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring", index === current ? "bg-primary text-primary-foreground" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]")}>{index + 1}</button>)}</div>
-				<Button size="sm" variant={current + 1 === count ? "default" : "outline"} disabled={sending} onClick={enterRetell}>我来讲一遍<ArrowRightIcon /></Button>
+				<div className="flex flex-wrap items-center gap-1" aria-label="板书页码">{spec.blocks.map((_, index) => <button key={index} type="button" aria-label={`第 ${index + 1} 页`} aria-current={index === current ? "step" : undefined} disabled={sending} onClick={() => goTo(index)} className={cn("size-11 sm:size-6 rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring", index === current ? "bg-primary text-primary-foreground" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]")}>{index + 1}</button>)}</div>
+				<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant={current + 1 === count ? "default" : "outline"} disabled={sending} onClick={enterRetell}>我来讲一遍<ArrowRightIcon /></Button>
 			</div>}
 			{mode === "retell" && <section className="space-y-4 p-4 sm:p-6" data-testid="whiteboard-retell">
 				<div className="space-y-2"><h4 className="text-xl font-semibold">不用照着答案，把原理讲给导师听。</h4><p className="text-sm leading-relaxed text-[var(--text-secondary)]">板书已经收起。用自己的话说清楚它为什么成立、有什么条件，以及换一个例子时会发生什么。</p></div>
 				{consultedBoard && <p className="text-xs text-[var(--semantic-stuck)]">已回看板书，这次按有帮助的练习处理。</p>}
 				<textarea ref={retellInput} aria-label="我的复述" className="min-h-36 w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 text-base outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30" placeholder="假设导师没学过，你会怎么向他解释？" maxLength={WHITEBOARD_INPUT_LIMIT} value={retell} disabled={sending} onChange={event => setRetell(event.target.value)} />
-				<div className="flex flex-wrap items-center justify-between gap-3"><Button size="sm" variant="ghost" disabled={sending} onClick={() => enterBoard()}><ArrowLeftIcon />回看板书</Button><Button size="sm" disabled={!submit || !retell.trim() || sending} onClick={() => void send(whiteboardRetellPrompt(spec, retell, consultedBoard), "retell")}>{sending ? "正在发送…" : "请导师反馈"}</Button></div>
+				<div className="flex flex-wrap items-center justify-between gap-3"><Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" disabled={sending} onClick={() => enterBoard()}><ArrowLeftIcon />回看板书</Button><Button type="button" className="min-h-11 sm:min-h-8" size="sm" disabled={!submit || !retell.trim() || sending} onClick={() => void send(whiteboardRetellPrompt(spec, retell, consultedBoard), "retell")}>{sending ? "正在发送…" : "请导师反馈"}</Button></div>
 				<p className="text-xs leading-relaxed text-[var(--text-muted)]">复述是一次学习练习。导师会指出误解和遗漏，再出一道迁移题；不会直接算作已掌握。</p>
 			</section>}
 			{notice && <p role="status" className="border-t border-[var(--border-hairline)] px-4 py-3 text-sm text-[var(--text-secondary)] sm:px-6">{notice}</p>}
