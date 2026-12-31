@@ -257,7 +257,7 @@ describe("公开下载页四状态与诚实下载约束", () => {
 			const publicDoc = parseHTML(renderToStaticMarkup(<DesktopDownloadsContent release={release} webHome publicSite />)).document;
 			const publicEntry = publicDoc.querySelector("[data-web-home]") ?? publicDoc.querySelector("[data-testid='downloads-continue-demo']");
 			assert.equal(publicEntry?.getAttribute("href"), "/demo");
-			assert.match(publicEntry?.textContent ?? "", /示范课/);
+			assert.equal(publicEntry?.textContent?.trim(), "课程示例");
 			assert.equal(publicDoc.querySelectorAll("header a[href='/']").length, 0);
 			const privateDoc = parseHTML(renderToStaticMarkup(<DesktopDownloadsContent release={release} webHome />)).document;
 			assert.equal(privateDoc.querySelector("[data-web-home]")?.getAttribute("href"), "/");

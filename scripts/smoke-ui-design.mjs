@@ -224,6 +224,56 @@ async function restartForCopy(extraEnv) {
 	}
 }
 
+async function verifyAcademicMath() {
+	const blocks = ["scaled-attention", "variance", "attention-head", "multi-head"];
+	await page.waitForFunction(() => document.querySelector(".lesson-card")?.closest(".msg")?.classList.contains("pending") === false);
+	for (const [width, height] of [[1440, 900], [860, 800]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		await settleStudyPage();
+		const math = await page.evaluate(ids => {
+			const lesson = document.querySelector(".lesson-card");
+			const visibleText = lesson.cloneNode(true);
+			visibleText.querySelectorAll(".katex-mathml").forEach(node => node.remove());
+			const rawTexVisible = /\\(?:frac|sqrt|operatorname|begin)|\{\{math:/.test(visibleText.textContent || "");
+			const displays = ids.map(id => {
+				const block = lesson.querySelector('[data-math-block="' + id + '"]');
+				const rendered = block?.querySelector(".katex-display .katex");
+				const display = block?.querySelector(".katex-display");
+				return {
+					id,
+					mathml: Boolean(block?.querySelector(".katex-mathml math")),
+					html: Boolean(rendered?.querySelector(".katex-html")),
+					fits: Boolean(block && display && rendered &&
+						block.scrollWidth <= block.clientWidth + 1 &&
+						display.scrollWidth <= display.clientWidth + 1 &&
+						rendered.getBoundingClientRect().width <= display.clientWidth + 1),
+				};
+			});
+			return {
+				displays,
+				rawTexVisible,
+				errors: lesson.querySelectorAll(".katex-error").length,
+				inlineMath: lesson.querySelectorAll("p .katex-mathml math").length,
+				pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
+			};
+		}, blocks);
+		assert.equal(math.displays.length, 4);
+		assert.ok(math.displays.every(block => block.mathml && block.html && block.fits), JSON.stringify(math));
+		assert.equal(math.rawTexVisible, false, "raw TeX must never appear in the teaching page");
+		assert.equal(math.errors, 0);
+		assert.ok(math.inlineMath > 10);
+		assert.equal(math.pageFits, true);
+		for (const id of blocks) {
+			const selector = '[data-math-block="' + id + '"]';
+			await page.$eval(selector, node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+			await settleStudyPage();
+			await verifyGlyphFonts([[selector + " .katex-html", /KaTeX/i, true]]);
+			await page.screenshot({ path: path.join(out, "copy-landing-math-" + id + "-" + width + ".png") });
+		}
+		publicCopyResults.push({ route: "public-math", width, height, ...math, mathFont: true });
+	}
+}
+
 async function verifyLandingCopy() {
 	await restartForCopy({ VERCEL: "1" });
 	await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
@@ -254,12 +304,26 @@ async function verifyLandingCopy() {
 		await page.screenshot({ path: path.join(out, "copy-landing-" + width + ".png") });
 		publicCopyResults.push({ route: "public-root", width, height, heroFits: true, navbarSingleLine });
 	}
+	// Enter the real interactive example before measuring fonts and math boxes.
+	await page.click("#replay");
+	await page.$eval(".lesson-card", node => node.scrollIntoView({ block: "start", behavior: "instant" }));
+	await verifyAcademicMath();
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.$eval("#why", node => node.scrollIntoView({ block: "start" }));
 	await settleStudyPage();
 	assert.equal(await page.evaluate(() => document.querySelectorAll("#why .rung").length), 4);
 	await verifyGlyphFonts([[ "#why .rung .step", /Noto Sans (?:SC|CJK SC)/, false ]]);
 	await page.screenshot({ path: path.join(out, "copy-landing-mastery.png") });
+	for (const [width, height] of [[1440, 900], [860, 800]]) {
+		await page.setViewport({ width, height, deviceScaleFactor: 1 });
+		const downloadBlock = await page.waitForSelector("#download", { visible: true });
+		assert.ok(downloadBlock);
+		await downloadBlock.scrollIntoView();
+		await settleStudyPage();
+		assert.equal(await page.evaluate(() => document.querySelectorAll("#lessons, .free-grid, .free-card, .final").length), 0);
+		await downloadBlock.screenshot({ path: path.join(out, "copy-landing-start-" + width + ".png") });
+	}
+	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
 	await page.click("#replay");
 	await page.waitForFunction(() => document.querySelector("#opts")?.closest(".msg")?.classList.contains("pending") === false);
 	await page.click("#opts .opt[data-hint]");
@@ -270,7 +334,19 @@ async function verifyLandingCopy() {
 	await page.screenshot({ path: path.join(out, "copy-landing-quiz.png") });
 	publicCopyResults.push({ route: "public-root", demo: "wrong-then-correct", distinctHintRecord: true });
 
-	const downloadsResponse = await page.goto(origin + "/demo/downloads", { waitUntil: "domcontentloaded", timeout: 120_000 });
+	assert.equal(await page.evaluate(() => document.querySelectorAll('.huoran-landing a[href="/demo"]').length), 1);
+	const example = await page.waitForSelector('.hero-note a[href="/demo"]', { visible: true });
+	assert.ok(example);
+	await example.click();
+	await page.waitForFunction(() => location.pathname === "/demo" && document.body.innerText.includes("导数"));
+	publicCopyResults.push({ route: "landing-example", navigatedTo: "/demo" });
+	await page.goto(origin, { waitUntil: "domcontentloaded", timeout: 120_000 });
+	const downloadEntry = await page.waitForSelector('header .hero-cta a[href="/demo/downloads"]', { visible: true });
+	assert.ok(downloadEntry);
+	const [downloadsResponse] = await Promise.all([
+		page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 120_000 }),
+		downloadEntry.click(),
+	]);
 	assert.equal(downloadsResponse?.status(), 200, "public downloads");
 	const demoCta = await page.waitForFunction(() =>
 		document.querySelector('[data-web-home][href="/demo"]') ||

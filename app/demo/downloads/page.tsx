@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
 	title: "下载豁然",
-	description: "下载适用于 macOS、Windows 和 Linux 的豁然桌面版，或先体验免密钥示范课。",
+	description: "下载适用于 macOS、Windows 和 Linux 的豁然桌面版，或查看课程示例。",
 };
 
 export default async function DesktopDownloadsPage() {

@@ -274,8 +274,8 @@ export function DesktopDownloadsContent({ release, webHome = false, publicSite =
 					</p>
 				) : null}
 				{showHomeEntry && (
-					<Button asChild variant={system && isAvailable ? "outline" : "default"} className="min-h-11 sm:col-start-2 sm:row-span-2 sm:row-start-1">
-						<Link href={publicSite ? "/demo" : "/"} data-web-home prefetch={false}><GlobeIcon />{publicSite ? "体验免密钥示范课" : "直接使用网页版"}<ArrowRightIcon /></Link>
+					<Button asChild variant={publicSite ? "ghost" : system && isAvailable ? "outline" : "default"} className="min-h-11 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+						<Link href={publicSite ? "/demo" : "/"} data-web-home prefetch={false}><GlobeIcon />{publicSite ? "课程示例" : "直接使用网页版"}<ArrowRightIcon /></Link>
 					</Button>
 				)}
 			</header>
@@ -293,10 +293,10 @@ export function DesktopDownloadsContent({ release, webHome = false, publicSite =
 							</a>
 						</Button>
 					)}
-					<Button asChild variant={showHomeEntry ? "ghost" : "default"} className="min-h-11 sm:min-h-10">
+					<Button asChild variant={publicSite || showHomeEntry ? "ghost" : "default"} className="min-h-11 sm:min-h-10">
 						<a href="/demo" data-testid="downloads-continue-demo">
 							<ArrowLeftIcon className="size-4" aria-hidden="true" />
-							继续网页版示范课
+							{publicSite ? "课程示例" : "继续网页版示范课"}
 						</a>
 					</Button>
 					<Button asChild variant="ghost" className="min-h-11 sm:min-h-10">
