@@ -162,6 +162,8 @@ export function HuoranHome({
 	const [draftNotice, setDraftNotice] = useState<string | null>(null);
 	const [setupOpen, setSetupOpen] = useState(false);
 	const [cameraOpen, setCameraOpen] = useState(false);
+	const [readingImages, setReadingImages] = useState(false);
+	const readingImagesRef = useRef(false);
 
 	// 语音能力默认不可用，探测到浏览器原生识别后才展示入口：
 	// local = 可在本机识别；network = 录音会发往浏览器厂商的在线服务，须先由用户主动同意。
@@ -561,6 +563,10 @@ export function HuoranHome({
 
 	const addImageFiles = async (files: readonly File[]) => {
 		if (files.length === 0) return;
+		if (readingImagesRef.current || busy) {
+			setError("正在处理上一次图片，请稍后再添加。");
+			return;
+		}
 		const remaining = HOME_IMAGE_MAX_COUNT - images.length;
 		if (remaining <= 0) {
 			setError(`最多添加 ${HOME_IMAGE_MAX_COUNT} 张题目图片。`);
@@ -570,19 +576,28 @@ export function HuoranHome({
 			setError(`最多添加 ${HOME_IMAGE_MAX_COUNT} 张题目图片，当前还可添加 ${remaining} 张；本次未添加任何图片。`);
 			return;
 		}
-		const accepted = await Promise.all(files.map(readHomeImageFile));
-		const valid: HomeOpeningImage[] = [];
-		const failedNames: string[] = [];
-		accepted.forEach((item, index) => {
-			if (item) valid.push(item);
-			else failedNames.push(files[index]?.name || `第 ${index + 1} 张图片`);
-		});
-		if (failedNames.length > 0) {
-			setError(`未能添加 ${failedNames.join("、")}：仅支持 4MB 以内的 PNG、JPG、WebP 或 GIF 图片；本次未添加任何图片。`);
-			return;
-		}
-		setImages((prev) => [...prev, ...valid].slice(0, HOME_IMAGE_MAX_COUNT));
+		readingImagesRef.current = true;
+		setReadingImages(true);
 		setError(null);
+		try {
+			const accepted = await Promise.all(files.map(readHomeImageFile));
+			const valid: HomeOpeningImage[] = [];
+			const failedNames: string[] = [];
+			accepted.forEach((item, index) => {
+				if (item) valid.push(item);
+				else failedNames.push(files[index]?.name || `第 ${index + 1} 张图片`);
+			});
+			if (failedNames.length > 0) {
+				setError(`未能添加 ${failedNames.join("、")}：仅支持 4MB 以内的 PNG、JPG、WebP 或 GIF 图片；本次未添加任何图片。`);
+				return;
+			}
+			setImages((prev) => [...prev, ...valid].slice(0, HOME_IMAGE_MAX_COUNT));
+		} catch {
+			setError("图片读取失败，本次未添加；原有提问和图片仍保留。");
+		} finally {
+			readingImagesRef.current = false;
+			setReadingImages(false);
+		}
 	};
 
 	const importHomeMaterial = async (file: File) => {
@@ -805,7 +820,7 @@ export function HuoranHome({
 	};
 
 	const start = async (presetTopic?: string) => {
-		if (localDictation.active || (mode === "whiteboard" && (cameraOpen || listening))) return;
+		if (readingImagesRef.current || localDictation.active || (mode === "whiteboard" && (cameraOpen || listening))) return;
 		const text = (presetTopic ?? topic).trim();
 		if ((!text && images.length === 0) || busy) return;
 		if (presetTopic !== undefined) {
@@ -1008,18 +1023,21 @@ export function HuoranHome({
 				<div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-2 sm:px-5" data-testid="home-whiteboard-entry">
 					<p className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--text-secondary)]">添加题图或直接输入问题。发送后逐步讲解，可在板书上圈选追问、复述。</p>
 					<Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" data-testid="home-whiteboard-camera" ref={cameraButtonRef}
-						disabled={cameraOpen || voiceActive || busy || images.length >= HOME_IMAGE_MAX_COUNT} onClick={() => setCameraOpen(true)}>
+						disabled={cameraOpen || voiceActive || busy || readingImages || images.length >= HOME_IMAGE_MAX_COUNT} onClick={() => setCameraOpen(true)}>
 						<CameraIcon className="size-4" />拍题
 					</Button>
 				</div>
 			)}
 			{mode === "whiteboard" && cameraOpen && (
-				<QuestionCamera onPhoto={file => addImageFiles([file])} onClose={() => { setCameraOpen(false); requestAnimationFrame(() => cameraButtonRef.current?.focus()); }} />
+				<QuestionCamera onPhoto={file => addImageFiles([file])} onClose={() => { setCameraOpen(false); requestAnimationFrame(() => { if (cameraButtonRef.current?.disabled) composerInputRef.current?.focus(); else cameraButtonRef.current?.focus(); }); }} />
 			)}
 			{/* 已附加图片预览 */}
+			{readingImages && <p className="px-4 pt-2 text-xs text-[var(--text-secondary)] sm:px-5" role="status">正在添加题图，请稍候…</p>}
 			{mode === "whiteboard" && images.length > 0 && (
 				<p data-testid="home-whiteboard-image-source" className="px-4 pt-2 text-xs text-[var(--text-secondary)] sm:px-5">
-					{configured && !zeroKeys && !modelSupportsImage(catalog?.models, catalog?.slots.strong?.model)
+					{!catalog || !configured || zeroKeys
+						? "题图已保留；需连接支持图片输入的主力模型后才能讲题。"
+						: !modelSupportsImage(catalog.models, catalog.slots.strong?.model)
 						? "当前主力模型不支持读图，需切换支持图片输入的主力模型。"
 						: "题图仅在你点击开始后交给所选主力模型读取；不自动识别或上传。"}
 				</p>
@@ -1186,7 +1204,7 @@ export function HuoranHome({
 					type="button"
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
-					disabled={busy || localDictation.active || (mode === "whiteboard" && (cameraOpen || listening)) || (!topic.trim() && images.length === 0)}
+					disabled={busy || readingImages || localDictation.active || (mode === "whiteboard" && (cameraOpen || listening)) || (!topic.trim() && images.length === 0)}
 					aria-label={submitLabel}
 					title={submitLabel}
 					className="ml-auto min-h-11 min-w-11 shrink-0 px-2 sm:min-h-9 @xl:px-4"

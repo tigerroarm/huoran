@@ -156,12 +156,22 @@ try{
  await page.mouse.move(box.x+box.width*0.15,box.y+box.height*0.15);await page.mouse.down();
  await page.mouse.move(box.x+box.width*0.85,box.y+box.height*0.85,{steps:12});await page.mouse.up();
  await page.waitForFunction(()=>document.querySelector('[data-testid="whiteboard-ask"]')?.textContent.includes("圈选答疑"));
- await screenshot("formula-circle");
+ await page.$eval(testid("whiteboard-mark"),el=>el.scrollIntoView({block:"center"}));await screenshot("formula-circle");
  await page.type('textarea[aria-label="板书疑问"]',"为什么这里的局部导数相乘？");await click("请导师讲一下");await settled("每层对输入变化的比例依次传递");
  await click("我来讲一遍");await page.type('textarea[aria-label="我的复述"]',"我理解成两个局部导数相加。");await click("请导师反馈");const record=await settled("取 x=1 时重新求导");
  assert.equal(requests.length,4);assert.ok(requests[2].question&&requests[3].retell);assert.ok(JSON.stringify(record.messages).includes("迁移题"));
- await page.waitForFunction(()=>document.body.innerText.includes("复述中局部导数相加"));await screenshot("multimodal-feedback");
- await page.reload({waitUntil:"domcontentloaded"});await page.waitForSelector(testid("whiteboard-lesson"),{visible:true});assert.equal(requests.length,4);
+ assert.ok(JSON.stringify(record.messages).includes("板书定位信息")&&JSON.stringify(record.messages).includes("逐句核对"),"native provider history remains unmodified");
+ async function verifyStudentTranscript(){
+  await page.waitForFunction(()=>[...document.querySelectorAll('[data-testid="whiteboard-user-context"]')].some(el=>el.textContent.includes("我的复述")));
+  const visible=await page.$$eval('[data-testid="user-message"]',nodes=>nodes.map(n=>n.innerText).join("\n"));
+  assert.match(visible,/为什么这里的局部导数相乘/);assert.match(visible,/我理解成两个局部导数相加/);
+  assert.doesNotMatch(visible,/板书定位信息|逐句核对|"module":|不要替我编造观点/);
+ }
+ await verifyStudentTranscript();
+ await page.waitForFunction(()=>document.body.innerText.includes("复述中局部导数相加"));
+ await page.evaluate(()=>{const p=[...document.querySelectorAll("p")].findLast(el=>el.innerText.includes("复述中局部导数相加"));p?.scrollIntoView({block:"center"});});
+ await screenshot("multimodal-feedback");
+ await page.reload({waitUntil:"domcontentloaded"});await page.waitForSelector(testid("whiteboard-lesson"),{visible:true});await verifyStudentTranscript();assert.equal(requests.length,4);
  for(const width of [864,1280,1920]){await page.setViewport({width,height:900});await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth+1);await screenshot("board-"+width);}
  const ledger=path.join(data,"huoran","learning.sqlite");if(fs.existsSync(ledger)){const db=new DatabaseSync(ledger,{readOnly:true});try{assert.equal(Number(db.prepare("SELECT count(*) AS n FROM attempts").get().n),0)}finally{db.close()}}
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);console.log(JSON.stringify({realCamera:true,localAsr:true,combinedImages:2,noKeyPreserved:true,textModelPreserved:true,requests:requests.length,streamedBoard:true,learningAttempts:0,provider:"loopback protocol fixture, not an LLM",errors}));

@@ -28,6 +28,7 @@ import {
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { studyPlanLinkContextFromParts } from "@/components/ai-elements/study-link";
 import { PathText } from "@/components/file-path-chip";
+import { whiteboardTranscriptText } from "@/src/core/whiteboard-lesson";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
@@ -2096,7 +2097,7 @@ export function Chat({
 											className="my-1 ml-auto w-fit max-w-[85%] rounded-[18px] bg-[var(--bg-elevated)] px-5 py-3.5 text-[15.5px] leading-[1.68] text-[var(--text-primary)]"
 										>
 											<div className="lh-prose whitespace-pre-wrap text-[15.5px] leading-[1.68] text-[var(--text-primary)]">
-												<PathText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
+												<StudentMessageText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
 											</div>
 											<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 										</div>
@@ -3381,4 +3382,14 @@ export function DockOverlay({
 			</div>
 		</div>
 	);
+}
+
+/** Keep native request text intact for persistence/replay; only the exact
+ * whiteboard UI wrapper receives a learner-facing transcript projection. */
+function StudentMessageText({ text }: { text: string }) {
+	const whiteboard = whiteboardTranscriptText(text);
+	return <>
+		{whiteboard && <p data-testid="whiteboard-user-context" className="mb-1 text-xs font-medium text-[var(--text-secondary)]">{whiteboard.label}</p>}
+		<PathText text={whiteboard?.body ?? text} />
+	</>;
 }

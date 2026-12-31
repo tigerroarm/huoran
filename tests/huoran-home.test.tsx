@@ -1930,6 +1930,81 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
+	it("whiteboard blocks both button and Enter while an image is being read, then hands it off intact", async () => {
+		const catalog = readyCatalog();
+		catalog.models[0]!.input = ["text", "image"];
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog, initialConfigured: true, nativeSpeech: false },
+			async ({ document, window, flush, chatCreationBodies }) => {
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				await act(async () => { mode.click(); });
+				const hint = document.querySelector('[data-testid="home-suggestion"]') as HTMLButtonElement;
+				await act(async () => { hint.click(); });
+				const input = document.querySelector('[data-testid="home-composer-input"]') as HTMLTextAreaElement;
+				const draft = input.value;
+				const bytes = new Uint8Array([137,80,78,71]);
+				const file = new File([bytes], "慢速题图.png", { type: "image/png" });
+				let release!: (bytes: ArrayBuffer) => void;
+				Object.defineProperty(file, "arrayBuffer", { value: () => new Promise<ArrayBuffer>(resolve => { release = resolve; }) });
+				await dropHomeFiles(window, document, [file]);
+				const submit = document.querySelector('[data-testid="home-composer-submit"]') as HTMLButtonElement;
+				assert.equal(submit.disabled, true);
+				await act(async () => {
+					submit.click();
+					// Linkedom lacks legacy attachEvent; React selects its input-event polyfill in this test DOM.
+					Object.assign(input, { attachEvent() {}, detachEvent() {} });
+					input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
+					input.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter", keyCode: 13 }));
+				});
+				assert.deepEqual(chatCreationBodies, []);
+				await act(async () => { release(bytes.buffer); });
+				await flush();
+				assert.equal(submit.disabled, false);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelectorAll('[data-testid="home-composer-images"] img').length, 1);
+				await act(async () => { submit.click(); });
+				await flush();
+				assert.deepEqual(chatCreationBodies, [{ title: draft, direct: true, whiteboard: true }]);
+				const stored = JSON.parse(globalThis.sessionStorage.getItem("lh.openingImages.chat_home_1") ?? "[]");
+				assert.equal(stored.length, 1);
+				assert.equal(stored[0].data, Buffer.from(bytes).toString("base64"));
+			},
+		);
+	});
+
+	it("whiteboard requests camera permission only on click and stops a stream resolved after closing", async () => {
+		await withMountedHome(
+			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
+			async ({ document, flush, chatCreationBodies }) => {
+				let resolveStream!: (stream: unknown) => void;
+				let stopCount = 0;
+				const calls: MediaStreamConstraints[] = [];
+				Object.assign(globalThis.navigator, { mediaDevices: {
+					getUserMedia(options: MediaStreamConstraints) {
+						calls.push(options);
+						return new Promise(resolve => { resolveStream = resolve; });
+					},
+				} });
+				const mode = [...document.querySelectorAll('[role="radiogroup"][aria-label="学习方式"] [role="radio"]')].find(option => option.textContent?.trim() === "白板讲题") as HTMLButtonElement;
+				await act(async () => { mode.click(); });
+				assert.equal(calls.length, 0);
+				const open = document.querySelector('[data-testid="home-whiteboard-camera"]') as HTMLButtonElement;
+				await act(async () => { open.click(); });
+				assert.equal(calls.length, 1);
+				assert.equal(calls[0]?.audio, false);
+				assert.deepEqual(calls[0]?.video, { facingMode: { ideal: "environment" } });
+				const close = document.querySelector('[aria-label="关闭相机"]') as HTMLButtonElement;
+				await act(async () => { close.click(); });
+				assert.equal(document.querySelector('[data-testid="question-camera"]'), null);
+				await act(async () => { resolveStream({ getTracks: () => [{ stop: () => { stopCount++; } }] }); });
+				await flush();
+				assert.equal(stopCount, 1);
+				assert.equal(document.querySelector('[data-testid="home-composer-images"]'), null);
+				assert.deepEqual(chatCreationBodies, []);
+			},
+		);
+	});
+
 	it("offline creation failure keeps the draft, explains reconnect/delivery, and manual retry still works", async () => {
 		let attempts = 0;
 		await withMountedHome(
