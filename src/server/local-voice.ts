@@ -7,7 +7,7 @@ import { isLocalAsrMode, VOICE_PACKS, type LocalAsrMode, type LocalVoiceStatus, 
 // Official WebAssembly artifacts and model weights, pinned by exact size and
 // full SHA-256. The installer never follows an arbitrary URL, runs a download,
 // or resolves a new upstream version behind the learner's back.
-const TINY = "https://dkaraush.github.io/tinyasr/";
+const TINY = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/";
 const MILI = "https://kevinzhow.github.io/mili-tts/bin/";
 const assets = {
 	"tinyasr.wasm": { url: TINY + "web/tinyasr.wasm", bytes: 885977, sha: "feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7", type: "application/wasm" },

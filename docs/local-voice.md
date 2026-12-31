@@ -17,7 +17,7 @@
 | [mili-tts](https://github.com/kevinzhow/mili-tts/tree/282c72b7036ad3311f74d39c0bf25f82ee751164) (Apache-2.0) | 官方公开演示版 WebAssembly，苏晴 Q8_0 与 yomi Q4_1。采用单线程 SIMD 版、官方生成的 JS glue；独立实现 App 适配。代码、模型、声音开放许可，见 [NOTICE](licenses/mili-tts-NOTICE.txt) 及 [Apache-2.0](licenses/local-voice-Apache-2.0.txt)。 |
 | [TinyASR](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) (Apache-2.0，包含模型) | 官方 WebAssembly + 简体中文/英文模型 + Silero VAD (MIT)。参照公开接口独立适配，保留原项目和模型归属。训练数据主要来自 YODAS v3 (CC BY 3.0)，上游有各来源说明。 |
 
-官方运行时资产由 `src/server/local-voice.ts` 固定版本、大小和 SHA-256。初次下载约中文 ASR 39 MiB、英文 ASR 35 MiB（共用 VAD/运行时），中文 TTS 11 MiB。实测使用预训练合成声音，不等于真实学生语音准确率测评。显式点击朗读或录音才开始执行。
+官方运行时资产由 `src/server/local-voice.ts` 固定版本、大小和 SHA-256。TinyASR 使用经过实际逐文件校验的不可变 Git commit 地址；Mili 官方演示资源为内容哈希命名，若上游移除旧文件，安装会明确失败而不是静默换模型。初次下载约中文 ASR 39 MiB、英文 ASR 35 MiB（共用 VAD/运行时），中文 TTS 11 MiB。实测使用预训练合成声音，不等于真实学生语音准确率测评。显式点击朗读或录音才开始执行。
 
 ## 测试
 
