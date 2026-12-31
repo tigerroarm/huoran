@@ -819,6 +819,9 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		const practiceCard = document.querySelector<HTMLElement>('[data-testid="review-practice-card"]');
 		const queueList = document.querySelector<HTMLElement>('[data-testid="review-queue-list"]');
 		assert.ok(practiceCard && queueList);
+		const roundProgress = () => document.querySelector('[data-testid="review-completion-track"]');
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "0");
+		assert.equal(roundProgress()?.getAttribute("aria-valuemax"), "2");
 		assert.ok((practiceCard.compareDocumentPosition(queueList) & 4) !== 0, "题目卡片应在队列列表之前");
 		// 队列使用自然中文标签和完整「分钟」单位，并保留短屏换行与不可压缩时长。
 		const firstQueueItem = queueList.querySelector<HTMLElement>('[data-testid="queue-item-0"]')!;
@@ -848,6 +851,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 
 		// 选错选项 B 并附可选思路后提交
 		await click('[data-testid="practice-option-1"]');
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "0", "仅选择答案不能算完成");
 		await setTextareaValue('[data-testid="practice-reasoning"]', "我以为可导就意味着导函数连续");
 		await click('[data-testid="practice-submit-btn"]');
 
@@ -858,6 +862,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		// 反例：客户端绝不提交伪造分数或掌握状态字段
 		assert.deepEqual(Object.keys(answerCmd).sort(), ["action", "choice", "reasoning", "sessionId"]);
 
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "1", "确认为答错的题也算本轮完成，不代表已掌握");
 		// 提交后锁定选项与思路输入框，并展示逐题反馈
 		assert.equal(opt1.disabled, true, "提交后选项必须锁定");
 		assert.equal(
@@ -883,11 +888,16 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		await click('[data-testid="practice-option-1"]');
 		await click('[data-testid="practice-submit-btn"]');
 		assert.match(document.querySelector('[data-testid="practice-feedback"]')?.textContent ?? "", /回答正确/);
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "2");
 
 		// 查看小结并触发“错题复做”
 		await click('[data-testid="practice-continue-btn"]');
 		assert.ok(document.querySelector('[data-testid="review-round-summary"]'));
+		const completedTrack = roundProgress();
+		assert.equal(completedTrack?.getAttribute("aria-valuenow"), "2");
 		await click('[data-testid="summary-redo-wrong-btn"]');
+		assert.equal(roundProgress()?.getAttribute("aria-valuenow"), "0");
+		assert.notEqual(roundProgress(), completedTrack, "新轮使用独立进度线，不借用上一轮的视觉进度");
 		assert.match(document.querySelector("aside h2")?.textContent ?? "", /重做错题/);
 		assert.match(document.querySelector('[data-testid="queue-item-0"]')?.textContent ?? "", /2 分钟/);
 		const starts = commands.filter((c) => c.action === "start");
@@ -2936,6 +2946,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		await setTextareaValue('[data-testid="practice-reasoning"]', "保留我的推导草稿");
 		await click('[data-testid="practice-submit-btn"]');
 
+		assert.equal(document.querySelector('[data-testid="review-completion-track"]')?.getAttribute("aria-valuenow"), "0", "失败的提交不能推进完成数");
 		// 失败后报错、未锁定、草稿保留
 		assert.match(document.querySelector('[data-testid="practice-action-error"]')?.textContent ?? "", /保存失败/);
 		assert.equal(
@@ -2950,6 +2961,7 @@ describe("ReviewWorkspace 交互与端到端契约", () => {
 		// 重试提交成功后点击生成变式
 		await click('[data-testid="practice-submit-btn"]');
 		assert.ok(document.querySelector('[data-testid="practice-feedback"]'));
+		assert.equal(document.querySelector('[data-testid="review-completion-track"]')?.getAttribute("aria-valuenow"), "1");
 		await click('[data-testid="practice-variant-btn"]');
 		assert.match(document.querySelector('[data-testid="practice-prompt"]')?.textContent ?? "", /变式题：若函数/);
 		const genIdx = trace.lastIndexOf("generate");
