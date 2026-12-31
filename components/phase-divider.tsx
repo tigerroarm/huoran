@@ -25,7 +25,7 @@ import type { Phase3 } from "@/src/core";
  */
 
 /** 直接问答没有探查→规划→讲解的阶段推进，顶部用独立状态替代阶段标记。 */
-export type PhaseChipPhase = Phase3 | "direct";
+export type PhaseChipPhase = Phase3 | "direct" | "whiteboard";
 
 /** Header-chip labels: the phases as the learner thinks of them. */
 const CHIP_LABEL: Record<PhaseChipPhase, string> = {
@@ -33,6 +33,7 @@ const CHIP_LABEL: Record<PhaseChipPhase, string> = {
 	plan: "规划",
 	teach: "讲解",
 	direct: "问答",
+	whiteboard: "白板讲题",
 };
 
 /** The header label: the phase as a quiet flat tag (owner,

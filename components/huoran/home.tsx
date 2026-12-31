@@ -18,6 +18,7 @@ import {
 import {
 	ArrowRightIcon,
 	BookOpenIcon,
+	CameraIcon,
 	CalendarClockIcon,
 	ClipboardCheckIcon,
 	FolderOpenIcon,
@@ -33,7 +34,8 @@ import { SidebarToggle, useSidebar } from "@/components/sidebar";
 import { openCommandPalette } from "@/components/command-palette";
 import { HuoranThemeToggle } from "./theme-toggle";
 import { SetupDialog } from "@/components/setup-dialog";
-import { selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
+import { modelSupportsImage, selectedModelUnavailable, useModelSetup } from "@/components/setup-cta";
+import { QuestionCamera } from "./question-camera";
 import { SessionStarter } from "@/components/start-session";
 import { prettyModel } from "@/components/usage-format";
 import { Button } from "@/components/ui/button";
@@ -102,16 +104,18 @@ import {
 
 type VoiceCapability = "unavailable" | SpeechMode;
 
-type ComposerMode = "ask" | "course" | "practice";
+type ComposerMode = "ask" | "whiteboard" | "course" | "practice";
 
 const COMPOSER_MODE_OPTIONS = [
 	{ value: "ask", label: "问答" },
+	{ value: "whiteboard", label: "白板讲题" },
 	{ value: "course", label: "系统课" },
 	{ value: "practice", label: "刷题" },
 ] as const satisfies readonly { value: ComposerMode; label: string }[];
 
 const COMPOSER_STARTER_KIND = {
 	ask: "teach",
+	whiteboard: "teach",
 	course: "course",
 	practice: "practice",
 } as const satisfies Record<ComposerMode, "teach" | "course" | "practice">;
@@ -157,6 +161,7 @@ export function HuoranHome({
 	const [error, setError] = useState<string | null>(null);
 	const [draftNotice, setDraftNotice] = useState<string | null>(null);
 	const [setupOpen, setSetupOpen] = useState(false);
+	const [cameraOpen, setCameraOpen] = useState(false);
 
 	// 语音能力默认不可用，探测到浏览器原生识别后才展示入口：
 	// local = 可在本机识别；network = 录音会发往浏览器厂商的在线服务，须先由用户主动同意。
@@ -174,6 +179,7 @@ export function HuoranHome({
 
 	const starter = useRef(new SessionStarter());
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const cameraButtonRef = useRef<HTMLButtonElement>(null);
 	const materialInputRef = useRef<HTMLInputElement>(null);
 	const composerInputRef = useRef<HTMLTextAreaElement>(null);
 	const importingMaterialRef = useRef(false);
@@ -799,7 +805,7 @@ export function HuoranHome({
 	};
 
 	const start = async (presetTopic?: string) => {
-		if (localDictation.active) return;
+		if (localDictation.active || (mode === "whiteboard" && (cameraOpen || listening))) return;
 		const text = (presetTopic ?? topic).trim();
 		if ((!text && images.length === 0) || busy) return;
 		if (presetTopic !== undefined) {
@@ -817,6 +823,11 @@ export function HuoranHome({
 			setSetupOpen(true);
 			return;
 		}
+		if (mode === "whiteboard" && images.length > 0 && !modelSupportsImage(catalog?.models, strong)) {
+			setDraftNotice("白板读图需要支持图片输入的主力模型。原图和提问已保留，请切换模型，或移除题图后只用文字讲题。");
+			setSetupOpen(true);
+			return;
+		}
 		setBusy(true);
 		setError(null);
 		setDraftNotice(null);
@@ -826,7 +837,8 @@ export function HuoranHome({
 			const target = await starter.current.start(
 				{
 					title,
-					...(mode === "ask" ? { direct: true as const } : {}),
+					...(mode === "ask" || mode === "whiteboard" ? { direct: true as const } : {}),
+					...(mode === "whiteboard" ? { whiteboard: true as const } : {}),
 					...(mode === "practice" ? { kind: "practice" as const } : {}),
 				},
 				fetch,
@@ -869,7 +881,7 @@ export function HuoranHome({
 
 	const voiceLabel = localMic ? "离线听写" : voiceCapability === "network" ? "联网语音输入" : "语音输入";
 	const voiceActive = localMic ? localDictation.active : listening;
-	const submitLabel = mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答";
+	const submitLabel = mode === "whiteboard" ? "开始白板讲题" : mode === "practice" ? "开始刷题" : mode === "course" ? "开始学习" : "开始问答";
 
 	// 三种首页状态共用的输入反馈区；联网语音同意提示紧贴输入框，未同意前不会开始录音。
 	const composerNotices = (
@@ -977,7 +989,7 @@ export function HuoranHome({
 								type="button"
 								role="radio"
 								aria-checked={active}
-								onClick={() => setMode(value)}
+								onClick={() => { setCameraOpen(false); setMode(value); }}
 								className={cn(
 									"inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 font-ui text-sm font-medium transition-colors duration-150 sm:min-h-8 sm:px-4",
 									active
@@ -992,7 +1004,26 @@ export function HuoranHome({
 				</div>
 			</div>
 
+			{mode === "whiteboard" && (
+				<div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-2 sm:px-5" data-testid="home-whiteboard-entry">
+					<p className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--text-secondary)]">添加题图或直接输入问题。发送后逐步讲解，可在板书上圈选追问、复述。</p>
+					<Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" data-testid="home-whiteboard-camera" ref={cameraButtonRef}
+						disabled={cameraOpen || voiceActive || busy || images.length >= HOME_IMAGE_MAX_COUNT} onClick={() => setCameraOpen(true)}>
+						<CameraIcon className="size-4" />拍题
+					</Button>
+				</div>
+			)}
+			{mode === "whiteboard" && cameraOpen && (
+				<QuestionCamera onPhoto={file => addImageFiles([file])} onClose={() => { setCameraOpen(false); requestAnimationFrame(() => cameraButtonRef.current?.focus()); }} />
+			)}
 			{/* 已附加图片预览 */}
+			{mode === "whiteboard" && images.length > 0 && (
+				<p data-testid="home-whiteboard-image-source" className="px-4 pt-2 text-xs text-[var(--text-secondary)] sm:px-5">
+					{configured && !zeroKeys && !modelSupportsImage(catalog?.models, catalog?.slots.strong?.model)
+						? "当前主力模型不支持读图，需切换支持图片输入的主力模型。"
+						: "题图仅在你点击开始后交给所选主力模型读取；不自动识别或上传。"}
+				</p>
+			)}
 			{images.length > 0 && (
 				<div className="flex flex-wrap gap-2 px-4 pt-2.5 sm:px-5" data-testid="home-composer-images">
 					{images.map((image, index) => (
@@ -1047,7 +1078,9 @@ export function HuoranHome({
 				aria-label="输入问题、题目或课件片段"
 				data-testid="home-composer-input"
 				placeholder={
-					mode === "practice"
+					mode === "whiteboard"
+						? "输入题目，或说明题图中想讲清的部分…"
+						: mode === "practice"
 						? "输入想练的章节或题型，也可以拖入图片或一份资料…"
 						: mode === "course"
 							? "输入想系统学习的内容，也可以拖入图片或一份资料…"
@@ -1126,7 +1159,7 @@ export function HuoranHome({
 							onClick={onMicClick}
 							aria-label={voiceActive ? "停止语音输入" : voiceLabel}
 							aria-pressed={voiceActive}
-							disabled={localMic && localDictation.phase === "stopping"}
+							disabled={cameraOpen || (localMic && localDictation.phase === "stopping")}
 							title={
 								voiceActive
 									? "停止语音输入"
@@ -1153,7 +1186,7 @@ export function HuoranHome({
 					type="button"
 					data-testid="home-composer-submit"
 					onClick={() => void start()}
-					disabled={busy || localDictation.active || (!topic.trim() && images.length === 0)}
+					disabled={busy || localDictation.active || (mode === "whiteboard" && (cameraOpen || listening)) || (!topic.trim() && images.length === 0)}
 					aria-label={submitLabel}
 					title={submitLabel}
 					className="ml-auto min-h-11 min-w-11 shrink-0 px-2 sm:min-h-9 @xl:px-4"

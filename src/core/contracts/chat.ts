@@ -33,6 +33,8 @@ export interface ChatRecord {
 	kind?: ChatKind;
 	/** 首页的直接问答不进入诊断和制订计划阶段，旧会话仍按完整课程运行。 */
 	direct?: true;
+	/** A learner explicitly started a board-first lesson. No model or provider override. */
+	whiteboard?: true;
 	/** The session's plan tree, written by the native plan tools. */
 	tree?: PlanTree;
 	/** Append-only usage log, separate from message history: one entry per billed

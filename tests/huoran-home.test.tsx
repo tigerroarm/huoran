@@ -1797,15 +1797,15 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("defaults to 问答 with three compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
+	it("defaults to 问答 with four compact modes, switches mode-specific suggestions, and keeps the draft", async () => {
 		await withMountedHome(
 			{ dashboard: emptyDashboard(), catalog: readyCatalog(), initialConfigured: true, nativeSpeech: false },
 			async ({ document }) => {
 				const group = document.querySelector('[role="radiogroup"][aria-label="学习方式"]');
 				assert.ok(group);
 				const options = [...group.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
-				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "系统课", "刷题"]);
-				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false"]);
+				assert.deepEqual(options.map((el) => el.textContent?.trim()), ["问答", "白板讲题", "系统课", "刷题"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["true", "false", "false", "false"]);
 				assert.ok(
 					options.every((el) => el.className.includes("min-h-11") && el.className.includes("whitespace-nowrap")),
 					"mode options keep 44px targets and unwrapped labels",
@@ -1828,13 +1828,19 @@ describe("HuoranHome three-state UI", () => {
 				await act(async () => {
 					options[1]!.click();
 				});
-				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false"]);
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "true", "false", "false"]);
+				assert.equal(input.value, draft);
+				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始白板讲题");
+				assert.ok(document.querySelector('[data-testid="home-whiteboard-camera"]'));
+				assert.equal(document.querySelector('[data-testid="question-camera"]'), null, "camera never opens on mode selection");
+				await act(async () => { options[2]!.click(); });
+				assert.deepEqual(options.map((el) => el.getAttribute("aria-checked")), ["false", "false", "true", "false"]);
 				assert.equal(input.value, draft);
 				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始学习");
 				assert.ok(suggestions().every((text) => STARTER_SUGGESTIONS.course.includes(text)));
 
 				await act(async () => {
-					options[2]!.click();
+					options[3]!.click();
 				});
 				assert.equal(input.value, draft);
 				assert.equal(document.querySelector('[data-testid="home-composer-submit"]')?.textContent?.trim(), "开始刷题");
@@ -1848,9 +1854,10 @@ describe("HuoranHome three-state UI", () => {
 		);
 	});
 
-	it("posts the exact creation body for 问答, 系统课 and 刷题 submissions", async () => {
+	it("posts the exact creation body for 问答, 白板讲题, 系统课 and 刷题 submissions", async () => {
 		const cases = [
 			{ label: "问答", pool: STARTER_SUGGESTIONS.teach },
+			{ label: "白板讲题", pool: STARTER_SUGGESTIONS.teach },
 			{ label: "系统课", pool: STARTER_SUGGESTIONS.course },
 			{ label: "刷题", pool: STARTER_SUGGESTIONS.practice },
 		] as const;
@@ -1883,6 +1890,8 @@ describe("HuoranHome three-state UI", () => {
 					const expected =
 						item.label === "问答"
 							? { title, direct: true }
+							: item.label === "白板讲题"
+							? { title, direct: true, whiteboard: true }
 							: item.label === "系统课"
 								? { title }
 								: { title, kind: "practice" };

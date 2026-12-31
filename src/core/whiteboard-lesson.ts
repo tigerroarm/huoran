@@ -76,3 +76,35 @@ export function boardNarrationText(block: StudyUiBlock): string {
 		: [block.title, block.body, ...(block.items ?? []), block.leftTitle, ...(block.leftItems ?? []), block.rightTitle, ...(block.rightItems ?? []), block.caption, block.note];
 	return parts.filter(Boolean).join("。").replace(/\$\$[\s\S]*?\$\$|\$[^$]*\$/g, "（见板书公式）").replace(/[#*_`]/g, "").slice(0, 1500).trim();
 }
+
+/** The live SDK publishes a partial, syntactically repaired JSON object.
+ * The last block can still be incomplete. Preview only the completed
+ * preceding, simple explanatory prefix; stop at any assessment/unknown
+ * block. No answer, quiz, flashcard back, action, external resource or
+ * hidden provider payload may be rendered by this projection. */
+export interface StreamedBoardStep {
+	title: string;
+	body: string;
+	formula?: string;
+	items: string[];
+}
+export function streamedBoardSteps(input: unknown): StreamedBoardStep[] {
+	if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+	const blocks = (input as { blocks?: unknown }).blocks;
+	if (!Array.isArray(blocks)) return [];
+	const steps: StreamedBoardStep[] = [];
+	for (const value of blocks.slice(0, -1).slice(0, 8)) {
+		if (!value || typeof value !== "object" || Array.isArray(value)) break;
+		const block = value as Record<string, unknown>;
+		if (!["explain", "steps", "formula", "keypoints", "note", "callout"].includes(String(block.type)) ||
+			["question", "options", "answer", "explanation", "cards"].some(key => Object.hasOwn(block, key))) break;
+		const clean = (value: unknown, max: number) => typeof value === "string" ? value.trim().slice(0, max) : "";
+		const title = clean(block.title, 160);
+		const body = clean(block.type === "formula" ? (block.note ?? block.body) : block.body, 1600);
+		const formula = block.type === "formula" ? clean(block.formula, 1000) : "";
+		const items = Array.isArray(block.items) ? block.items.slice(0, 8).map(item => clean(item, 500)).filter(Boolean) : [];
+		if (!body && !formula && !items.length) break;
+		steps.push({ title, body, ...(formula ? { formula } : {}), items });
+	}
+	return steps;
+}

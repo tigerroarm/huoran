@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { boardNarrationText, boardBlockLabel, boardRegion, regionsIntersect, whiteboardQuestionPrompt, whiteboardRetellPrompt, WHITEBOARD_INPUT_LIMIT } from "../src/core/whiteboard-lesson.ts";
+import { boardNarrationText, streamedBoardSteps, boardBlockLabel, boardRegion, regionsIntersect, whiteboardQuestionPrompt, whiteboardRetellPrompt, WHITEBOARD_INPUT_LIMIT } from "../src/core/whiteboard-lesson.ts";
 import { normalizeStudyUi } from "../src/core/study-ui.ts";
 
 const spec = normalizeStudyUi({
@@ -65,5 +65,24 @@ describe("whiteboard prompt and geometry", () => {
 		assert.match(independent,/一道新的迁移问题，不提供答案/);
 		assert.doesNotMatch(independent,/SECRET_QUIZ_ANSWER|SECRET_FLASHCARD_BACK/);
 		assert.match(whiteboardRetellPrompt(spec,"我的解释",true)!,/回看过板书，因此这次不是独立复述/);
+	});
+});
+
+describe("streamed board proof", () => {
+	it("only displays a completed explanatory prefix, never partial or assessment payloads", () => {
+		assert.deepEqual(streamedBoardSteps({ blocks: [{type:"explain", body:"PARTIAL"}] }), []);
+		const steps = streamedBoardSteps({blocks: [
+			{type:"explain", title:"题面", body:"求导"},
+			{type:"formula", formula:"f'(x)=2x", note:"局部导数"},
+			{type:"quiz", question:"测验", answer:"HIDDEN", explanation:"HIDDEN"},
+			{type:"explain",body:"AFTER_ASSESSMENT"},
+			{type:"explain",body:"PARTIAL"}
+		]});
+		assert.equal(steps.length, 2);
+		assert.match(JSON.stringify(steps), /求导/);
+		assert.match(JSON.stringify(steps), /2x/);
+		assert.doesNotMatch(JSON.stringify(steps), /HIDDEN|AFTER_ASSESSMENT|PARTIAL|answer/);
+		assert.deepEqual(streamedBoardSteps({blocks:[{type:"explain",body:"HIDDEN", answer:"bad"},{type:"explain",body:"unfinished"}]}), []);
+		assert.deepEqual(streamedBoardSteps({blocks:"garbled"}), []);
 	});
 });

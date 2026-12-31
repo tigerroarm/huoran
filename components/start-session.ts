@@ -5,6 +5,7 @@ interface SessionCreation {
 	title: string;
 	/** 首页“问答”使用直接答疑会话，不再进入完整系统课的诊断探查流程。 */
 	direct?: true;
+	whiteboard?: true;
 	kind?: "practice";
 	graphContext?: { propositions: readonly { id: string; name: string; statement: string }[] };
 }

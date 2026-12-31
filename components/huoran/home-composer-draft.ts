@@ -22,7 +22,7 @@ import {
 import type { HomeUploadedMaterial } from "./home-material-import";
 import { toOpeningImageAttachments, type HomeOpeningImage } from "./opening-prompt";
 
-export type HomeComposerMode = "ask" | "course" | "practice";
+export type HomeComposerMode = "ask" | "whiteboard" | "course" | "practice";
 
 export interface HomeComposerDraft {
 	mode: HomeComposerMode;
@@ -67,7 +67,7 @@ function emptyHomeComposerDraft(): HomeComposerDraft {
 }
 
 function isHomeComposerMode(value: unknown): value is HomeComposerMode {
-	return value === "ask" || value === "course" || value === "practice";
+	return value === "ask" || value === "whiteboard" || value === "course" || value === "practice";
 }
 
 function normalizeImportedMaterial(raw: unknown): HomeUploadedMaterial | null {

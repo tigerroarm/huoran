@@ -180,6 +180,7 @@ const EXPAND_DIST = 16;
  */
 export const ChatActionsContext = createContext<{
 	chatId: string;
+	whiteboard?: boolean;
 	syncFromServer: () => Promise<void>;
 	/** Send a user message into the session (demo error-fix loop, W6). */
 	sendText: (text: string) => void;
@@ -304,6 +305,7 @@ export function Chat({
 	initialConfigured = false,
 	kind = "teach",
 	direct = false,
+	whiteboard = false,
 }: {
 	chatId: string;
 	title: string;
@@ -316,6 +318,7 @@ export function Chat({
 	kind?: "teach" | "practice";
 	/** 首页“问答”的直接答疑会话：保留消息、工具与图解，只切换为问答状态，不展示探查/计划阶段。 */
 	direct?: boolean;
+	whiteboard?: boolean;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -332,6 +335,7 @@ export function Chat({
 }) {
 	// 刷题标记优先；直接问答不进入系统课的探查、计划与讲解阶段。
 	const directSession = direct && kind !== "practice";
+	const whiteboardSession = directSession && whiteboard;
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -1842,6 +1846,7 @@ export function Chat({
 		<ChatActionsContext.Provider
 			value={{
 				chatId,
+				whiteboard: whiteboardSession,
 				syncFromServer,
 				sendText: (t: string) => { void prepareText(t); },
 				submitArtifactText: (t: string, beforeSend?: () => Promise<boolean>) => prepareText(t, undefined, beforeSend ? () => beforeSend() : undefined, [], true),
@@ -1991,7 +1996,7 @@ export function Chat({
 							练习
 						</span>
 					) : (
-						<PhaseChip phase={directSession ? "direct" : phases.at(-1) ?? "probe"} />
+						<PhaseChip phase={whiteboardSession ? "whiteboard" : directSession ? "direct" : phases.at(-1) ?? "probe"} />
 					)}
 					<nav aria-label="学习入口" className="lh-no-drag hidden shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-muted-foreground md:flex">
 						<Link href="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">工作台</Link>
@@ -2012,7 +2017,7 @@ export function Chat({
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="新开一页"
-									description={directSession
+									description={whiteboardSession ? "上传题图或输入问题，开始白板讲题。" : directSession
 										? "直接写下你的问题，我会结合资料讲清楚。"
 										: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"}
 								/>
