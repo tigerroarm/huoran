@@ -263,7 +263,7 @@ async function verifyMathGlyphFonts(selector) {
 async function verifyAcademicMath() {
 	const blocks = ["scaled-attention", "variance", "attention-head", "multi-head"];
 	await page.waitForFunction(() => document.querySelector(".lesson-card")?.closest(".msg")?.classList.contains("pending") === false);
-	for (const [width, height] of [[1440, 900], [860, 800]]) {
+	for (const [width, height] of [[1440, 900], [860, 800], [390, 844]]) {
 		await page.setViewport({ width, height, deviceScaleFactor: 1 });
 		await settleStudyPage();
 		const math = await page.evaluate(ids => {
@@ -275,10 +275,23 @@ async function verifyAcademicMath() {
 				const block = lesson.querySelector('[data-math-block="' + id + '"]');
 				const rendered = block?.querySelector(".katex-display .katex");
 				const display = block?.querySelector(".katex-display");
+				const blockRect = block?.getBoundingClientRect();
+				const displayRect = display?.getBoundingClientRect();
+				const displayOverflows = Boolean(display && display.scrollWidth > display.clientWidth + 1);
+				let localScrollWorks = false;
+				if (displayOverflows && /^(?:auto|scroll)$/.test(getComputedStyle(display).overflowX)) {
+					display.scrollLeft = display.scrollWidth;
+					localScrollWorks = display.scrollLeft > 0;
+					display.scrollLeft = 0;
+				}
 				return {
 					id,
 					mathml: Boolean(block?.querySelector(".katex-mathml math")),
 					html: Boolean(rendered?.querySelector(".katex-html")),
+					containerFits: Boolean(blockRect && displayRect &&
+						blockRect.left >= 0 && blockRect.right <= innerWidth + 1 &&
+						displayRect.left >= blockRect.left && displayRect.right <= blockRect.right + 1),
+					localScrollWorks,
 					fits: Boolean(block && display && rendered &&
 						block.scrollWidth <= block.clientWidth + 1 &&
 						display.scrollWidth <= display.clientWidth + 1 &&
@@ -290,11 +303,13 @@ async function verifyAcademicMath() {
 				rawTexVisible,
 				errors: lesson.querySelectorAll(".katex-error").length,
 				inlineMath: lesson.querySelectorAll("p .katex-mathml math").length,
+				inlineContained: [...lesson.querySelectorAll("p > .katex")].every(node => node.scrollWidth <= node.clientWidth + 2),
 				pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
 			};
 		}, blocks);
 		assert.equal(math.displays.length, 4);
-		assert.ok(math.displays.every(block => block.mathml && block.html && block.fits), JSON.stringify(math));
+		assert.ok(math.displays.every(block => block.mathml && block.html && block.containerFits && (block.fits || (width === 390 && block.localScrollWorks))), JSON.stringify(math));
+		assert.equal(math.inlineContained, true, "inline equations must fit without spilling into text");
 		assert.equal(math.rawTexVisible, false, "raw TeX must never appear in the teaching page");
 		assert.equal(math.errors, 0);
 		assert.ok(math.inlineMath > 10);
