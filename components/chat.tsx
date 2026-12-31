@@ -28,7 +28,7 @@ import {
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { studyPlanLinkContextFromParts } from "@/components/ai-elements/study-link";
 import { PathText } from "@/components/file-path-chip";
-import { whiteboardTranscriptText } from "@/src/core/whiteboard-lesson";
+import { whiteboardTranscriptText } from "@/src/core";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
