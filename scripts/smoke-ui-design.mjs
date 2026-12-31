@@ -77,10 +77,10 @@ async function verifyGlyphFonts(cases) {
 	await cdp.send("CSS.enable");
 	try {
 		const { root: document } = await cdp.send("DOM.getDocument");
-		for (const [selector, expected, requireCustom] of cases) {
+		for (const [selector, expected, requireCustom, minGlyphs = 1] of cases) {
 			const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: document.nodeId, selector });
 			const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-			assert.ok(fonts.some(font => expected.test(font.familyName) && font.glyphCount > 0 && (!requireCustom || font.isCustomFont)), `${selector}: ${JSON.stringify(fonts)}`);
+			assert.ok(fonts.filter(font => expected.test(font.familyName) && (!requireCustom || font.isCustomFont)).reduce((count, font) => count + font.glyphCount, 0) >= minGlyphs, `${selector}: ${JSON.stringify(fonts)}`);
 		}
 	} finally { await cdp.detach(); }
 }
@@ -373,6 +373,14 @@ async function verifyLandingCopy() {
 		await downloadBlock.scrollIntoView();
 		await settleStudyPage();
 		assert.equal(await page.evaluate(() => document.querySelectorAll("#lessons, .free-grid, .free-card, .final").length), 0);
+		// Mixed Latin/Chinese installer metadata used to render visible tofu in this panel.
+		assert.equal(await page.$eval('#download .dl-card[data-os="win"] .dl-spec', node => node.textContent), "Windows 10 / 11 x64 · 安装程序");
+		assert.equal(await page.$eval('#download .dl-card[data-os="linux"] .dl-spec', node => node.textContent), "x64 · AppImage / Debian 包");
+		await verifyGlyphFonts([
+			['#download .dl-card[data-os="win"] .dl-spec', /Noto Sans (?:SC|CJK SC)/, false, 4],
+			['#download .dl-card[data-os="linux"] .dl-spec', /Noto Sans (?:SC|CJK SC)/, false, 1],
+		]);
+		publicCopyResults.push({ route: "landing-download-font", width, installerMetadataCjk: true });
 		await downloadBlock.screenshot({ path: path.join(out, "copy-landing-start-" + width + ".png") });
 	}
 	await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
