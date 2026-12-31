@@ -159,6 +159,7 @@ export interface ChatRecord {
     imageSnapshots?: Record<string, ImageSnapshot>;
     kind?: ChatKind;
     direct?: true;
+    whiteboard?: true;
     tree?: PlanTree;
     turns?: TurnUsage[];
     extractions?: ExtractionRunUsage[];
@@ -180,6 +181,7 @@ export interface ChatRecord {
 - [imageSnapshots](#chatrecord-imagesnapshots)
 - [kind](#chatrecord-kind)
 - [direct](#chatrecord-direct)
+- [whiteboard](#chatrecord-whiteboard)
 - [tree](#chatrecord-tree)
 - [turns](#chatrecord-turns)
 - [extractions](#chatrecord-extractions)
@@ -239,6 +241,14 @@ kind?: ChatKind;
 
 ```ts
 direct?: true;
+```
+
+### ChatRecord whiteboard
+
+A learner explicitly started a board-first lesson. No model or provider override.
+
+```ts
+whiteboard?: true;
 ```
 
 ### ChatRecord tree
