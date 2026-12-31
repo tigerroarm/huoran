@@ -832,7 +832,7 @@ export function MaterialWorkspace({
 				: undefined)
 			: activeMaterialRef.current;
 		if (guardMaterial?.needsReview === true) {
-			setChatError("请先核对并确认这份资料的文字，再向模型讲解或出题。");
+			setChatError("请先核对并确认资料文字，再让模型讲解或出题。");
 			return;
 		}
 		const configured = modelSetupOverride ? modelSetupOverride.configured : modelSetup.configured;
@@ -1046,7 +1046,7 @@ export function MaterialWorkspace({
 
 						{uploading && (
 							<span role="status" data-testid="material-extracting-status" className="sr-only">
-								正在提取资料文字，请稍候。
+								正在提取资料文字…
 							</span>
 						)}
 

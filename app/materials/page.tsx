@@ -41,7 +41,7 @@ export default async function MaterialsPage({
 			<HuoranPageHeader
 				kicker="资料库"
 				title="学习资料"
-				description="上传课件、教材、讲义或字幕，按目录与页/行精准定位原文；可一键生成课程，或划选任意段落定向讲解与出题。"
+				description="上传课件、教材、讲义或字幕。按目录、页码或行号查看原文，也可以生成课程，或选中一段文字进行讲解和出题。"
 			/>
 			<MaterialWorkspacePageClient
 				initialConfigured={initialConfigured}

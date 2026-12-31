@@ -75,10 +75,10 @@ export function Connect({ current, pending, busy, error, clearError, close, conn
 					))}
 				</div>
 				<div className="flex flex-wrap items-center justify-between gap-1">
-					<Button variant="ghost" className="min-h-11 px-2" onClick={close}>稍后再说</Button>
+					<Button variant="ghost" className="min-h-11 px-2" onClick={close}>稍后连接</Button>
 					{current ? <Button variant="outline" className="min-h-11" onClick={disconnect}>断开 {current.provider.name}</Button> : (
 						<Button asChild variant="ghost" className="min-h-11 px-2">
-							<a href="/demo" target="_blank" rel="noopener noreferrer"><BookOpen />免密钥体验示范课</a>
+							<a href="/demo" target="_blank" rel="noopener noreferrer"><BookOpen />打开免密钥示范课</a>
 						</Button>
 					)}
 				</div>
