@@ -526,7 +526,7 @@ function QuizBlock({
 
 				{!hasOptions && (
 					<p role="status" className="mt-3 text-sm text-[var(--text-secondary)]">
-						选项或答案无法可靠核对，本题暂不计入学习证据。
+						{block.answer ? "本题为自查，不计入学习证据。" : "本题没有可判分的选项，不计入学习证据。"}
 					</p>
 				)}
 				{hasOptions && (

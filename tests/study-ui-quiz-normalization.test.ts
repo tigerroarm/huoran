@@ -29,6 +29,19 @@ function assertSafeFallback(options: unknown, answer?: unknown) {
 }
 
 describe("study_ui 旧选择题归一化", () => {
+	it("明确省略 options 的自查题保留参考答案与解析，且不能生成可判分选项", () => {
+		const input = { blocks: [{ type: "quiz", question: "2+2?", answer: "4", explanation: "两个二相加。" }] };
+		const spec = normalizeStudyUi(input);
+		const block = spec.blocks[0]!;
+		assert.equal(block.type, "quiz");
+		assert.equal(block.question, "2+2?");
+		assert.equal(block.options, undefined);
+		assert.equal(block.answer, "4");
+		assert.equal(block.explanation, "两个二相加。");
+		assert.equal(resolveQuizAnswerIndex(block.answer, []), null);
+		assert.equal(JSON.stringify(normalizeStudyUi(spec)), JSON.stringify(spec));
+	});
+
 	it("解码唯一明确的旧别名，保留显示顺序，并且再次归一化不改变答案", () => {
 		for (const entry of [
 			{ options: [encoded("右半段", "right"), encoded("左半段", "left")], answer: "right" },
@@ -45,6 +58,11 @@ describe("study_ui 旧选择题归一化", () => {
 	});
 	it("拒绝空选项、空标签、重复标签/别名及 JSON 混合格式，不移动题块", () => {
 		for (const options of [
+			null,
+			"",
+			[],
+			["单项"],
+			42,
 			["", "右侧", "左侧"],
 			[null, "右侧", "左侧"],
 			"；右侧；左侧",

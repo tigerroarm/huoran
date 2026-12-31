@@ -194,6 +194,11 @@ function quizWithoutGrading(block: StudyUiBlock): StudyUiBlock {
 }
 
 function normalizeQuiz(rawOptions: unknown, rawAnswer: unknown, block: StudyUiBlock): StudyUiBlock {
+	// Explicitly optionless self-checks already have a non-grading path.
+	// Retain their reference answer; provided but malformed choices still
+	// fail closed below. Re-normalizing a degraded quiz cannot restore its
+	// answer, because quizWithoutGrading has already removed it.
+	if (rawOptions === undefined && block.question) return block;
 	const source = typeof rawOptions === "string"
 		? rawOptions.split(/\r?\n|；|;/)
 		: Array.isArray(rawOptions) ? rawOptions : undefined;

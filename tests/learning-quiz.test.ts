@@ -463,6 +463,31 @@ describe("resolveLearningQuiz 对话 study_ui 来源", () => {
 		assert.equal(fs.existsSync(learningFile()), true);
 	});
 
+	it("无选项的参考自查题可查看但不参与真实自动判分，学习档案不变", async () => {
+		const { learningQuizPost } = await import("../src/server/learning-http.ts");
+		const { learningFile } = await import("../src/store/learning.ts");
+		const chatId = "chat_reference_only";
+		writeChatFile({
+			id: chatId,
+			messages: chatMessages({
+				details: { blocks: [{ type: "quiz", question: "2+2?", answer: "4", explanation: "两个二相加。" }] },
+			}),
+		});
+		const target = { source: "chat", chatId, toolCallId: "call_study_ui_1", blockIndex: 0 };
+		assert.equal(resolveLearningQuiz(target), null);
+		const before = fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null;
+		for (const choice of [null, 0]) {
+			const response = await learningQuizPost(new Request("http://localhost/api/huoran/learning/quiz", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...target, choice }),
+			}));
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), { ungraded: true });
+		}
+		assert.deepEqual(fs.existsSync(learningFile()) ? fs.readFileSync(learningFile()) : null, before);
+	});
+
 	it("失败结果、悬空调用、非 study_ui 工具与非法块下标均返回 null", () => {
 		const errorChat = "chat_quiz_error";
 		writeChatFile({ id: errorChat, messages: chatMessages({ isError: true }) });
