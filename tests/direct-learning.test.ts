@@ -15,11 +15,11 @@ const { jobStore } = await import("../src/store/jobs.ts");
 const { createProberAgent, createTeacherAgent } = await import("../src/agent/teacher-agent.ts");
 const { askUserQuestionTool } = await import("../src/agent/tools.ts");
 
-function agent(direct = false, research = true, extraSystemContext?: string) {
+function agent(direct = false, research = true, extraSystemContext?: string, whiteboard = false) {
 	const api = createFauxCore({ provider: "classroom", models: [{ id: "test" }] });
 	return createProberAgent({
 		chatId: "single-question", chatStore, jobStore, deliver: () => {}, spawn: () => {},
-	}, { direct, extraSystemContext, toolToggles: { research }, engine: { model: api.getModel(), streamFn: api.streamSimple } });
+	}, { direct, whiteboard, extraSystemContext, toolToggles: { research }, engine: { model: api.getModel(), streamFn: api.streamSimple } });
 }
 
 test("问答明确区分本轮有无可用记录，不跨会话复用证据", () => {
@@ -85,4 +85,20 @@ test("calculate 只在直接答疑与系统课教师可用，不污染 probe 或
 
 	const custom = createTeacherAgent(undefined, { engine, tools: { ask: askUserQuestionTool } });
 	assert.deepEqual(custom.state.tools.map(tool => tool.name), ["ask_user_question"], "显式工具注册表不自动追加 calculate");
+});
+
+test("explicit whiteboard mode is durable and shares the direct answer path", () => {
+	const board = chatStore.createChat("图片题目讲解", undefined, false, true);
+	assert.equal(chatStore.getChat(board.id)?.whiteboard, true);
+	assert.equal(chatStore.getChat(board.id)?.direct, true);
+	const practice = chatStore.createChat("不能变更刷题类型", "practice", true, true);
+	assert.equal(chatStore.getChat(practice.id)?.whiteboard, undefined);
+	assert.equal(chatStore.getChat(practice.id)?.direct, undefined);
+	const prompt = agent(true, false, undefined, true).state;
+	assert.match(prompt.systemPrompt, /学生选择了白板讲题/);
+	assert.match(prompt.systemPrompt, /图中看不清.*先请学生确认/);
+	assert.match(prompt.systemPrompt, /不把复述、模型判断或提示后答对记为独立掌握/);
+	assert.ok(prompt.tools.some(tool => tool.name === "study_ui"));
+	assert.doesNotMatch(agent(true).state.systemPrompt, /学生选择了白板讲题/);
+	assert.doesNotMatch(agent(false, false, undefined, true).state.systemPrompt, /学生选择了白板讲题/);
 });

@@ -53,7 +53,7 @@ export function modelSupportsImage(
 ): boolean {
 	if (!models || !selection) return false;
 	const entry = models.find((m) => m.provider === selection.provider && m.id === selection.id);
-	return Boolean(entry?.input.includes("image"));
+	return Boolean(entry?.input?.includes("image"));
 }
 
 /** 当前模型配置是否已具备看图/读 PDF 能力：

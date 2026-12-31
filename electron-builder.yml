@@ -128,6 +128,7 @@ mac:
   # Laid for the STT milestone (researcher-verified): the TCC mic prompt
   # reads this string; macOS asks regardless of Electron's own handlers.
   extendInfo:
+    NSCameraUsageDescription: "豁然 Huoran 仅在你点击拍题时使用相机，照片由你确认后发送。"
     NSMicrophoneUsageDescription: "豁然 Huoran 只在语音转文字输入学习内容时使用麦克风。"
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist

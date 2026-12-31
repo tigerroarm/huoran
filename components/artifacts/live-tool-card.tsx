@@ -3,7 +3,8 @@
 import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import type { ArtifactPartProps } from "@/src/core";
+import { streamedBoardSteps, type ArtifactPartProps } from "@/src/core";
+import { PlainMathText, renderPlainMathTex } from "@/components/plain-math-text";
 import { rememberLearnerOutcome } from "./tool-call-card";
 
 /**
@@ -72,6 +73,22 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 
 	const hasInput = p.input != null && Object.keys(inp).length > 0;
 	const activity = activityLabel(tool);
+	// Unlike other trace cards, a live study_ui input can contain unpublished
+	// assessment keys. Do not expose the raw JSON even on expansion.
+	if (tool === "study_ui") return <section data-testid="live-whiteboard" role="status" aria-label="正在生成板书"
+		className="mx-auto my-3 w-full max-w-2xl space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
+		<p className="flex items-center gap-2 text-sm text-[var(--text-secondary)]"><BrailleSpinner label="正在生成板书" />正在生成板书…</p>
+		{streamedBoardSteps(p.input).map((step, index) => {
+			const formula = step.formula?.replace(/^\$+|\$+$/g, "").trim();
+			return <div key={index} data-testid="live-whiteboard-step" className="min-w-0 space-y-2 rounded-lg bg-[var(--bg-elevated)] p-3">
+				{step.title && <div className="font-medium text-sm"><PlainMathText text={step.title} /></div>}
+				{step.body && <div className="whitespace-pre-wrap break-words text-sm leading-relaxed"><PlainMathText text={step.body} /></div>}
+				{formula && renderPlainMathTex(formula, true) && <div className="overflow-x-auto"><PlainMathText text={"$$" + formula + "$$"} /></div>}
+				{step.items.length > 0 && <ol className="list-decimal space-y-1 pl-5 text-sm">{step.items.map((item,i)=><li key={i}><PlainMathText text={item} /></li>)}</ol>}
+			</div>;
+		})}
+		<p className="text-xs text-[var(--text-muted)]">讲解完成后即可逐页查看和圈选追问。</p>
+	</section>;
 	const memoryStatus = tool === "remember_learner" ? rememberLearnerOutcome(p) : null;
 
 	return (

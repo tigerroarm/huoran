@@ -28,6 +28,7 @@ import {
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { studyPlanLinkContextFromParts } from "@/components/ai-elements/study-link";
 import { PathText } from "@/components/file-path-chip";
+import { whiteboardTranscriptText } from "@/src/core";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
@@ -180,6 +181,7 @@ const EXPAND_DIST = 16;
  */
 export const ChatActionsContext = createContext<{
 	chatId: string;
+	whiteboard?: boolean;
 	syncFromServer: () => Promise<void>;
 	/** Send a user message into the session (demo error-fix loop, W6). */
 	sendText: (text: string) => void;
@@ -304,6 +306,7 @@ export function Chat({
 	initialConfigured = false,
 	kind = "teach",
 	direct = false,
+	whiteboard = false,
 }: {
 	chatId: string;
 	title: string;
@@ -316,6 +319,7 @@ export function Chat({
 	kind?: "teach" | "practice";
 	/** 首页“问答”的直接答疑会话：保留消息、工具与图解，只切换为问答状态，不展示探查/计划阶段。 */
 	direct?: boolean;
+	whiteboard?: boolean;
 	initialPrompt?: string;
 	/** A teacher turn is running server-side but attached to no client
 	 * (navigated away mid-turn, returned while in flight). */
@@ -332,6 +336,7 @@ export function Chat({
 }) {
 	// 刷题标记优先；直接问答不进入系统课的探查、计划与讲解阶段。
 	const directSession = direct && kind !== "practice";
+	const whiteboardSession = directSession && whiteboard;
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -1842,6 +1847,7 @@ export function Chat({
 		<ChatActionsContext.Provider
 			value={{
 				chatId,
+				whiteboard: whiteboardSession,
 				syncFromServer,
 				sendText: (t: string) => { void prepareText(t); },
 				submitArtifactText: (t: string, beforeSend?: () => Promise<boolean>) => prepareText(t, undefined, beforeSend ? () => beforeSend() : undefined, [], true),
@@ -1991,7 +1997,7 @@ export function Chat({
 							练习
 						</span>
 					) : (
-						<PhaseChip phase={directSession ? "direct" : phases.at(-1) ?? "probe"} />
+						<PhaseChip phase={whiteboardSession ? "whiteboard" : directSession ? "direct" : phases.at(-1) ?? "probe"} />
 					)}
 					<nav aria-label="学习入口" className="lh-no-drag hidden shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-muted-foreground md:flex">
 						<Link href="/" className="shrink-0 whitespace-nowrap transition-colors hover:text-foreground">工作台</Link>
@@ -2012,7 +2018,7 @@ export function Chat({
 							{messages.length === 0 && !busy && (
 								<ConversationEmptyState
 									title="新开一页"
-									description={directSession
+									description={whiteboardSession ? "上传题图或输入问题，开始白板讲题。" : directSession
 										? "直接写下你的问题，我会结合资料讲清楚。"
 										: "写下你卡住的地方。它会先摸清你已经会到哪一步，再从断点讲起。"}
 								/>
@@ -2091,7 +2097,7 @@ export function Chat({
 											className="my-1 ml-auto w-fit max-w-[85%] rounded-[18px] bg-[var(--bg-elevated)] px-5 py-3.5 text-[15.5px] leading-[1.68] text-[var(--text-primary)]"
 										>
 											<div className="lh-prose whitespace-pre-wrap text-[15.5px] leading-[1.68] text-[var(--text-primary)]">
-												<PathText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
+												<StudentMessageText text={m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n")} />
 											</div>
 											<SubmittedImages images={m.parts.filter((part) => part.type === "image").map(part => ({ type: "image" as const, data: part.data as string, mimeType: part.mimeType as string }))} />
 										</div>
@@ -3376,4 +3382,14 @@ export function DockOverlay({
 			</div>
 		</div>
 	);
+}
+
+/** Keep native request text intact for persistence/replay; only the exact
+ * whiteboard UI wrapper receives a learner-facing transcript projection. */
+function StudentMessageText({ text }: { text: string }) {
+	const whiteboard = whiteboardTranscriptText(text);
+	return <>
+		{whiteboard && <p data-testid="whiteboard-user-context" className="mb-1 text-xs font-medium text-[var(--text-secondary)]">{whiteboard.label}</p>}
+		<PathText text={whiteboard?.body ?? text} />
+	</>;
 }
