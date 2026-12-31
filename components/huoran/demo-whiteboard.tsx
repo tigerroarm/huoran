@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CircleHelpIcon, HighlighterIcon, RotateCcwIcon } from "lucide-react";
 import katex from "katex";
 import { boardRegion, type BoardRegion } from "@/src/core";
@@ -16,13 +16,13 @@ type Point = { x: number; y: number };
 const stepLabels = ["读题", "平均速度", "取极限"] as const;
 const targetLabels = { figure: "题图", formula: "公式" } as const;
 
-function DemoMath({ source }: { source: string }) {
+const DemoMath = memo(function DemoMath({ source }: { source: string }) {
 	// Only fixed, authored expressions enter this renderer. User text never does.
 	const html = katex.renderToString(source, { displayMode: true, output: "htmlAndMathml", trust: false, strict: "error" });
 	return <div className="overflow-x-auto py-2 text-center [&_.katex-display]:my-0" data-testid="board-math" dangerouslySetInnerHTML={{ __html: html }} />;
-}
+});
 
-function DisplacementFigure({ step }: { step: number }) {
+const DisplacementFigure = memo(function DisplacementFigure({ step }: { step: number }) {
 	return <svg role="img" aria-label={step === 0 ? "位移随时间平方增长，P 点坐标为一秒、一米" : step === 1 ? "P 与 Q 两点之间的割线" : "P 点的切线斜率为 2"} viewBox="0 0 430 264" className="block w-full text-[var(--text-secondary)]">
 		<g stroke="var(--border-hairline)" strokeWidth="1">
 			{[50, 92, 134, 176, 218].map(y => <path key={y} d={"M60 "+y+"H380"} />)}
@@ -49,7 +49,7 @@ function DisplacementFigure({ step }: { step: number }) {
 		</g>
 		<text x="300" y="45" fill="var(--accent-primary)" fontSize="14">s = t²</text>
 	</svg>;
-}
+});
 
 export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) {
 	const [step, setStep] = useState(0);
@@ -65,11 +65,16 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 	const [checked, setChecked] = useState(false);
 	const [ready, setReady] = useState(false);
 	const board = useRef<HTMLDivElement>(null);
+	const feedbackPanel = useRef<HTMLDivElement>(null);
 	const start = useRef<Point | null>(null);
 	const pointer = useRef<number | null>(null);
 	const current = BOARD_STEPS[step] ?? BOARD_STEPS[0];
 
 	useEffect(() => { setReady(true); }, []);
+	useEffect(() => {
+		if (!target || typeof window === "undefined" || !window.matchMedia("(max-width:1023px)").matches) return;
+		feedbackPanel.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+	}, [target]);
 	useEffect(() => {
 		if (mode !== "board" || !board.current || typeof ResizeObserver === "undefined") return;
 		const el = board.current;
@@ -154,12 +159,12 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 			<Button type="button" variant={mode==="retell"?"default":"ghost"} size="sm" className="min-h-11 sm:min-h-9" onClick={() => setStage("retell")} data-testid="board-stage-retell" aria-current={mode==="retell"?"step":undefined} disabled={!ready}>5 复述</Button>
 		</nav>
 		{mode==="board" && <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-			<article className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+			<article className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]" onKeyDown={event=>{if(event.key==="Escape")resetMark();}}>
 				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-3 sm:px-6">
 					<p className="text-xs font-medium text-[var(--text-muted)]">板书 {step+1} / {BOARD_STEPS.length}</p>
 					<Button type="button" variant={drawing?"default":"outline"} size="sm" className="min-h-11 sm:min-h-9" aria-pressed={drawing} disabled={!ready} data-testid="board-mark" onClick={() => { if(drawing) resetMark(); else { resetMark(); setDrawing(true); setNotice("在题图或公式上拖出一个圆圈。"); } }}><HighlighterIcon aria-hidden="true" />{drawing?"取消圈选":"圈选提问"}</Button>
 				</div>
-				<div ref={board} data-testid="demo-board-surface" className="relative px-5 py-5 sm:px-8 sm:py-6" onKeyDown={event=>{if(event.key==="Escape")resetMark();}}>
+				<div ref={board} data-testid="demo-board-surface" className="relative px-5 py-5 sm:px-8 sm:py-6">
 					<h2 className="mb-2 font-title text-xl font-semibold">{current.title}</h2>
 					<p className="text-sm leading-6 text-[var(--text-secondary)]">{current.caption}</p>
 					<figure className="mx-auto mt-5 max-w-lg" data-board-target="figure">
@@ -184,7 +189,7 @@ export function DemoWhiteboard({ publicMode = true }: { publicMode?: boolean }) 
 				<div className="my-4 flex flex-wrap gap-2">
 					{(["figure","formula"] as const).map(id=><Button key={id} type="button" size="sm" variant={target===id?"default":"outline"} className="min-h-11" aria-pressed={target===id} data-testid={"board-ask-"+id} disabled={!ready} onClick={()=>chooseTarget(id)}>问{targetLabels[id]}</Button>)}
 				</div>
-				<div role="status" aria-live="polite" className="min-w-0 text-sm leading-7">
+				<div ref={feedbackPanel} role="status" aria-live="polite" className="min-w-0 text-sm leading-7">
 					{notice && <p data-testid="board-notice" className="text-[var(--text-secondary)]">{notice}</p>}
 					{target && <div data-testid="board-feedback" data-target={target} className="border-l-2 border-[var(--accent-primary)] pl-4">
 						<p className="mb-2 text-xs font-medium text-[var(--text-muted)]">板书 · {targetLabels[target]}</p>

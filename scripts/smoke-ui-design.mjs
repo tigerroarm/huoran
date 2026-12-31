@@ -392,6 +392,9 @@ async function verifyPublicWhiteboard() {
 			publicCopyResults.push({route:"public-whiteboard",width,mathml:true,mathFont:true,pageFits:true});
 		}
 		await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
+		await page.click(mark);
+		await page.keyboard.press("Escape");
+		assert.equal(await page.$eval(mark,el=>el.getAttribute("aria-pressed")),"false");
 		await draw("empty", true);
 		assert.match(await page.$eval(btn("board-notice"),el=>el.textContent), /拖出一个圆圈/);
 		await draw("empty");
@@ -414,7 +417,15 @@ async function verifyPublicWhiteboard() {
 		await page.screenshot({path:path.join(out,"public-whiteboard-derivation.png")});
 		// Mobile pointer events: draw on the actual figure using touch, no synthetic click substitution.
 		await page.setViewport({width:390,height:844,deviceScaleFactor:1,hasTouch:true});
-		await settleStudyPage();
+		// Puppeteer reloads when a device-emulation property changes. Re-enter
+		// the exact lesson step in the new document before testing touch.
+		await page.reload({waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		assert.equal(await page.$eval(btn("board-step-0"),el=>el.getAttribute("aria-current")),"step");
+		assert.equal(await page.$(btn("board-feedback")),null);
+		await click("board-step-1");
+		await click("board-step-2");
+		assert.equal(await page.$eval(btn("board-step-2"),el=>el.getAttribute("aria-current")),"step");
 		await draw("figure",false,true);
 		assert.equal(await page.$eval(btn("board-feedback"),el=>el.dataset.target),"figure");
 		assert.match(await page.$eval(btn("board-feedback"),el=>el.textContent),/切线斜率/);
@@ -422,7 +433,8 @@ async function verifyPublicWhiteboard() {
 		await page.$eval(btn("board-feedback"),el=>el.scrollIntoView({block:"center"}));
 		await page.screenshot({path:path.join(out,"public-whiteboard-touch-feedback-390.png")});
 		publicCopyResults.push({route:"public-whiteboard",selection:"mouse+touch+keyboard",emptyAndTinyRejected:true,correctPageContext:true});
-		await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
+		await page.setViewport({width:1440,height:900,deviceScaleFactor:1,hasTouch:false});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
 		await click("board-stage-practice");
 		assert.equal(await page.$eval(btn("board-submit"),el=>el.disabled),true);
 		await click("board-option-2"); await click("board-submit");
@@ -449,8 +461,17 @@ async function verifyPublicWhiteboard() {
 		await page.setViewport({width:390,height:844,deviceScaleFactor:1});
 		await settleStudyPage(); await noOverflow();
 		await page.screenshot({path:path.join(out,"public-whiteboard-retell-390.png")});
+		await page.type(btn("board-retell"),"临时复述，不保存。");
+		await page.reload({waitUntil:"domcontentloaded",timeout:120_000});
+		await page.waitForFunction(() => document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
+		assert.equal(await page.$eval(btn("board-step-0"),el=>el.getAttribute("aria-current")),"step");
+		await click("board-stage-retell");
+		assert.equal(await page.$eval(btn("board-retell"),el=>el.value),"");
+		await click("board-stage-practice");
+		assert.equal(await page.$eval(btn("board-submit"),el=>el.disabled),true);
+		assert.equal(await page.$(btn("board-quiz-feedback")),null);
 		assert.deepEqual(requests, [], "public whiteboard must not contact a model or any private API");
-		publicCopyResults.push({route:"public-whiteboard",practice:"wrong-hint-retry-independent",retell:"targeted-self-check",restart:true,apiRequests:requests.length});
+		publicCopyResults.push({route:"public-whiteboard",practice:"wrong-hint-retry-independent",retell:"targeted-self-check",restart:true,reloadClearsDemo:true,apiRequests:requests.length});
 		const other = await page.waitForSelector(board + ' a[href="/demo"]',{visible:true});
 		assert.ok(other);
 		await other.click();
