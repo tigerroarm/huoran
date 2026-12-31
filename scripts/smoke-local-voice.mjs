@@ -143,7 +143,11 @@ try {
 	await clickText('[data-testid="study-ui-card"]',"问本页");
 	const ask='[data-testid="whiteboard-ask"]';
 	await page.waitForSelector(ask+' '+mic,{visible:true});
-	await page.click(ask+' '+mic); await sleep(7000); await page.click(ask+' '+mic);
+	await page.click(ask+' '+mic);
+	// A speaker must stop when the student begins recording, not feed the
+	// tutor's audio back into the learner's question.
+	await page.waitForFunction(()=>{const b=document.querySelector('[data-testid="whiteboard-narration"]');return b?.disabled&&b.getAttribute("aria-label")==="本机朗读"});
+	await sleep(7000); await page.click(ask+' '+mic);
 	await page.waitForFunction(()=>document.querySelector('textarea[aria-label="板书疑问"]')?.value.includes("梯度"));
 	const boardText=await page.$eval('textarea[aria-label="板书疑问"]',el=>el.value);
 	assert.match(boardText,/梯度|导数/);
@@ -203,7 +207,13 @@ try {
 	assert.deepEqual(errors,[]);
 	const result={mainText,boardText,retell:retellText,homeText,audio:audioStats,posts:posts.length,external:[...new Set(external)],errors,requests};
 	console.log(JSON.stringify(result,null,2));fs.writeFileSync(path.join(out,"result.json"),JSON.stringify(result,null,2));
-} catch (err) { console.error(logs); throw err; }
+} catch (err) {
+	console.error(logs);
+	try { const tabs = await browser?.pages(); const failed = tabs?.at(-1);
+		if (failed) { console.error("browser failure URL:",failed.url(),"page errors:",errors); await failed.screenshot({path:path.join(out,"failure.png")}); }
+	} catch {}
+	throw err;
+}
 finally {
 	await browser?.close().catch(()=>{});
 	server.kill("SIGTERM"); await Promise.race([once(server,"exit"),sleep(3000)]);

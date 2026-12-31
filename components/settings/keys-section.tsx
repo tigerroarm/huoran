@@ -634,6 +634,8 @@ export function KeysSection({
 				</details>
 			</SettingsGroup>
 
+			<LocalVoiceSetting />
+
 			{(["Dictation", "Search"] as const).map((group) => <SettingsGroup key={group} label={group === "Dictation" ? "语音输入" : "搜索"} testid={group === "Dictation" ? "group-dictation" : "group-search"}>
 				{group === "Dictation" && toolRows.filter((status) => status.id === "DEEPGRAM_API_KEY").map((status) => (
 					<KeyTableRow
@@ -654,7 +656,6 @@ export function KeysSection({
 					/>
 				))}
 				{group === "Dictation" && <>
-					<LocalVoiceSetting />
 					<DictationLanguageSetting />
 					<p data-testid="dictation-setup-hint" className="px-1 text-[11px] leading-relaxed text-muted-foreground/70">
 						在 <a

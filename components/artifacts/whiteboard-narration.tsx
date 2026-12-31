@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { PauseIcon, PlayIcon, SquareIcon, Volume2Icon } from "lucide-react";
 import { boardNarrationText, type StudyUiBlock } from "@/src/core";
+import { useDictationActive } from "@/components/dictation-state";
 import { Button } from "@/components/ui/button";
 import { localVoiceSupported, startLocalNarration, useLocalVoiceStatus, type LocalNarration } from "@/components/local-voice-client";
 
@@ -20,6 +21,7 @@ export function WhiteboardNarration({ block }: { block: StudyUiBlock }) {
 	const [available, setAvailable] = useState(false);
 	const [status, setStatus] = useState<"idle" | "playing" | "paused">("idle");
 	const [error, setError] = useState("");
+	const recording = useDictationActive();
 	const { status: voiceStatus } = useLocalVoiceStatus();
 	const mili = localVoiceSupported() && voiceStatus?.packs["tts-zh"].installed && /[\u3400-\u9fff]/.test(text);
 
@@ -36,11 +38,20 @@ export function WhiteboardNarration({ block }: { block: StudyUiBlock }) {
 		};
 	}, [text, owner]);
 
+	// A learner starts speaking while the tutor reads: stop both playback
+	// and synthesis so a loudspeaker cannot become recorded as the learner.
+	useEffect(() => {
+		if (recording && active?.owner === owner) {
+			const previous = active; active = null; previous.playback.stop(); setStatus("idle");
+		}
+	}, [recording, owner]);
+
 	function stop() {
 		if (active?.owner === owner) { const previous = active; active = null; previous.playback.stop(); }
 		setStatus("idle");
 	}
 	function play() {
+		if (recording) return;
 		if (active?.owner === owner && status !== "idle") {
 			const method = status === "playing" ? "pause" : "resume";
 			const playback = active.playback;
@@ -77,7 +88,7 @@ export function WhiteboardNarration({ block }: { block: StudyUiBlock }) {
 	}
 	if (!text || (!available && !mili && status === "idle")) return null;
 	return <div className="flex flex-wrap items-center gap-1">
-		<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" onClick={play} aria-label={status === "playing" ? "暂停朗读" : status === "paused" ? "继续朗读" : "本机朗读"} title={mili ? "Mili-TTS · 本机中文朗读" : "系统本机朗读"} data-testid="whiteboard-narration">
+		<Button type="button" className="min-h-11 sm:min-h-8" size="sm" variant="ghost" disabled={recording} onClick={play} aria-label={status === "playing" ? "暂停朗读" : status === "paused" ? "继续朗读" : "本机朗读"} title={mili ? "Mili-TTS · 本机中文朗读" : "系统本机朗读"} data-testid="whiteboard-narration">
 			{status === "playing" ? <PauseIcon /> : status === "paused" ? <PlayIcon /> : <Volume2Icon />}
 			{status === "playing" ? "暂停" : status === "paused" ? "继续" : "朗读"}
 		</Button>
