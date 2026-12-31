@@ -159,10 +159,49 @@ try {
 	await page.click(retell+' '+mic); await sleep(7000); await page.click(retell+' '+mic);
 	await page.waitForFunction(()=>document.querySelector('textarea[aria-label="我的复述"]')?.value.includes("梯度"));
 	await screenshot("board-voice-retell");
+	const retellText=await page.$eval('textarea[aria-label="我的复述"]',el=>el.value);
+	const audioStats=await page.evaluate(()=>({samples:window.__voiceSamples,starts:window.__voiceStarts}));
+	assert.ok(audioStats.samples>24000&&audioStats.starts>0);
+	// Reload preserves the student's own transcribed retell, without sending.
+	await openChat();
+	await page.waitForSelector(retell+' textarea',{visible:true});
+	assert.equal(await page.$eval('textarea[aria-label="我的复述"]',el=>el.value),retellText);
+	// A student can begin a new study topic by dictating at the homepage too.
+	await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+	const homeMic='[data-testid="home-voice-button"][data-voice-mode="offline-tinyasr"]';
+	await page.waitForSelector(homeMic,{visible:true});
+	await page.click(homeMic); await sleep(7000); await page.click(homeMic);
+	await page.waitForFunction(()=>document.querySelector('[data-testid="home-composer-input"]')?.value.includes("梯度"));
+	const homeText=await page.$eval('[data-testid="home-composer-input"]',el=>el.value);
+	await screenshot("home-voice-input");
+	// The actual appearance switch, not an injected class.
+	const dark='[aria-label="切换至深色模式"]';
+	await page.waitForSelector(dark,{visible:true});
+	if(await page.$eval(dark,el=>el.getAttribute("aria-checked"))!=="true") {
+		const saved=page.waitForResponse(r=>r.url().endsWith("/api/settings/appearance")&&r.request().method()==="PUT"&&r.ok());
+		await page.click(dark); await saved;
+	}
+	await page.waitForFunction(()=>document.documentElement.classList.contains("dark"));
+	await clickText("body","设置"); await page.waitForSelector('[data-testid="settings-dialog"]',{visible:true});
+	await page.click(keys); await page.waitForSelector(settings,{visible:true}); await page.$eval(settings,el=>el.scrollIntoView({block:"center"}));
+	for (const width of [864,1280,1440,1920]) {
+		await page.setViewport({width,height:900});
+		await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth+1);
+		await screenshot("voice-settings-dark-"+width);
+	}
+	// Deliberate removal preserves the chosen local mode and must fail closed.
+	const removed=page.waitForResponse(r=>r.url().endsWith("/api/local-voice")&&r.request().method()==="POST");
+	await clickText(settings,"移除"); assert.equal((await removed).status(),200);
+	const stored=await (await fetch(origin+"/api/local-voice")).json();
+	assert.equal(stored.mode,"asr-zh"); assert.equal(stored.packs["asr-zh"].installed,false);
+	await page.click('[data-testid="settings-close"]');
+	await page.waitForSelector(homeMic,{visible:true}); await page.click(homeMic);
+	await page.waitForFunction(()=>document.body.innerText.includes("请先在设置中下载离线语音包"));
+	assert.equal(await page.$eval('[data-testid="home-composer-input"]',el=>el.value),homeText);
 	assert.equal(posts.length,0);
 	assert.equal(requests.filter(x=>x.path==="/api/stt/token"&&!x.query).length,0,"no cloud speech mint");
 	assert.deepEqual(errors,[]);
-	const result={mainText,boardText,retell:await page.$eval('textarea[aria-label="我的复述"]',el=>el.value),audio:await page.evaluate(()=>({samples:window.__voiceSamples,starts:window.__voiceStarts})),posts:posts.length,external:[...new Set(external)],errors,requests};
+	const result={mainText,boardText,retell:retellText,homeText,audio:audioStats,posts:posts.length,external:[...new Set(external)],errors,requests};
 	console.log(JSON.stringify(result,null,2));fs.writeFileSync(path.join(out,"result.json"),JSON.stringify(result,null,2));
 } catch (err) { console.error(logs); throw err; }
 finally {

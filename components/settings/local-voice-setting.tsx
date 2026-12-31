@@ -3,7 +3,7 @@
 import { DownloadIcon, SpeechIcon, MicIcon, CheckIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { changeLocalVoice, localVoiceSupported, readLocalVoiceStatus, useLocalVoiceStatus } from "@/components/local-voice-client";
-import type { VoicePack } from "@/src/core/local-voice";
+import type { VoicePack } from "@/src/core";
 
 const packs = [
 	{ id: "asr-zh", title: "中文听写", detail: "TinyASR · 普通话，支持少量英文混读", icon: MicIcon },

@@ -1,5 +1,4 @@
-import { apiRequestRefusal } from "@/src/server/desktop-access";
-import { isVoiceAsset, voicePacks } from "@/src/server/local-voice";
+import { apiRequestRefusal, isVoiceAsset, voicePacks } from "@/src/server";
 
 export async function GET(request: Request, { params }: { params: Promise<{ name: string }> }) {
 	const refusal = apiRequestRefusal(request);

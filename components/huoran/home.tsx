@@ -465,6 +465,14 @@ export function HuoranHome({
 		};
 	}, []);
 
+	// Switching to an offline pack must never leave an old browser
+	// network recognition recording while the local mic becomes available.
+	useEffect(() => {
+		if (localMic && recognitionRef.current) {
+			try { recognitionRef.current.abort(); } catch { /* browser ended */ }
+			recognitionRef.current = null; setListening(false);
+		}
+	}, [localMic]);
 	// 日期轮换示例提问；仅在客户端挂载后生效（见 suggestionRotation 注释）。
 	useEffect(() => {
 		setSuggestionRotation(Math.floor(Date.now() / (24 * 60 * 60 * 1000)));

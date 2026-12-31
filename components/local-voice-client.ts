@@ -1,6 +1,6 @@
 "use client";
 import { useSyncExternalStore } from "react";
-import { isLocalAsrMode, type LocalVoiceStatus, type LocalAsrMode, type VoicePack } from "@/src/core/local-voice";
+import { isLocalAsrMode, type LocalVoiceStatus, type LocalAsrMode, type VoicePack } from "@/src/core";
 
 const initial = { status: null as LocalVoiceStatus | null, error: null as string | null, busy: false };
 let snapshot = initial;

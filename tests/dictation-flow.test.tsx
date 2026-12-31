@@ -34,18 +34,41 @@ class Socket extends EventTarget {
 }
 
 class AudioGraph {
+	sampleRate = 16000;
 	state = "running";
 	destination = {};
 	audioWorklet = { addModule: async () => {} };
 	createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
 }
-class Worklet { port = {}; connect() {} disconnect() {} }
+class Worklet {
+	static last: Worklet | undefined;
+	port = {
+		onmessage: undefined as ((event: { data: unknown }) => void) | undefined,
+		postMessage: (message: { type: string }) => {
+			if (message.type === "flush") this.port.onmessage?.({ data: { type: "flushed" } });
+		},
+	};
+	constructor() { Worklet.last = this; }
+	connect() {} disconnect() {}
+}
+class LocalWorker {
+	static runs: LocalWorker[] = [];
+	onmessage: ((event: { data: unknown }) => void) | null = null;
+	onerror: (() => void) | null = null;
+	messages: { type: string; mode?: string; pcm?: Float32Array }[] = [];
+	terminated = false;
+	constructor() { LocalWorker.runs.push(this); }
+	postMessage(message: { type: string; mode?: string; pcm?: Float32Array }) { this.messages.push(message); }
+	terminate() { this.terminated = true; }
+	reply(data: unknown) { this.onmessage?.({ data }); }
+}
+
 
 const globals = globalThis as Record<string, unknown>;
 let restore: (() => void) | undefined;
 let dispose: (() => Promise<void>) | undefined;
 
-async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Response>) {
+async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Response>, local = false) {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const state = {
 		record: { version: 1, dictation: { language } } as UserSettings,
@@ -57,10 +80,11 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		active: false,
 		captures: 0,
 		stops: 0,
+		cloudRequests: 0,
 		appends: [] as string[],
 		claimed: undefined as ((text: string) => void) | undefined,
 	};
-	Socket.all = [];
+	Socket.all = []; LocalWorker.runs = [];
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({
 		React, window: dom.window, document: dom.document, CustomEvent: dom.window.CustomEvent,
@@ -70,10 +94,14 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 			return { getTracks: () => [{ stop() { state.stops++; } }] };
 		} } },
 		WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
+		...(local ? { Worker: LocalWorker, isSecureContext: true } : {}),
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string, init?: RequestInit) => {
-			if (url === "/api/stt/token?probe=1") return Response.json({ available: true });
-			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
+			if (url === "/api/local-voice" && local) return Response.json({ mode: "asr-zh", packs: {
+				"asr-zh": { installed: true, bytes: 1 }, "asr-en": { installed: false, bytes: 1 }, "tts-zh": { installed: false, bytes: 1 },
+			} });
+			if (url === "/api/stt/token?probe=1") { state.cloudRequests++; return Response.json({ available: true }); }
+			if (url === "/api/stt/token") { state.cloudRequests++; return Response.json({ token: "test-token" }); }
 			if (url === "/api/settings") {
 				state.reads++;
 				if (state.nextRead) { const response = state.nextRead; state.nextRead = undefined; return response; }
@@ -374,4 +402,46 @@ test("microphone permission resolving after unmount immediately stops the late s
 	assert.equal(f.state.stops, 1);
 	assert.equal(Socket.all.length, 0);
 	assert.equal(isDictationActive(), false);
+});
+
+
+test("local voice records into the fixed draft, warms only the on-device worker and rejects a failed pending submit", async () => {
+	const f = await fixture("en", undefined, true);
+	await f.mount();
+	await act(async () => { f.dictation.toggle(); });
+	assert.equal(f.dictation.phase, "recording");
+	assert.equal(f.state.cloudRequests, 0);
+	assert.equal(Socket.all.length, 0);
+	await act(async () => { Worklet.last!.port.onmessage?.({ data: { type: "audio", buffer: new Int16Array([100, -100, 200]).buffer } }); });
+	const worker = LocalWorker.runs[0]!;
+	assert.equal(worker.messages[0]?.type, "prepare-asr");
+	assert.equal(worker.messages[0]?.mode, "asr-zh");
+	let finished!: Promise<void>;
+	await act(async () => { finished = f.dictation.finish(); });
+	assert.equal(f.dictation.phase, "stopping");
+	assert.equal(worker.messages[1]?.type, "asr");
+	assert.deepEqual(Array.from(worker.messages[1]!.pcm!), [100/32768, -100/32768, 200/32768]);
+	await act(async () => { worker.reply({ type: "transcript", text: "求梯度" }); await finished; });
+	assert.deepEqual(f.state.appends, ["求梯度"]);
+	assert.equal(worker.terminated, true);
+	assert.equal(f.dictation.phase, "idle");
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => { Worklet.last!.port.onmessage?.({ data: { type: "audio", buffer: new Int16Array([1, 2]).buffer } }); });
+	const failedWorker = LocalWorker.runs[1]!;
+	let rejected!: Promise<void>;
+	await act(async () => { rejected = f.dictation.finish(); });
+	const rejection = assert.rejects(rejected, /损坏/);
+	await act(async () => { failedWorker.reply({ type: "error", message: "语音包损坏" }); await rejection; });
+	assert.deepEqual(f.state.appends, ["求梯度"]);
+	assert.equal(f.state.cloudRequests, 0);
+	// Future explicit manual submission is not held hostage by an old local
+	// recognition failure. The current pending submission was rejected above.
+	await f.dictation.finish();
+	await act(async () => { f.dictation.toggle(); });
+	await act(async () => { Worklet.last!.port.onmessage?.({ data: { type: "audio", buffer: new Int16Array([1, 2]).buffer } }); });
+	const cancelled = LocalWorker.runs[2]!;
+	await act(async () => { f.dictation.cancel(); cancelled.reply({ type: "transcript", text: "不能写入" }); });
+	assert.deepEqual(f.state.appends, ["求梯度"]);
+	assert.equal(cancelled.terminated, true);
+	assert.equal(f.state.cloudRequests, 0);
 });

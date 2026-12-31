@@ -462,7 +462,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 		const complete = (failed: { error: unknown } | null) => {
 			if (endGen !== genRef.current) return;
 			appendPendingRef.current = false;
-			appendFailureRef.current = failed;
+			appendFailureRef.current = terminalError ? null : failed;
 			if (failed) setError(failed.error instanceof Error ? failed.error.message : "语音转写内容没能写入输入框");
 			if (recordingOwner === owner) {
 				recordingOwner = null;
@@ -640,7 +640,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 					void run.finish().then(text => {
 						if (gen !== genRef.current) return;
 						if (text.trim()) bufferRef.current.push(text.trim());
-						else setError("没有识别到语音，请再说一次。");
+						else { cleanup(false, new Error("没有识别到语音，请再说一次。")); return; }
 						cleanup(false);
 					}, error => {
 						if (gen === genRef.current) cleanup(false, error instanceof Error ? error : new Error("本机识别失败"));
@@ -695,8 +695,8 @@ export function useDictation({ append, destination = "primary", disabled = false
 					: e instanceof Error
 						? e.message
 						: "麦克风不可用";
-			setError(msg);
-			cleanup();
+			if (localMode) cleanup(false, new Error(msg));
+			else { setError(msg); cleanup(); }
 			return;
 		}
 		if (gen !== genRef.current) return;

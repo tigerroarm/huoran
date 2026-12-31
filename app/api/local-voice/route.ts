@@ -1,7 +1,5 @@
-import { apiRequestRefusal } from "@/src/server/desktop-access";
-import { voicePacks } from "@/src/server/local-voice";
-import { isLocalAsrMode, isVoicePack } from "@/src/core/local-voice";
-import { readBoundedJson } from "@/src/server/custom-provider-body";
+import { apiRequestRefusal, voicePacks, readBoundedJson } from "@/src/server";
+import { isLocalAsrMode, isVoicePack } from "@/src/core";
 
 const headers = { "Cache-Control": "private, no-store" };
 function failure(message: string, status = 400) { return Response.json({ error: message }, { status, headers }); }
