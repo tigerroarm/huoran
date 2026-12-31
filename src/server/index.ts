@@ -88,3 +88,6 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 export * from "./custom-provider.ts";
 export { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
+
+export { apiRequestRefusal } from "./desktop-access.ts";
+export { voicePacks, isVoiceAsset } from "./local-voice.ts";

@@ -8,6 +8,7 @@ import { Hint } from "@/components/ui/hint";
 import { SettingsMenuTrigger, SettingsRow } from "@/components/settings/controls";
 import { SearchMenuList } from "@/components/settings/search-menu-list";
 import { useDictationActive } from "@/components/dictation-state";
+import { useLocalVoiceStatus } from "@/components/local-voice-client";
 import { useDictationLanguage } from "@/components/dictation-preference";
 
 type LanguagePreference = ReturnType<typeof useDictationLanguage>;
@@ -15,7 +16,8 @@ type LanguagePreference = ReturnType<typeof useDictationLanguage>;
 export function DictationLanguageSetting() {
 	const preference = useDictationLanguage();
 	const active = useDictationActive();
-	return <SettingsRow label="听写语言" testid="row-dictation-language" dimmed={active}>
+	const { status: voice } = useLocalVoiceStatus();
+	return <SettingsRow label={voice && voice.mode !== "cloud" ? "Deepgram 听写语言" : "听写语言"} testid="row-dictation-language" dimmed={active}>
 		<DictationLanguagePicker preference={preference} disabled={active} />
 	</SettingsRow>;
 }

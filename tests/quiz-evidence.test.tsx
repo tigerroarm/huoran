@@ -1323,6 +1323,16 @@ describe("whiteboard optional local narration", () => {
 			await dom.render(<WhiteboardNarration key="b" block={{type:"explain",body:"新的板书"}} />);
 			assert.deepEqual(calls,["speak","pause","resume","cancel"]);
 			assert.equal(spoken.length,1);
+			// When the student starts recording a voice question, narration
+			// must stop so it isn't captured as the student's own words.
+			await click(findButton(dom.rootEl,/朗读/));
+			const { setDictationActive } = await import("../components/dictation-state.ts");
+			try {
+				await act(async () => setDictationActive(true));
+				assert.equal(findButton(dom.rootEl,/朗读/).disabled,true);
+				assert.equal(calls.at(-1),"cancel");
+			} finally { await act(async () => setDictationActive(false)); }
+
 		} finally {
 			await dom.cleanup();
 			if (descriptor) Object.defineProperty(globalThis,"SpeechSynthesisUtterance",descriptor);
