@@ -340,6 +340,7 @@ async function verifyPublicWhiteboard() {
 		await entry.click();
 		await page.waitForFunction(() => location.pathname === "/demo/whiteboard" && document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready") === "true");
 		const board = '[data-testid="public-whiteboard"]';
+		assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null,"new online-only whiteboard does not offer an offline cache");
 		const mark = '[data-testid="board-mark"]';
 		const surface = '[data-testid="demo-board-surface"]';
 		const math = '[data-testid="board-math"]';
@@ -510,10 +511,12 @@ async function verifyPublicWhiteboard() {
 		assert.ok(other);
 		await other.click();
 		await page.waitForFunction(()=>location.pathname==="/demo"&&document.body.innerText.includes("导数"));
+		assert.ok(await page.waitForSelector('[data-testid="public-demo-offline-control"]',{visible:true}),"legacy /demo still has its offline control");
 		publicCopyResults.push({route:"public-whiteboard",legacyCourseRetained:true});
 		const lab = await page.goto(origin+"/demo/lab",{waitUntil:"domcontentloaded",timeout:120_000});
 		assert.equal(lab?.status(),200,"legacy public lab");
 		await page.waitForFunction(()=>document.body.innerText.includes("欧姆定律"));
+		assert.ok(await page.waitForSelector('[data-testid="public-demo-offline-control"]',{visible:true}),"legacy /demo/lab still has its offline control");
 		await page.goto(origin+"/demo/whiteboard",{waitUntil:"domcontentloaded",timeout:120_000});
 		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
 		const home = await page.waitForSelector(board+' a[data-web-home][href="/"]',{visible:true});
@@ -522,7 +525,7 @@ async function verifyPublicWhiteboard() {
 		await home.click();
 		await page.waitForFunction(()=>location.pathname==="/"&&document.querySelector(".huoran-landing h1")?.textContent?.includes("学懂一个知识点"));
 		assert.deepEqual(requests,[],"legacy and public whiteboard entry navigation must stay API-free");
-		publicCopyResults.push({route:"public-whiteboard",legacyLabRetained:true,navigatedTo:"public-landing"});
+		publicCopyResults.push({route:"public-whiteboard",legacyLabRetained:true,legacyOfflineControlsRetained:true,navigatedTo:"public-landing"});
 	} finally { page.off("request", monitor); }
 }
 
@@ -609,6 +612,7 @@ async function verifyLandingCopy() {
 		downloadEntry.click(),
 	]);
 	assert.equal(downloadsResponse?.status(), 200, "public downloads");
+	assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null,"downloads do not offer offline lesson controls");
 	const demoCta = await page.waitForFunction(() =>
 		document.querySelector('[data-web-home][href="/demo"]') ||
 		document.querySelector('[data-testid="downloads-continue-demo"][href="/demo"]') || false);
@@ -725,6 +729,7 @@ try {
 		await page.waitForFunction(()=>document.querySelector('[data-testid="public-whiteboard"]')?.getAttribute("data-ready")==="true");
 		assert.equal(await page.evaluate(()=>document.querySelectorAll('[data-testid="public-demo-shell"] a[data-web-home][href="/"]').length),0);
 		assert.ok(await page.$('[data-testid="public-whiteboard"] a[href="/demo"]'));
+		assert.equal(await page.$('[data-testid="public-demo-offline-control"]'),null);
 		publicCopyResults.push({route:"standalone-public-whiteboard",noFalseRoot:true});
 	}
 	assert.deepEqual(pageErrors, []);
